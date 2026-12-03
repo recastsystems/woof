@@ -455,6 +455,12 @@ def synthesized_row_names() -> tuple[str, ...]:
     return tuple(sorted(_SYNTHESIZED_ROWS))
 
 
+def synthesized_rows() -> Mapping[str, PhysicsBackendRow]:
+    """The rows :func:`register_synthesized_row` added in this process, by name, in registration order."""
+
+    return MappingProxyType(dict(_SYNTHESIZED_ROWS))
+
+
 def registered_backend_names() -> tuple[str, ...]:
     """Every row this installation can resolve, sorted."""
 

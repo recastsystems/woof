@@ -92,7 +92,7 @@ The argv binding names identify distinct artifacts for each member and cycle.
 
 Shadow jobs carry an unresolved `da.shadow.command`, `background_dependency`
 on the previous ensemble cycle, and measured `cpu_solve_seconds`. The suite
-planner does not fabricate a JEDI launch command or promote a scientific arm.
+planner does not fabricate a DA launch command or promote a scientific arm.
 Production DA without a qualified promotion receipt refuses. The controller
 owns source posting probes, the previous-cycle ledger, CPU stages, prepared
 file sharing, disk checks and retention, using the complete row `settings` and

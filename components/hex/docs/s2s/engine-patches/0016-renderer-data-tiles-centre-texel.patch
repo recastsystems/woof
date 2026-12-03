@@ -1,0 +1,214 @@
+diff --git a/tools/rustwx/crates/rw-wxtiles/src/sink.rs b/tools/rustwx/crates/rw-wxtiles/src/sink.rs
+index c1b2b96eae..b5de6c0528 100644
+--- a/tools/rustwx/crates/rw-wxtiles/src/sink.rs
++++ b/tools/rustwx/crates/rw-wxtiles/src/sink.rs
+@@ -161,7 +161,7 @@ impl TileSink {
+                 Some(cells) => {
+                     let (m, s) = TexelMap::build_cells(g.shape.nx, g.shape.ny, &g.lat_deg, &g.lon_deg, lv, cells);
+                     let line = json!({"map": self.cfg.domain, "cells": {"grid_points": s.grid_points, "cells_owning_a_point": s.cells_owning_a_point,
+-                        "texels_by_cell": s.texels_by_cell, "texels_cell_smaller": s.texels_cell_smaller, "texels_cell_unowned": s.texels_cell_unowned}});
++                        "texels_by_cell": s.texels_by_cell, "texels_cell_smaller": s.texels_cell_smaller, "texels_cell_unowned": s.texels_cell_unowned, "texels_cell_centre": s.texels_cell_centre}});
+                     eprintln!("WXTILES_CELLS\t{line}");
+                     if let Ok(mut r) = self.receipt.lock() {
+                         if let Some(f) = r.as_mut() {
+diff --git a/tools/rustwx/crates/rw-wxtiles/src/texmap.rs b/tools/rustwx/crates/rw-wxtiles/src/texmap.rs
+index d4c0152f95..0c4e239ada 100644
+--- a/tools/rustwx/crates/rw-wxtiles/src/texmap.rs
++++ b/tools/rustwx/crates/rw-wxtiles/src/texmap.rs
+@@ -14,7 +14,7 @@
+ //! texel of a cell then holds that cell's value, so the tiles change value only at cell edges, at any depth, however
+ //! coarse the grid is beside the texel.
+ 
+-use std::collections::HashSet;
++use std::collections::{HashMap, HashSet};
+ use std::io::{Read, Write};
+ use std::path::Path;
+ use std::sync::atomic::{AtomicUsize, Ordering};
+@@ -55,6 +55,8 @@ pub struct TexelMap {
+ /// texel falls in the cell the converter put the grid point in.
+ pub struct MeshCells {
+     pub spacing_km: Vec<f32>,
++    /// Each cell's centre, as a unit vector (the points the tree was built from).
++    pub centre: Vec<[f64; 3]>,
+     pub tree: KdTree,
+     pub n: usize,
+     /// Changes whenever the cells do (it names the texel maps built from them).
+@@ -79,7 +81,7 @@ impl MeshCells {
+             eat(lat_deg[k].to_bits());
+             eat(lon_deg[k].to_bits());
+         }
+-        MeshCells { spacing_km, tree: KdTree::build(pts), n, key: format!("{n}-{h:016x}") }
++        MeshCells { spacing_km, centre: pts.clone(), tree: KdTree::build(pts), n, key: format!("{n}-{h:016x}") }
+     }
+ 
+     pub fn load(path: &Path) -> std::io::Result<MeshCells> {
+@@ -114,6 +116,9 @@ pub struct CellStats {
+     pub texels_by_cell: usize,
+     pub texels_cell_smaller: usize,
+     pub texels_cell_unowned: usize,
++    /// Texels that hold one cell's centre and were not that cell's by the rule above (their own centre lies in a
++    /// neighbour, or the cell is smaller than the texel): given to the cell whose centre they hold.
++    pub texels_cell_centre: usize,
+ }
+ 
+ /// A value at a texel: bilinear between the four grid points around it, or the nearest point when asked, or when a
+@@ -598,6 +603,15 @@ impl TexelMap {
+     /// Such texels carry no nest blend: every view of one store holds a cell's own value at every point the cell
+     /// owns, so a finer view and the coarser one beneath agree there, and a blend would only mix two cells.
+     ///
++    /// Then each cell takes the texel at its own centre: a texel that holds exactly one cell's centre is read at
++    /// that cell's point, also where the texel's own centre lies in a neighbouring cell or the cell is smaller than
++    /// the texel. A globe that reads each cell at its centre (the cell centres beside the manifest, `run.cells`)
++    /// then reads the cell's own value at every level a view writes, not only six texels deep.
++    ///
++    /// THE BREAKAGE THAT PREVENTS (18Z mesh, F022, 25 Nov 2026): read at each cell's centre, 2 m temperature was the
++    /// model's own value for 99.8 % of the cells of the fine areas and 96.8 % of the cells of the transition tiers;
++    /// the rest read a neighbour (up to 4 F off), because a texel about as large as the cell had its centre next door.
++    ///
+     /// THE BREAKAGE THIS PREVENTS (18Z live cycle, 24 Nov 2026): the tiles of a 2.25 km hex mesh were read
+     /// bilinearly from a 1.86 km grid; every cell showed about five values, and the value changed inside cells (43
+     /// of 90 steps along a line at the East Bay) far more often than at their edges (3 of 9), so the globe could not
+@@ -657,6 +671,50 @@ impl TexelMap {
+             smaller.fetch_add(s, Ordering::Relaxed);
+             unowned.fetch_add(u, Ordering::Relaxed);
+         });
++        // Each cell's own centre texel, level by level: the texels that hold one cell's centre.
++        let at: HashMap<TileId, usize> = map.tiles.iter().enumerate().map(|(i, t)| (t.id, i)).collect();
++        let mut levels_here: Vec<u8> = map.tiles.iter().map(|t| t.id.level).collect();
++        levels_here.sort_unstable();
++        levels_here.dedup();
++        let mut held: Vec<Vec<(u32, u32)>> = vec![Vec::new(); map.tiles.len()];
++        for c in 0..cells.n {
++            if rep[c] == NONE {
++                continue;
++            }
++            let p = cells.centre[c];
++            let f = face_of(p);
++            for &level in &levels_here {
++                let (gx, gy) = texel_of(f, p, level);
++                let id = TileId { level, face: f as u8, x: (gx / TILE) as u16, y: (gy / TILE) as u16 };
++                if let Some(&i) = at.get(&id) {
++                    held[i].push((((gy % TILE) * TILE + gx % TILE) as u32, c as u32));
++                }
++            }
++        }
++        let centred = AtomicUsize::new(0);
++        map.tiles.par_iter_mut().zip(held.par_iter_mut()).for_each(|(t, h)| {
++            h.sort_unstable();
++            let (mut n, mut i) = (0usize, 0usize);
++            while i < h.len() {
++                let mut j = i + 1;
++                while j < h.len() && h[j].0 == h[i].0 {
++                    j += 1;
++                }
++                let k = h[i].0 as usize;
++                // One cell's centre in this texel, and the texel on the grid: the texel is that cell's.
++                if j == i + 1 && t.idx[k] != NONE {
++                    let r = rep[h[i].1 as usize];
++                    if t.near[k] == 0 || t.idx[k] != r {
++                        n += 1;
++                    }
++                    t.idx[k] = r;
++                    t.near[k] = 1;
++                    t.edge[k] = 255;
++                }
++                i = j;
++            }
++            centred.fetch_add(n, Ordering::Relaxed);
++        });
+         map.cells = true;
+         let stats = CellStats {
+             grid_points: nx * ny,
+@@ -664,6 +722,7 @@ impl TexelMap {
+             texels_by_cell: by_cell.into_inner(),
+             texels_cell_smaller: smaller.into_inner(),
+             texels_cell_unowned: unowned.into_inner(),
++            texels_cell_centre: centred.into_inner(),
+         };
+         (map, stats)
+     }
+@@ -952,4 +1011,84 @@ mod tests {
+         assert!(TexelMap::load(&cut).is_err());
+         std::fs::remove_file(&cut).ok();
+     }
++
++    /// The same 2.2 km mesh and grid, drawn where a texel is about as large as a cell (level 5, 1.2 km texels) and
++    /// larger (level 4, 2.4 km): every cell that is alone in the texel at its centre finds its own value there, also
++    /// the cells whose centre texel has its own centre in a neighbour (which the texel-centre rule alone gave away).
++    #[test]
++    fn a_cells_map_gives_each_cell_the_texel_at_its_centre() {
++        let d_km = 2.2f64;
++        let (dlat, dlon) = (d_km / 111.19, d_km / (111.19 * 34.5f64.to_radians().cos()));
++        let (mut clat, mut clon) = (Vec::new(), Vec::new());
++        let mut seed = 12345u64;
++        let mut jitter = || {
++            seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
++            ((seed >> 33) as f64 / (1u64 << 31) as f64 - 0.5) * 0.3
++        };
++        let rows = (1.2 / (dlat * 0.866)) as usize;
++        let cols = (1.2 / dlon) as usize;
++        for r in 0..rows {
++            for c in 0..cols {
++                let shift = if r % 2 == 1 { 0.5 } else { 0.0 };
++                clat.push(33.9 + r as f64 * dlat * 0.866 + jitter() * dlat);
++                clon.push(-120.6 + (c as f64 + shift) * dlon + jitter() * dlon);
++            }
++        }
++        let cells = MeshCells::new(&clat, &clon, vec![d_km as f32; clat.len()]);
++        let (nx, ny) = (76usize, 76usize);
++        let (mut lat, mut lon, mut vals) = (Vec::new(), Vec::new(), Vec::new());
++        let mut owned = vec![false; cells.n];
++        for j in 0..ny {
++            for i in 0..nx {
++                let (a, o) = (34.05 + j as f64 * 0.012, -120.45 + i as f64 * 0.012);
++                lat.push(a as f32);
++                lon.push(o as f32);
++                let c = cells.tree.nearest(vec_of(a as f32 as f64, o as f32 as f64)).0;
++                owned[c as usize] = true;
++                vals.push(c as f32);
++            }
++        }
++        for level in [5u8, 4u8] {
++            let (map, stats) = TexelMap::build_cells(nx, ny, &lat, &lon, level..=level, &cells);
++            let mut centres: HashMap<(usize, usize, usize), u32> = HashMap::new();
++            for c in 0..cells.n {
++                let f = face_of(cells.centre[c]);
++                let (gx, gy) = texel_of(f, cells.centre[c], level);
++                *centres.entry((f, gx, gy)).or_default() += 1;
++            }
++            // (cells alone in their centre texel, those reading their own value there, those the texel-centre rule missed)
++            let (mut alone, mut own, mut missed_before) = (0usize, 0usize, 0usize);
++            for c in 0..cells.n {
++                if !owned[c] {
++                    continue;
++                }
++                let f = face_of(cells.centre[c]);
++                let (gx, gy) = texel_of(f, cells.centre[c], level);
++                let Some(t) = map.tiles.iter().find(|t| t.id.level == level && t.id.face as usize == f && t.id.x as usize == gx / TILE && t.id.y as usize == gy / TILE) else {
++                    continue;
++                };
++                let k = (gy % TILE) * TILE + gx % TILE;
++                if t.idx[k] == NONE || centres[&(f, gx, gy)] > 1 {
++                    continue;
++                }
++                alone += 1;
++                let by_texel_centre = cells.tree.nearest(texel_centre(f, gx, gy, level)).0 as usize;
++                if by_texel_centre != c || (d_km as f64) < texel_km(level) {
++                    missed_before += 1;
++                }
++                if t.near[k] == 1 && vals[t.idx[k] as usize] as usize == c {
++                    own += 1;
++                }
++            }
++            eprintln!("CENTRE-TEST level {level}: {own} of {alone} cells alone in their centre texel read their own value there; the texel-centre rule alone missed {missed_before}; {} texels given to the cell whose centre they hold", stats.texels_cell_centre);
++            assert!(alone > 500, "level {level}: only {alone} cells to judge");
++            assert_eq!(own, alone, "level {level}: {own} of {alone} cells read their own value at their centre");
++            // At level 5 a texel is half a cell: the texel at a cell's centre has its own centre in that cell already.
++            // At level 4 the texel is larger than the cell, and the texel-centre rule read every one from the grid.
++            if level == 4 {
++                assert!(missed_before > 500, "level 4: the texel-centre rule missed only {missed_before} cells");
++                assert!(stats.texels_cell_centre >= missed_before);
++            }
++        }
++    }
+ }

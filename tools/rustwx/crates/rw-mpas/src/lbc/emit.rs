@@ -39,7 +39,7 @@ use crate::lbc::LbcConfig;
 /// 0x20000 in both).  Reproduced so data offsets line up file-to-file.
 pub const SMIOL_HEADER_RESERVE_BYTES: u64 = 131_072;
 
-/// `lbc.$Y-$M-$D_$h.$m.$s.nc` from a `YYYY-MM-DD_HH:MM:SS` stamp: the
+/// `lbc.$Y-$M-$D_$h.$m.$s.nc` from a `YYYY-MM-DD_HH:MM:SS` stamp — the
 /// stream's own filename template.
 pub fn lbc_file_name(valid_time: &str) -> String {
     format!("lbc.{}.nc", valid_time.replace(':', "."))
@@ -172,7 +172,7 @@ fn logical(v: bool) -> NcAttrValue {
     text(if v { "YES" } else { "NO" })
 }
 
-/// The `config_*` block, in the registry's declaration order, which is the
+/// The `config_*` block, in the registry's declaration order — which is the
 /// order the native writer stamps it in. Defaults are the v8.4.2
 /// `core_init_atmosphere` Registry.xml `default_value`s, transcribed; rows
 /// marked `Knob` take the producer's actual switch instead and refuse an

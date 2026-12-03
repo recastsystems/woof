@@ -1,7 +1,7 @@
 /// Time-related types for weather data.
 use chrono::{DateTime, Utc};
 
-/// A valid time, when weather data is representative.
+/// A valid time — when weather data is representative.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
 pub struct ValidTime(pub DateTime<Utc>);
 
@@ -21,7 +21,7 @@ impl From<DateTime<Utc>> for ValidTime {
     }
 }
 
-/// A forecast hour: offset from the model initialization (reference) time.
+/// A forecast hour — offset from the model initialization (reference) time.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub struct ForecastHour(pub u32);
 
@@ -46,7 +46,7 @@ impl From<u32> for ForecastHour {
     }
 }
 
-/// A model run: combination of reference time and forecast hour.
+/// A model run — combination of reference time and forecast hour.
 #[derive(Debug, Clone)]
 pub struct ModelRun {
     /// Model initialization time.

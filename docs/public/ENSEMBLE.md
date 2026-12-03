@@ -41,6 +41,22 @@ Surface fill scales soil moisture by a seeded value in [0.9, 1.1] and offsets se
 | morrison-myj | 10 | 2 | 2 |
 | wsm6-ysu | 6 | 1 | 91 |
 
+When the base is a Thompson-family suite (aerosol-aware Thompson `mp_physics` 28, the plain 3 km default since 3.0.8, or Thompson 8 or 38), the fill members take this order instead, so that a 10-member ladder carries Thompson, NSSL and Morrison microphysics rather than Thompson and NSSL only:
+
+| Arm | Microphysics | PBL | Surface layer |
+|---|---:|---:|---:|
+| base | config | config | config |
+| nssl2m-mynn | 18 | 5 | 5 |
+| thompson-ysu | 8 | 1 | 91 |
+| morrison-ysu | 10 | 1 | 91 |
+| nssl2m-ysu | 18 | 1 | 91 |
+| thompson-myj | 8 | 2 | 2 |
+| morrison-myj | 10 | 2 | 2 |
+| wsm6-ysu | 6 | 1 | 91 |
+| thompson-mynn | 8 | 5 | 5 |
+
+Every other base, Morrison included, keeps the first table unchanged. An arm set named by a source's adapter or model row is used as named.
+
 Use `--physics-arms fill|all|off`, `--no-surface-fill`, `--wind-amplitude 0`, `--max-lag-hours 0` and `--ensemble-seed N` to choose the mechanisms. A fill with every mechanism disabled would duplicate trajectories and is rejected with that concrete explanation. An authored `member-roster` config selects other supported physics and surface combinations.
 
 ## Provenance label contract

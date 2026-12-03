@@ -76,8 +76,9 @@ def derive(scan, cutoff: str) -> dict:
 
 def derive_identity(scan, cutoff: str, document: dict) -> dict:
     """The identity half at ``cutoff`` (lead ruling 2026-10-07): flagged
-    commits whose only flagged lines are their author or committer line with
-    the scan module's IDENTITY_ALLOWANCE_ADDRESS, not already registered."""
+    commits whose only flagged lines are their author or committer line,
+    flagged only inside the e-mail address (the scan module's _identity_only),
+    not already registered."""
 
     cutoff = _git("rev-parse", "--verify", cutoff + "^{commit}")
     if subprocess.run(["git", "merge-base", "--is-ancestor", document["cutoff"],

@@ -146,7 +146,7 @@ pub struct HrrrNonEcapeHourReport {
     pub use_cache: bool,
     #[serde(default)]
     pub source_mode: ProductSourceMode,
-    /// Canonical (latest-attempt) run manifest path, stable across
+    /// Canonical (latest-attempt) run manifest path — stable across
     /// reruns and therefore clobberable.
     pub publication_manifest_path: PathBuf,
     /// Immutable attempt-stamped sibling manifest path. Always present

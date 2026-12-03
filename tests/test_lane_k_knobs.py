@@ -116,6 +116,8 @@ def test_legacy_adapter_o3input_identity_must_match_run_config():
 
     adapter = object.__new__(RRTMGLegacyRadiation)
     adapter.o3input = 0
+    # the gas identity the adapter was built for (329c723395), also held
+    adapter.ghg_input = 0
     # the adapter's shortwave aerosol identity, which _check_pins also holds
     adapter.shortwave = True
     adapter.aer_opt = 0

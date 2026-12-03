@@ -4,6 +4,7 @@ MPAS v8.4.2 mpas_atm_core.F:663-705,877-902 owns alarm/reset order;
 mpas_io_streams.F:1659-1857 owns constituent and owned-entity selection.
 """
 import json
+import os
 import threading
 from collections import deque
 from concurrent.futures import ThreadPoolExecutor
@@ -16,7 +17,8 @@ import numpy as np
 
 from ..output import HistoryField
 from ..device_memory_release import shared_card_memory
-from ..restart_v842 import NativePoolStreams, _date, initial_time_or_blank, inspect_stream, time_units
+from ..restart_v842 import (NativePoolStreams, _date, initial_time_or_blank, inspect_stream, stage_sink,
+                            time_units, usable_cores)
 from ..streams_v842 import Stream, StreamFieldCache
 from .stream_metadata_v842 import global_attributes, input_field_attributes, NativeFileIds
 
@@ -85,6 +87,29 @@ def _ready_now():
     return None
 
 
+#: Receipt bookkeeping shared by every writer of the process (tiny critical sections; no file byte depends on it).
+_STAGE_LOCK = threading.Lock()
+_ASSEMBLY_STAGE = threading.local()
+
+
+def _host_memory_available():
+    """Bytes of host memory a new allocation can take now (/proc/meminfo MemAvailable); None when unknown."""
+    try:
+        with open('/proc/meminfo', encoding='ascii') as handle:
+            for line in handle:
+                if line.startswith('MemAvailable:'):
+                    return int(line.split()[1]) * 1024
+    except (OSError, ValueError, IndexError):
+        pass
+    return None
+
+
+def _frame_words_bytes(snapshot):
+    """Host bytes of a captured frame's field words."""
+    return int(sum(np.asarray(item.values).nbytes for item in snapshot.values()
+                   if isinstance(item, HistoryField)))
+
+
 def _wire_dtype(dtype):
     """The integer view that moves a field's words untouched (None: move the dtype itself)."""
     dtype = np.dtype(dtype)
@@ -146,6 +171,8 @@ class PhysicsStreams(NativePoolStreams):
         (route_table.stream_contract of ``session.config``; MPAS-A v8.4.2's when it names none)."""
         from .route_table import stream_contract
         contract = contract if contract is not None else stream_contract(getattr(session, 'config', None))
+        from . import history_static
+        history_static.mode()  # a misspelt WOOF_HEX_HISTORY_STATIC_ONCE is refused before any file is written
         self.session = session
         # Correct mode sets this (runtime_v842): the initial frame's surface-layer
         # diagnostics come from the first physics call (woof.hex.f000_first_call);
@@ -213,7 +240,13 @@ class PhysicsStreams(NativePoolStreams):
                 self.initial, self.final, self.control, self.layout.packages,
                 history_from_minutes)
         # Frames encode side by side, each in its own rw_mpas_stream process (see ENCODE_WORKERS).
-        self._executor = ThreadPoolExecutor(max_workers=self.ENCODE_WORKERS, thread_name_prefix='mpas-output')
+        # The pool is sized for the most frames a host may be given; ``frames_allowed`` bounds how many are in flight.
+        self._executor = ThreadPoolExecutor(max_workers=max(self.ENCODE_WORKERS, self.FRAMES_IN_FLIGHT_MAX),
+                                            thread_name_prefix='mpas-output')
+        # Seconds by stage, summed over the run: 'forecast_thread' is what the step waited for, 'writer' is
+        # background work.  Receipt only.
+        self.stage_seconds = {'forecast_thread': {}, 'writer': {}}
+        self._assembly_seconds = {}
         # The previous frame's completion (its files written and published); see _submit_encode.
         self._last_done = threading.Event()
         self._last_done.set()
@@ -237,6 +270,11 @@ class PhysicsStreams(NativePoolStreams):
         self._copy_stream = None
         self.capture_receipt = dict(mode='asynchronous download, waited on by the writer thread',
                                     staged_frames=0, in_stream_frames=0, staging_bytes_max=0)
+        # History streams write the fields that never change in their first file only (history_static): the first
+        # target of each stream, and each later frame's omissions by (step, stream), decided on the forecast thread.
+        self._static_first = {}
+        self._static_omit = {}
+        self._capture_skip = frozenset()
         if diagnostics is not None:
             diagnostics.bind(self)
 
@@ -305,14 +343,17 @@ class PhysicsStreams(NativePoolStreams):
         where the WOOF-ArWen route captures in the background.
         Never publish resident values through native.put_field.
         """
-        storage, result, queued = {}, {}, []
+        storage, result, queued, host_copies = {}, {}, [], []
+        stage = self._capture_stage if self._capture_stage is not None else {}
         views = getattr(self.session, 'device_pools', None)
         resident = views is not None and getattr(views, 'resident', False)
         cp = getattr(views, 'cp', None) if views is not None else None
         # A queued download needs a real device array (a CPU stand-in has no streams).
         device_array = getattr(cp, 'ndarray', None)
+        # Fields no stream of this frame writes (history_static: the stream's first file holds them).
+        skip = getattr(self, '_capture_skip', frozenset())
         for name in dict.fromkeys(n for s in selected for n in self.stream_fields(s)):
-            if name in ('xtime', 'initial_time'):
+            if name in ('xtime', 'initial_time') or name in skip:
                 continue
             row, component = self.rows[name]
             pool, field = row['pool'], row['pool_name']
@@ -323,6 +364,7 @@ class PhysicsStreams(NativePoolStreams):
             dims = tuple(row['dimensions'])
             expected = tuple(self.layout.dimensions[d] for d in dims)
             if key not in storage:
+                began = perf_counter()
                 diagnostic = (None if self.diagnostics is None or name == 'Time' else
                               self.diagnostics.field(pool, field))
                 device = diagnostic
@@ -344,9 +386,26 @@ class PhysicsStreams(NativePoolStreams):
                             # completed the previous frame before any reuse.
                             host = self._host_storage.get(key)
                             if host is None:
-                                owner = cp.cuda.alloc_pinned_memory(device.nbytes)
-                                host = np.ndarray(device.shape, dtype=device.dtype,
-                                                  buffer=owner, order='C')
+                                from ..turbo_controls import fwd_speed_enabled as _fwd_pin
+                                if _fwd_pin():
+                                    # Sub-allocate from 64 MiB pinned slabs to avoid ~220 cudaHostAlloc syscalls (~750ms)!
+                                    _nbytes = int(device.nbytes)
+                                    _aligned = (_nbytes + 63) & ~63
+                                    _slabs = getattr(self, '_pinned_slabs', None)
+                                    if _slabs is None:
+                                        _slabs = self._pinned_slabs = []
+                                    if not _slabs or _slabs[-1][1] + _aligned > _slabs[-1][2]:
+                                        _slab_sz = max(64 * 1024 * 1024, _aligned)
+                                        _slabs.append([cp.cuda.alloc_pinned_memory(_slab_sz), 0, _slab_sz])
+                                    _slab = _slabs[-1]
+                                    _off = _slab[1]
+                                    _slab[1] = _off + _aligned
+                                    host = np.ndarray(device.shape, dtype=device.dtype,
+                                                      buffer=_slab[0], offset=_off, order='C')
+                                else:
+                                    owner = cp.cuda.alloc_pinned_memory(device.nbytes)
+                                    host = np.ndarray(device.shape, dtype=device.dtype,
+                                                      buffer=owner, order='C')
                                 self._host_storage[key] = host
                             if host.shape != device.shape or host.dtype != device.dtype:
                                 raise ValueError(f'{pool}.{field}: resident output layout changed')
@@ -364,22 +423,83 @@ class PhysicsStreams(NativePoolStreams):
                         views.transfers['publication_download_bytes'] += host.nbytes
                     finally:
                         views.level = previous
+                    stage['device_fields'] = stage.get('device_fields', 0.0) + perf_counter() - began
                 else:
-                    host = self.native.get_field(pool, field, level=1)
-                    host = host[tuple(slice(0, size) for size in expected)].copy()
+                    host = self._host_field(pool, field, expected, host_copies)
+                    stage['host_fields'] = stage.get('host_fields', 0.0) + perf_counter() - began
+                    stage['host_field_bytes'] = stage.get('host_field_bytes', 0) + host.nbytes
                 if host.shape != expected:
                     raise ValueError(f'{pool}.{field}: output shape {host.shape} != {expected}')
                 storage[key] = host
             value = storage[key]
             if component is not None:
                 value, dims = value[component], dims[1:]
+                if not (value.flags.c_contiguous or value.flags.f_contiguous):
+                    # One constituent of a field kept in the storage's order: its own contiguous words.
+                    value = np.ascontiguousarray(value)
             attrs = dict(self.field_attrs.get(name, {}))
             if name == 'Time':
                 attrs['units'] = time_units(getattr(self, 'initial_time', self.initial))
             result[name] = HistoryField(value, dims, attrs)
+        if host_copies:
+            # Complete before this returns: the forecast may change its pools as soon as it does.
+            began = perf_counter()
+            self._copy_host_fields(host_copies)
+            stage['host_fields'] = stage.get('host_fields', 0.0) + perf_counter() - began
         if not queued:
             return result, _ready_now
-        return result, self._queue_download(cp, queued)
+        began = perf_counter()
+        ready = self._queue_download(cp, queued)
+        stage['queue_download'] = stage.get('queue_download', 0.0) + perf_counter() - began
+        return result, ready
+
+    #: Threads that copy a frame's host fields side by side on the forecast thread's time (``_copy_host_fields``).
+    HOST_COPY_THREADS = 8
+
+    def _host_field(self, pool, field, expected, copies):
+        """The frame's words of a field the card does not hold: writer-owned storage, filled by ``_copy_host_fields``.
+
+        THE COST THIS REMOVES (24 km globe, 2026-11-25): every frame, on the forecast thread, each such field
+        (the mesh, and any field with no device binding yet) was copied whole by ``get_field`` and then its owned
+        extent was copied again into fresh memory, one field after another: 0.7 s a frame per rank on 8 cards,
+        2.7 s on 2.  The live storage is now read once (``field_storage``), straight into this slot's reused
+        storage, several fields at a time, and in the storage's own memory order: the framework keeps its fields
+        column-major, and copying one into row-major storage walks memory a word at a time (606 MB of such fields
+        a frame at 60 km took 0.75 s on 8 threads), where the same order is whole runs of words.  The array has
+        the shape and the words the two copies gave; only its memory order is the storage's, and the stream
+        bridge, which permutes named axes anyway, reads it as it lies (``restart_v842.write_stream``).  A backend
+        without ``field_storage`` keeps the two copies.
+        """
+        slices = tuple(slice(0, size) for size in expected)
+        live = getattr(self.native, 'field_storage', None)
+        if live is None:
+            return self.native.get_field(pool, field, level=1)[slices].copy()
+        whole = live(pool, field, level=1)
+        source = whole[slices]
+        order = 'F' if source.ndim > 1 and whole.flags.f_contiguous and not whole.flags.c_contiguous else 'C'
+        key = ('host', pool, field)
+        target = self._host_storage.get(key)
+        if (target is None or target.shape != source.shape or target.dtype != source.dtype
+                or target.flags.f_contiguous != (order == 'F' or source.ndim < 2)):
+            target = self._host_storage[key] = np.empty(source.shape, dtype=source.dtype, order=order)
+        copies.append((target, source))
+        return target
+
+    def _copy_host_fields(self, copies):
+        """Fill every (target, source) pair; several at a time when there is enough to share out."""
+        workers = min(self.HOST_COPY_THREADS, usable_cores(), len(copies))
+        if workers < 2 or sum(target.nbytes for target, _ in copies) < (8 << 20):
+            for target, source in copies:
+                np.copyto(target, source)
+            return
+        pool = getattr(self, '_host_copy_pool', None)
+        if pool is None:
+            pool = self._host_copy_pool = ThreadPoolExecutor(max_workers=self.HOST_COPY_THREADS,
+                                                             thread_name_prefix='mpas-output-host')
+        # Largest first; numpy copies outside the GIL.  Every copy is waited for, and the first error is raised.
+        ordered = sorted(copies, key=lambda pair: -pair[0].nbytes)
+        for future in [pool.submit(np.copyto, target, source) for target, source in ordered]:
+            future.result()
 
     #: A subclass that overrides ``_snapshot`` (its synchronous frames) but takes the writer-thread path for every
     #: other frame (the MPAS LTS class executor, ``lts_v842``) sets this and overrides ``_assemble_captured``.
@@ -398,6 +518,26 @@ class PhysicsStreams(NativePoolStreams):
     #: a file (or writes a restart) waits for every earlier frame, each file's id is drawn in frame order on the
     #: forecast thread, and frames are published (durable marker, history-ready.jsonl) in frame order.
     ENCODE_WORKERS = FRAMES_IN_FLIGHT
+
+    #: The most frames in flight a large host is given (``frames_allowed``).  THE COST THIS REMOVES (24 km globe
+    #: over 8 cards, 192 cores, 2026-11-25): a history frame took 36-45 s to encode and one fell due every 13 s, so
+    #: with two in flight the forecast waited on its writer 63.5 s of a 6 h run (wait_seconds 14.1, 5.7, 18.8, 3.8,
+    #: 21.1), 81.6 s of history in a 115 s integration, on a host with 190 idle cores and 1.8 TB of free memory.
+    #: The queue stays bounded and the forecast still waits when it is full; the bound now follows the host.
+    FRAMES_IN_FLIGHT_MAX = 8
+    #: Cores a frame in flight is counted as needing (its assembly, raw handoff and encode run on several).
+    FRAMES_IN_FLIGHT_CORES = 8
+    #: A further frame in flight needs this many times its words free in host memory (its pinned or assembled
+    #: words, the raw handoff, the encoder's prepared batch), and may take no more than this share of what is free.
+    FRAMES_IN_FLIGHT_COPIES = 3
+    FRAMES_IN_FLIGHT_MEMORY_SHARE = 0.5
+
+    #: Host bytes of one frame in flight on this process (the captured words, or the assembled global frame on
+    #: the rank that writes), measured from the frames themselves; 0 until the first frame.
+    _frame_bytes = 0
+    frames_in_flight_max = 0
+    #: The forecast-thread seconds of the capture in progress (``write`` sets a dict; receipt only).
+    _capture_stage = None
 
     #: Device memory a staged frame leaves free (bytes, or a fraction of the card, whichever is larger):
     #: the staging block is transient, but it must not take the room a physics slot's peak needs.
@@ -504,6 +644,28 @@ class PhysicsStreams(NativePoolStreams):
         call = self._read_first_call(tuple(arrays)) if self.first_frame_from_first_call else None
         record = first.complete_start_frame(arrays, call, analysis=first.MPAS_ANALYSIS,
                                             placeholders=first.MPAS_PLACEHOLDERS, humidity=first.MPAS_HUMIDITY)
+        if self.first_frame_from_first_call and all(name in snapshot for name in
+                                                    ('t2m', 'theta', 'pressure', 'surface_pressure')):
+            # The start's 2 m fields are the source's surface; f000 takes the model's own first diagnosis of the
+            # start state (woof.hex.f000_first_call.two_metre_from_first_call, render-anywhere item 7). Correct mode
+            # only. Every writer reaches this: one card, the LTS class split and same-host ranks (whose
+            # _read_first_call gathers the global words on rank 0).
+            for name in ('t2m', 'q2'):
+                if name in snapshot and name not in arrays:
+                    arrays[name] = np.asarray(snapshot[name].values)
+                    fields[name] = snapshot[name]
+            record['two_metre_from_first_call'] = first.two_metre_from_first_call(
+                arrays, call, temperature='t2m', humidity='q2' if 'q2' in arrays else None,
+                theta=snapshot['theta'].values, pressure=snapshot['pressure'].values,
+                surface_pressure=snapshot['surface_pressure'].values)
+            how = ("the first call's own diagnosis of the start state (two_metre_from_first_call)"
+                   if record['two_metre_from_first_call']['applied'] else
+                   'held to the model terrain (two_metre_at_model_terrain)')
+            record.setdefault('fields', {})
+            record['unchanged'] = [n for n in record.get('unchanged', []) if n not in ('t2m', 'q2')]
+            for name in ('t2m', 'q2'):
+                if name in arrays:
+                    record['fields'][name] = {'how': how}
         for name in record.get('fields', {}):
             item = fields[name]
             snapshot[name] = HistoryField(arrays[name], item.dimensions, item.attrs)
@@ -586,10 +748,34 @@ class PhysicsStreams(NativePoolStreams):
         while self._inflight and (len(self._inflight) > keep or self._inflight[0][0].done()):
             future, receipt, _ = self._inflight.popleft()
             receipt.setdefault('streams', []).extend(future.result())
+            receipt['output_stage_seconds'] = self.stage_receipt()
+
+    def frames_allowed(self):
+        """Frames that may be in flight now: FRAMES_IN_FLIGHT, and more where the host has the cores and memory.
+
+        ``WOOF_HEX_HISTORY_FRAMES_IN_FLIGHT`` sets it outright (1 = each frame is finished before the next is
+        captured).  Otherwise never fewer than FRAMES_IN_FLIGHT (the bound every host had), never more than
+        FRAMES_IN_FLIGHT_MAX or one per FRAMES_IN_FLIGHT_CORES cores, and a frame beyond FRAMES_IN_FLIGHT only
+        while free host memory holds it FRAMES_IN_FLIGHT_COPIES times within FRAMES_IN_FLIGHT_MEMORY_SHARE of
+        what is free: a 64 GB workstation keeps two 60 km frames, a 192-core box takes eight 24 km ones.
+        """
+        explicit = os.environ.get('WOOF_HEX_HISTORY_FRAMES_IN_FLIGHT', '').strip()
+        if explicit:
+            return max(1, int(explicit))
+        floor = self.FRAMES_IN_FLIGHT
+        cap = min(self.FRAMES_IN_FLIGHT_MAX, usable_cores() // self.FRAMES_IN_FLIGHT_CORES)
+        if cap <= floor or self._frame_bytes <= 0:
+            return floor
+        available = _host_memory_available()
+        if available is None:
+            return floor
+        room = int(self.FRAMES_IN_FLIGHT_MEMORY_SHARE * available
+                   // (self.FRAMES_IN_FLIGHT_COPIES * self._frame_bytes))
+        return max(floor, min(cap, len(self._inflight) + room))
 
     def _free_slot(self):
         """A host storage set no frame in flight (or the held f000 frame) still reads."""
-        self._drain(keep=self.FRAMES_IN_FLIGHT - 1)
+        self._drain(keep=self.frames_allowed() - 1)
         busy = {slot for _, _, slot in self._inflight}
         if self._held_first is not None:
             busy.add(self._held_first[-1])
@@ -603,9 +789,12 @@ class PhysicsStreams(NativePoolStreams):
         if self._closed:
             raise RuntimeError('MPAS output writer is closed')
         when = self.current_time(step=step, dt=dt)
+        phases = {}
+        mark = perf_counter()
         if self.diagnostics is not None:
             self.diagnostics.before_write(step=step, when=when)
             receipt['output_diagnostics'] = self.diagnostics.receipt()
+        phases['diagnostics'] = perf_counter() - mark
         selected = [s for name, s in self.streams.items()
                     if 'output' in s.options['type'].split(';') and
                     self.stream_fields(s) and
@@ -624,6 +813,18 @@ class PhysicsStreams(NativePoolStreams):
             radar_clock(self.output, step, dt,
                 self.start.strftime('%Y-%m-%d_%H:%M:%S'), minutes,
                 history=any(s.name == 'output' for s in selected))
+        self._capture_skip = frozenset()
+        omissions = self._static_omissions(selected, when)
+        if omissions:
+            listed = {}
+            for s in selected:
+                for n in self.stream_fields(s):
+                    listed.setdefault(n, []).append(s.name)
+            self._capture_skip = frozenset(n for n, owners in listed.items()
+                                           if all(n in omissions.get(o, (frozenset(),))[0] for o in owners))
+            for name, entry in omissions.items():
+                self.__dict__.setdefault('_static_omit', {})[(step, name)] = entry
+        self._last_capture_skip = self._capture_skip
         waiting = perf_counter()
         slot = self._free_slot()
         self._host_storage = self._host_sets[slot]
@@ -636,6 +837,7 @@ class PhysicsStreams(NativePoolStreams):
         # WRITER_THREAD_CAPTURE (its _assemble_captured then does that work).
         asynchronous = not held and (self.WRITER_THREAD_CAPTURE or
                                      type(self)._snapshot is PhysicsStreams._snapshot)
+        self._capture_stage = {}
         try:
             if asynchronous:
                 snapshot, ready = self._capture(selected)
@@ -647,6 +849,14 @@ class PhysicsStreams(NativePoolStreams):
                 radar_error(self.output, error)
                 return False
             raise
+        finally:
+            self._capture_skip = frozenset()
+        phases['slot_wait'] = started - waiting
+        phases['capture'] = perf_counter() - started
+        phases.update({'capture_' + name: value for name, value in self._capture_stage.items()})
+        if not self._frame_bytes:
+            self._frame_bytes = _frame_words_bytes(snapshot)
+        mark = perf_counter()
         # Variables outside the Registry for the history stream (the suite route's chemistry), captured now.
         extras = (None if getattr(self, 'extra_history', None) is None
                   or not any(s.name in ('output', 'history') for s in selected) else self.extra_history())
@@ -668,6 +878,8 @@ class PhysicsStreams(NativePoolStreams):
                 # Radar reads instantaneous columns. Resetting the history's
                 # convective accumulators here would change its next frame.
                 self.diagnostics._end_event()
+        phases['extras_and_reset'] = perf_counter() - mark
+        mark = perf_counter()
         jobs = []
         for stream in selected:
             target = (self.output / stream.filename(when, self.initial)).resolve()
@@ -686,7 +898,7 @@ class PhysicsStreams(NativePoolStreams):
             self._f000_reflectivity = self._start_reflectivity(snapshot)
         else:
             if asynchronous:
-                assembled = self._assembler.submit(self._assemble_captured, ready, snapshot)
+                assembled = self._assembler.submit(self._timed_assembly, step, ready, snapshot)
                 future = self._submit_encode(jobs, step, self._encode_assembled, assembled, jobs, when, step, extras)
             else:
                 future = self._submit_encode(jobs, step, self._encode, jobs, snapshot, when, step, extras)
@@ -694,23 +906,119 @@ class PhysicsStreams(NativePoolStreams):
         for stream, target, record in jobs:
             self.records[target] = record + 1
             self.alarms.reset(stream.name, when)
+        phases['submit'] = perf_counter() - mark
+        self.frames_in_flight_max = max(self.frames_in_flight_max, len(self._inflight))
+        self._add_stage_seconds('forecast_thread', phases)
+        # The writer's queue depth on the run's timeline (a progress line reads the last mark): frames in flight
+        # against the bound, and how long this frame's step waited for a slot (the forecast waits only when full).
+        try:
+            from .. import time_ledger
+            time_ledger.emit('forecast.output.history.queue', 'mark', attrs=dict(
+                step=int(step), frames_in_flight=len(self._inflight), frames_allowed=int(self.frames_allowed()),
+                slot_wait_seconds=round(float(started - waiting), 6),
+                static_once_skipped=len(getattr(self, '_last_capture_skip', ()) or ())))
+        except Exception:
+            pass
         receipt['output_capture_mode'] = dict(self.capture_receipt)
         receipt.setdefault('output_capture', []).append(dict(step=step,
             seconds=perf_counter()-started, encoding='background Rust process',
             download='copy stream, waited on by the writer thread' if asynchronous else 'forecast thread',
             wait_seconds=started-waiting, frames_in_flight=len(self._inflight),
             host_storage_sets=len(self._host_sets),
-            fields=len(snapshot), resident=bool(getattr(getattr(self.session, 'device_pools', None), 'resident', False))))
+            fields=len(snapshot), resident=bool(getattr(getattr(self.session, 'device_pools', None), 'resident', False)),
+            frames_allowed=self.frames_allowed(), frame_host_bytes=int(self._frame_bytes),
+            forecast_thread_seconds={name: round(float(value), 6) for name, value in phases.items()}))
+        receipt['output_stage_seconds'] = self.stage_receipt()
         return any(s.name == 'diagnostics' for s in selected)
+
+    def _static_omissions(self, selected, when):
+        """{stream name: (fields this frame's file leaves out, the stream's first file)} (history_static).
+
+        On the forecast thread, in frame order: the first file each history stream opens is whole, later files leave
+        out the fields without a Time axis the table names. Exact mode writes native's list in every file.
+        """
+        from . import history_static
+        if getattr(getattr(self.session, 'config', None), 'mode', None) == 'exact':
+            return {}
+        first_files = self.__dict__.setdefault('_static_first', {})
+        result = {}
+        for stream in selected:
+            if stream.name not in history_static.HISTORY_STREAMS:
+                continue
+            target = (self.output / stream.filename(when, self.initial)).resolve()
+            first = first_files.setdefault(stream.name, target)
+            if first == target:
+                continue
+            omit = history_static.omitted(stream, self.stream_fields(stream), self.contract.registry.field_definition)
+            if omit:
+                result[stream.name] = (omit, first)
+        return result
+
+    def _hold_frame_store(self, store):
+        """Remember an assembled frame's file maps until its files are written (``_drop_frame_store``) or the writer closes."""
+        if store is not None:
+            with _STAGE_LOCK:
+                self.__dict__.setdefault('_frame_stores', set()).add(store)
+        return store
+
+    def _drop_frame_store(self, store):
+        if store is not None:
+            with _STAGE_LOCK:
+                self.__dict__.setdefault('_frame_stores', set()).discard(store)
+            store.release()
+
+    def _add_stage_seconds(self, side, values):
+        with _STAGE_LOCK:
+            totals = self.__dict__.setdefault('stage_seconds', {'forecast_thread': {}, 'writer': {}})
+            total = totals.setdefault(side, {})
+            for name, value in values.items():
+                if isinstance(value, (int, float)) and not isinstance(value, bool):
+                    total[name] = total.get(name, 0.0) + float(value)
+
+    def stage_receipt(self):
+        """The run's history seconds so far, by stage: what the forecast thread waited for, and the writer's work."""
+        with _STAGE_LOCK:
+            totals = self.__dict__.setdefault('stage_seconds', {'forecast_thread': {}, 'writer': {}})
+            return {side: {name: round(value, 6) for name, value in sorted(values.items())}
+                    for side, values in totals.items()} | {
+                        'frames_in_flight_max': int(self.frames_in_flight_max)}
+
+    def _assembly_note(self, name, seconds):
+        """Assembly worker: add ``seconds`` to this frame's ``name`` stage (receipt only)."""
+        sink = getattr(_ASSEMBLY_STAGE, 'sink', None)
+        if sink is not None:
+            sink[name] = sink.get(name, 0.0) + float(seconds)
+
+    def _timed_assembly(self, step, ready, snapshot):
+        """Assembly worker: ``_assemble_captured`` with its seconds kept for the frame's stream record."""
+        sink = _ASSEMBLY_STAGE.sink = {}
+        began = perf_counter()
+        try:
+            return self._assemble_captured(ready, snapshot)
+        finally:
+            sink['assembly_seconds'] = perf_counter() - began
+            _ASSEMBLY_STAGE.sink = None
+            self.__dict__.setdefault('_assembly_seconds', {})[step] = sink
 
     def _assemble_captured(self, ready, snapshot):
         """Assembly worker: wait for the frame's download, then assemble it."""
+        began = perf_counter()
         ready()
+        self._assembly_note('download_wait_seconds', perf_counter() - began)
         return self._assemble(snapshot)
 
     def _encode_assembled(self, assembled, jobs, when, step, extras=None):
         """Encode worker, in frame order: the assembled frame, encoded."""
-        return self._encode(jobs, assembled.result(), when, step, extras)
+        began = perf_counter()
+        snapshot = assembled.result()
+        waited = perf_counter() - began
+        records = self._encode(jobs, snapshot, when, step, extras)
+        stages = dict(self.__dict__.setdefault('_assembly_seconds', {}).pop(step, None) or {},
+                      assembly_wait_seconds=waited)
+        self._add_stage_seconds('writer', stages)
+        if records:
+            records[0].update({name: round(float(value), 6) for name, value in stages.items()})
+        return records
 
     def _bind_file_attributes(self, jobs):
         """Each new file's global attributes, its id drawn from the native sequence in frame order."""
@@ -798,6 +1106,7 @@ class PhysicsStreams(NativePoolStreams):
         self._bind_file_attributes(jobs)
         for stream, target, record in jobs:
             started = perf_counter()
+            stages = {}
             initial = getattr(self, 'initial_time', self.initial)
             options = dict(initial_time='' if initial is None else initial, active_packages=self.layout.packages,
                            streams=self.streams, global_attrs=self._file_attributes[target],
@@ -805,9 +1114,15 @@ class PhysicsStreams(NativePoolStreams):
                            record_index=record,
                            registry_attributes=True)
             writer = self.contract.writer
+            static = self.__dict__.setdefault('_static_omit', {}).pop((step, stream.name), None)
+            if static is not None:
+                omit, first = static
+                options['omit_fields'] = omit
+                options['global_attrs'] = dict(options['global_attrs'], static_fields_file=first.name)
             if stream.name == 'restart':
-                writer.write_restart(target, self.mesh, snapshot, when, stream=stream,
-                                     timestamp_path=self.output/'restart_timestamp', **options)
+                with stage_sink(stages):
+                    writer.write_restart(target, self.mesh, snapshot, when, stream=stream,
+                                         timestamp_path=self.output/'restart_timestamp', **options)
             else:
                 diag_names = getattr(self, 'extra_diagnostics_names', frozenset())
                 if extras and stream.name in ('output', 'history'):
@@ -818,7 +1133,9 @@ class PhysicsStreams(NativePoolStreams):
                     diagnostics = {name: value for name, value in extras.items() if name in diag_names}
                     if diagnostics:
                         options['extra_fields'] = diagnostics
-                writer.write_stream(target, stream, self.mesh, snapshot, when, **options)
+                with stage_sink(stages):
+                    writer.write_stream(target, stream, self.mesh, snapshot, when, **options)
+            sealing = perf_counter()
             request = self.output / 'native-physics-request.json'
             from ..native_geometry import FIELDS, seal, sidecar, publish
             # A rank writing only its owned slice (WOOF_HEX_PER_RANK_OUTPUT) seals no global-extent identity.
@@ -832,8 +1149,11 @@ class PhysicsStreams(NativePoolStreams):
                 frames = json.loads(target_sidecar.read_text()) if record else {}
                 frames[str(record)] = identity
                 publish(target_sidecar, frames)
+            stages['seal_seconds'] = perf_counter() - sealing
+            self._add_stage_seconds('writer', dict(stages, encode_seconds=perf_counter() - started))
             records.append(dict(name=stream.name, step=step, seconds=perf_counter()-started,
-                writer='rw_mpas_stream', path=str(target), record_index=record))
+                writer='rw_mpas_stream', path=str(target), record_index=record,
+                **{name: round(float(value), 6) for name, value in stages.items()}))
         self._publish_closed(jobs, step)
         return records
 
@@ -874,6 +1194,12 @@ class PhysicsStreams(NativePoolStreams):
             finally:
                 self._executor.shutdown(wait=True)
                 self._assembler.shutdown(wait=True)
+                copier = getattr(self, '_host_copy_pool', None)
+                if copier is not None:
+                    copier.shutdown(wait=True)
+                # A frame that never reached its encode (a refused run) leaves no file maps behind.
+                for store in list(getattr(self, '_frame_stores', ())):
+                    self._drop_frame_store(store)
                 for storage in self._host_sets:
                     storage.clear()
                 self._copy_stream = None

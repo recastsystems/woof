@@ -1,5 +1,38 @@
 {
  "assets": {
+  "ad-arch-sm90-images-v1.tar.gz": {
+   "bytes": 82045996,
+   "holds": [
+    "sm_90/latest/aux/bl-closure/cap90.cubin",
+    "sm_90/latest/aux/bl-closure/direct90.cubin",
+    "sm_90/latest/aux/bl-closure/p3/rel.0.cubin",
+    "sm_90/latest/aux/bl-closure/p3/rel.1.cubin",
+    "sm_90/latest/aux/bl-closure/p3/rel.2.cubin",
+    "sm_90/latest/aux/cloud-gated/c2chain-0xc6-rd3600n100.cubin",
+    "sm_90/latest/aux/cloud-gated/split2-0xc6-rd3600n100.cubin",
+    "sm_90/latest/aux/cloud-gated/tlfd-0xc6-rd3600n100.cubin",
+    "sm_90/latest/aux/cloud-gated/tlfd64-0xc6-rd3600n100.cubin",
+    "sm_90/latest/aux/cloud-number/c2chain-0x06-rd3600n100-nfr-nfc-ts-dg200.cubin",
+    "sm_90/latest/aux/cloud-number/split2-0x06-rd3600n100-nfr-nfc-ts-dg200.cubin",
+    "sm_90/latest/aux/cloud-number/tlfd-0x06-rd3600n100-nfr-nfc-ts-dg200.cubin",
+    "sm_90/latest/aux/cloud-number/tlfd64-0x06-rd3600n100-nfr-nfc-ts-dg200.cubin",
+    "sm_90/latest/aux/rad-step/rsw_taumol.sm_120.cubin",
+    "sm_90/latest/aux/rad-step/taumol.sm_120.cubin",
+    "sm_90/latest/aux/split2-f08.cubin",
+    "sm_90/latest/aux/split2.cubin",
+    "sm_90/latest/aux/tempo_ad_serial_sm120.cubin",
+    "sm_90/latest/bundle/gen-B9/",
+    "sm_90/latest/img/c2chain_120.cubin",
+    "sm_90/latest/img/ti2.tlf.cubin",
+    "sm_90/latest/img/tlfd-fp32.cubin",
+    "sm_90/latest/kset/storm-bs5-lean2-astra2-dyn6/",
+    "sm_90/rows/hrrrv5-any/bundle-params/"
+   ],
+   "kind": "ad-arch",
+   "release_tag": "ad-assets-v0.7.0",
+   "sha256": "aac63d1d68bd3653c0eb4abb188aa33f48861d4eeacc2c963015f18ad7df44af",
+   "what": "the derivative images of the operator rows built for NVIDIA sm_90 cards, at the paths the rows name under sm_90/"
+  },
   "ad-aux-bl-closure-sm120-v1.tar.gz": {
    "bytes": 10003374,
    "holds": [
@@ -81,6 +114,18 @@
    "kind": "ad-aux",
    "sha256": "d713cfe64794fc8ac1b4629fe6b90e438236ead45178140c6f6e94980776a583",
    "what": "the radiation step's rewritten gas-optics backward kernels for the 3 km storm row's default route, NVIDIA sm_120 cards: rsw_taumol.sm_120.cubin (sha256 4d1d5f3d14baa4f72b0bd805bbf5b9bc1e420ed75d5315d038201db2891618a7) and taumol.sm_120.cubin (sha256 4d08a863ce3ce18cbc6fe87e3ae7c3bb181b04e3eac65251342cd63d0934aaa7), the same derivative as the two images of the row's scheme bundle with the backward kernels rewritten for speed (same answer bytes); with a notice and the AER RRTMG licence and notice files beside them. A door lays them over a copy of the row's scheme bundle in its cache; --boundary-layer taped uses neither"
+  },
+  "ad-aux-tempo-f08-sm120-v1.tar.gz": {
+   "bytes": 1130640,
+   "holds": [
+    "latest/aux/split2-f08.LICENSE-Apache-2.0.txt",
+    "latest/aux/split2-f08.NOTICE.txt",
+    "latest/aux/split2-f08.cubin"
+   ],
+   "kind": "ad-aux",
+   "release_tag": "ad-assets-v0.7.0",
+   "sha256": "4dc311521cd02ff6381c16e4b1fc8d2c11a9aae3443a2663068d3863a7a971e0",
+   "what": "optional: the taped TEMPO image with the boundary-layer subgrid-radii path (split2-f08.cubin, sha256 358fcde2f05c0079be3191afbb4847987dc114297f114e6551ef20753aed6a41, NVIDIA sm_120 cards): the image every hrrrv5 row names as its taped TEMPO image (latest/aux/split2.cubin) with the subgrid cloud radii of NOAA's hrrrv5 deck (config_tempo_ml_for_bl_nc) added, the boundary layer's cloud water and cloud fraction entering as constants; built by tree/ad/phys/tempo/f08img/make.sh, with its notice and the Apache-2.0 licence text beside it. Fetched only by a door whose plan runs that path in its window (a plan recorded from --init on NOAA's deck) or that is given --tempo-image f08; the example plans do not run it"
   },
   "ad-aux-ugwp-dad-sm120-v1.tar.gz": {
    "bytes": 491261,

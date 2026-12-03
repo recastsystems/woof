@@ -33,10 +33,10 @@ class WorkspaceInitializationRefused(ValueError):
 
 
 class WorkspaceInitialization:
-    """``base`` with its domain built into ``workspace`` (``scratch``, ``rebuilt``, ``admits``, ``member``)."""
+    """``base`` with its domain built into ``workspace`` (``scratch_arena``, ``rebuilt``, ``admits``, ``member``)."""
 
     def __init__(self, base, workspace):
-        for name in ("scratch", "rebuilt", "admits"):
+        for name in ("scratch_arena", "rebuilt", "admits"):
             if getattr(workspace, name, None) is None:
                 raise TypeError(f"workspace has no {name!r}: not a resident member workspace")
         self._base = base
@@ -75,7 +75,7 @@ class WorkspaceInitialization:
         self.workspace.admits(domain)
         restored = self._base.restore_domain(
             domain, grid, bundle, start_time=start_time,
-            scratch_arena=self.workspace.scratch, dycore_state_workspace=self.workspace.rebuilt)
+            scratch_arena=self.workspace.scratch_arena, dycore_state_workspace=self.workspace.rebuilt)
         if not isinstance(restored, DomainInitialization):
             raise TypeError("input adapter must return DomainInitialization")
         state = restored.state
@@ -84,15 +84,15 @@ class WorkspaceInitialization:
 
         def initialize_physics():
             # The runner set the state's arena to its own None after this restore returned.
-            state._scratch_arena = workspace.scratch
+            state._scratch_arena = workspace.scratch_arena
             return initialize()
 
         return DomainInitialization(restored.initial_result, initialize_physics)
 
     def after_restore(self, *, model, nodes, start_time, run_seconds, restart=None):
         for node in nodes.values():
-            node.state._scratch_arena = self.workspace.scratch
-        model._scratch_arena = self.workspace.scratch
+            node.state._scratch_arena = self.workspace.scratch_arena
+        model._scratch_arena = self.workspace.scratch_arena
         model._dycore_state_workspace = self.workspace.rebuilt
         self.bound.append(id(model))
         after = getattr(self._base, "after_restore", None)

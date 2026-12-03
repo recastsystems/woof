@@ -85,9 +85,9 @@ pub fn replace_file(tmp: &Path, dst: &Path) -> RwResult<()> {
 
 /// Streaming sibling of [`atomic_write_bytes`]: the caller writes through a
 /// buffered handle on the hidden temp file instead of materializing the
-/// whole payload in memory first. Identical guarantees (create-new temp in
+/// whole payload in memory first. Identical guarantees — create-new temp in
 /// the same directory, fsync, replace into place, temp removed on any
-/// failure) so the destination either keeps its old content or holds
+/// failure — so the destination either keeps its old content or holds
 /// exactly what `write` produced.
 pub fn atomic_write_with<F>(path: &Path, write: F) -> RwResult<()>
 where

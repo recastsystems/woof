@@ -1,7 +1,7 @@
 //! Central sounding data structure for sharprs.
 //!
-//! The [`Profile`] holds a vertical atmospheric sounding: pressure, height,
-//! temperature, dewpoint, wind, and derived thermodynamic fields: mirroring
+//! The [`Profile`] holds a vertical atmospheric sounding — pressure, height,
+//! temperature, dewpoint, wind, and derived thermodynamic fields — mirroring
 //! the SHARPpy `BasicProfile` class.  It is the primary input to every
 //! analysis routine in the crate.
 //!
@@ -125,7 +125,7 @@ pub fn ftoc(tf: f64) -> f64 {
 
 /// Potential temperature (C) given pressure (hPa) and temperature (C).
 ///
-/// θ = T * (1000 / p)^(R/Cp): returned in **Celsius**.
+/// θ = T * (1000 / p)^(R/Cp)   — returned in **Celsius**.
 pub fn theta(pres: f64, tmpc: f64) -> f64 {
     if !pres.is_finite() || !tmpc.is_finite() || pres <= 0.0 {
         return f64::NAN;
@@ -294,7 +294,7 @@ pub struct Profile {
     pub wdir: Vec<f64>,
     /// Wind speed (knots).
     pub wspd: Vec<f64>,
-    /// Vertical velocity (Pa/s).  Optional: filled with NAN if absent.
+    /// Vertical velocity (Pa/s).  Optional — filled with NAN if absent.
     pub omeg: Vec<f64>,
 
     // --- derived wind components ---
@@ -368,14 +368,14 @@ impl Profile {
     ///
     /// # Arguments
     ///
-    /// * `pres`: Pressure levels (hPa).
-    /// * `hght`: Heights (m MSL).
-    /// * `tmpc`: Temperatures (C).
-    /// * `dwpc`: Dewpoints (C).
-    /// * `wdir`: Wind directions (degrees).  Pass empty slice if unavailable.
-    /// * `wspd`: Wind speeds (knots).  Pass empty slice if unavailable.
-    /// * `omeg`: Vertical velocity (Pa/s).  Pass empty slice if unavailable.
-    /// * `station`: Station metadata.
+    /// * `pres` — Pressure levels (hPa).
+    /// * `hght` — Heights (m MSL).
+    /// * `tmpc` — Temperatures (C).
+    /// * `dwpc` — Dewpoints (C).
+    /// * `wdir` — Wind directions (degrees).  Pass empty slice if unavailable.
+    /// * `wspd` — Wind speeds (knots).  Pass empty slice if unavailable.
+    /// * `omeg` — Vertical velocity (Pa/s).  Pass empty slice if unavailable.
+    /// * `station` — Station metadata.
     ///
     /// Arrays are validated, missing-flagged values are converted to NAN, and
     /// levels are sorted by descending pressure.  Derived fields (theta,
@@ -944,7 +944,7 @@ impl Profile {
             hght.push(parse(vals[1]));
             tmpc.push(parse(vals[2]));
             dwpc.push(parse(vals[3]));
-            // vals[4] = RELH, vals[5] = MIXR: skip, we compute our own.
+            // vals[4] = RELH, vals[5] = MIXR — skip, we compute our own.
             wdir.push(parse(vals[6]));
             wspd.push(parse(vals[7]));
         }

@@ -1062,10 +1062,32 @@ class StrictPhysicsKernelCache(KernelCache):
         if kernel is None:
             module = self._modules.get(compiled_key)
             if module is None:
-                with NvrtcCompileCapture() as capture:
-                    image, _ = compiler.compile_using_nvrtc(source, options=requested, cache_in_memory=True)
-                manifest.record_effective_compile(module_key, capture.evidence(
-                    hashlib.sha256(source.encode()).hexdigest()))
+                from ...turbo_controls import fwd_speed_enabled as _fwd_speed_cache
+                image = None
+                _cache_file = None
+                if _fwd_speed_cache():
+                    import os as _os
+                    from pathlib import Path as _Path
+                    _cdir = _Path(_os.environ.get('XDG_CACHE_HOME', str(_Path.home() / '.cache'))) / 'woof hex' / 'strict-phys-cache'
+                    _cache_file = _cdir / f'{compiled_key}.cubin'
+                    if _cache_file.exists():
+                        try:
+                            image = _cache_file.read_bytes()
+                        except OSError:
+                            image = None
+                if image is None:
+                    with NvrtcCompileCapture() as capture:
+                        image, _ = compiler.compile_using_nvrtc(source, options=requested, cache_in_memory=True)
+                    manifest.record_effective_compile(module_key, capture.evidence(
+                        hashlib.sha256(source.encode()).hexdigest()))
+                    if _cache_file is not None:
+                        try:
+                            _cache_file.parent.mkdir(parents=True, exist_ok=True)
+                            _tmp = _cache_file.with_suffix('.tmp')
+                            _tmp.write_bytes(image)
+                            _tmp.replace(_cache_file)
+                        except OSError:
+                            pass
                 module = function.Module()
                 module.load(image)
                 self._modules[compiled_key] = module
@@ -2746,7 +2768,7 @@ class ResidentDriverPreparation:
         plan.build()
         p.commit()
 
-    def run(self):
+    def _run_eager(self):
         if self.pack is not None:
             self.pack()
         for kernel, args in zip(self.kernels, (self.mass_args, self.interface_args)):
@@ -2754,6 +2776,40 @@ class ResidentDriverPreparation:
         for source, target in self.clamps:
             self.glue.cp.maximum(self.glue.cp.float32(0), source, out=target)
         self.plan()
+
+    def run(self):
+        from ...turbo_controls import fwd_speed_enabled as _fwd_prep_g
+        if not _fwd_prep_g():
+            self._run_eager()
+            return
+        g = getattr(self, '_prep_graph', None)
+        if g is not None:
+            g.launch(stream=self.glue.cp.cuda.get_current_stream())
+            return
+        if not getattr(self, '_prep_warmed', False):
+            self._run_eager()
+            self._prep_warmed = True
+            return
+        cp = self.glue.cp
+        cap = cp.cuda.Stream(non_blocking=True)
+        try:
+            with cap:
+                cap.begin_capture()
+                try:
+                    self._run_eager()
+                except BaseException:
+                    try:
+                        cap.end_capture()
+                    except BaseException:
+                        pass
+                    raise
+                g = cap.end_capture()
+            self._prep_graph = g
+            self._prep_cap_stream = cap
+            g.launch(stream=cp.cuda.get_current_stream())
+        except Exception:
+            self._prep_graph = None
+            self._run_eager()
 
 
 def resident_prepare(glue, call):

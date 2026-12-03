@@ -478,10 +478,10 @@ fn cape_cin_triplet_bit_identical_to_single_parcel_paths() {
     let sb_differs_from_mu = sb_cape.iter().zip(mu_cape.iter()).any(|(s, m)| s != m);
     assert!(
         sb_differs_from_ml,
-        "sb and ml CAPE are identical everywhere, test may be degenerate"
+        "sb and ml CAPE are identical everywhere — test may be degenerate"
     );
     assert!(
         sb_differs_from_mu,
-        "sb and mu CAPE are identical everywhere, test may be degenerate"
+        "sb and mu CAPE are identical everywhere — test may be degenerate"
     );
 }

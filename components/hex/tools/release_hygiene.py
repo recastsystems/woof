@@ -110,7 +110,18 @@ def identity_tokens(extra: Iterable[str], where: Path) -> list[str]:
     except Exception:  # noqa: BLE001 - no login name is not a hit
         pass
     # A login such as "root" or a one-letter name is not an identity.
-    return sorted(t for t in tokens if len(t) >= 3 and t.lower() not in {"root", "runner", "user", "admin", "home"})
+    # THE BREAKAGE (hex 0.7.0 candidate, 2026-11-26): release branches are committed under the package's own
+    # neutral identity (user.name woof hex, an address at localhost.invalid), so in such a checkout the
+    # capitalised rule read the package's own name as the owner's: the notice line "THIRD-PARTY LICENCES FOR
+    # THE GPUWM-HEX WHEEL'S COMPILED HELPERS" in tools/helper_licences.py was refused as "owner-name".  The
+    # package's name, and an address on the reserved .invalid domain, name no person. The same holds for the
+    # engine's name, woof (user.name of the woof release identity, woof@localhost.invalid), which refused
+    # "GPUWM" in ordinary code lines (tools/build_kernel_packs.py) once a checkout was committed under it.
+    return sorted(t for t in tokens if len(t) >= 3 and t.lower() not in NOT_AN_IDENTITY
+                  and not t.lower().endswith(".invalid"))
+
+
+NOT_AN_IDENTITY = frozenset({"root", "runner", "user", "admin", "home", "woof hex", "woof"})
 
 
 def identity_rules(tokens: Iterable[str]) -> list[tuple[str, re.Pattern[bytes]]]:

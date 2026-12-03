@@ -752,7 +752,7 @@ pub fn forecast_parcel(inner: &Profile, cape_prof: &cape::Profile) -> ParcelResu
     parcelx_sharppy(cape_prof, &lpl, None, None)
 }
 
-/// Parcel-based Bunkers storm motion `(rstu, rstv, lstu, lstv)` in kts:
+/// Parcel-based Bunkers storm motion `(rstu, rstv, lstu, lstv)` in kts —
 /// the Bunkers et al. 2014 method the original renderer uses (effective
 /// inflow base to 65% of the MU parcel EL, pressure-weighted mean wind),
 /// falling back to the non-parcel method (port of SHARPpy
@@ -783,7 +783,7 @@ pub fn bunkers_storm_motion(
 }
 
 /// Storm-relative helicity (m2/s2) over `lower..upper` m AGL for storm motion
-/// `(stu, stv)` kts: SHARPpy's exact path, tolerant of missing wind levels
+/// `(stu, stv)` kts — SHARPpy's exact path, tolerant of missing wind levels
 /// and of the surface-boundary float round-trip that makes
 /// `sharprs::winds::helicity` return an error on some soundings (the
 /// height->pressure interpolation can land a hair above the surface

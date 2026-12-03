@@ -647,7 +647,12 @@ def test_a_front_door_with_an_incomplete_companion_refuses_without_a_traceback(
     shutil.copy2(source / "VERSION", package / "VERSION")
     absent = "rrtmgp-gas-lw-g256.nc"
     for entry in sorted((source / "data" / "rrtmgp").iterdir()):
-        if entry.name != absent:
+        if entry.name == absent:
+            continue
+        # rrtmgp/ holds sub-folders too (gfs_v17/, whose NOAA files are fetched at first use).
+        if entry.is_dir():
+            _link_directory(entry, rrtmgp / entry.name)
+        else:
             _link_file(entry, rrtmgp / entry.name)
     _link_directory(source / "data" / "thompson",
                     package / "data" / "thompson")

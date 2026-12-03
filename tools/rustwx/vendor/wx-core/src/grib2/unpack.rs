@@ -244,7 +244,7 @@ fn unpack_complex(data: &[u8], dr: &DataRepresentation) -> Result<Vec<f64>, Stri
     }
     reader.align_to_byte();
 
-    // 3. Read group lengths: read ALL ng values, then overwrite last with DRS value
+    // 3. Read group lengths — read ALL ng values, then overwrite last with DRS value
     let glb = dr.group_length_bits as usize;
     let mut group_lengths = Vec::with_capacity(ng);
     for _ in 0..ng {
@@ -331,7 +331,7 @@ fn unpack_complex_spatial(data: &[u8], dr: &DataRepresentation) -> Result<Vec<f6
     }
     greader.align_to_byte();
 
-    // Read group lengths: must read ALL ng values from the stream (not ng-1),
+    // Read group lengths — must read ALL ng values from the stream (not ng-1),
     // then overwrite the last one with the true last group length from the DRS.
     // This matches g2clib behavior and ensures correct bit alignment for packed data.
     let glb = dr.group_length_bits as usize;
@@ -634,7 +634,7 @@ fn unpack_png(data: &[u8], dr: &DataRepresentation) -> Result<Vec<f64>, String> 
 
 /// Template 5.4 / 7.4: IEEE Floating Point packing.
 ///
-/// Values are stored as IEEE 754 floats directly: no packing or scaling.
+/// Values are stored as IEEE 754 floats directly — no packing or scaling.
 /// Supports 32-bit (f32) and 64-bit (f64) precision based on `bits_per_value`.
 fn unpack_ieee(data: &[u8], dr: &DataRepresentation) -> Result<Vec<f64>, String> {
     if data.is_empty() {
@@ -743,7 +743,7 @@ fn unpack_rle(data: &[u8], dr: &DataRepresentation, num_points: usize) -> Result
     Ok(result)
 }
 
-/// Template 5.50 / 7.50: Spectral Data, Simple Packing.
+/// Template 5.50 / 7.50: Spectral Data — Simple Packing.
 ///
 /// Used by global spectral models. The data contains spectral coefficients
 /// packed using simple packing. The first value is the real part of the (0,0)
@@ -777,7 +777,7 @@ fn unpack_spectral_simple(data: &[u8], dr: &DataRepresentation) -> Result<Vec<f6
     Ok(values)
 }
 
-/// Template 5.51 / 7.51: Spectral Data, Complex Packing.
+/// Template 5.51 / 7.51: Spectral Data — Complex Packing.
 ///
 /// Similar to spectral simple but uses complex packing for the coefficients
 /// after the (0,0) term. This is rarely encountered in gridded output.

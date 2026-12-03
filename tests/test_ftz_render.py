@@ -333,3 +333,16 @@ def test_the_sections_fallback_records_an_unplaceable_header(monkeypatch):
     assert result["available"] is False
     assert "EI_ABIVERSION 9" in result["reason"]
     assert [args[0] for args in calls] == ["-c"]
+
+
+def test_a_site_passing_an_options_expression_is_not_filed_as_no_options():
+    """Breakage: sites whose options are an expression (96 in 3.0.7, the
+    woof.ad launcher among them) were listed under "no caller options"."""
+    site = {"file": "woof/x.py", "line": 1, "constructor": "cp.RawModule",
+            "options": None, "options_argument_present": True}
+    bare = dict(site, options_argument_present=False, line=2)
+    inventory = {"sites": [site, bare]}
+    text = rs.render_tuples(inventory)
+    assert "options computed at run time, not a literal tuple -- `woof/x.py:1`" in text
+    assert "no caller options -- `woof/x.py:2`" in text
+    assert "1 distinct caller-supplied option tuples, and 1 sites whose options" in rs.tuple_lead_in(inventory)

@@ -287,11 +287,75 @@ def refuse_missing_static_geog(row: Mapping[str, Any], geog: Path, deep_soil: st
             "fetch-geog's default set, which builds it from ERA5) or point --geog at a root that has them")
 
 
+def default_static_geog() -> Path | None:
+    """The WPS geography root a stock install reads (woof's fetch-geog ladder), or None when there is none."""
+    from ...mesh_point import PointPlanRefusal, resolve_geog
+
+    try:
+        return resolve_geog(None).expanduser().absolute()
+    except PointPlanRefusal:
+        return None
+
+
+def stage_missing_static_geog(row: Mapping[str, Any], geog: Path, deep_soil: str | None = None, *,
+                              progress=None, fetch=None) -> list[str]:
+    """Fetch the fork-static datasets ``geog`` lacks from their pinned public sources, into ``geog``.
+
+    Returns the datasets staged (empty when the root already holds them all). Each comes from the source woof's
+    geography table declares for it (woof.geog_assets: the project mirror where it carries the dataset, the
+    original NCAR WPS server where it does not, as for the MODIS 15 s land use), is checked against its pinned size
+    and sha256, and is recorded in the root's geog-fetch-manifest.json. Nothing is uploaded anywhere. A dataset the
+    table has no pin for is left for ``refuse_missing_static_geog`` to name.
+
+    THE BREAKAGE THIS PREVENTS (render-anywhere item 2, hex 0.6.2, all five places, 22 Nov 2026): every hrrrv5 start
+    on a stock install stopped at its init with "the WPS geography ... lacks modis_landuse_20class_15s, which the
+    fork static reads". fetch-geog's default set leaves the 15 s land use out and the mirror does not carry it, so
+    every case agent fetched it from NCAR by hand. The init now fetches it itself, once per root.
+    """
+    geog = Path(geog)
+    missing = [name for name in static_geog_datasets(row, deep_soil).values() if not (geog / name).is_dir()]
+    if not missing:
+        return []
+    try:
+        from woof import geog_assets
+    except ImportError:
+        return []   # no woof here: the refusal names what to stage
+    wanted: list[str] = []
+    for name in missing:
+        dataset = name.split("/")[0]   # soilgrids/soilcomp is staged as the soilgrids archive
+        try:
+            geog_assets.archive_for(dataset)
+        except ValueError:
+            continue
+        if dataset not in wanted:
+            wanted.append(dataset)
+    if not wanted:
+        return []
+    import sys
+
+    def say(line: str) -> None:
+        print(line, file=sys.stderr, flush=True)
+
+    say = progress or say
+    size = sum(geog_assets.archive_for(name).archive_bytes for name in wanted)
+    say(f"init: the WPS geography at {geog} lacks {', '.join(wanted)}, which the fork static reads; fetching "
+        f"{size / 1e6:,.0f} MB from the pinned public source (size and sha256 checked) into that root")
+    try:
+        (fetch or geog_assets.fetch_geog)(root=geog, datasets=tuple(wanted), source="hf", progress=say)
+    except (geog_assets.GeogFetchError, OSError, ValueError) as error:
+        raise RrfsInitError(
+            f"fetching {', '.join(wanted)} into {geog} failed ({error}); the fork static reads it. Rerun (a partial "
+            f"download resumes), stage it with `woof fetch-geog --root {geog} --datasets {','.join(wanted)}`, or "
+            "point --geog at a root that has it") from error
+    return wanted
+
+
 def static_job(row: Mapping[str, Any], *, grid: Path, geog: Path, out: Path, valid_time: str,
                tile_workers: int | None = None, deep_soil: str | None = None,
                supersample_30s: int = 1) -> dict[str, Any]:
     recipe = row["static"]
     datasets = static_geog_datasets(row, deep_soil)
+    stage_missing_static_geog(row, geog, deep_soil)
     refuse_missing_static_geog(row, geog, deep_soil)
     return {"stage": "static", "config": {
         "nvegopt": recipe["nvegopt"], "gwd_topo_shift": recipe["gwd_topo_shift"],
@@ -627,6 +691,31 @@ RECIPE_SWITCHES = (
 )
 
 
+def without_recipe_switches(argv: Sequence[Any]) -> list[str]:
+    """``argv`` with the recipe switches (and their values) taken out, for an init whose producer runs its own recipe.
+
+    THE BREAKAGE THIS PREVENTS (render-anywhere item 42, all five places, 22 Nov 2026): init-source handed every init
+    the v8.4.2 run switches from its own table, so every hrrrv5 start told the customer "these switches are NOT used:
+    --extrap-airtemp constant ...; --use-spechumd no ...; --landuse-table ...; --tsk-seaice-threshold 100.0 ...
+    Drop them", naming words nobody had typed. A door now hands a producer suite's init none of them, so the note
+    names only switches a caller set."""
+    flags = {flag for flag, *_ in RECIPE_SWITCHES}
+    out: list[str] = []
+    words = [str(word) for word in argv]
+    index = 0
+    while index < len(words):
+        word = words[index]
+        if word in flags:
+            index += 2
+            continue
+        if word.split("=", 1)[0] in flags:
+            index += 1
+            continue
+        out.append(word)
+        index += 1
+    return out
+
+
 def recipe_switches_given(arguments: Any, row: Mapping[str, Any]) -> dict[str, Any]:
     """Each recipe switch the caller gave, checked against the producer row. The row's value always runs; a switch
     with another value is not used, and the init says so once (stderr) and records it in its provenance.
@@ -672,8 +761,11 @@ def run_rrfs_init(arguments: Any, producer: tuple[str, Mapping[str, Any]]) -> in
 
     key, row = producer
     started = time.monotonic()
-    for flag, value in (("--met", arguments.met), ("--static", arguments.static), ("--out", arguments.out),
-                        ("--start-time", arguments.start_time), ("--nfglevels", arguments.nfglevels)):
+    # A grid with no static is a static that lacks every field the suite reads: the fork static is built from the
+    # grid and the geography (render-anywhere item 6: `--grid --geog` with no --static was refused).
+    for flag, value in (("--met", arguments.met), ("--static", arguments.static or arguments.grid),
+                        ("--out", arguments.out), ("--start-time", arguments.start_time),
+                        ("--nfglevels", arguments.nfglevels)):
         if value is None:
             raise RrfsInitError(f"{flag} was not given; the RRFS producer cannot infer it")
     if getattr(arguments, "land_surface", None) not in (None, row["soil"]["land_surface"]):
@@ -687,7 +779,7 @@ def run_rrfs_init(arguments: Any, producer: tuple[str, Mapping[str, Any]]) -> in
     from ...init_door import resolve_met_source
 
     met = resolve_met_source(Path(arguments.met).expanduser()).resolve()
-    static = Path(arguments.static).expanduser().absolute()
+    static = Path(arguments.static or arguments.grid).expanduser().absolute()
     grid = Path(arguments.grid).expanduser().absolute() if arguments.grid else None
     from ...hrrr_intermediate import uncovered_cells_refusal
 
@@ -702,13 +794,21 @@ def run_rrfs_init(arguments: Any, producer: tuple[str, Mapping[str, Any]]) -> in
     worker = resolve_worker(row, getattr(arguments, "rrfs_worker", None))
     jobs: list[dict[str, Any]] = []
     missing = static_missing_fields(static, row)
+    if missing and geog is None and grid is not None:
+        # The geography the mesh's own static was built from (woof's fetch-geog ladder): a stock install has one,
+        # and the datasets the fork static adds are fetched into it (stage_missing_static_geog, item 2).
+        geog = default_static_geog()
     if missing:
         if geog is None or grid is None:
             raise RrfsInitError(
                 f"{static} lacks {', '.join(missing)}, which --physics-suite {arguments.physics_suite} reads "
                 "(RUC: landusef/soilf, driver_lsm.F:471-514; the surface update: lai12m, update_surface.F:101-140). "
-                "Pass --grid and --geog (a WPS geography root with MODIS 15 s land use, BNU soils and MODIS LAI) "
-                "and the init builds the fork static first, or pass a static the fork's init_atmosphere made")
+                # render-anywhere item 6 (hex 0.6.2, 22 Nov 2026): this said "Pass --grid and --geog", and doing
+                # just that (no --static) was refused with "--static is required to build the init".
+                f"Keep --grid {grid if grid is not None else 'GRID'} and --static {static}, and add --geog ROOT "
+                "(a WPS geography root with MODIS 15 s land use, modis_landuse_20class_15s, BNU soils and MODIS LAI: "
+                "`woof fetch-geog --root ROOT --datasets modis_landuse_20class_15s --source ncar` adds the land use); "
+                "the init then builds the fork static first. Or pass a static the fork's init_atmosphere made")
         rrfs_static = out.with_name(out.name + ".rrfs-static.nc")
         choice, chosen = deep_soil_choice(row, getattr(arguments, "deep_soil_temperature", None))
         if chosen.get("licence_hold"):

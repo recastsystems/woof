@@ -118,7 +118,7 @@ pub fn smooth_gaussian(data: &[f64], nx: usize, ny: usize, sigma: f64) -> Vec<f6
         kernel[k] = (-d * d / two_sigma2).exp();
     }
 
-    // Pass 1: smooth along x (rows), each row is independent
+    // Pass 1: smooth along x (rows) — each row is independent
     let mut temp = vec![f64::NAN; n];
     temp.par_chunks_mut(nx).enumerate().for_each(|(j, row)| {
         for i in 0..nx {
@@ -141,7 +141,7 @@ pub fn smooth_gaussian(data: &[f64], nx: usize, ny: usize, sigma: f64) -> Vec<f6
         }
     });
 
-    // Pass 2: smooth along y (columns), parallelize by output row
+    // Pass 2: smooth along y (columns) — parallelize by output row
     let mut out = vec![f64::NAN; n];
     out.par_chunks_mut(nx).enumerate().for_each(|(j, row)| {
         for i in 0..nx {
@@ -222,7 +222,7 @@ pub fn smooth_rectangular(
     let pny = ny + 1;
 
     for _ in 0..passes {
-        // Build summed area tables for values and NaN count: O(n)
+        // Build summed area tables for values and NaN count — O(n)
         let mut sat_val = vec![0.0; pnx * pny];
         let mut sat_nan = vec![0u32; pnx * pny];
 
@@ -244,7 +244,7 @@ pub fn smooth_rectangular(
             }
         }
 
-        // Compute output using O(1) SAT lookups per point: parallelized by row
+        // Compute output using O(1) SAT lookups per point — parallelized by row
         let mut out = current.clone();
         let interior_j_start = half;
         let interior_j_end = ny.saturating_sub(half);

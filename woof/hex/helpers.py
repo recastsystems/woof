@@ -86,6 +86,25 @@ def staged_dir(pins: dict) -> Path:
     return Path.home() / ".woof" / "hex-helpers" / _tag(pins)
 
 
+def local_asset_folder() -> Path | None:
+    """The folder WOOF_BRIDGE_ASSET_URL_BASE names when it is a local folder or a ``file://`` URL, else None.
+
+    THE BREAKAGE: woof.bridge_assets and woof.kernel_images read a local folder in place, but the helper archive was
+    handed to the URL downloader, which stopped with "unknown url type" and left WOOF-HEX-A without its helpers (a
+    12 km derivative gate run from the built wheel with the release assets in a folder).
+    """
+    value = os.environ.get(URL_BASE_ENV, "").strip()
+    if not value:
+        return None
+    if value.lower().startswith("file://"):
+        from urllib.parse import urlparse
+        from urllib.request import url2pathname
+        return Path(url2pathname(urlparse(value).path))
+    if "://" not in value:
+        return Path(value).expanduser()
+    return None
+
+
 def bundle_url(pins: dict) -> str:
     base = os.environ.get(URL_BASE_ENV, "").strip().rstrip("/")
     if not base:
@@ -159,6 +178,10 @@ def stage(pins: dict | None = None, *, from_dir: Path | str | None = None, progr
         archive = None
         if from_dir is not None and (Path(from_dir) / bundle["filename"]).is_file():
             archive = Path(from_dir) / bundle["filename"]
+        local = local_asset_folder()
+        if archive is None and local is not None and (local / bundle["filename"]).is_file():
+            archive = local / bundle["filename"]
+            say(f"woof hex: staging the hex helpers from {archive}")
         download = dest.parent / f".{dest.name}.download"
         if archive is None:
             from woof.bridge_assets import download_bundle

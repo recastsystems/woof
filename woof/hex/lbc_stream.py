@@ -116,3 +116,51 @@ def initial_paths(directory):
         if read_lbc_valid_time(path) != datetime.strptime(item, FORMAT):
             raise ValueError(f"{path}: xtime differs from its ready marker; refuses wrong-time forcing")
     return paths
+
+
+def wait_series(directory, *, timeout=3600.0):
+    """Every scheduled boundary file of ``directory`` checked and complete, in order (a caller outside the forecast,
+    e.g. a site worker's door, that must not read a file the background producer is still writing).
+
+    Each hour is admitted only by its ready receipt (size and sha256 of the finished file); a producer failure
+    (``lbc-failed.json``) or the timeout refuses by name. A folder with no schedule (``lbc-series.json``) is a
+    finished set from a foreground ``lbc`` run and its files are returned as they are.
+    THE BREAKAGE THIS PREVENTS (site RRFS door on hex 0.7.0, 27 Nov 2026): init returns after the first two boundary
+    hours and writes the rest in the background; a door that checked every hour at once refused a healthy run, and
+    one that checked only that each file existed and was not empty would have read a file still being written."""
+
+    directory = Path(directory)
+    document = series_document(directory)
+    if document is None:
+        return sorted(directory.glob("lbc.*.nc"))
+    deadline = time.monotonic() + float(timeout)
+    paths = []
+    for valid_time in document["valid_times"]:
+        left = max(0.0, deadline - time.monotonic())
+        paths.append(wait_file(directory, valid_time, timeout=left, stage="door.lbc.wait"))
+    return paths
+
+
+def add_lbc_wait_parser(commands):
+    parser = commands.add_parser(
+        "lbc-wait",
+        help="wait until every scheduled boundary file of a run's lbc folder is complete (ready receipts checked)",
+        description=("Wait for a regional run's background boundary producer: return once every hour in "
+                     "lbc-series.json has its checked ready receipt, in order. Exit 1, naming the cause, if the "
+                     "producer failed or the timeout passed. A folder written by a foreground lbc run is returned "
+                     "as it is."))
+    parser.add_argument("lbc_dir", type=Path, metavar="LBC_DIR")
+    parser.add_argument("--timeout", type=float, default=3600.0, metavar="SECONDS",
+                        help="the whole wait's bound (default 3600)")
+    parser.set_defaults(handler=_lbc_wait)
+
+
+def _lbc_wait(arguments):
+    import sys
+    try:
+        paths = wait_series(arguments.lbc_dir, timeout=arguments.timeout)
+    except (ValueError, OSError) as error:
+        print(f"woof hex lbc-wait: {error}", file=sys.stderr, flush=True)
+        return 1
+    print(json.dumps({"lbc_dir": str(arguments.lbc_dir), "files": [str(p) for p in paths]}), flush=True)
+    return 0

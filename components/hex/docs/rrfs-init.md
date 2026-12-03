@@ -125,6 +125,11 @@ no tolerance.
 | The door's own job builder from the table: canonical hrrrv5 case 7 on both meshes and dates and the CONUS cut | 97,943,436 values, 0 different; every recipe value equal to the replayed jobs |
 | The door's boundaries (carrier from its case-7 init) on four hourly case-9 files | 5,924,138 values, 0 different |
 
+These were measured before 0.7.0. From 0.7.0 the RRFS case-7 and case-9 producers read relative
+humidity below zero after the horizontal step as zero (CHANGELOG 0.7.0, Fixed); the replayed
+modules are unchanged, and a whole file differs only in the columns where that happens and
+in the vertical velocity of their neighbours.
+
 One exceptional-terrain fixture (non-finite terrain input) is bitwise equal to the replayed
 producer, but a rerun of the native writes different NaN payloads than its original run did, so
 that row is equal to the producer of record, not to a fresh native rerun.

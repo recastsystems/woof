@@ -307,12 +307,11 @@ def test_sync_failure_after_rename_cannot_announce_frame(tmp_path, monkeypatch):
     assert not history_writer.durable_marker(target).exists()
 
 
-def test_digest_and_file_sync_overlap_before_publication(tmp_path, monkeypatch):
-    import threading
-
+def test_the_durable_mark_comes_before_the_file_digest(tmp_path):
+    """The whole-file SHA-256 left the durable path (a 13.5 GB frame's digest took 14 to 38 s inside it): the mark
+    is on disk when the digest starts, and the record still carries the digest."""
     target = tmp_path / "frame.nc"
-    digest_entered, sync_entered = threading.Event(), threading.Event()
-    original_sync = history_writer._sync_file
+    seen = {}
 
     def write(path, *, _hash_file=True):
         assert not _hash_file
@@ -320,62 +319,101 @@ def test_digest_and_file_sync_overlap_before_publication(tmp_path, monkeypatch):
         return {"path": str(path), "bytes": 8}
 
     def digest(path):
-        digest_entered.set()
-        assert sync_entered.wait(10)
-        assert not target.exists()
-        assert not history_writer.durable_marker(target).exists()
+        seen["published"] = path == target and target.is_file()
+        seen["marked"] = history_writer.durable_marker(target).is_file()
         return _sha(path)
 
-    def sync(path):
-        sync_entered.set()
-        assert digest_entered.wait(10)
-        assert not target.exists()
-        original_sync(path)
-
     write.__history_digest__ = digest
-    monkeypatch.setattr(history_writer, "_sync_file", sync)
-    record = history_writer.atomic_write(write, target)
+    timings = {}
+    record = history_writer.atomic_write(write, target, timings=timings)
+    assert seen == {"published": True, "marked": True}
     assert record["sha256"] == _sha(target)
-    assert history_writer.durable_marker(target).is_file()
+    for key in ("write_seconds", "fsync_seconds", "rename_seconds", "marker_seconds",
+                "durable_after_last_byte_seconds", "sha256_seconds"):
+        assert key in timings
 
 
-@pytest.mark.parametrize("failure", ["digest", "sync"])
-def test_digest_or_file_sync_failure_never_publishes(tmp_path, monkeypatch, failure):
-    import threading
-
+def test_a_deferred_digest_is_handed_to_the_caller(tmp_path):
     target = tmp_path / "frame.nc"
-    digest_entered, sync_finished, digest_finished = (
-        threading.Event(), threading.Event(), threading.Event())
+
+    def write(path, *, _hash_file=True):
+        path.write_bytes(b"complete")
+        return {"path": str(path), "bytes": 8}
+
+    write.__history_digest__ = _sha
+    later = []
+    record = history_writer.atomic_write(write, target, digest_after=later.append)
+    assert "sha256" not in record and history_writer.durable_marker(target).is_file()
+    assert later[0]() == _sha(target)
+
+
+def test_a_file_sync_failure_never_publishes(tmp_path, monkeypatch):
+    target = tmp_path / "frame.nc"
+
+    def write(path, *, _hash_file=True):
+        path.write_bytes(b"complete")
+        return {"path": str(path), "bytes": 8}
+
+    def sync(path):
+        raise OSError("sync interrupted")
+
+    write.__history_digest__ = _sha
+    monkeypatch.setattr(history_writer, "_sync_file", sync)
+    with pytest.raises(OSError, match="sync interrupted"):
+        history_writer.atomic_write(write, target)
+    assert not target.exists()
+    assert not history_writer.durable_marker(target).exists()
+    assert not list(tmp_path.glob("*.tmp"))
+
+
+def test_a_digest_failure_after_the_mark_fails_the_frame(tmp_path):
+    """The file is whole and synced when the digest runs; a digest that cannot finish still fails the frame (and so
+    the run), it is never dropped from the record silently."""
+    target = tmp_path / "frame.nc"
 
     def write(path, *, _hash_file=True):
         path.write_bytes(b"complete")
         return {"path": str(path), "bytes": 8}
 
     def digest(path):
-        digest_entered.set()
-        try:
-            assert sync_finished.wait(10)
-            assert path.read_bytes() == b"complete"
-            if failure == "digest":
-                raise OSError("digest interrupted")
-            return _sha(path)
-        finally:
-            digest_finished.set()
-
-    def sync(path):
-        assert digest_entered.wait(10)
-        sync_finished.set()
-        if failure == "sync":
-            raise OSError("sync interrupted")
+        raise OSError("digest interrupted")
 
     write.__history_digest__ = digest
-    monkeypatch.setattr(history_writer, "_sync_file", sync)
-    with pytest.raises(OSError, match=f"{failure} interrupted"):
+    with pytest.raises(OSError, match="digest interrupted"):
         history_writer.atomic_write(write, target)
-    assert digest_finished.is_set()
-    assert not target.exists()
-    assert not history_writer.durable_marker(target).exists()
+    assert target.read_bytes() == b"complete"
     assert not list(tmp_path.glob("*.tmp"))
+
+
+def test_a_refusal_before_publication_leaves_nothing(tmp_path):
+    target = tmp_path / "frame.nc"
+
+    def refuse():
+        raise RuntimeError("physical gate refused")
+
+    with pytest.raises(RuntimeError, match="gate refused"):
+        history_writer.atomic_write(lambda p: p.write_bytes(b"complete"), target, before_publish=refuse)
+    assert not target.exists() and not history_writer.durable_marker(target).exists()
+    assert not list(tmp_path.glob(".*.tmp"))
+
+
+def test_the_rolling_flush_syncs_while_the_file_grows(tmp_path, monkeypatch):
+    import time as _time
+    monkeypatch.setenv(history_writer.FLUSH_ENVIRONMENT, "1")
+    monkeypatch.setenv("WOOF_HEX_HISTORY_DIRECT", "off")   # the rolling flush is the off route (6ef265d6c)
+    target = tmp_path / "frame.nc"
+
+    def write(path):
+        with path.open("wb") as stream:
+            for _ in range(4):
+                stream.write(b"\0" * (1 << 20))
+                stream.flush()
+                _time.sleep(0.6)
+
+    timings = {}
+    history_writer.atomic_write(write, target, timings=timings)
+    assert timings["rolling_flushes"] >= 1
+    assert target.stat().st_size == 4 << 20
 
 
 def test_existing_destination_is_preserved_even_in_fallback(tmp_path, small_mesh):
@@ -453,3 +491,67 @@ def test_spool_failure_cleans_up_and_preserves_fallback_arrays(tmp_path, small_m
     assert result["sha256"] == _sha(tmp_path / "direct.nc")
     assert "spool interrupted" in writer.receipt()["broken"]
     assert not list(spool.iterdir())
+
+
+def test_the_background_writer_binds_the_runs_species_row(tmp_path, small_mesh, monkeypatch):
+    """The one-card route's writer process gets the run's species row too: a tempo frame's number concentrations
+    carry their declared units (the 16-card frame of 26 Nov 2026 had them empty)."""
+    netCDF4 = pytest.importorskip("netCDF4")
+    from woof.hex.species_row import species_row_for_names
+    monkeypatch.delenv(history_writer.ENVIRONMENT, raising=False)
+    monkeypatch.delenv("WOOF_HEX_HISTORY_SPOOL", raising=False)
+    tempo = ("qv", "qc", "qr", "qi", "qs", "qg", "ni", "nr", "nc", "nwfa", "nifa", "ng", "volg")
+    cells, edges, levels, soil = small_mesh
+    rng = np.random.default_rng(21)
+    snapshot, static = _frame(rng, *small_mesh)
+    snapshot["arrays"].update({name: rng.uniform(0, 1, (levels, cells)).astype(np.float32) for name in tempo})
+    snapshot["receipt"] = {"step": 40}
+    words = {name: snapshot["arrays"][name].copy() for name in tempo}
+    writer = history_writer.open_writer(proof.write_snapshot_netcdf, species=tempo)
+    try:
+        writer.result(writer.submit(tmp_path / "h.nc", snapshot, static))
+    finally:
+        writer.close()
+    row = species_row_for_names(tempo)
+    with netCDF4.Dataset(tmp_path / "h.nc") as dataset:
+        for name in ("nc", "ng", "ni", "nifa", "nr", "nwfa", "volg"):
+            assert dataset.variables[name].units == row.declaration(name).units != ""
+            assert np.array_equal(dataset.variables[name][0].T, words[name])
+    assert proof.SCALAR_NAMES == ("qv", "qc", "qr", "qi", "qs", "qg")   # the forecast's own module is untouched
+
+
+def test_a_full_disk_is_said_plainly_and_publishes_nothing(tmp_path, monkeypatch):
+    """Verify 1 (26 Nov 2026): a full disk stopped the run but said only "RuntimeError: NetCDF: HDF error"."""
+    import errno
+    import os
+    target = tmp_path / "cuda-history.2026-11-25_12.00.00.nc"
+
+    def hdf5_failure(path):
+        path.write_bytes(b"x" * 4096)
+        raise RuntimeError("NetCDF: HDF error")
+
+    def full(fd, offset, length):
+        raise OSError(errno.ENOSPC, os.strerror(errno.ENOSPC))
+    monkeypatch.setattr(os, "posix_fallocate", full, raising=False)
+    with pytest.raises(OSError) as raised:
+        history_writer.atomic_write(hdf5_failure, target)
+    error = raised.value
+    assert error.errno == errno.ENOSPC
+    assert f"no space left on {tmp_path}" in str(error) and "GiB free" in str(error)
+    assert "the frame had written 0.00 GiB" in str(error) and "NetCDF: HDF error" in str(error)
+    assert isinstance(error.__cause__, RuntimeError)
+    assert not target.exists() and not history_writer.durable_marker(target).exists()
+    assert not list(tmp_path.glob(".*.tmp"))
+
+
+def test_a_write_error_on_a_disk_with_room_is_raised_unchanged(tmp_path):
+    target = tmp_path / "frame.nc"
+
+    def hdf5_failure(path):
+        raise RuntimeError("NetCDF: HDF error")
+    with pytest.raises(RuntimeError, match="^NetCDF: HDF error$"):
+        history_writer.atomic_write(hdf5_failure, target)
+    target.write_bytes(b"already here")
+    with pytest.raises(FileExistsError):
+        history_writer.atomic_write(lambda p: p.write_bytes(b"x"), target)
+    assert not list(tmp_path.glob(".history-room-probe.*"))

@@ -64,9 +64,11 @@ def _merge_namespace(storm_merge: Sequence[str]):
     """The storm-merge declaration from its CLI words, through WOOF-ArWen's own parser (woof/storm_merge.py)."""
     import argparse
     from woof.storm_merge import add_arguments, declaration
+    from .mapped_intermediate import with_donor_in_band_supplement
     parser = argparse.ArgumentParser(add_help=False)
     add_arguments(parser)
-    return declaration(parser.parse_args(list(storm_merge)))
+    # The donor's in-band supplement, as the regional door binds it (mapped_intermediate.with_donor_in_band_supplement).
+    return declaration(with_donor_in_band_supplement(parser.parse_args(list(storm_merge))))
 
 
 def _wps_contract(policy: str, work: Path) -> Path:

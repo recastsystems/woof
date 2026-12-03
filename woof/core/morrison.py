@@ -339,15 +339,19 @@ def apply(state: DomainState, cfg: RunConfig, dt: float, *,
                     t1d_out=t1d,
                     _work_scratch=work, _ltrue_scratch=ltrue)
     if refl_10cm_due:
-        from woof.core.refl import stash_refl_10cm
+        from woof.core.refl import (launch_refl10cm_morrison,
+                                     morrison_refl_melting_for,
+                                     stash_refl_10cm)
         refl = state.scratch((nz, ny, nx), "refl_10cm")
         # WRF's T1D is the scheme's own post-call temperature, not
         # TH*PII recomposed; P1D is the pre-call prepared pressure
         # (F:730, :780, :913-914).  Each column call copied its WORK
-        # T3D plane into refl_t.
-        launch_refl10cm_wrf(state.qv, state.qr, state.nr, state.qs,
-                            state.ns, state.qg, state.ng, t1d, state.p,
-                            refl, morr_rimed_ice=cfg.morr_rimed_ice)
+        # T3D plane into refl_t.  The melting-particle term is WRF's in
+        # exact mode only (morrison_refl_melting_for).
+        launch_refl10cm_morrison(state.qv, state.qr, state.nr, state.qs,
+                                 state.ns, state.qg, state.ng, t1d, state.p,
+                                 refl, morr_rimed_ice=cfg.morr_rimed_ice,
+                                 melting=morrison_refl_melting_for(state, cfg))
         stash_refl_10cm(state, refl)
     moist_physics_finish(state, cfg, theta, dt)
     bound_snow_ratio(sr)

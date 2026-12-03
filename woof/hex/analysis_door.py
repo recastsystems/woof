@@ -98,6 +98,10 @@ def add_analysis_arguments(parser: argparse.ArgumentParser) -> None:
                              "surface state are carried from the analysis)")
     parser.add_argument("--remap-operator", type=Path, default=None, metavar="NPZ",
                         help="cache of the conservative remap weights (built and saved when absent)")
+    parser.add_argument("--remap-height", choices=("absolute", "terrain", "absolute-local"), default=None,
+                        help="vertical setting of the move (woof.hex.moving_vertical.HEIGHT_REMAPS): absolute "
+                             "(default: physical heights, each donor extended hydrostatically below its ground); "
+                             "terrain (the previous default, columns stretched ground to top)")
     parser.add_argument("--analysis-work", type=Path, default=None, metavar="DIR",
                         help="fresh directory for what the door derives from the bundle (background, "
                              "remapped files, fetched bundle); default <out>.analysis-work")
@@ -130,6 +134,7 @@ def resolve_analysis(arguments: Any, *, registry: Mapping[str, Any] | None = Non
         for flag, value in (("--iau", iau), ("--remap", remap),
                             ("--remap-grid", getattr(arguments, "remap_grid", None)),
                             ("--remap-template", getattr(arguments, "remap_template", None)),
+                            ("--remap-height", getattr(arguments, "remap_height", None)),
                             ("--analysis-work", getattr(arguments, "analysis_work", None))):
             if value is not None:
                 raise _refuse(f"{flag} acts on an analysis bundle and no --analysis was given; it would be "
@@ -403,7 +408,8 @@ def _resolve(arguments: Any, *, source: Any, iau: Any, remap: Any, restart: Any,
                     target_grid=Path(arguments.remap_grid), target_static=Path(arguments.remap_static),
                     template=Path(arguments.remap_template), operator=operator, output=target,
                     receipt=work / f"{role}.remap.json", species=",".join(SPECIES),
-                    template_kind=getattr(arguments, "remap_template_kind", "initialized")))
+                    template_kind=getattr(arguments, "remap_template_kind", "initialized"),
+                    height_remap=getattr(arguments, "remap_height", None)))
             except (ValueError, KeyError) as error:
                 # The operators bind meshes made by hex's own generator (woof hex mesh-plan, the
                 # moving nest): an archived mesh's stored areas are not the generator's sphere,

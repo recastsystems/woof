@@ -87,7 +87,7 @@ def _float_shim(source: str) -> str:
 
 
 @lru_cache(maxsize=None)
-def _fast_column(tiny: str, corrections: tuple = ()) -> str:
+def _fast_column(tiny: str, corrections: tuple = (), mixed: bool = False) -> str:
     from woof.hex.mpasphys.rrfs import tempo_v325 as t
     return t._column_source("fast", corrections)
 
@@ -98,7 +98,8 @@ def fast_column(corrections: tuple = ()) -> str:
     graupel absent). The all-float layer already holds the blob in binary32, so the phase split's own blob and
     shim edits (_float_blob, _float_shim) are not applied over it."""
     import os
-    return _fast_column(os.environ.get("WOOF_HEX_TEMPO_TINY_MASS", "graupel").strip().lower(), tuple(corrections))
+    from woof.hex.mpasphys.rrfs import tempo_math as _tempo_math
+    return _fast_column(os.environ.get("WOOF_HEX_TEMPO_TINY_MASS", "graupel").strip().lower(), tuple(corrections), _tempo_math.mixed_selected())
 
 
 _SHAPE_OLD_START = "#ifndef TEMPO_WARP\n#define TEMPO_WARP 0\n#endif"
@@ -1017,18 +1018,43 @@ extern "C" __global__ void TEMPO_TAIL_LB tempo_phase_tail(int nz, int cells, int
 """
 
 
+
+def _tempo_to_level_src(mpas: str) -> str:
+    """2D (cell, level) parallel tempo_to (bit-identical to stock column-loop tempo_to)."""
+    start = mpas.index('extern "C" __global__ void tempo_to(')
+    kernel = mpas[start:mpas.index("\n}", start) + 2]
+    for old, new in (
+        ("void tempo_to(", "void tempo_to_level("),
+        ("for(int k=0;k<nz;++k){int x=k*nc+c;", "const int k=blockIdx.y; {int x=k*nc+c;"),
+        (" if(compmax)compmax[c]", " if(k != 0)return;\n if(compmax)compmax[c]"),
+    ):
+        if kernel.count(old) != 1:
+            return ""
+        kernel = kernel.replace(old, new, 1)
+    return "\n" + kernel + "\n"
+
 def tail_source(device_math_source: str, max_levels: int, inline: str = "", corrections: tuple = ()) -> str:
     """Module S: the binary32-blob fast column in the warp shape, the warp kernel and the phase tail."""
     from woof.hex.mpasphys.rrfs import tempo_v325 as t
+    from woof.hex.turbo_controls import fwd_speed_enabled as _fwd_t325
     col = _inline(fast_column(corrections), "S" in inline.split("MB")[0].replace("TM", ""))
     work, tend = layout(col)
     words = len(work) + len(tend) + 1
     mb = _tail_minblocks(inline)
     lb = f"#define TEMPO_TAIL_LB __launch_bounds__(32, {mb})\n" if mb else ""
+    tk = _tail_kernel(col, work, tend)
+    mpas_src = t._mpas_source("fast")
+    extra_to = ""
+    if _fwd_t325():
+        for _sp in "rghsic":
+            _v = f"tempo_any(W.l_q{_sp}, nz)"
+            if tk.count(_v) == 1:
+                tk = tk.replace(_v, f"(post ? {_v} : a_{_sp})", 1)
+        extra_to = _tempo_to_level_src(mpas_src)
     return (f"#define TEMPO_NZ_MAX {max_levels}\n#define TEMPO_WARP 1\n" + lb + _shared_pow(device_math_source)
             + device_math_source + col + t.corrected_warp(corrections) + layout_macros(words, "TM" in inline)
-            + _tail_kernel(col, work, tend)
-            + t._mpas_source("fast"))
+            + tk
+            + mpas_src + extra_to)
 
 
 # ---------------------------------------------------------------------------------------------------
@@ -1041,7 +1067,7 @@ def _options():
 
 
 @lru_cache(maxsize=None)
-def _modules(device: int, device_math_source: str, max_levels: int, inline: str = "", corrections: tuple = ()):
+def _modules(device: int, device_math_source: str, max_levels: int, inline: str = "", corrections: tuple = (), mixed: bool = False):
     import cupy as cp
     from cupy.cuda import compiler, driver, function, runtime
     from woof.hex.cuda_backend.aot import direct_image
@@ -1049,12 +1075,27 @@ def _modules(device: int, device_math_source: str, max_levels: int, inline: str 
     with cp.cuda.Device(device):
         arch = compiler._get_arch()
         mods = []
-        for src in (phase_source(device_math_source, max_levels, inline, corrections),
-                    tail_source(device_math_source, max_levels, inline, corrections)):
-            image = direct_image(src, _options(), arch)
-            module = function.Module()
-            module.load(image)
-            mods.append(module)
+        from woof.hex.turbo_controls import fwd_speed_enabled as _fwd_par_tempo
+        if _fwd_par_tempo():
+            srcs = (phase_source(device_math_source, max_levels, inline, corrections),
+                    tail_source(device_math_source, max_levels, inline, corrections))
+            opts = _options()
+            from woof.hex.fwd_speed_prewarm import wait_for as _prewarm_wait
+            _prewarm_wait('tempo')
+            from concurrent.futures import ThreadPoolExecutor
+            with ThreadPoolExecutor(max_workers=2) as _ex:
+                images = list(_ex.map(lambda s: direct_image(s, opts, arch), srcs))
+            for image in images:
+                module = function.Module()
+                module.load(image)
+                mods.append(module)
+        else:
+            for src in (phase_source(device_math_source, max_levels, inline, corrections),
+                        tail_source(device_math_source, max_levels, inline, corrections)):
+                image = direct_image(src, _options(), arch)
+                module = function.Module()
+                module.load(image)
+                mods.append(module)
         mp, ms = mods
         sizes = cp.empty(3, dtype=cp.uint64)
         ms.get_function("tempo_warp_sizes")((1,), (1,), (sizes,))
@@ -1126,7 +1167,8 @@ def launch_steps(*, device, nz, cells, steps, dt, f, bl, s, profiles, tables, fl
     """
     import cupy as cp
     from woof.hex.mpasphys.rrfs import tempo_v303 as t
-    mp, ms, sizes, resident, words = _modules(device, device_math_source, nz, inline_mode(), tuple(corrections))
+    from woof.hex.mpasphys.rrfs import tempo_math as _tempo_math
+    mp, ms, sizes, resident, words = _modules(device, device_math_source, nz, inline_mode(), tuple(corrections), _tempo_math.mixed_selected())
     blob = float_blob(tables)
     aero, hail, ml_bl, melt, hyper = (int(bool(v)) for v in flags)
     tiles = -(-cells // 32)

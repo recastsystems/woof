@@ -16,7 +16,7 @@
 //! sorting, which floats that level to the top of the ascending column, and
 //! then hand this function only `1 ..= n-1` of the sorted column.  The net
 //! effect is that **the surface level is excluded from every profile
-//! interpolation**: deliberately, and only surface pressure opts out by
+//! interpolation** — deliberately, and only surface pressure opts out by
 //! passing the full column.  See [`SURFACE_SENTINEL`] and
 //! [`sorted_column`].
 

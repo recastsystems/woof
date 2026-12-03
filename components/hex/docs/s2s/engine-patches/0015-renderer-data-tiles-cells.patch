@@ -1,0 +1,3942 @@
+diff --git a/tools/rustwx/Cargo.lock b/tools/rustwx/Cargo.lock
+index 07804ed693..533f692b93 100644
+--- a/tools/rustwx/Cargo.lock
++++ b/tools/rustwx/Cargo.lock
+@@ -4374,6 +4374,7 @@ dependencies = [
+  "rw-obs",
+  "rw-scoreboard",
+  "rw-store",
++ "rw-wxtiles",
+  "serde",
+  "serde_json",
+  "sha2",
+@@ -4384,6 +4385,20 @@ dependencies = [
+  "wx-radar 0.3.6",
+ ]
+ 
++[[package]]
++name = "rw-wxtiles"
++version = "0.1.0"
++dependencies = [
++ "flate2",
++ "image",
++ "rayon",
++ "rustwx-models",
++ "rustwx-products",
++ "rustwx-render",
++ "rw-mpas",
++ "serde_json",
++]
++
+ [[package]]
+ name = "ryu"
+ version = "1.0.23"
+diff --git a/tools/rustwx/Cargo.toml b/tools/rustwx/Cargo.toml
+index 22588dccc8..a918bd20bf 100644
+--- a/tools/rustwx/Cargo.toml
++++ b/tools/rustwx/Cargo.toml
+@@ -59,6 +59,7 @@ members = [
+ 
+     "crates/rw-cu99-launch",
+     "crates/rw-wrfbatch",
++    "crates/rw-wxtiles",
+     "crates/static-fields",
+ ]
+ ## `vendor/grib-core` is deliberately absent from both lists: the GRIB
+diff --git a/tools/rustwx/crates/rustwx-products/src/direct.rs b/tools/rustwx/crates/rustwx-products/src/direct.rs
+index 9578063bb9..87eeaff9c9 100644
+--- a/tools/rustwx/crates/rustwx-products/src/direct.rs
++++ b/tools/rustwx/crates/rustwx-products/src/direct.rs
+@@ -1240,6 +1240,8 @@ fn render_direct_composite_panel(
+         panel_requests.push(panel_request);
+     }
+     let request_build_ms = request_build_start.elapsed().as_millis();
++    // Each member map to a second output, if one is installed (maps-next data tiles; rustwx_render::sink).
++    rustwx_render::sink::offer_members(&panel_requests, spec.component_slugs, output_path);
+ 
+     let title = direct_panel_title_for_request(request, recipe.title);
+     let subtitle_left = request.subtitle_left_override.clone().unwrap_or_else(|| {
+diff --git a/tools/rustwx/crates/rustwx-products/src/plot_design.rs b/tools/rustwx/crates/rustwx-products/src/plot_design.rs
+index e4b8e2c1ad..5dd25c2b0f 100644
+--- a/tools/rustwx/crates/rustwx-products/src/plot_design.rs
++++ b/tools/rustwx/crates/rustwx-products/src/plot_design.rs
+@@ -664,16 +664,28 @@ pub fn apply_uh_track_style(request: &mut MapRenderRequest, values: &[f32]) {
+     .collect();
+ }
+ 
++/// The scale a contour layer's values are drawn at (times the stored units) and the units that gives: heights in
++/// decametres, sea-level pressure in hectopascals, anything else as stored. One place, so the contour levels and a
++/// second output's readout (the maps-next data tiles) cannot disagree.
++pub fn operational_contour_units(selector: FieldSelector) -> (f32, String) {
++    if selector.field == CanonicalField::GeopotentialHeight {
++        (0.1, "dam".to_string())
++    } else if selector.field == CanonicalField::PressureReducedToMeanSeaLevel {
++        (0.01, "hPa".to_string())
++    } else {
++        (1.0, selector.native_units().to_string())
++    }
++}
++
+ pub fn operational_contour_layer_for_values(
+     selector: FieldSelector,
+     values: &[f32],
+ ) -> Option<ContourLayer> {
+-    let data = if selector.field == CanonicalField::GeopotentialHeight {
+-        values.iter().map(|value| value * 0.1).collect()
+-    } else if selector.field == CanonicalField::PressureReducedToMeanSeaLevel {
+-        values.iter().map(|value| value * 0.01).collect()
+-    } else {
++    let (scale, _) = operational_contour_units(selector);
++    let data = if scale == 1.0 {
+         values.to_vec()
++    } else {
++        values.iter().map(|value| value * scale).collect()
+     };
+     let (levels, color, width, labels, major_every, major_width, show_extrema) = match selector {
+         FieldSelector { field: CanonicalField::IvtMagnitude, .. } => (vec![250.0], Color::BLACK, 2, true, None, None, false),
+diff --git a/tools/rustwx/crates/rustwx-products/src/publication.rs b/tools/rustwx/crates/rustwx-products/src/publication.rs
+index 44f96f9d52..6170531dd3 100644
+--- a/tools/rustwx/crates/rustwx-products/src/publication.rs
++++ b/tools/rustwx/crates/rustwx-products/src/publication.rs
+@@ -557,7 +557,31 @@ pub fn artifact_identity_from_bytes(bytes: &[u8]) -> ArtifactContentIdentity {
+ pub fn artifact_identity_from_path(
+     path: &Path,
+ ) -> Result<ArtifactContentIdentity, Box<dyn std::error::Error>> {
+-    Ok(artifact_identity_from_bytes(&fs::read(path)?))
++    match fs::read(path) {
++        Ok(bytes) => Ok(artifact_identity_from_bytes(&bytes)),
++        // A product a second output took in place of its PNG (maps-next data tiles under `RW_OUTPUTS=tiles`) has no
++        // picture: it is published with an empty artifact. THE BREAKAGE THIS PREVENTS: the lanes read the PNG back
++        // for its identity, found none, and the batch reported every such product as failed (repair round 1 kept
++        // the PNG on in every tile run for that reason alone).
++        Err(err) if err.kind() == std::io::ErrorKind::NotFound && rustwx_render::sink::taken_by_sink(path) => {
++            Ok(artifact_identity_from_bytes(&[]))
++        }
++        Err(err) => Err(err.into()),
++    }
++}
++
++#[cfg(test)]
++mod tiles_only_tests {
++    use super::*;
++
++    #[test]
++    fn a_product_a_sink_took_is_not_a_missing_file() {
++        let path = std::env::temp_dir().join(format!("tiles-only-{}.png", std::process::id()));
++        assert!(artifact_identity_from_path(&path).is_err(), "a missing picture nobody took is still an error");
++        rustwx_render::sink::note_taken(&path);
++        let id = artifact_identity_from_path(&path).expect("taken by the sink");
++        assert_eq!(id.bytes_len, 0);
++    }
+ }
+ 
+ pub fn fetch_key(planned_family: &str, request: &ModelRunRequest) -> String {
+diff --git a/tools/rustwx/crates/rustwx-render/src/lib.rs b/tools/rustwx/crates/rustwx-render/src/lib.rs
+index 11b812eb98..862983ef1c 100644
+--- a/tools/rustwx/crates/rustwx-render/src/lib.rs
++++ b/tools/rustwx/crates/rustwx-render/src/lib.rs
+@@ -26,6 +26,7 @@ mod rasterize_cuda;
+ mod render;
+ mod request;
+ mod text;
++pub mod sink;
+ pub mod theme;
+ pub mod weather;
+ 
+@@ -113,6 +114,7 @@ use crate::render::{
+     trim_vertical_canvas_whitespace,
+ };
+ pub use crate::text::{format_tick, format_tick_labels};
++pub use crate::render::{MarkRules, contour_extrema_candidates, mark_rules};
+ // The text primitives a SHEET of finished panels writes its shared header
+ // with (`rw_compare`): the same font owner and the same pixel sizes the
+ // panels' own titles use, so a header band does not bring a second face.
+@@ -652,7 +654,13 @@ impl RustRenderer {
+         {
+             return outcome;
+         }
+-        self.save_drawn_png(request, output_path.as_ref(), png_options, plot_style)
++        // A second output (maps-next data tiles, `sink.rs`) is handed the same finished request and the band
++        // list the PNG is coloured with. With no sink installed this is one atomic load.
++        if let Some(timing) = sink::intercept(request, output_path.as_ref(), plot_style) {
++            return Ok(timing);
++        }
++        // The highs and lows the picture draws go to the sink as well (`sink::around_png`).
++        sink::around_png(request, output_path.as_ref(), || self.save_drawn_png(request, output_path.as_ref(), png_options, plot_style))
+     }
+ 
+     /// Draw `request` and write it to `output_path`: the save path with no
+diff --git a/tools/rustwx/crates/rustwx-render/src/render.rs b/tools/rustwx/crates/rustwx-render/src/render.rs
+--- a/tools/rustwx/crates/rustwx-render/src/render.rs
++++ b/tools/rustwx/crates/rustwx-render/src/render.rs
+@@ -3039,7 +3039,7 @@
+ 
+ impl ContourLabelPlacer {
+     fn can_place(&mut self, rect: LabelRect) -> bool {
+-        let padded = rect.padded(4);
++        let padded = rect.padded(mark_rules().label_pad_px);
+         if self
+             .occupied
+             .iter()
+@@ -3100,8 +3100,9 @@
+ impl ContourLevelLabelState {
+     fn new(enabled: bool, layout: &Layout) -> Self {
+         let map_area = layout.map_w as u64 * layout.map_h as u64;
+-        let max_labels = ((map_area / 430_000) as usize).clamp(1, 3);
+-        let min_spacing = (layout.map_w.max(layout.map_h) as f64 / 6.5).clamp(120.0, 240.0);
++        let r = mark_rules();
++        let max_labels = ((map_area / r.label_area_per as u64) as usize).clamp(r.label_max_min, r.label_max_max);
++        let min_spacing = (layout.map_w.max(layout.map_h) as f64 / r.label_spacing_div).clamp(r.label_spacing_min, r.label_spacing_max);
+         Self {
+             enabled,
+             max_labels,
+@@ -3833,6 +3834,7 @@
+     img: &mut RgbaImage,
+     layout: &Layout,
+     overlay: &ContourOverlay,
++    contour_index: usize,
+     pixel_points: Option<&[Option<(f32, f32)>]>,
+     clip_mask: Option<&RgbaImage>,
+ ) {
+@@ -3840,68 +3842,18 @@
+     let source_nx = overlay.nx;
+     let source_data = &overlay.data;
+     let analysis_stride = extrema_analysis_stride(source_nx, source_ny);
+-    let (analysis_data, nx, ny) =
+-        extrema_analysis_grid(source_data, source_nx, source_ny, analysis_stride);
+-    if nx < 3 || ny < 3 {
+-        return;
+-    }
+-    let data = &analysis_data;
+-
+-    // Box-blur smoothing (3 passes ≈ Gaussian sigma~3)
+-    let mut smoothed = data.clone();
+-    let r = 5usize.min(ny / 4).min(nx / 4).max(1);
+-    for _ in 0..3 {
+-        smoothed = finite_box_blur(&smoothed, nx, ny, r);
+-    }
+-
+-    // No H or L on a field that spans less than one contour interval across the view: no isobar can close round
+-    // it, and its top tenth is noise. THE BREAKAGE THIS PREVENTS (verify-4 note, 22 Nov 2026): the Singapore-Riau
+-    // view at night spans 1014 to 1015.4 hPa with no isobar drawn, and was marked "H 1015.4" and "L 1014" over
+-    // small islands.
+-    if field_spans_under_one_interval(&overlay.levels, &smoothed) {
+-        return;
+-    }
+-
+-    // Find local extrema
+-    let source_window = (source_ny / 10).max(10).min(30);
+-    let window = source_window.div_ceil(analysis_stride).max(2).min(30);
+-    let edge = ((source_ny / 15).max(8)).div_ceil(analysis_stride).max(1);
+-    if nx <= edge.saturating_mul(2) || ny <= edge.saturating_mul(2) {
+-        return;
+-    }
+-    let local_max = sliding_window_extrema(&smoothed, nx, ny, window, true);
+-    let local_min = sliding_window_extrema(&smoothed, nx, ny, window, false);
+-    let Some((p20, p90)) = percentile_pair(data, 20, 90) else {
++    // The candidates are found as the data tiles find theirs (`contour_extrema_candidates`), with this layer's two
++    // rules on top: no H or L on a field spanning less than one contour interval, and none where its own mask says.
++    let Some((highs, lows)) = extrema_candidates_strided(
++        source_data,
++        source_nx,
++        source_ny,
++        analysis_stride,
++        Some(&overlay.levels),
++        overlay.no_extrema.as_deref(),
++    ) else {
+         return;
+     };
+-    let mut highs: Vec<(usize, usize, f64, f64)> = Vec::new();
+-    let mut lows: Vec<(usize, usize, f64, f64)> = Vec::new();
+-
+-    // The layer's own extrema mask at an analysis point's source point: bit 1 no H, bit 2 no L.
+-    let masked = |j: usize, i: usize, bit: u8| -> bool {
+-        let Some(mask) = overlay.no_extrema.as_deref() else {
+-            return false;
+-        };
+-        let source_j = (j * analysis_stride + analysis_stride / 2).min(source_ny.saturating_sub(1));
+-        let source_i = (i * analysis_stride + analysis_stride / 2).min(source_nx.saturating_sub(1));
+-        mask.get(source_j * source_nx + source_i).is_some_and(|m| m & bit != 0)
+-    };
+-    for j in edge..(ny - edge) {
+-        for i in edge..(nx - edge) {
+-            let idx = j * nx + i;
+-            let val = smoothed[j * nx + i];
+-            if !val.is_finite() {
+-                continue;
+-            }
+-            let raw_value = data[idx];
+-            if raw_value > p90 && val == local_max[idx] && !masked(j, i, 1) {
+-                highs.push((j, i, raw_value, val));
+-            }
+-            if raw_value < p20 && val == local_min[idx] && !masked(j, i, 2) {
+-                lows.push((j, i, raw_value, val));
+-            }
+-        }
+-    }
+ 
+     // Convert grid (j,i) to pixel coordinates
+     let to_px = |j: usize, i: usize| -> Option<(i32, i32)> {
+@@ -3951,6 +3903,8 @@
+                     score,
+                     px,
+                     py,
++                    j,
++                    i,
+                 })
+             })
+             .collect(),
+@@ -3966,17 +3920,29 @@
+                     score,
+                     px,
+                     py,
++                    j,
++                    i,
+                 })
+             })
+             .collect(),
+         false,
+         layout,
+     );
++    // The marks this picture shows, in grid space (a second output gives a globe the renderer's own choice for
++    // this grid: `sink::note_extrema`). With the analysis stride above 1 the place is the analysis cell's.
++    let grid_of = |c: &ExtremaCandidate| {
++        (
++            (c.j * analysis_stride + analysis_stride / 2).min(source_ny.saturating_sub(1)),
++            (c.i * analysis_stride + analysis_stride / 2).min(source_nx.saturating_sub(1)),
++            c.value,
++            c.score,
++        )
++    };
++    crate::sink::note_extrema(contour_index, highs.iter().map(grid_of).collect(), lows.iter().map(grid_of).collect());
+ 
+     // Deep royal blue for H, brick red for L — saturated enough to read as
+     // labels but muted so they don't feel neon over colored data.
+-    let h_color = Rgba::new(24, 84, 168);
+-    let l_color = Rgba::new(176, 46, 42);
++    let (h_color, l_color) = extrema_colors();
+     let halo = Rgba { a: 230, ..layout.halo };
+ 
+     for point in &highs {
+@@ -4006,12 +3972,149 @@
+     }
+ }
+ 
++/// How the PNG lane spaces its contour labels and its H/L marks on a map of a given size, and the marks'
++/// colours: named once here, used by the drawing below, and handed to other outputs (maps-next data tiles write
++/// them beside each contour plane, so a globe spaces the renderer's marks by the renderer's own rules on its
++/// own screen).
++#[derive(Debug, Clone, Copy)]
++pub struct MarkRules {
++    /// A level's labels: at least `max(w, h) / label_spacing_div` apart, clamped to the min and max.
++    pub label_spacing_div: f64,
++    pub label_spacing_min: f64,
++    pub label_spacing_max: f64,
++    /// A level's labels: one per `label_area_per` square pixels of map, clamped to the min and max.
++    pub label_area_per: f64,
++    pub label_max_min: usize,
++    pub label_max_max: usize,
++    /// Labels keep this many pixels between their boxes.
++    pub label_pad_px: i32,
++    /// H and L: at least `min(w, h) * extrema_spacing_frac` apart, clamped; one per `extrema_area_per`, clamped.
++    pub extrema_spacing_frac: f64,
++    pub extrema_spacing_min: f64,
++    pub extrema_spacing_max: f64,
++    pub extrema_area_per: f64,
++    pub extrema_max_min: usize,
++    pub extrema_max_max: usize,
++    pub high: Rgba,
++    pub low: Rgba,
++}
++
++pub fn mark_rules() -> MarkRules {
++    MarkRules {
++        label_spacing_div: 6.5,
++        label_spacing_min: 120.0,
++        label_spacing_max: 240.0,
++        label_area_per: 430_000.0,
++        label_max_min: 1,
++        label_max_max: 3,
++        label_pad_px: 4,
++        extrema_spacing_frac: 0.24,
++        extrema_spacing_min: 170.0,
++        extrema_spacing_max: 280.0,
++        extrema_area_per: 450_000.0,
++        extrema_max_min: 2,
++        extrema_max_max: 3,
++        // Deep royal blue for H, brick red for L: saturated enough to read as labels but muted so they don't
++        // feel neon over coloured data.
++        high: Rgba::new(24, 84, 168),
++        low: Rgba::new(176, 46, 42),
++    }
++}
++
++fn extrema_colors() -> (Rgba, Rgba) {
++    let r = mark_rules();
++    (r.high, r.low)
++}
++
++/// The H and L candidates the PNG lane's extrema pass finds on a grid, in grid space and before its spacing on
++/// a picture: `(row, column, value, smoothed score)`, highs then lows. `None` where the grid is too small.
++pub fn contour_extrema_candidates(data: &[f64], nx: usize, ny: usize) -> Option<(Vec<(usize, usize, f64, f64)>, Vec<(usize, usize, f64, f64)>)> {
++    extrema_candidates_strided(data, nx, ny, 1, None, None)
++}
++
++#[allow(clippy::type_complexity)]
++fn extrema_candidates_strided(
++    source_data: &[f64],
++    source_nx: usize,
++    source_ny: usize,
++    analysis_stride: usize,
++    levels: Option<&[f64]>,
++    no_extrema: Option<&[u8]>,
++) -> Option<(Vec<(usize, usize, f64, f64)>, Vec<(usize, usize, f64, f64)>)> {
++    let (analysis_data, nx, ny) =
++        extrema_analysis_grid(source_data, source_nx, source_ny, analysis_stride);
++    if nx < 3 || ny < 3 {
++        return None;
++    }
++    let data = &analysis_data;
++
++    // Box-blur smoothing (3 passes ≈ Gaussian sigma~3)
++    let mut smoothed = data.clone();
++    let r = 5usize.min(ny / 4).min(nx / 4).max(1);
++    for _ in 0..3 {
++        smoothed = finite_box_blur(&smoothed, nx, ny, r);
++    }
++
++    // No H or L on a field that spans less than one contour interval across the view: no isobar can close round
++    // it, and its top tenth is noise. THE BREAKAGE THIS PREVENTS (verify-4 note, 22 Nov 2026): the Singapore-Riau
++    // view at night spans 1014 to 1015.4 hPa with no isobar drawn, and was marked "H 1015.4" and "L 1014" over
++    // small islands.
++    if levels.is_some_and(|levels| field_spans_under_one_interval(levels, &smoothed)) {
++        return None;
++    }
++
++    // Find local extrema
++    let source_window = (source_ny / 10).max(10).min(30);
++    let window = source_window.div_ceil(analysis_stride).max(2).min(30);
++    let edge = ((source_ny / 15).max(8)).div_ceil(analysis_stride).max(1);
++    if nx <= edge.saturating_mul(2) || ny <= edge.saturating_mul(2) {
++        return None;
++    }
++    let local_max = sliding_window_extrema(&smoothed, nx, ny, window, true);
++    let local_min = sliding_window_extrema(&smoothed, nx, ny, window, false);
++    let Some((p20, p90)) = percentile_pair(data, 20, 90) else {
++        return None;
++    };
++    let mut highs: Vec<(usize, usize, f64, f64)> = Vec::new();
++    let mut lows: Vec<(usize, usize, f64, f64)> = Vec::new();
++
++    // The layer's own extrema mask at an analysis point's source point: bit 1 no H, bit 2 no L.
++    let masked = |j: usize, i: usize, bit: u8| -> bool {
++        let Some(mask) = no_extrema else {
++            return false;
++        };
++        let source_j = (j * analysis_stride + analysis_stride / 2).min(source_ny.saturating_sub(1));
++        let source_i = (i * analysis_stride + analysis_stride / 2).min(source_nx.saturating_sub(1));
++        mask.get(source_j * source_nx + source_i).is_some_and(|m| m & bit != 0)
++    };
++    for j in edge..(ny - edge) {
++        for i in edge..(nx - edge) {
++            let idx = j * nx + i;
++            let val = smoothed[j * nx + i];
++            if !val.is_finite() {
++                continue;
++            }
++            let raw_value = data[idx];
++            if raw_value > p90 && val == local_max[idx] && !masked(j, i, 1) {
++                highs.push((j, i, raw_value, val));
++            }
++            if raw_value < p20 && val == local_min[idx] && !masked(j, i, 2) {
++                lows.push((j, i, raw_value, val));
++            }
++        }
++    }
++    Some((highs, lows))
++}
++
+ #[derive(Debug, Clone, Copy)]
+ struct ExtremaCandidate {
+     value: f64,
+     score: f64,
+     px: i32,
+     py: i32,
++    /// The candidate's analysis cell (row, column).
++    j: usize,
++    i: usize,
+ }
+ 
+ fn select_extrema_labels(
+@@ -4045,12 +4148,14 @@
+ }
+ 
+ fn extrema_label_min_spacing_px(layout: &Layout) -> f64 {
+-    (layout.map_w.min(layout.map_h) as f64 * 0.24).clamp(170.0, 280.0)
++    let r = mark_rules();
++    (layout.map_w.min(layout.map_h) as f64 * r.extrema_spacing_frac).clamp(r.extrema_spacing_min, r.extrema_spacing_max)
+ }
+ 
+ fn extrema_label_max_per_kind(layout: &Layout) -> usize {
+     let area = layout.map_w as f64 * layout.map_h as f64;
+-    ((area / 450_000.0).round() as usize).clamp(2, 3)
++    let r = mark_rules();
++    ((area / r.extrema_area_per).round() as usize).clamp(r.extrema_max_min, r.extrema_max_max)
+ }
+ 
+ fn draw_extrema_marker(
+@@ -4854,10 +4959,10 @@
+     contour_profile.label_draw_ms = contour_profile
+         .label_draw_ms
+         .saturating_add(label_draw_start.elapsed().as_millis());
+-    for contour in &opts.contours {
++    for (contour_index, contour) in opts.contours.iter().enumerate() {
+         if contour.show_extrema && contour.nx >= 20 && contour.ny >= 20 {
+             let extrema_start = Instant::now();
+-            draw_extrema_labels(img, layout, contour, projected_pixels, draw_clip_mask);
++            draw_extrema_labels(img, layout, contour, contour_index, projected_pixels, draw_clip_mask);
+             contour_profile.extrema_ms = contour_profile
+                 .extrema_ms
+                 .saturating_add(extrema_start.elapsed().as_millis());
+diff --git a/tools/rustwx/crates/rustwx-render/src/sink.rs b/tools/rustwx/crates/rustwx-render/src/sink.rs
+new file mode 100644
+index 0000000000..e333084cee
+--- /dev/null
++++ b/tools/rustwx/crates/rustwx-render/src/sink.rs
+@@ -0,0 +1,136 @@
++//! A second output beside the PNG for every finished product (maps-next data tiles).
++//!
++//! Every lane (direct, derived, generic `var:`, windowed) ends in the save path with one finished
++//! [`MapRenderRequest`]: the plane in display units, its colour scale, its contour layers and its wind
++//! layers. The colour bands the PNG is drawn with are built from that request by [`crate::build_colormap`]
++//! under the active plot style. A sink installed here is handed the same request and the same band list,
++//! built once, before the PNG is drawn, so a second output made from them cannot drift from the picture:
++//! one product-table row, one value array, one band list.
++//!
++//! With no sink installed this is one atomic load and nothing changes.
++
++use std::collections::HashSet;
++use std::path::{Path, PathBuf};
++use std::sync::{Mutex, OnceLock};
++use std::time::Instant;
++
++use crate::colormap::{ColormapBuildOptions, LeveledColormap};
++use crate::presentation::StaticPlotStyle;
++use crate::request::MapRenderRequest;
++use crate::RenderSaveTiming;
++
++/// What a second output does with each finished product.
++pub trait ProductSink: Send + Sync {
++    /// `colormap` is the exact band list the PNG of `request` is coloured with. Returns true when the PNG is
++    /// to be drawn as well, false when this product is to have the sink's output only.
++    fn accept(&self, request: &MapRenderRequest, colormap: &LeveledColormap, output_path: &Path) -> bool;
++    /// A composite sheet (one PNG of several member maps, such as the four precipitation-type categories): each
++    /// member's request, its own product-table slug and its band list. The sheet's PNG is drawn as before.
++    fn accept_members(&self, _members: &[(&MapRenderRequest, &str, LeveledColormap)], _output_path: &Path) {}
++    /// After the PNG of a product the sink accepted is drawn: the highs and lows that picture shows, per contour
++    /// layer of the request (index, then `(row, column, value, score)` of each, in the order the picture chose them).
++    fn drawn(&self, _request: &MapRenderRequest, _output_path: &Path, _extrema: &[DrawnExtrema]) {}
++}
++
++/// The highs and lows one contour layer's picture shows, as the PNG lane chose them on its canvas.
++#[derive(Debug, Clone, Default)]
++pub struct DrawnExtrema {
++    pub contour: usize,
++    pub highs: Vec<(usize, usize, f64, f64)>,
++    pub lows: Vec<(usize, usize, f64, f64)>,
++}
++
++thread_local! {
++    static DRAWN: std::cell::RefCell<Option<Vec<DrawnExtrema>>> = const { std::cell::RefCell::new(None) };
++}
++
++/// Called by the extrema pass with what this picture shows: kept only while a sink is waiting for this PNG.
++pub(crate) fn note_extrema(contour: usize, highs: Vec<(usize, usize, f64, f64)>, lows: Vec<(usize, usize, f64, f64)>) {
++    DRAWN.with(|d| {
++        if let Some(v) = d.borrow_mut().as_mut() {
++            v.push(DrawnExtrema { contour, highs, lows });
++        }
++    });
++}
++
++/// Around the drawing of a PNG the sink accepted: start recording, draw, hand the sink what was drawn.
++pub(crate) fn around_png<R>(request: &MapRenderRequest, output_path: &Path, draw: impl FnOnce() -> R) -> R {
++    let Some(sink) = SINK.get().filter(|_| !BYPASS.with(|b| b.get())) else { return draw() };
++    DRAWN.with(|d| *d.borrow_mut() = Some(Vec::new()));
++    let out = draw();
++    let drawn = DRAWN.with(|d| d.borrow_mut().take()).unwrap_or_default();
++    sink.drawn(request, output_path, &drawn);
++    out
++}
++
++static SINK: OnceLock<Box<dyn ProductSink>> = OnceLock::new();
++
++/// Output paths whose product a sink took in place of the PNG (`RW_OUTPUTS=tiles`): no picture was written there.
++static TAKEN: Mutex<Option<HashSet<PathBuf>>> = Mutex::new(None);
++
++/// Record that the product meant for `path` went to the sink alone, with no PNG.
++pub fn note_taken(path: &Path) {
++    if let Ok(mut t) = TAKEN.lock() {
++        t.get_or_insert_with(HashSet::new).insert(path.to_path_buf());
++    }
++}
++
++/// Whether a sink took the product meant for `path` with no PNG: the lanes' bookkeeping (the artifact identity
++/// read back from the written file) asks this before calling a missing picture a failure.
++pub fn taken_by_sink(path: &Path) -> bool {
++    TAKEN.lock().ok().is_some_and(|t| t.as_ref().is_some_and(|s| s.contains(path)))
++}
++
++/// Install the process's sink. False when one is already installed (the first one stays).
++pub fn install(sink: Box<dyn ProductSink>) -> bool {
++    SINK.set(sink).is_ok()
++}
++
++/// The band list a PNG of `request` is coloured with under `plot_style` (the rasteriser's own call).
++pub fn colormap_for(request: &MapRenderRequest, plot_style: StaticPlotStyle) -> LeveledColormap {
++    crate::build_colormap(
++        &request.scale,
++        ColormapBuildOptions { render_density: plot_style.render_density(request.render_density), legend: request.legend },
++    )
++}
++
++thread_local! {
++    static BYPASS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
++}
++
++/// Run `f` with the sink out of the way on this thread (a sink drawing a PNG of its own, such as the parity
++/// test's fill-only picture, must not be handed it again).
++pub fn without_sink<R>(f: impl FnOnce() -> R) -> R {
++    BYPASS.with(|b| b.set(true));
++    let out = f();
++    BYPASS.with(|b| b.set(false));
++    out
++}
++
++/// Called by the save path. `Some` when the sink took the product and no PNG is to be drawn.
++pub(crate) fn intercept(request: &MapRenderRequest, output_path: &Path, plot_style: StaticPlotStyle) -> Option<RenderSaveTiming> {
++    if BYPASS.with(|b| b.get()) {
++        return None;
++    }
++    let sink = SINK.get()?;
++    let started = Instant::now();
++    let cmap = colormap_for(request, plot_style);
++    if sink.accept(request, &cmap, output_path) {
++        return None;
++    }
++    note_taken(output_path);
++    Some(RenderSaveTiming {
++        total_ms: started.elapsed().as_millis(),
++        georeference_absent_reason: Some("data tiles only: no PNG was drawn for this product".to_string()),
++        ..Default::default()
++    })
++}
++
++/// Called by the composite-sheet path with its member maps before the sheet is drawn.
++pub fn offer_members(members: &[MapRenderRequest], member_slugs: &[&str], output_path: &Path) {
++    let Some(sink) = SINK.get() else { return };
++    let style = StaticPlotStyle::from_env();
++    let rows: Vec<(&MapRenderRequest, &str, LeveledColormap)> =
++        members.iter().zip(member_slugs.iter()).map(|(r, s)| (r, *s, colormap_for(r, style))).collect();
++    sink.accept_members(&rows, output_path);
++}
+diff --git a/tools/rustwx/crates/rw-mpas/src/weights.rs b/tools/rustwx/crates/rw-mpas/src/weights.rs
+index be35a3288e..34384ec396 100644
+--- a/tools/rustwx/crates/rw-mpas/src/weights.rs
++++ b/tools/rustwx/crates/rw-mpas/src/weights.rs
+@@ -477,7 +477,7 @@ pub(crate) fn unit_vector(lat_deg: f64, lon_deg: f64) -> [f64; 3] {
+ /// implicitly: `order[lo..hi]` is a subtree and its median is its root, so
+ /// there is one permutation vector and no per-node allocation.
+ #[derive(Debug)]
+-pub(crate) struct KdTree {
++pub struct KdTree {
+     points: Vec<[f64; 3]>,
+     order: Vec<u32>,
+     /// Split axis chosen for each subtree root, indexed by the median slot.
+@@ -588,7 +588,7 @@ impl KdTree {
+         }
+     }
+ 
+-    pub(crate) fn build(points: Vec<[f64; 3]>) -> KdTree {
++    pub fn build(points: Vec<[f64; 3]>) -> KdTree {
+         let n = points.len();
+         let mut order: Vec<u32> = (0..n as u32).collect();
+         let mut axis = vec![0u8; n];
+@@ -602,7 +602,7 @@ impl KdTree {
+ 
+     /// Index of the nearest stored point to `target`, by squared chord
+     /// distance, with the distance.
+-    pub(crate) fn nearest(&self, target: [f64; 3]) -> (u32, f64) {
++    pub fn nearest(&self, target: [f64; 3]) -> (u32, f64) {
+         let mut best = (u32::MAX, f64::INFINITY);
+         self.search(0, self.order.len(), target, &mut best);
+         best
+diff --git a/tools/rustwx/crates/rw-wrfbatch/Cargo.toml b/tools/rustwx/crates/rw-wrfbatch/Cargo.toml
+index dc460dabdf..897c382de0 100644
+--- a/tools/rustwx/crates/rw-wrfbatch/Cargo.toml
++++ b/tools/rustwx/crates/rw-wrfbatch/Cargo.toml
+@@ -124,6 +124,7 @@ rustwx-render = { path = "../rustwx-render" }
+ # Point columns (soundings, meteograms) off an MPAS history, interpolated with
+ # the same linear map the product remap draws maps with.
+ rw-mpas = { path = "../rw-mpas" }
++rw-wxtiles = { path = "../rw-wxtiles" }
+ rustwx-models = { path = "../rustwx-models" }
+ rustwx-products = { path = "../rustwx-products" }
+ rusty-weather = { path = "../rusty-weather" }
+diff --git a/tools/rustwx/crates/rw-wrfbatch/src/main.rs b/tools/rustwx/crates/rw-wrfbatch/src/main.rs
+index 03be493035..77aee22295 100644
+--- a/tools/rustwx/crates/rw-wrfbatch/src/main.rs
++++ b/tools/rustwx/crates/rw-wrfbatch/src/main.rs
+@@ -3778,6 +3778,8 @@ fn render_main() -> ExitCode {
+         return match result { Ok(()) => ExitCode::SUCCESS, Err(message) => { eprintln!("FAILED\t{message}"); ExitCode::FAILURE } };
+     }
+     let _ = std::hint::black_box(GPUWM_BRIDGE_SOURCE_REV_STAMP);
++    // RW_OUTPUTS=png,tiles: the data tiles beside every PNG (maps-next; rw-wxtiles).
++    rw_wxtiles::install_from_env();
+     if std::env::args().nth(1).as_deref() == Some("--worker-abi") {
+         println!("{}", worker::ABI_MARKER);
+         return ExitCode::SUCCESS;
+diff --git a/tools/rustwx/crates/rw-wxtiles/Cargo.toml b/tools/rustwx/crates/rw-wxtiles/Cargo.toml
+new file mode 100644
+index 0000000000..7c6c7c0bd0
+--- /dev/null
++++ b/tools/rustwx/crates/rw-wxtiles/Cargo.toml
+@@ -0,0 +1,26 @@
++# Data tiles for the WOOF globe, written beside the PNG by the same save path (maps-next).
++[package]
++name = "rw-wxtiles"
++version = "0.1.0"
++edition.workspace = true
++license.workspace = true
++publish.workspace = true
++rust-version.workspace = true
++
++[lib]
++name = "rw_wxtiles"
++path = "src/lib.rs"
++
++[[bin]]
++name = "rw_wxtiles"
++path = "src/bin/rw_wxtiles.rs"
++
++[dependencies]
++rayon.workspace = true
++serde_json = { workspace = true }
++flate2 = { version = "1", default-features = false, features = ["rust_backend"] }
++rustwx-render = { path = "../rustwx-render" }
++rustwx-models = { path = "../rustwx-models" }
++rustwx-products = { path = "../rustwx-products" }
++rw-mpas = { path = "../rw-mpas" }
++image = { version = "0.25", default-features = false, features = ["png"] }
+diff --git a/tools/rustwx/crates/rw-wxtiles/src/bin/rw_wxtiles.rs b/tools/rustwx/crates/rw-wxtiles/src/bin/rw_wxtiles.rs
+new file mode 100644
+index 0000000000..fd5534a8ea
+--- /dev/null
++++ b/tools/rustwx/crates/rw-wxtiles/src/bin/rw_wxtiles.rs
+@@ -0,0 +1,95 @@
++//! `rw_wxtiles pack --root DIR --grids g,p,c [--run-json FILE]`: join every grid's parts into one `.wpk` per
++//! plane-hour and write the manifest. `rw_wxtiles probe --root DIR --plane P --hour H --lat LAT --lon LON`:
++//! the value a texel holds at a place, for checking a readout.
++
++use std::path::PathBuf;
++use std::time::Instant;
++
++use rw_wxtiles::codec::{Delta, decode_tile};
++use rw_wxtiles::coding::Coder;
++use rw_wxtiles::cube::{TILE, face_of, texel_of, vec_of};
++
++fn arg(args: &[String], name: &str) -> Option<String> {
++    args.iter().position(|a| a == name).and_then(|i| args.get(i + 1).cloned())
++}
++
++fn main() {
++    let args: Vec<String> = std::env::args().collect();
++    let root = PathBuf::from(arg(&args, "--root").expect("--root DIR"));
++    match args.get(1).map(String::as_str) {
++        Some("pack") => {
++            let grids: Vec<String> = arg(&args, "--grids").unwrap_or_else(|| "g".into()).split(',').map(String::from).collect();
++            let run = arg(&args, "--run-json").map(|p| serde_json::from_slice(&std::fs::read(p).unwrap()).unwrap()).unwrap_or(serde_json::json!({}));
++            let t0 = Instant::now();
++            let m = rw_wxtiles::pack::pack_all(&root, &grids, run).expect("pack");
++            println!("PACKED\tplanes={}\thours={}\tbytes={}\t{} ms", m["planes"].as_object().map_or(0, |o| o.len()), m["hours"].as_array().map_or(0, |a| a.len()), m["bytes"], t0.elapsed().as_millis());
++        }
++        Some("probe") => {
++            let plane = arg(&args, "--plane").unwrap();
++            let hour: u32 = arg(&args, "--hour").unwrap().parse().unwrap();
++            let lat: f64 = arg(&args, "--lat").unwrap().parse().unwrap();
++            let lon: f64 = arg(&args, "--lon").unwrap().parse().unwrap();
++            let style: serde_json::Value = serde_json::from_slice(&std::fs::read(root.join("style").join(format!("{plane}.json"))).unwrap()).unwrap();
++            let coding = &style["coding"];
++            let coder = match coding["type"].as_str() {
++                Some("band") => Coder::band_masked(&serde_json::from_value::<Vec<f64>>(style["edges"].clone()).unwrap(), style["maskBelow"].as_f64()),
++                Some("linear") => Coder::Linear { lo: coding["lo"].as_f64().unwrap(), hi: coding["hi"].as_f64().unwrap() },
++                _ => Coder::Wind,
++            };
++            let file = std::fs::read(root.join("planes").join(&plane).join(format!("{hour:03}.wpk"))).unwrap();
++            let hl = u32::from_le_bytes(file[4..8].try_into().unwrap()) as usize;
++            let header: serde_json::Value = serde_json::from_slice(&file[8..8 + hl]).unwrap();
++            let p = vec_of(lat, lon);
++            let f = face_of(p);
++            for t in header["tiles"].as_array().unwrap() {
++                let t: Vec<u64> = t.as_array().unwrap().iter().map(|x| x.as_u64().unwrap()).collect();
++                let level = t[0] as u8;
++                if t[1] as usize != f {
++                    continue;
++                }
++                let (gx, gy) = texel_of(f, p, level);
++                if gx / TILE != t[2] as usize || gy / TILE != t[3] as usize {
++                    continue;
++                }
++                let blob = &file[8 + hl + t[4] as usize..8 + hl + t[4] as usize + t[5] as usize];
++                let delta = if coding["type"] == "wind" { Delta::Bytes } else { Delta::Word };
++                let codes = decode_tile(blob, delta);
++                let code = codes[(gy % TILE) * TILE + gx % TILE];
++                match Coder::decode_wind(code).filter(|_| coding["type"] == "wind") {
++                    Some((u, v)) => println!("L{level}\tcode {code}\tu {u:.2} v {v:.2} kt\tspeed {:.2}", u.hypot(v)),
++                    None => println!("L{level}\tcode {code}\tvalue {}", coder.decode(code)),
++                }
++            }
++        }
++        Some("parity") => {
++            // rw_wxtiles parity --root DIR --plane P --hour H --png FILL.png --level L [--read nearest|bilinear]
++            //   [--offset 0|0.5] [--diff OUT.png]: the shader's colour at every pixel of the renderer's fill-only PNG.
++            let plane = arg(&args, "--plane").unwrap();
++            let hour: u32 = arg(&args, "--hour").unwrap().parse().unwrap();
++            let png = PathBuf::from(arg(&args, "--png").unwrap());
++            let geo_path = png.with_extension("georef.json");
++            let georef: rustwx_render::PanelGeoReference = serde_json::from_slice(&std::fs::read(&geo_path).expect("the PNG's georeference")).expect("a georeference");
++            let style: serde_json::Value = serde_json::from_slice(&std::fs::read(root.join("style").join(format!("{plane}.json"))).unwrap()).unwrap();
++            let mut wpk = rw_wxtiles::parity::Wpk::open(&root.join("planes").join(&plane).join(format!("{hour:03}.wpk")), Delta::Word).expect("the plane-hour");
++            let level: u8 = arg(&args, "--level").map(|l| l.parse().unwrap()).unwrap_or_else(|| *wpk.levels().last().unwrap());
++            let o = rw_wxtiles::parity::Options {
++                level,
++                bilinear: arg(&args, "--read").as_deref() != Some("nearest"),
++                offset: arg(&args, "--offset").map(|v| v.parse().unwrap()).unwrap_or(0.0),
++            };
++            let diff = arg(&args, "--diff").map(PathBuf::from);
++            let mut r = if args.iter().any(|a| a == "--scan") {
++                {
++                    let reg: Vec<f64> = arg(&args, "--region").unwrap_or_else(|| "0,1,0,1".into()).split(',').map(|x| x.parse().unwrap()).collect();
++                    rw_wxtiles::parity::scan(&png, &georef, &mut wpk, &style, o.level, o.bilinear, [reg[0], reg[1], reg[2], reg[3]])
++                }
++            } else {
++                rw_wxtiles::parity::compare(&png, &georef, &mut wpk, &style, &o, diff.as_deref())
++            };
++            r["plane"] = serde_json::json!(plane);
++            r["hour"] = serde_json::json!(hour);
++            println!("{r}");
++        }
++        _ => eprintln!("usage: rw_wxtiles pack --root DIR --grids a,b,c [--run-json F] | probe --root DIR --plane P --hour H --lat Y --lon X | parity --root DIR --plane P --hour H --png F --level L [--read nearest|bilinear] [--offset X] [--diff D]"),
++    }
++}
+diff --git a/tools/rustwx/crates/rw-wxtiles/src/codec.rs b/tools/rustwx/crates/rw-wxtiles/src/codec.rs
+new file mode 100644
+index 0000000000..56dc4beec5
+--- /dev/null
++++ b/tools/rustwx/crates/rw-wxtiles/src/codec.rs
+@@ -0,0 +1,102 @@
++//! The tile codec: differences along each row, a byte shuffle, then deflate (zlib framing, which a browser
++//! inflates natively with `DecompressionStream("deflate")`).
++//!
++//! A 16-bit plane takes differences of whole codes (wrapping), then splits them into a high-byte plane and a
++//! low-byte plane. The packed wind plane takes differences byte by byte, because its two bytes are two numbers.
++//! The browser undoes it in `wx/decode.ts`, which is this file read backwards line for line.
++
++use std::io::Write;
++
++use flate2::Compression;
++use flate2::write::ZlibEncoder;
++
++use crate::cube::{TILE, TILE_TEXELS};
++
++/// How a plane's codes are differenced.
++#[derive(Debug, Clone, Copy, PartialEq, Eq)]
++pub enum Delta {
++    /// 16-bit codes: one number a texel.
++    Word,
++    /// Two 8-bit numbers a texel (wind: u high, v low).
++    Bytes,
++}
++
++pub fn encode_tile(codes: &[u16], delta: Delta, level: u32) -> Vec<u8> {
++    debug_assert_eq!(codes.len(), TILE_TEXELS);
++    let mut planes = vec![0u8; 2 * TILE_TEXELS];
++    let (hi, lo) = planes.split_at_mut(TILE_TEXELS);
++    for y in 0..TILE {
++        let row = &codes[y * TILE..(y + 1) * TILE];
++        match delta {
++            Delta::Word => {
++                // Zigzag: a small step down becomes a small number, so the high-byte plane is nearly all zeros.
++                let mut prev = 0u16;
++                for (x, &c) in row.iter().enumerate() {
++                    let d = c.wrapping_sub(prev) as i16;
++                    prev = c;
++                    let z = ((d << 1) ^ (d >> 15)) as u16;
++                    hi[y * TILE + x] = (z >> 8) as u8;
++                    lo[y * TILE + x] = z as u8;
++                }
++            }
++            Delta::Bytes => {
++                let (mut ph, mut pl) = (0u8, 0u8);
++                for (x, &c) in row.iter().enumerate() {
++                    let (h, l) = ((c >> 8) as u8, c as u8);
++                    hi[y * TILE + x] = h.wrapping_sub(ph);
++                    lo[y * TILE + x] = l.wrapping_sub(pl);
++                    ph = h;
++                    pl = l;
++                }
++            }
++        }
++    }
++    let mut z = ZlibEncoder::new(Vec::with_capacity(TILE_TEXELS / 4), Compression::new(level));
++    z.write_all(&planes).expect("deflate into memory");
++    z.finish().expect("deflate into memory")
++}
++
++pub fn decode_tile(blob: &[u8], delta: Delta) -> Vec<u16> {
++    use flate2::read::ZlibDecoder;
++    use std::io::Read;
++    let mut planes = Vec::with_capacity(2 * TILE_TEXELS);
++    ZlibDecoder::new(blob).read_to_end(&mut planes).expect("inflate a tile");
++    let (hi, lo) = planes.split_at(TILE_TEXELS);
++    let mut out = vec![0u16; TILE_TEXELS];
++    for y in 0..TILE {
++        match delta {
++            Delta::Word => {
++                let mut prev = 0u16;
++                for x in 0..TILE {
++                    let i = y * TILE + x;
++                    let z = ((hi[i] as u16) << 8) | lo[i] as u16;
++                    let d = ((z >> 1) as i16) ^ -((z & 1) as i16);
++                    prev = prev.wrapping_add(d as u16);
++                    out[i] = prev;
++                }
++            }
++            Delta::Bytes => {
++                let (mut ph, mut pl) = (0u8, 0u8);
++                for x in 0..TILE {
++                    let i = y * TILE + x;
++                    ph = ph.wrapping_add(hi[i]);
++                    pl = pl.wrapping_add(lo[i]);
++                    out[i] = ((ph as u16) << 8) | pl as u16;
++                }
++            }
++        }
++    }
++    out
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++    #[test]
++    fn round_trip() {
++        let codes: Vec<u16> = (0..TILE_TEXELS).map(|i| ((i * 37) % 65536) as u16 ^ (i as u16 >> 3)).collect();
++        for d in [Delta::Word, Delta::Bytes] {
++            assert_eq!(decode_tile(&encode_tile(&codes, d, 6), d), codes);
++        }
++    }
++}
+diff --git a/tools/rustwx/crates/rw-wxtiles/src/coding.rs b/tools/rustwx/crates/rw-wxtiles/src/coding.rs
+new file mode 100644
+index 0000000000..f1ab583eaf
+--- /dev/null
++++ b/tools/rustwx/crates/rw-wxtiles/src/coding.rs
+@@ -0,0 +1,201 @@
++//! Value codes: every tile texel is a 16-bit code, 0 meaning "no value here" (off the domain, NaN, masked).
++//!
++//! * **Band space** for any plane with a colour table: the renderer's own densified band list gives the
++//!   codes. Band `i` owns `s` codes from `B + i*s`, so the colour of a code is `colors[(code - B) / s]`, the
++//!   PNG's band for every edge whatever its spacing, and a readout keeps `s` steps inside each band. Values
++//!   below the table take a linear tail in `[1, B)`, values above it a linear tail in `[C, 65535]`, so a
++//!   952 hPa low still reads 952.
++//! * **Linear** over a fixed range for a contour-only plane (MSLP, heights).
++//! * **Wind**: u in the high byte, v in the low byte, 128 meaning calm, on one fixed curve for every wind plane:
++//!   code offset `q` stands for `q (1 + |q| / WIND_K)` knots, 1 kt a step near calm and 300 kt at the end. One curve
++//!   for every window and hour of every plane: the step was chosen per window from its own strongest wind, and the
++//!   style kept the first window's (check 3, defect 3: aloft, the whole-Earth window's jet chose 2 kt a step and the
++//!   regional windows, written at 1 kt, read twice their wind).
++//!
++//! `wx/coding.ts` in the site holds the same three functions backwards.
++
++use serde_json::{Value, json};
++
++pub const BELOW_CODES: u16 = 2048;
++
++/// A texel on the grid with no value (NaN, such as a pressure level under the ground) in a band-coded plane: the
++/// clear code, which draws nothing and stops the browser from reading a coarser window there.
++pub const VOID_BAND: u16 = 1;
++/// The same in a linear (contour) plane, whose codes run 1..=8191: the top code, never written by a value.
++pub const VOID_LINEAR: u16 = 65535;
++
++/// Steps of a linear (contour) plane: 13 bits, 0.02 hPa over the MSLP ladder.
++pub const LINEAR_STEPS: f64 = 8190.0;
++
++#[derive(Debug, Clone)]
++pub enum Coder {
++    /// `mask`: values under it draw nothing on the PNG (reflectivity under 10 dBZ); they all take code 1, so a
++    /// clear sky costs nothing to send and reads "clear".
++    Band { edges: Vec<f64>, s: u32, below: (f64, f64), above: (f64, f64), mask: Option<f64> },
++    Linear { lo: f64, hi: f64 },
++    Wind,
++}
++
++/// The wind curve's bend: the 127th step stands for 127 (1 + 127 / K) = 300 kt.
++pub const WIND_K: f64 = 93.0;
++
++/// Knots a wind code offset stands for (offset -127..=127 from calm).
++pub fn wind_of(q: f64) -> f64 {
++    q * (1.0 + q.abs() / WIND_K)
++}
++
++/// The wind code offset nearest a speed component in knots.
++pub fn wind_step(v: f64) -> i32 {
++    let a = 0.5 * WIND_K * ((1.0 + 4.0 * v.abs() / WIND_K).sqrt() - 1.0);
++    // The nearest of the two codes around it, by the knots they stand for.
++    let (lo, hi) = (a.floor(), a.floor() + 1.0);
++    let q = if (wind_of(hi) - v.abs()).abs() < (v.abs() - wind_of(lo)).abs() { hi } else { lo };
++    (q.min(127.0) as i32) * if v < 0.0 { -1 } else { 1 }
++}
++
++impl Coder {
++    /// Band space over the densified edges `edges` (N + 1 of them for N bands).
++    pub fn band(edges: &[f64]) -> Coder {
++        Self::band_masked(edges, None)
++    }
++    pub fn band_masked(edges: &[f64], mask: Option<f64>) -> Coder {
++        let n = edges.len().saturating_sub(1).max(1);
++        // About 2,000 readout steps over the table: one code a band for the 16x-split temperature table, a few
++        // inside each band for a coarse table. Finer steps would only add noise the deflate has to carry.
++        let s = (2_048 / n as u32).clamp(1, 64);
++        let (e0, en) = (edges[0], *edges.last().unwrap());
++        let span = (en - e0).abs().max(1e-6);
++        Coder::Band { edges: edges.to_vec(), s, below: (e0 - span, e0), above: (en, en + 2.0 * span), mask }
++    }
++
++    pub fn first_band_code(&self) -> u32 {
++        BELOW_CODES as u32
++    }
++
++    pub fn encode(&self, v: f32) -> u16 {
++        if !v.is_finite() {
++            return 0;
++        }
++        let v = v as f64;
++        match self {
++            Coder::Band { edges, s, below, above, mask } => {
++                if mask.is_some_and(|m| v < m) {
++                    return 1;
++                }
++                let b = BELOW_CODES as f64;
++                let n = edges.len() - 1;
++                let c = b + (n as u32 * *s) as f64; // first code above the table
++                if v < edges[0] {
++                    let t = ((v - below.0) / (below.1 - below.0)).clamp(0.0, 1.0);
++                    return (2.0 + t * (b - 3.0)).floor().clamp(2.0, b - 1.0) as u16;
++                }
++                if v >= edges[n] {
++                    let t = ((v - above.0) / (above.1 - above.0)).clamp(0.0, 1.0);
++                    return (c + t * (65535.0 - c)).floor().clamp(c, 65535.0) as u16;
++                }
++                let i = edges.partition_point(|e| *e <= v).saturating_sub(1).min(n - 1);
++                let w = edges[i + 1] - edges[i];
++                let k = if w > 0.0 { (((v - edges[i]) / w) * *s as f64).floor().clamp(0.0, (*s - 1) as f64) } else { 0.0 };
++                (b + (i as u32 * *s) as f64 + k) as u16
++            }
++            Coder::Linear { lo, hi } => (1.0 + (((v - lo) / (hi - lo)).clamp(0.0, 1.0) * LINEAR_STEPS).round()) as u16,
++            Coder::Wind => 0,
++        }
++    }
++
++    /// The value a code stands for (the middle of its step).
++    pub fn decode(&self, code: u16) -> f64 {
++        if code == 0 {
++            return f64::NAN;
++        }
++        let c = code as f64;
++        match self {
++            Coder::Band { edges, s, below, above, .. } => {
++                let b = BELOW_CODES as f64;
++                let n = edges.len() - 1;
++                let top = b + (n as u32 * *s) as f64;
++                if c < b {
++                    return below.0 + (c - 2.0 + 0.5) / (b - 3.0) * (below.1 - below.0);
++                }
++                if c >= top {
++                    return above.0 + (c - top + 0.5) / (65535.0 - top) * (above.1 - above.0);
++                }
++                let i = ((c - b) / *s as f64).floor() as usize;
++                let k = (c - b) - (i as u32 * *s) as f64;
++                edges[i] + (k + 0.5) / *s as f64 * (edges[i + 1] - edges[i])
++            }
++            Coder::Linear { lo, hi } => lo + (c - 1.0) / LINEAR_STEPS * (hi - lo),
++            Coder::Wind => f64::NAN,
++        }
++    }
++
++    pub fn encode_wind(u: f32, v: f32) -> u16 {
++        if !u.is_finite() || !v.is_finite() {
++            return 0;
++        }
++        let q = |x: f32| (wind_step(x as f64) + 128) as u16;
++        (q(u) << 8) | q(v)
++    }
++
++    /// The (u, v) knots a wind code stands for; None for "no value here".
++    pub fn decode_wind(code: u16) -> Option<(f64, f64)> {
++        if code == 0 {
++            return None;
++        }
++        Some((wind_of((code >> 8) as f64 - 128.0), wind_of((code & 255) as f64 - 128.0)))
++    }
++
++    pub fn to_json(&self) -> Value {
++        match self {
++            Coder::Band { edges, s, below, above, mask } => json!({
++                "type": "band", "B": BELOW_CODES, "s": s, "n": edges.len() - 1,
++                "below": [below.0, below.1], "above": [above.0, above.1], "clearCode": mask.map(|_| 1),
++            }),
++            Coder::Linear { lo, hi } => json!({"type": "linear", "lo": lo, "hi": hi, "steps": LINEAR_STEPS}),
++            Coder::Wind => json!({"type": "wind", "curve": "q(1+|q|/k)", "k": WIND_K}),
++        }
++    }
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++    #[test]
++    fn band_codes_keep_the_band() {
++        let edges: Vec<f64> = (0..=2880).map(|i| -60.0 + i as f64 * 0.0625).collect();
++        let c = Coder::band(&edges);
++        for v in [-59.99f32, -10.03, 0.0, 33.3, 104.2, 119.99] {
++            let code = c.encode(v);
++            let back = c.decode(code);
++            let band = |x: f64| edges.partition_point(|e| *e <= x) - 1;
++            assert_eq!(band(v as f64), band(back), "{v} -> {code} -> {back}");
++        }
++        assert!((c.decode(c.encode(-75.0)) + 75.0).abs() < 0.2);
++        assert!((c.decode(c.encode(150.0)) - 150.0).abs() < 0.2);
++        let l = Coder::Linear { lo: 940.0, hi: 1064.0 };
++        assert!((l.decode(l.encode(952.37)) - 952.37).abs() < 0.02);
++    }
++
++    /// One wind curve for calm air and a 250 hPa jet alike: 1 kt a step near calm, a few per cent aloft, 300 kt at
++    /// the end, and every window of a plane reads the same (check 3, defect 3).
++    #[test]
++    fn the_wind_curve_reads_back_within_half_a_step() {
++        // Within half the step on either side of the value (the larger of the two steps around it).
++        let within = |x: f64, back: f64| {
++            let a = 0.5 * WIND_K * ((1.0 + 4.0 * x.abs() / WIND_K).sqrt() - 1.0);
++            let step = wind_of(a.floor() + 1.0) - wind_of(a.floor());
++            (back - x).abs() <= 0.5 * step + 1e-9
++        };
++        for v in [0.0f32, 0.4, 3.0, -7.6, 15.2, 31.5, -33.7, 73.7, 146.0, -210.0, 299.0] {
++            let c = Coder::encode_wind(v, -v * 0.5);
++            let (u, w) = Coder::decode_wind(c).unwrap();
++            assert!(within(v as f64, u), "{v} -> {u}");
++            assert!(within(-v as f64 * 0.5, w), "{} -> {w}", -v * 0.5);
++        }
++        // Near calm a step is a knot.
++        assert!((Coder::decode_wind(Coder::encode_wind(5.0, 0.0)).unwrap().0 - 5.0).abs() < 0.5);
++        assert!((wind_of(127.0) - 300.0).abs() < 2.0);
++        assert!((wind_of(1.0) - 1.0).abs() < 0.02);
++        assert_eq!(Coder::decode_wind(Coder::encode_wind(400.0, 0.0)).unwrap().0, wind_of(127.0));
++    }
++}
+diff --git a/tools/rustwx/crates/rw-wxtiles/src/cube.rs b/tools/rustwx/crates/rw-wxtiles/src/cube.rs
+new file mode 100644
+index 0000000000..ae41e20d9a
+--- /dev/null
++++ b/tools/rustwx/crates/rw-wxtiles/src/cube.rs
+@@ -0,0 +1,135 @@
++//! The equiangular cube sphere the tiles live on.
++//!
++//! Six faces, each a quadtree of 256 x 256 tiles. A point's place on its face is equiangular
++//! (`u = 4/pi * atan(s)`), as on the cubed-sphere grids FV3 uses, so a texel's area varies by about 1.3x
++//! over the whole Earth and nothing special happens at a pole or at the dateline.
++//!
++//! The unit vector is the globe shader's own: `x = cos(lat) sin(lon)`, `y = sin(lat)`, `z = cos(lat) cos(lon)`
++//! (`shaders.ts`: `lat = asin(P.y)`, `lon = atan(P.x, P.z)`). The browser runs the same arithmetic
++//! (`wx/cube.ts`), so both ends pick the same face and texel.
++
++use std::f64::consts::PI;
++
++pub const TILE: usize = 256;
++pub const TILE_TEXELS: usize = TILE * TILE;
++pub const MAX_LEVEL: u8 = 10;
++pub const EARTH_KM: f64 = 6371.229;
++
++/// Each face's normal, right and up axes, seen from outside (right x up = normal).
++pub const FACES: [([f64; 3], [f64; 3], [f64; 3]); 6] = [
++    ([1.0, 0.0, 0.0], [0.0, 0.0, -1.0], [0.0, 1.0, 0.0]),
++    ([-1.0, 0.0, 0.0], [0.0, 0.0, 1.0], [0.0, 1.0, 0.0]),
++    ([0.0, 1.0, 0.0], [1.0, 0.0, 0.0], [0.0, 0.0, -1.0]),
++    ([0.0, -1.0, 0.0], [1.0, 0.0, 0.0], [0.0, 0.0, 1.0]),
++    ([0.0, 0.0, 1.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]),
++    ([0.0, 0.0, -1.0], [-1.0, 0.0, 0.0], [0.0, 1.0, 0.0]),
++];
++
++#[inline]
++pub fn dot(a: [f64; 3], b: [f64; 3]) -> f64 {
++    a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
++}
++
++#[inline]
++pub fn vec_of(lat_deg: f64, lon_deg: f64) -> [f64; 3] {
++    let (la, lo) = (lat_deg.to_radians(), lon_deg.to_radians());
++    [la.cos() * lo.sin(), la.sin(), la.cos() * lo.cos()]
++}
++
++#[inline]
++pub fn lat_lon_of(p: [f64; 3]) -> (f64, f64) {
++    (p[1].clamp(-1.0, 1.0).asin().to_degrees(), p[0].atan2(p[2]).to_degrees())
++}
++
++/// The face a unit vector falls on: the axis of its largest component (ties go to x, then y).
++#[inline]
++pub fn face_of(p: [f64; 3]) -> usize {
++    let (ax, ay, az) = (p[0].abs(), p[1].abs(), p[2].abs());
++    if ax >= ay && ax >= az {
++        if p[0] >= 0.0 { 0 } else { 1 }
++    } else if ay >= az {
++        if p[1] >= 0.0 { 2 } else { 3 }
++    } else if p[2] >= 0.0 {
++        4
++    } else {
++        5
++    }
++}
++
++/// Equiangular coordinates of `p` on face `f`, each in [-1, 1].
++#[inline]
++pub fn face_uv(f: usize, p: [f64; 3]) -> (f64, f64) {
++    let (n, r, u) = FACES[f];
++    let d = dot(p, n);
++    let s = dot(p, r) / d;
++    let t = dot(p, u) / d;
++    (s.atan() * 4.0 / PI, t.atan() * 4.0 / PI)
++}
++
++/// The unit vector at equiangular (us, ut) on face `f`.
++#[inline]
++pub fn vec_at(f: usize, us: f64, ut: f64) -> [f64; 3] {
++    let (n, r, u) = FACES[f];
++    let s = (us * PI / 4.0).tan();
++    let t = (ut * PI / 4.0).tan();
++    let v = [n[0] + s * r[0] + t * u[0], n[1] + s * r[1] + t * u[1], n[2] + s * r[2] + t * u[2]];
++    let l = dot(v, v).sqrt();
++    [v[0] / l, v[1] / l, v[2] / l]
++}
++
++/// Texels along one face edge at `level`.
++#[inline]
++pub fn face_texels(level: u8) -> usize {
++    TILE << level
++}
++
++/// Nominal ground size of a texel at `level`, km (the face centre's; the corners' are about 1.3x smaller).
++pub fn texel_km(level: u8) -> f64 {
++    (PI / 2.0) / face_texels(level) as f64 * EARTH_KM
++}
++
++/// The global texel (column, row) of `p` on face `f` at `level`; row 0 is the face's top (its up side).
++#[inline]
++pub fn texel_of(f: usize, p: [f64; 3], level: u8) -> (usize, usize) {
++    let n = face_texels(level) as f64;
++    let (us, ut) = face_uv(f, p);
++    let gx = (((us + 1.0) * 0.5) * n).floor().clamp(0.0, n - 1.0) as usize;
++    let gy = (((1.0 - ut) * 0.5) * n).floor().clamp(0.0, n - 1.0) as usize;
++    (gx, gy)
++}
++
++/// The unit vector at the centre of global texel (gx, gy) on face `f` at `level`.
++#[inline]
++pub fn texel_centre(f: usize, gx: usize, gy: usize, level: u8) -> [f64; 3] {
++    let n = face_texels(level) as f64;
++    let us = (gx as f64 + 0.5) / n * 2.0 - 1.0;
++    let ut = 1.0 - (gy as f64 + 0.5) / n * 2.0;
++    vec_at(f, us, ut)
++}
++
++/// One tile's address.
++#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
++pub struct TileId {
++    pub level: u8,
++    pub face: u8,
++    pub x: u16,
++    pub y: u16,
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++
++    #[test]
++    fn round_trip_every_face() {
++        for &(lat, lon) in &[(0.0, 0.0), (45.0, 90.0), (-60.0, -170.0), (89.9, 10.0), (-89.9, 179.9), (37.8, -122.3)] {
++            let p = vec_of(lat, lon);
++            let f = face_of(p);
++            let (us, ut) = face_uv(f, p);
++            assert!(us.abs() <= 1.0 + 1e-9 && ut.abs() <= 1.0 + 1e-9);
++            let q = vec_at(f, us, ut);
++            assert!((dot(p, q) - 1.0).abs() < 1e-12, "{lat} {lon}");
++        }
++        assert!((texel_km(0) - 39.09).abs() < 0.1);
++    }
++}
+diff --git a/tools/rustwx/crates/rw-wxtiles/src/lib.rs b/tools/rustwx/crates/rw-wxtiles/src/lib.rs
+new file mode 100644
+index 0000000000..c75aabaaa3
+--- /dev/null
++++ b/tools/rustwx/crates/rw-wxtiles/src/lib.rs
+@@ -0,0 +1,15 @@
++//! Data tiles for the WOOF globe: a second output of the renderer, made from the same finished request and the
++//! same colour bands as the PNG (see `rustwx_render::sink`). The browser colours them on the GPU with the
++//! renderer's own band lists, so one product-table row drives the picture and the interactive layer alike.
++
++pub mod codec;
++pub mod coding;
++pub mod cube;
++pub mod marks;
++pub mod pack;
++pub mod parity;
++pub mod samecheck;
++pub mod sink;
++pub mod texmap;
++
++pub use sink::install_from_env;
+diff --git a/tools/rustwx/crates/rw-wxtiles/src/marks.rs b/tools/rustwx/crates/rw-wxtiles/src/marks.rs
+new file mode 100644
+index 0000000000..60f36e2738
+--- /dev/null
++++ b/tools/rustwx/crates/rw-wxtiles/src/marks.rs
+@@ -0,0 +1,191 @@
++//! Contour labels and highs and lows as data, so a globe draws them as crisp text at any zoom.
++//!
++//! For each contour plane of a grid, the renderer's own marks are written where it would draw them on this grid:
++//! * **labels**: every labelled level (the renderer labels a level when `level % major_every == 0`) offers anchors
++//!   at the middle of its contour segments (the renderer centres a label on a segment it crosses), the longest
++//!   segment in each block of the grid, with the renderer's own text for that level (`format_tick`);
++//! * **highs and lows**: the candidates of the renderer's own extrema pass on this grid
++//!   (`rustwx_render::contour_extrema_candidates`: the same smoothing, window, edge and percentile tests), with the
++//!   value text it prints under the letter and its score, strongest first.
++//!
++//! The renderer keeps a few of these per picture by spacing them on its canvas
++//! (`rustwx_render::mark_rules`); a globe has a new canvas at every zoom, so the candidates go out with those
++//! rules and the browser applies them to its own screen (more marks appear as the reader closes in, as they would
++//! on a smaller picture).
++
++use serde_json::{Value, json};
++
++/// A place on the grid at a fractional (column, row), from the grid's own latitudes and longitudes.
++pub(crate) fn place(lat: &[f32], lon: &[f32], nx: usize, ny: usize, fi: f64, fj: f64) -> (f64, f64) {
++    let i0 = (fi.floor().max(0.0) as usize).min(nx.saturating_sub(2));
++    let j0 = (fj.floor().max(0.0) as usize).min(ny.saturating_sub(2));
++    let (x, y) = ((fi - i0 as f64).clamp(0.0, 1.0), (fj - j0 as f64).clamp(0.0, 1.0));
++    let at = |j: usize, i: usize| (lat[j * nx + i] as f64, lon[j * nx + i] as f64);
++    let (a00, o00) = at(j0, i0);
++    let (a10, o10) = at(j0, i0 + 1);
++    let (a01, o01) = at(j0 + 1, i0);
++    let (a11, o11) = at(j0 + 1, i0 + 1);
++    // Longitudes taken next to the first corner's, so a cell across the dateline does not average to the far side.
++    let un = |o: f64| o00 + ((o - o00 + 540.0).rem_euclid(360.0) - 180.0);
++    let a = (a00 * (1.0 - x) + a10 * x) * (1.0 - y) + (a01 * (1.0 - x) + a11 * x) * y;
++    let o = (o00 * (1.0 - x) + un(o10) * x) * (1.0 - y) + (un(o01) * (1.0 - x) + un(o11) * x) * y;
++    (a, (o + 540.0).rem_euclid(360.0) - 180.0)
++}
++
++pub(crate) fn r4(x: f64) -> f64 {
++    (x * 1e4).round() / 1e4
++}
++
++/// The grid's footprint, south, north, west, east (west may exceed east across the dateline; a global grid gives
++/// -180..180).
++pub fn footprint(lat: &[f32], lon: &[f32]) -> [f64; 4] {
++    let (mut s, mut n) = (90.0f64, -90.0f64);
++    for &a in lat.iter().filter(|a| a.is_finite()) {
++        s = s.min(a as f64);
++        n = n.max(a as f64);
++    }
++    // Longitude span: the smallest arc holding every column, found from the sorted longitudes' largest gap.
++    let mut os: Vec<f64> = lon.iter().filter(|o| o.is_finite()).step_by(((lon.len() / 20_000).max(1)) as usize).map(|&o| (o as f64 + 540.0).rem_euclid(360.0) - 180.0).collect();
++    os.sort_by(f64::total_cmp);
++    os.dedup();
++    if os.len() < 2 {
++        return [r4(s), r4(n), -180.0, 180.0];
++    }
++    let mut gap = (os[0] + 360.0 - os[os.len() - 1], os.len() - 1);
++    for k in 1..os.len() {
++        let g = os[k] - os[k - 1];
++        if g > gap.0 {
++            gap = (g, k - 1);
++        }
++    }
++    if gap.0 < 2.0 {
++        return [r4(s), r4(n), -180.0, 180.0];
++    }
++    let (w, e) = (os[(gap.1 + 1) % os.len()], os[gap.1]);
++    [r4(s), r4(n), r4(w), r4(e)]
++}
++
++/// The marks of one contour plane on one grid. `levels` are the plane's contour levels; `major_every` the
++/// renderer's labelled-level spacing; `labels` and `extrema` whether the row asks for them.
++#[allow(clippy::too_many_arguments)]
++pub fn marks_for(data: &[f32], nx: usize, ny: usize, lat: &[f32], lon: &[f32], levels: &[f64], major_every: Option<usize>, labels: bool, extrema: bool) -> Value {
++    let mut out_labels: Vec<Value> = Vec::new();
++    if labels && nx >= 3 && ny >= 3 {
++        // Blocks of about a fortieth of the grid's longer side: one anchor per level and block at most, the
++        // longest segment there (a long segment is a smooth stretch of line, where the renderer prefers a label).
++        let b = (nx.max(ny) / 40).max(3);
++        let (bx, by) = (nx.div_ceil(b), ny.div_ceil(b));
++        for (li, &lv) in levels.iter().enumerate() {
++            if major_every.filter(|e| *e > 0).is_some_and(|e| li % e != 0) {
++                continue;
++            }
++            let mut best: Vec<Option<(f64, f64, f64)>> = vec![None; bx * by];
++            for j in 0..ny - 1 {
++                for i in 0..nx - 1 {
++                    let v = [data[j * nx + i], data[j * nx + i + 1], data[(j + 1) * nx + i + 1], data[(j + 1) * nx + i]];
++                    if v.iter().any(|x| !x.is_finite()) {
++                        continue;
++                    }
++                    let v: [f64; 4] = v.map(|x| x as f64);
++                    // Marching squares: where the level crosses each of the cell's four edges.
++                    let corners = [(0.0, 0.0), (1.0, 0.0), (1.0, 1.0), (0.0, 1.0)];
++                    let mut hits: Vec<(f64, f64)> = Vec::with_capacity(4);
++                    for e in 0..4 {
++                        let (a, c) = (v[e], v[(e + 1) % 4]);
++                        if (a < lv) != (c < lv) && (c - a).abs() > 1e-12 {
++                            let t = (lv - a) / (c - a);
++                            let (p, q) = (corners[e], corners[(e + 1) % 4]);
++                            hits.push((p.0 + (q.0 - p.0) * t, p.1 + (q.1 - p.1) * t));
++                        }
++                    }
++                    if hits.len() != 2 {
++                        continue;
++                    }
++                    let len = (hits[1].0 - hits[0].0).hypot(hits[1].1 - hits[0].1);
++                    let (mx, my) = (i as f64 + (hits[0].0 + hits[1].0) * 0.5, j as f64 + (hits[0].1 + hits[1].1) * 0.5);
++                    let slot = (j / b) * bx + i / b;
++                    if best[slot].is_none_or(|(l, _, _)| len > l) {
++                        best[slot] = Some((len, mx, my));
++                    }
++                }
++            }
++            for (len, mx, my) in best.into_iter().flatten() {
++                if len < 0.5 {
++                    continue;
++                }
++                let (a, o) = place(lat, lon, nx, ny, mx, my);
++                out_labels.push(json!([r4(a), r4(o), li, (len * 100.0).round() / 100.0]));
++            }
++        }
++    }
++    let (mut highs, mut lows) = (Vec::new(), Vec::new());
++    if extrema && nx >= 20 && ny >= 20 {
++        let d64: Vec<f64> = data.iter().map(|&x| x as f64).collect();
++        if let Some((h, l)) = rustwx_render::contour_extrema_candidates(&d64, nx, ny) {
++            let mut h = h;
++            let mut l = l;
++            h.sort_by(|a, b| b.3.total_cmp(&a.3));
++            l.sort_by(|a, b| a.3.total_cmp(&b.3));
++            for (dst, src) in [(&mut highs, h), (&mut lows, l)] {
++                for (j, i, value, score) in src.into_iter().take(400) {
++                    let (a, o) = place(lat, lon, nx, ny, i as f64, j as f64);
++                    dst.push(json!([r4(a), r4(o), rustwx_render::format_tick(value), r4(score)]));
++                }
++            }
++        }
++    }
++    json!({
++        "levelText": levels.iter().map(|l| rustwx_render::format_tick(*l)).collect::<Vec<_>>(),
++        "labels": out_labels,
++        "highs": highs,
++        "lows": lows,
++    })
++}
++
++/// What the renderer does with these marks on a picture, as numbers a browser applies to its own screen.
++pub fn rules() -> Value {
++    let r = rustwx_render::mark_rules();
++    json!({
++        "label": {"spacingDiv": r.label_spacing_div, "spacingMin": r.label_spacing_min, "spacingMax": r.label_spacing_max,
++                  "areaPer": r.label_area_per, "maxMin": r.label_max_min, "maxMax": r.label_max_max, "pad": r.label_pad_px},
++        "extrema": {"spacingFrac": r.extrema_spacing_frac, "spacingMin": r.extrema_spacing_min, "spacingMax": r.extrema_spacing_max,
++                    "areaPer": r.extrema_area_per, "maxMin": r.extrema_max_min, "maxMax": r.extrema_max_max,
++                    "high": format!("{:02x}{:02x}{:02x}ff", r.high.r, r.high.g, r.high.b),
++                    "low": format!("{:02x}{:02x}{:02x}ff", r.low.r, r.low.g, r.low.b)},
++    })
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++    #[test]
++    fn a_ring_of_labels_and_one_high() {
++        // A dome on a 1-degree grid: its contours are rings; the top is the one high.
++        let (nx, ny) = (60usize, 50usize);
++        let mut lat = Vec::new();
++        let mut lon = Vec::new();
++        let mut d = Vec::new();
++        for j in 0..ny {
++            for i in 0..nx {
++                lat.push(20.0 + j as f32);
++                lon.push(-140.0 + i as f32);
++                let r2 = ((i as f32 - 30.0).powi(2) + (j as f32 - 25.0).powi(2)) / 100.0;
++                d.push(1000.0 + 30.0 * (-r2).exp());
++            }
++        }
++        let levels: Vec<f64> = (0..10).map(|k| 1000.0 + 4.0 * k as f64).collect();
++        let m = marks_for(&d, nx, ny, &lat, &lon, &levels, Some(2), true, true);
++        let labels = m["labels"].as_array().unwrap();
++        assert!(!labels.is_empty());
++        for l in labels {
++            assert_eq!(l[2].as_u64().unwrap() % 2, 0, "only labelled levels: {l}");
++        }
++        let highs = m["highs"].as_array().unwrap();
++        assert!(!highs.is_empty(), "{m}");
++        let (a, o) = (highs[0][0].as_f64().unwrap(), highs[0][1].as_f64().unwrap());
++        assert!((a - 45.0).abs() < 2.0 && (o + 110.0).abs() < 2.0, "high at {a},{o}");
++        assert_eq!(m["levelText"][1], "1004");
++        let fp = footprint(&lat, &lon);
++        assert_eq!(fp, [20.0, 69.0, -140.0, -81.0]);
++    }
++}
+diff --git a/tools/rustwx/crates/rw-wxtiles/src/pack.rs b/tools/rustwx/crates/rw-wxtiles/src/pack.rs
+new file mode 100644
+index 0000000000..987d5ab068
+--- /dev/null
++++ b/tools/rustwx/crates/rw-wxtiles/src/pack.rs
+@@ -0,0 +1,449 @@
++//! Join the part files of every grid of a plane-hour into one `.wpk`, and write the run's manifest.
++//!
++//! `.wpk`: `WPK1`, a u32 header length, the header (JSON: every tile as level, face, x, y, offset, length, the
++//! offsets counted from the end of the header), then the tiles: the whole-Earth level 0 first, so one request
++//! for the first `bgEnd` bytes carries the header and the background, then the deeper levels in (level, face,
++//! row, column) order for HTTP range requests.
++//!
++//! **Nests are blended here** (SPEC 2.3): a grid given after another writes deeper levels than it, and inside its
++//! outer `BLEND_ROWS` rows its values are mixed in value space with the coarser grid's beneath (the finest tile
++//! already packed at a level above the nest's first), linearly with the distance in rows, so a nest's edge shows
++//! as sharper weather and not as a step (check 2, defects 5 and 6: hard seams at the edges of the windows).
++//! Categories take the nest from the middle of that band inward. The browser keeps one path.
++//!
++//! **Marks** (contour labels and highs and lows, `marks.rs`) of every grid of a plane-hour go into one
++//! `marks/<plane>/<hour>.json` (and `.json.gz`), one entry per grid with the levels it draws and its footprint.
++
++use std::collections::{BTreeMap, BTreeSet, HashMap};
++use std::fs;
++use std::io::{Read, Write};
++use std::path::Path;
++
++use rayon::prelude::*;
++use serde_json::{Value, json};
++
++use crate::codec::{Delta, decode_tile, encode_tile};
++use crate::coding::{Coder, VOID_BAND, VOID_LINEAR, wind_of, wind_step};
++use crate::cube::{TILE, TILE_TEXELS, TileId};
++
++/// The nest's boundary zone: WRF relaxes a nest toward its parent over its outer five rows.
++pub const BLEND_ROWS: u8 = 5;
++
++pub fn deflate_bytes(b: &[u8]) -> Vec<u8> {
++    let mut z = flate2::write::ZlibEncoder::new(Vec::new(), flate2::Compression::new(6));
++    z.write_all(b).expect("deflate into memory");
++    z.finish().expect("deflate into memory")
++}
++pub fn inflate_bytes(b: &[u8]) -> Vec<u8> {
++    let mut out = Vec::new();
++    flate2::read::ZlibDecoder::new(b).read_to_end(&mut out).expect("inflate");
++    out
++}
++
++pub struct Part {
++    pub id: TileId,
++    pub blob: Vec<u8>,
++    /// Rows inside the grid's edge, capped at `BLEND_ROWS`, deflated: only for tiles that reach that close.
++    pub edge: Option<Vec<u8>>,
++}
++
++fn read_id(b: &[u8], o: usize) -> TileId {
++    TileId { level: b[o], face: b[o + 1], x: u16::from_le_bytes([b[o + 2], b[o + 3]]), y: u16::from_le_bytes([b[o + 4], b[o + 5]]) }
++}
++
++pub fn read_part(path: &Path) -> std::io::Result<Vec<Part>> {
++    let b = fs::read(path)?;
++    let n = u32::from_le_bytes(b[0..4].try_into().unwrap()) as usize;
++    let mut o = 4;
++    let mut out = Vec::with_capacity(n);
++    for _ in 0..n {
++        let id = read_id(&b, o);
++        let len = u32::from_le_bytes(b[o + 6..o + 10].try_into().unwrap()) as usize;
++        o += 10;
++        out.push(Part { id, blob: b[o..o + len].to_vec(), edge: None });
++        o += len;
++    }
++    if b.len() >= o + 8 && &b[o..o + 4] == b"EDG1" {
++        let m = u32::from_le_bytes(b[o + 4..o + 8].try_into().unwrap()) as usize;
++        o += 8;
++        let mut at: HashMap<TileId, usize> = out.iter().enumerate().map(|(k, p)| (p.id, k)).collect();
++        for _ in 0..m {
++            let id = read_id(&b, o);
++            let len = u32::from_le_bytes(b[o + 6..o + 10].try_into().unwrap()) as usize;
++            o += 10;
++            if let Some(k) = at.remove(&id) {
++                out[k].edge = Some(b[o..o + len].to_vec());
++            }
++            o += len;
++        }
++    }
++    Ok(out)
++}
++
++/// How a plane's codes read as values, for blending: from the style the sink wrote beside it.
++pub struct Blender {
++    coder: Coder,
++    delta: Delta,
++    void: u16,
++    stepped: bool,
++}
++
++impl Blender {
++    pub fn from_style(style: &Value) -> Option<Blender> {
++        let coding = &style["coding"];
++        let (coder, delta, void) = match coding["type"].as_str()? {
++            "band" => (Coder::band_masked(&serde_json::from_value::<Vec<f64>>(style["edges"].clone()).ok()?, style["maskBelow"].as_f64()), Delta::Word, VOID_BAND),
++            "linear" => (Coder::Linear { lo: coding["lo"].as_f64()?, hi: coding["hi"].as_f64()? }, Delta::Word, VOID_LINEAR),
++            "wind" => (Coder::Wind, Delta::Bytes, 0),
++            _ => return None,
++        };
++        let stepped = style["categories"].as_bool().unwrap_or(false);
++        Some(Blender { coder, delta, void, stepped })
++    }
++
++    /// `fine` mixed toward what the coarser grids hold there, with the nest's weight `w` (0 at its edge, 1 at the
++    /// zone's inner side).
++    fn mix_under(&self, fine: u16, under: Coarse, w: f64) -> u16 {
++        if fine == 0 || fine == self.void {
++            return fine;
++        }
++        match under {
++            Coarse::Code(c) => self.mix(fine, c, w),
++            Coarse::Value(b) => {
++                let a = self.coder.decode(fine);
++                if !a.is_finite() {
++                    return fine;
++                }
++                let c = self.coder.encode((b + (a - b) * w) as f32);
++                if c == 0 { fine } else { c }
++            }
++            // Wind in knots (its codes lie on a curve), coded again.
++            Coarse::Wind(u, v) => {
++                let m = |a: u16, b: f64| (wind_step(wind_of(a as f64 - 128.0) * w + b * (1.0 - w)) + 128).clamp(1, 255) as u16;
++                (m(fine >> 8, u) << 8) | m(fine & 255, v)
++            }
++        }
++    }
++
++    /// `fine` mixed toward `coarse` with the nest's weight `w` (0 at its edge, 1 at the zone's inner side).
++    fn mix(&self, fine: u16, coarse: u16, w: f64) -> u16 {
++        if fine == 0 || coarse == 0 || fine == self.void || coarse == self.void {
++            return fine;
++        }
++        if self.stepped {
++            return if w >= 0.5 { fine } else { coarse };
++        }
++        if let Coder::Wind = self.coder {
++            let m = |a: u16, b: u16| (wind_step(wind_of(a as f64 - 128.0) * w + wind_of(b as f64 - 128.0) * (1.0 - w)) + 128).clamp(1, 255) as u16;
++            return (m(fine >> 8, coarse >> 8) << 8) | m(fine & 255, coarse & 255);
++        }
++        let (a, b) = (self.coder.decode(fine), self.coder.decode(coarse));
++        if !(a.is_finite() && b.is_finite()) {
++            return fine;
++        }
++        let c = self.coder.encode((b + (a - b) * w) as f32);
++        if c == 0 { fine } else { c }
++    }
++}
++
++/// What the coarser grids hold under a texel: their value read bilinearly between their texels (a nearest read put
++/// the coarse grid's texels, 39 km blocks of the whole-Earth level, into a nest's edge zone as strips), or the
++/// nearest code for categories and where a neighbour holds no value.
++enum Coarse {
++    Code(u16),
++    Value(f64),
++    Wind(f64, f64),
++}
++
++/// Codes of a packed tile, decoded once.
++struct Decoded<'a> {
++    tiles: &'a BTreeMap<TileId, Vec<u8>>,
++    cache: HashMap<TileId, Option<Vec<u16>>>,
++    delta: Delta,
++}
++
++impl Decoded<'_> {
++    fn get(&mut self, id: TileId) -> Option<&Vec<u16>> {
++        let tiles = self.tiles;
++        let delta = self.delta;
++        self.cache.entry(id).or_insert_with(|| tiles.get(&id).map(|b| decode_tile(b, delta))).as_ref()
++    }
++
++    /// The code at texel (x, y) of a level of one face, 0 where nothing is packed.
++    fn code_at(&mut self, face: u8, level: u8, x: isize, y: isize) -> u16 {
++        let n = (TILE << level) as isize;
++        let (x, y) = (x.clamp(0, n - 1) as usize, y.clamp(0, n - 1) as usize);
++        let id = TileId { level, face, x: (x / TILE) as u16, y: (y / TILE) as u16 };
++        self.get(id).map_or(0, |c| c[(y % TILE) * TILE + x % TILE])
++    }
++
++    /// What the coarser grids hold under texel (gx, gy) of `level`, from the finest packed level below `below`.
++    fn under(&mut self, bl: &Blender, face: u8, level: u8, gx: usize, gy: usize, below: u8) -> Option<Coarse> {
++        for lc in (0..below).rev() {
++            let scale = (1u64 << (level - lc)) as f64;
++            let (fx, fy) = ((gx as f64 + 0.5) / scale - 0.5, (gy as f64 + 0.5) / scale - 0.5);
++            let near = self.code_at(face, lc, (fx + 0.5).floor() as isize, (fy + 0.5).floor() as isize);
++            if near == 0 {
++                continue;
++            }
++            if bl.stepped || near == bl.void {
++                return Some(Coarse::Code(near));
++            }
++            let (x0, y0) = (fx.floor() as isize, fy.floor() as isize);
++            let (tx, ty) = (fx - x0 as f64, fy - y0 as f64);
++            let cs = [self.code_at(face, lc, x0, y0), self.code_at(face, lc, x0 + 1, y0), self.code_at(face, lc, x0, y0 + 1), self.code_at(face, lc, x0 + 1, y0 + 1)];
++            if cs.iter().any(|&c| c == 0 || c == bl.void) {
++                return Some(Coarse::Code(near));
++            }
++            let bil = |a: f64, b: f64, c: f64, d: f64| (a * (1.0 - tx) + b * tx) * (1.0 - ty) + (c * (1.0 - tx) + d * tx) * ty;
++            if let Coder::Wind = bl.coder {
++                let u = cs.map(|c| wind_of((c >> 8) as f64 - 128.0));
++                let v = cs.map(|c| wind_of((c & 255) as f64 - 128.0));
++                return Some(Coarse::Wind(bil(u[0], u[1], u[2], u[3]), bil(v[0], v[1], v[2], v[3])));
++            }
++            let vs = cs.map(|c| bl.coder.decode(c));
++            if vs.iter().any(|v| !v.is_finite()) {
++                return Some(Coarse::Code(near));
++            }
++            return Some(Coarse::Value(bil(vs[0], vs[1], vs[2], vs[3])));
++        }
++        None
++    }
++}
++
++/// Pack one plane-hour. Grids are given coarsest first: where two grids wrote the same tile, the later one's
++/// tile is kept, and each grid after the first is blended into what is beneath it over its outer rows.
++/// Returns (bgEnd, total, levels, whether marks were written).
++pub fn pack_hour(dir: &Path, order: &[String], out: &Path, blend: Option<&Blender>) -> std::io::Result<(usize, usize, BTreeSet<u8>, bool)> {
++    let mut tiles: BTreeMap<TileId, Vec<u8>> = BTreeMap::new();
++    let mut windows: Vec<Value> = Vec::new();
++    for (di, dom) in order.iter().enumerate() {
++        if let Ok(b) = fs::read(dir.join(format!("{dom}.marks.json"))) {
++            if let Ok(v) = serde_json::from_slice::<Value>(&b) {
++                windows.push(v);
++            }
++        }
++        let p = dir.join(format!("{dom}.part"));
++        let Ok(parts) = read_part(&p) else { continue };
++        let first = parts.iter().map(|p| p.id.level).min().unwrap_or(0);
++        let mut blended: Vec<(TileId, Vec<u8>)> = Vec::new();
++        if let (Some(bl), true) = (blend, di > 0 && first > 0) {
++            let mut dec = Decoded { tiles: &tiles, cache: HashMap::new(), delta: bl.delta };
++            for part in parts.iter().filter(|p| p.edge.is_some()) {
++                let edge = inflate_bytes(part.edge.as_ref().unwrap());
++                if edge.len() != TILE_TEXELS {
++                    continue;
++                }
++                let mut codes = decode_tile(&part.blob, bl.delta);
++                let mut changed = false;
++                for k in 0..TILE_TEXELS {
++                    let e = edge[k];
++                    if e >= BLEND_ROWS || codes[k] == 0 {
++                        continue;
++                    }
++                    let (gx, gy) = (part.id.x as usize * TILE + k % TILE, part.id.y as usize * TILE + k / TILE);
++                    let Some(under) = dec.under(bl, part.id.face, part.id.level, gx, gy, first) else { continue };
++                    let w = (e as f64 + 0.5) / BLEND_ROWS as f64;
++                    let c = bl.mix_under(codes[k], under, w);
++                    if c != codes[k] {
++                        codes[k] = c;
++                        changed = true;
++                    }
++                }
++                if changed {
++                    blended.push((part.id, encode_tile(&codes, bl.delta, 6)));
++                }
++            }
++        }
++        let mut redone: HashMap<TileId, Vec<u8>> = blended.into_iter().collect();
++        for part in parts {
++            let blob = redone.remove(&part.id).unwrap_or(part.blob);
++            tiles.insert(part.id, blob);
++        }
++    }
++    let mut rows = Vec::new();
++    let mut off = 0usize;
++    let mut bg = 0usize;
++    let mut levels = BTreeSet::new();
++    for (id, blob) in &tiles {
++        rows.push(json!([id.level, id.face, id.x, id.y, off, blob.len()]));
++        off += blob.len();
++        if id.level == 0 {
++            bg = off;
++        }
++        levels.insert(id.level);
++    }
++    let header = serde_json::to_vec(&json!({"v": 1, "tiles": rows})).unwrap();
++    let mut f = Vec::with_capacity(8 + header.len() + off);
++    f.extend_from_slice(b"WPK1");
++    f.extend_from_slice(&(header.len() as u32).to_le_bytes());
++    f.extend_from_slice(&header);
++    for blob in tiles.values() {
++        f.extend_from_slice(blob);
++    }
++    if let Some(d) = out.parent() {
++        fs::create_dir_all(d)?;
++    }
++    fs::write(out, &f)?;
++    let marked = !windows.is_empty();
++    if marked {
++        // Beside the planes: <root>/marks/<plane>/<hour>.json, from <root>/planes/<plane>/<hour>.wpk.
++        let plane_dir = out.parent().unwrap();
++        let root = plane_dir.parent().and_then(|p| p.parent()).unwrap();
++        let plane = plane_dir.file_name().unwrap();
++        let stem = out.file_stem().unwrap().to_string_lossy().to_string();
++        let md = root.join("marks").join(plane);
++        fs::create_dir_all(&md)?;
++        let body = serde_json::to_vec(&json!({"v": 1, "windows": windows})).unwrap();
++        fs::write(md.join(format!("{stem}.json.gz")), {
++            let mut z = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::new(9));
++            z.write_all(&body)?;
++            z.finish()?
++        })?;
++        fs::write(md.join(format!("{stem}.json")), body)?;
++    }
++    Ok((8 + header.len() + bg, f.len(), levels, marked))
++}
++
++/// Pack every plane-hour under `root/parts` and write `root/manifest.json`.
++///
++/// Every grid named in `order` must have written its part of every plane-hour, except one named with a trailing
++/// `?` (a grid only some planes have). A plane-hour without one is not packed and nothing is written: the run is
++/// refused with the list. (Check 3, defect 2: six hours whose whole-Earth part never came home from a helper node
++/// were packed from their core window alone and served; the page showed a bare globe at those hours, and thirty
++/// hours had no Pacific window.)
++pub fn pack_all(root: &Path, order: &[String], run: Value) -> std::io::Result<Value> {
++    let required: Vec<String> = order.iter().filter(|g| !g.ends_with('?')).cloned().collect();
++    let order: Vec<String> = order.iter().map(|g| g.trim_end_matches('?').to_string()).collect();
++    let order = &order[..];
++    let mut planes: Vec<String> = fs::read_dir(root.join("parts"))?.filter_map(|e| e.ok()).map(|e| e.file_name().to_string_lossy().to_string()).collect();
++    planes.sort();
++    let mut missing = Vec::new();
++    for plane in &planes {
++        for e in fs::read_dir(root.join("parts").join(plane))?.filter_map(|e| e.ok()) {
++            let h = e.file_name().to_string_lossy().to_string();
++            for g in &required {
++                if !e.path().join(format!("{g}.part")).exists() {
++                    missing.push(format!("{plane}/{h}/{g}"));
++                }
++            }
++        }
++    }
++    if !missing.is_empty() {
++        missing.sort();
++        return Err(std::io::Error::other(format!("{} plane-hours lack a grid's part (first: {}); nothing packed", missing.len(), missing.iter().take(12).cloned().collect::<Vec<_>>().join(", "))));
++    }
++    let mut hours_all = BTreeSet::new();
++    let mut plane_rows = serde_json::Map::new();
++    let mut total_bytes = 0usize;
++    for plane in &planes {
++        let style: Value = fs::read(root.join("style").join(format!("{plane}.json"))).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or(Value::Null);
++        let blender = Blender::from_style(&style);
++        let mut hours: Vec<u32> = fs::read_dir(root.join("parts").join(plane))?.filter_map(|e| e.ok()).filter_map(|e| e.file_name().to_string_lossy().parse().ok()).collect();
++        hours.sort();
++        let done: Vec<(u32, usize, usize, BTreeSet<u8>, bool)> = hours
++            .par_iter()
++            .map(|&h| {
++                let (bg, total, lv, marked) = pack_hour(&root.join("parts").join(plane).join(format!("{h:03}")), order, &root.join("planes").join(plane).join(format!("{h:03}.wpk")), blender.as_ref()).expect("pack a plane-hour");
++                (h, bg, total, lv, marked)
++            })
++            .collect();
++        let mut levels = BTreeSet::new();
++        let mut bg_end = serde_json::Map::new();
++        let mut sizes = serde_json::Map::new();
++        let mut marks = false;
++        for (h, bg, total, lv, marked) in &done {
++            hours_all.insert(*h);
++            levels.extend(lv.iter().copied());
++            bg_end.insert(h.to_string(), json!(bg));
++            sizes.insert(h.to_string(), json!(total));
++            total_bytes += total;
++            marks |= *marked;
++        }
++        plane_rows.insert(plane.clone(), json!({
++            "kind": style["kind"], "blend": style["blend"], "delta": if style["kind"] == "wind" { "bytes" } else { "word" },
++            "style": format!("style/{plane}.json"), "levels": levels, "bgEnd": bg_end, "bytes": sizes, "marks": marks,
++        }));
++    }
++    let mut products = Vec::new();
++    if let Ok(rd) = fs::read_dir(root.join("products")) {
++        let mut names: Vec<_> = rd.filter_map(|e| e.ok()).map(|e| e.path()).collect();
++        names.sort();
++        for p in names {
++            if let Ok(v) = serde_json::from_slice::<Value>(&fs::read(&p)?) {
++                products.push(v);
++            }
++        }
++    }
++    let manifest = json!({
++        "schema": "woof-wxtiles/1",
++        "run": run,
++        "hours": hours_all,
++        "pyramid": {"scheme": "cube-equiangular", "tile": 256, "faces": "x+ x- y+ y- z+ z-; right x up = normal; see cube.rs"},
++        "planes": plane_rows,
++        "products": products,
++        "bytes": total_bytes,
++    });
++    fs::write(root.join("manifest.json"), serde_json::to_vec(&manifest).unwrap())?;
++    Ok(manifest)
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++
++    fn part_bytes(parts: &[(TileId, Vec<u16>, Option<Vec<u8>>)], delta: Delta) -> Vec<u8> {
++        let mut out = Vec::new();
++        out.extend_from_slice(&(parts.len() as u32).to_le_bytes());
++        for (id, codes, _) in parts {
++            let b = encode_tile(codes, delta, 6);
++            out.extend_from_slice(&[id.level, id.face]);
++            out.extend_from_slice(&id.x.to_le_bytes());
++            out.extend_from_slice(&id.y.to_le_bytes());
++            out.extend_from_slice(&(b.len() as u32).to_le_bytes());
++            out.extend_from_slice(&b);
++        }
++        let edged: Vec<_> = parts.iter().filter(|p| p.2.is_some()).collect();
++        out.extend_from_slice(b"EDG1");
++        out.extend_from_slice(&(edged.len() as u32).to_le_bytes());
++        for (id, _, e) in edged {
++            let e = deflate_bytes(e.as_ref().unwrap());
++            out.extend_from_slice(&[id.level, id.face]);
++            out.extend_from_slice(&id.x.to_le_bytes());
++            out.extend_from_slice(&id.y.to_le_bytes());
++            out.extend_from_slice(&(e.len() as u32).to_le_bytes());
++            out.extend_from_slice(&e);
++        }
++        out
++    }
++
++    #[test]
++    fn a_nest_blends_into_its_parent_over_its_edge_rows() {
++        let dir = std::env::temp_dir().join(format!("wxpack-{}", std::process::id()));
++        fs::create_dir_all(&dir).unwrap();
++        let coder = Coder::Linear { lo: 0.0, hi: 100.0 };
++        // Parent at level 0 holds 20 everywhere; the nest at level 1 holds 60, with its west edge in column 0.
++        let parent = vec![coder.encode(20.0); TILE_TEXELS];
++        let nest = vec![coder.encode(60.0); TILE_TEXELS];
++        let edge: Vec<u8> = (0..TILE_TEXELS).map(|k| ((k % TILE) as u8).min(BLEND_ROWS)).collect();
++        let p0 = TileId { level: 0, face: 4, x: 0, y: 0 };
++        let n1 = TileId { level: 1, face: 4, x: 0, y: 0 };
++        fs::write(dir.join("a.part"), part_bytes(&[(p0, parent, None)], Delta::Word)).unwrap();
++        fs::write(dir.join("b.part"), part_bytes(&[(n1, nest, Some(edge))], Delta::Word)).unwrap();
++        let style = json!({"coding": {"type": "linear", "lo": 0.0, "hi": 100.0}});
++        let bl = Blender::from_style(&style).unwrap();
++        let out = dir.join("planes").join("x").join("000.wpk");
++        pack_hour(&dir, &["a".into(), "b".into()], &out, Some(&bl)).unwrap();
++        let f = fs::read(&out).unwrap();
++        let hl = u32::from_le_bytes(f[4..8].try_into().unwrap()) as usize;
++        let header: Value = serde_json::from_slice(&f[8..8 + hl]).unwrap();
++        let row = header["tiles"].as_array().unwrap().iter().find(|r| r[0] == 1).unwrap().clone();
++        let (o, l) = (row[4].as_u64().unwrap() as usize, row[5].as_u64().unwrap() as usize);
++        let codes = decode_tile(&f[8 + hl + o..8 + hl + o + l], Delta::Word);
++        let at = |i: usize| coder.decode(codes[7 * TILE + i]);
++        assert!((at(0) - 24.0).abs() < 0.1, "edge row: {}", at(0));
++        assert!(at(0) < at(2) && at(2) < at(4), "{} {} {}", at(0), at(2), at(4));
++        assert!((at(5) - 60.0).abs() < 0.1 && (at(100) - 60.0).abs() < 0.1);
++        fs::remove_dir_all(&dir).ok();
++    }
++}
+diff --git a/tools/rustwx/crates/rw-wxtiles/src/parity.rs b/tools/rustwx/crates/rw-wxtiles/src/parity.rs
+new file mode 100644
+index 0000000000..0a52cb1811
+--- /dev/null
++++ b/tools/rustwx/crates/rw-wxtiles/src/parity.rs
+@@ -0,0 +1,338 @@
++//! Parity with the PNG at the PNG's own pixels (SPEC 4.2 and 4.3 without a screenshot): for every pixel of the
++//! renderer's fill-only PNG, the place under it by the PNG's own georeference, then the colour the globe's shader
++//! draws there from the packed tiles (`wx/glsl.ts` `wxFillCode` and `wxFill`, line for line), and the two compared.
++//!
++//! A browser screenshot compared with a PNG resamples one picture into the other's pixels, so every band edge can
++//! land a pixel off by the resampling alone (check 3: the screenshot test put each place on PNG pixel
++//! `floor(rx * width)`, where the renderer's georeference puts it on `rx * (width - 1)`, half a pixel to a pixel off
++//! over the whole map). Here no picture is resampled: each PNG pixel is compared with the shader's colour at that
++//! pixel's own place, so what remains is how the two sample the same grid.
++
++use std::collections::HashMap;
++use std::path::Path;
++
++use rustwx_render::PanelGeoReference;
++use serde_json::{Value, json};
++
++use crate::codec::{Delta, decode_tile};
++use crate::cube::{TILE, TileId, face_of, face_uv, vec_of};
++
++/// A packed plane-hour (`.wpk`), its tiles decoded on demand.
++pub struct Wpk {
++    bytes: Vec<u8>,
++    hl: usize,
++    rows: HashMap<TileId, (usize, usize)>,
++    cache: HashMap<TileId, Vec<u16>>,
++    delta: Delta,
++}
++
++impl Wpk {
++    pub fn open(path: &Path, delta: Delta) -> std::io::Result<Wpk> {
++        let bytes = std::fs::read(path)?;
++        let hl = u32::from_le_bytes(bytes[4..8].try_into().unwrap()) as usize;
++        let header: Value = serde_json::from_slice(&bytes[8..8 + hl]).map_err(std::io::Error::other)?;
++        let mut rows = HashMap::new();
++        for t in header["tiles"].as_array().into_iter().flatten() {
++            let t: Vec<u64> = t.as_array().unwrap().iter().map(|x| x.as_u64().unwrap()).collect();
++            rows.insert(TileId { level: t[0] as u8, face: t[1] as u8, x: t[2] as u16, y: t[3] as u16 }, (t[4] as usize, t[5] as usize));
++        }
++        Ok(Wpk { bytes, hl, rows, cache: HashMap::new(), delta })
++    }
++
++    pub fn levels(&self) -> Vec<u8> {
++        let mut l: Vec<u8> = self.rows.keys().map(|t| t.level).collect();
++        l.sort();
++        l.dedup();
++        l
++    }
++
++    /// The code of global texel (gx, gy) of a face at a level; None where no tile is packed.
++    pub fn code(&mut self, level: u8, face: u8, gx: i64, gy: i64) -> Option<u16> {
++        let id = TileId { level, face, x: (gx as usize / TILE) as u16, y: (gy as usize / TILE) as u16 };
++        if !self.cache.contains_key(&id) {
++            let (o, l) = *self.rows.get(&id)?;
++            let blob = &self.bytes[8 + self.hl + o..8 + self.hl + o + l];
++            self.cache.insert(id, decode_tile(blob, self.delta));
++        }
++        let c = self.cache.get(&id)?;
++        Some(c[(gy as usize % TILE) * TILE + gx as usize % TILE])
++    }
++
++    pub fn has(&self, level: u8, face: u8, tx: i64, ty: i64) -> bool {
++        self.rows.contains_key(&TileId { level, face, x: tx as u16, y: ty as u16 })
++    }
++}
++
++/// The shader's fill read (`wxFillCode`): the finest level from `lw` down holding a value here; the texel as it is,
++/// or bilinear within its tile; at a window's rim the level beneath, read the same way.
++pub fn fill_code(w: &mut Wpk, face: u8, u: f64, v: f64, lw: u8, bilin: bool, mag_bilin: bool) -> f64 {
++    let mut rim = 0.0;
++    for l in (0..=lw).rev() {
++        let n = (TILE << l) as f64;
++        let gx = (u * n).floor().clamp(0.0, n - 1.0) as i64;
++        let gy = (v * n).floor().clamp(0.0, n - 1.0) as i64;
++        let (tx, ty) = (gx >> 8, gy >> 8);
++        if !w.has(l, face, tx, ty) {
++            continue;
++        }
++        let c = w.code(l, face, gx, gy).unwrap_or(0) as f64;
++        if c == 0.0 {
++            continue;
++        }
++        if !bilin && !(mag_bilin && l < lw) {
++            return c;
++        }
++        let (qx, qy) = (u * n - 0.5, v * n - 0.5);
++        let (t0x, t0y) = (tx << 8, ty << 8);
++        let ax = (qx.floor() as i64).clamp(t0x, t0x + 255);
++        let ay = (qy.floor() as i64).clamp(t0y, t0y + 255);
++        let (bx, by) = ((ax + 1).clamp(t0x, t0x + 255), (ay + 1).clamp(t0y, t0y + 255));
++        let (wx, wy) = ((qx - ax as f64).clamp(0.0, 1.0), (qy - ay as f64).clamp(0.0, 1.0));
++        let at = |w: &mut Wpk, x: i64, y: i64| w.code(l, face, x, y).unwrap_or(0) as f64;
++        let (c00, c10, c01, c11) = (at(w, ax, ay), at(w, bx, ay), at(w, ax, by), at(w, bx, by));
++        let lo = c00.min(c10).min(c01).min(c11);
++        if lo == 0.0 && l > 0 {
++            if rim == 0.0 {
++                rim = c;
++            }
++            continue;
++        }
++        if lo < 2.0 {
++            return c;
++        }
++        let a = c00 + (c10 - c00) * wx;
++        let b = c01 + (c11 - c01) * wx;
++        return a + (b - a) * wy;
++    }
++    rim
++}
++
++/// What the shader draws for a code (`wxFill`): a band index, or None for nothing (clear, or under/over colours
++/// given as `Some(-1)` / `Some(n)`).
++pub fn band_of(code: f64, b0: i64, s: i64, n: i64, mask: i64) -> Option<i64> {
++    let c = (code + 0.5).floor() as i64;
++    if c < mask {
++        return None;
++    }
++    if c < b0 {
++        return Some(-1);
++    }
++    Some(((c - b0) / s).min(n))
++}
++
++fn hex(c: &str) -> [u8; 4] {
++    let p = |i: usize| u8::from_str_radix(&c[i..i + 2], 16).unwrap_or(0);
++    [p(0), p(2), p(4), p(6)]
++}
++
++/// Where the tiles' field sits against the PNG's: for shifts of the place taken for each PNG pixel (in PNG pixels,
++/// -1.5..1.5 by 0.25), the mean band difference between the tiles and the PNG over every fourth pixel that both
++/// colour with an exact table colour. A drawing registered with the tiles is best at (0, 0).
++pub fn scan(png: &Path, georef: &PanelGeoReference, wpk: &mut Wpk, style: &Value, level: u8, bilinear: bool, region: [f64; 4]) -> Value {
++    let img = image::open(png).expect("read the PNG").to_rgba8();
++    let colors: Vec<[u8; 4]> = style["colors"].as_array().unwrap().iter().map(|c| hex(c.as_str().unwrap())).collect();
++    let coding = &style["coding"];
++    let (b0, s, n) = (coding["B"].as_i64().unwrap(), coding["s"].as_i64().unwrap(), coding["n"].as_i64().unwrap());
++    let mut band_of_colour: HashMap<[u8; 3], i64> = HashMap::new();
++    let mut dup = std::collections::HashSet::new();
++    for (i, c) in colors.iter().enumerate() {
++        if band_of_colour.insert([c[0], c[1], c[2]], i as i64).is_some() {
++            dup.insert([c[0], c[1], c[2]]);
++        }
++    }
++    let blend = style["blend"] == "value";
++    let r = georef.plot_rect_px;
++    let mut best = (f64::MAX, 0.0, 0.0);
++    let mut rows = Vec::new();
++    for sy in -6..=6 {
++        for sx in -6..=6 {
++            let (ox, oy) = (sx as f64 * 0.25, sy as f64 * 0.25);
++            let (mut sum, mut cnt, mut same) = (0f64, 0u64, 0u64);
++            let (x0, x1) = (r.x + 2 + (region[0] * r.width as f64) as u32, r.x + (region[1] * r.width as f64) as u32).min_max();
++            let (y0, y1) = (r.y + 2 + (region[2] * r.height as f64) as u32, r.y + (region[3] * r.height as f64) as u32).min_max();
++            for py in (y0..y1.saturating_sub(2)).step_by(3) {
++                for px in (x0..x1.saturating_sub(2)).step_by(3) {
++                    let q = img.get_pixel(px, py);
++                    if q.0[3] < 250 || dup.contains(&[q.0[0], q.0[1], q.0[2]]) {
++                        continue;
++                    }
++                    let Some(&pb) = band_of_colour.get(&[q.0[0], q.0[1], q.0[2]]) else { continue };
++                    let Some((lat, lon)) = georef.pixel_to_lonlat(px as f64 + ox, py as f64 + oy) else { continue };
++                    let p = vec_of(lat, lon);
++                    let f = face_of(p);
++                    let (us, ut) = face_uv(f, p);
++                    let code = fill_code(wpk, f as u8, (us + 1.0) * 0.5, (1.0 - ut) * 0.5, level, bilinear && blend, blend);
++                    let Some(tb) = (if code == 0.0 { None } else { band_of(code, b0, s, n, 2) }) else { continue };
++                    if tb < 0 || tb >= n {
++                        continue;
++                    }
++                    sum += (tb - pb).abs() as f64;
++                    same += (tb == pb) as u64;
++                    cnt += 1;
++                }
++            }
++            let m = sum / cnt.max(1) as f64;
++            if m < best.0 {
++                best = (m, ox, oy);
++            }
++            if sx == 0 || sy == 0 {
++                rows.push(json!([ox, oy, (m * 1000.0).round() / 1000.0, same as f64 / cnt.max(1) as f64]));
++            }
++        }
++    }
++    json!({"best": {"meanBandDiff": best.0, "dx": best.1, "dy": best.2}, "axes": rows})
++}
++
++trait MinMax {
++    fn min_max(self) -> (u32, u32);
++}
++impl MinMax for (u32, u32) {
++    fn min_max(self) -> (u32, u32) {
++        (self.0.min(self.1), self.0.max(self.1))
++    }
++}
++
++pub struct Options {
++    pub level: u8,
++    pub bilinear: bool,
++    /// The place of PNG pixel (px, py) is taken at georeference pixel (px + offset, py + offset).
++    pub offset: f64,
++}
++
++/// Compare one PNG with the tiles. Returns the counts as JSON and, when asked, a difference picture (green the same
++/// colour, yellow within the PNG's 3 x 3, orange allowed by the spec, red not allowed, blue the PNG clear where the
++/// tiles draw, magenta the tiles clear where the PNG draws).
++pub fn compare(png: &Path, georef: &PanelGeoReference, wpk: &mut Wpk, style: &Value, o: &Options, diff: Option<&Path>) -> Value {
++    let img = image::open(png).expect("read the PNG").to_rgba8();
++    let (w, h) = img.dimensions();
++    let colors: Vec<[u8; 4]> = style["colors"].as_array().unwrap().iter().map(|c| hex(c.as_str().unwrap())).collect();
++    let under = style["under"].as_str().map(hex);
++    let over = style["over"].as_str().map(hex);
++    let coding = &style["coding"];
++    let (b0, s, n) = (coding["B"].as_i64().unwrap(), coding["s"].as_i64().unwrap(), coding["n"].as_i64().unwrap());
++    let mask = 2;
++    // A colour to the bands that wear it (a table may give two bands one colour).
++    let mut bands_of: HashMap<[u8; 3], Vec<i64>> = HashMap::new();
++    for (i, c) in colors.iter().enumerate() {
++        bands_of.entry([c[0], c[1], c[2]]).or_default().push(i as i64);
++    }
++    if let Some(u) = under {
++        bands_of.entry([u[0], u[1], u[2]]).or_default().push(-1);
++    }
++    if let Some(v) = over {
++        bands_of.entry([v[0], v[1], v[2]]).or_default().push(n);
++    }
++    let exact = |p: &image::Rgba<u8>| -> Option<&Vec<i64>> {
++        if p.0[3] < 250 {
++            return None;
++        }
++        bands_of.get(&[p.0[0], p.0[1], p.0[2]])
++    };
++    let mut colour_of_band = |b: i64| -> [u8; 3] {
++        if b < 0 {
++            let u = under.unwrap_or([0, 0, 0, 0]);
++            return [u[0], u[1], u[2]];
++        }
++        let c = if b >= n { over.unwrap_or(colors[colors.len() - 1]) } else { colors[b as usize] };
++        [c[0], c[1], c[2]]
++    };
++    let blend = style["blend"] == "value";
++    let mut out = diff.map(|_| image::RgbaImage::new(w, h));
++    let r = georef.plot_rect_px;
++    let (mut same, mut near, mut allowed, mut bad, mut png_clear, mut tiles_clear, mut both_clear, mut png_blend_same) = (0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64);
++    let mut conf: HashMap<String, u64> = HashMap::new();
++    for py in r.y + 1..r.y + r.height.saturating_sub(1) {
++        for px in r.x + 1..r.x + r.width.saturating_sub(1) {
++            let Some((lat, lon)) = georef.pixel_to_lonlat(px as f64 + o.offset, py as f64 + o.offset) else { continue };
++            let gb = georef.geographic_bounds;
++            if lon < gb.0 || lon > gb.1 || lat < gb.2 || lat > gb.3 {
++                continue;
++            }
++            let p = vec_of(lat, lon);
++            let f = face_of(p);
++            let (us, ut) = face_uv(f, p);
++            let (u, v) = ((us + 1.0) * 0.5, (1.0 - ut) * 0.5);
++            let code = fill_code(wpk, f as u8, u, v, o.level, o.bilinear && blend, blend);
++            let tb = if code == 0.0 { None } else { band_of(code, b0, s, n, mask) };
++            let pp = img.get_pixel(px, py);
++            let pe = exact(pp);
++            // The PNG's pixel: a table colour (exact), its base map (clear), or an edge blend.
++            let png_drawn = pp.0[3] >= 250 && pe.is_some();
++            let png_is_clear = pp.0[3] < 8;
++            let k = match (tb, png_drawn, png_is_clear) {
++                (None, _, true) => {
++                    both_clear += 1;
++                    [90, 90, 90]
++                }
++                (None, true, _) => {
++                    tiles_clear += 1;
++                    [255, 0, 255]
++                }
++                (Some(_), _, true) => {
++                    png_clear += 1;
++                    [0, 120, 255]
++                }
++                (None, false, false) => {
++                    both_clear += 1;
++                    [90, 90, 90]
++                }
++                (Some(b), _, _) => {
++                    let bc = colour_of_band(b);
++                    if pp.0[3] >= 250 && [pp.0[0], pp.0[1], pp.0[2]] == bc {
++                        same += 1;
++                        if pe.is_none() {
++                            png_blend_same += 1;
++                        }
++                        [0, 170, 0]
++                    } else {
++                        // The 3 x 3: does the PNG show the tiles' colour next door; which bands does it hold?
++                        let (mut hit, mut lo, mut hi) = (false, i64::MAX, i64::MIN);
++                        for dy in -1i64..=1 {
++                            for dx in -1i64..=1 {
++                                let q = img.get_pixel((px as i64 + dx) as u32, (py as i64 + dy) as u32);
++                                if q.0[3] >= 250 && [q.0[0], q.0[1], q.0[2]] == bc {
++                                    hit = true;
++                                }
++                                if let Some(bs) = exact(q) {
++                                    for &x in bs {
++                                        lo = lo.min(x);
++                                        hi = hi.max(x);
++                                    }
++                                }
++                            }
++                        }
++                        if hit {
++                            near += 1;
++                            [200, 200, 0]
++                        } else if pe.is_none() || (b > lo && b < hi) {
++                            allowed += 1;
++                            [255, 140, 0]
++                        } else {
++                            bad += 1;
++                            let pb = pe.map(|v| v[0]).unwrap_or(-9);
++                            *conf.entry(format!("{pb}->{b}")).or_default() += 1;
++                            [255, 0, 0]
++                        }
++                    }
++                }
++            };
++            if let Some(img2) = out.as_mut() {
++                img2.put_pixel(px, py, image::Rgba([k[0], k[1], k[2], 255]));
++            }
++        }
++    }
++    if let (Some(img2), Some(path)) = (out, diff) {
++        img2.save(path).ok();
++    }
++    let both = same + near + allowed + bad;
++    let mut top: Vec<_> = conf.into_iter().collect();
++    top.sort_by(|a, b| b.1.cmp(&a.1));
++    top.truncate(8);
++    json!({
++        "level": o.level, "read": if o.bilinear && blend { "bilinear" } else { "nearest" }, "offset": o.offset,
++        "compared": both, "same": same as f64 / both.max(1) as f64, "within3x3": (same + near) as f64 / both.max(1) as f64,
++        "spec": (same + near + allowed) as f64 / both.max(1) as f64, "notAllowed": bad,
++        "pngClearTilesDrawn": png_clear, "tilesClearPngDrawn": tiles_clear, "bothClear": both_clear, "pngBlendSame": png_blend_same,
++        "topNotAllowed": top,
++    })
++}
+diff --git a/tools/rustwx/crates/rw-wxtiles/src/samecheck.rs b/tools/rustwx/crates/rw-wxtiles/src/samecheck.rs
+new file mode 100644
+index 0000000000..84a2275dc7
+--- /dev/null
++++ b/tools/rustwx/crates/rw-wxtiles/src/samecheck.rs
+@@ -0,0 +1,177 @@
++//! The same-samples check (SPEC 4.2): the tile writer's own sampling, run at the PNG's own pixels, must give the
++//! band the PNG lane gave every pixel. It reads the fill-only PNG the sink rendered of the same request, puts each pixel's
++//! place on the grid (the PNG's georeference, then the grid's own points), and samples the request's values there by
++//! each rule a PNG lane uses: bilinear between the four points around it, linear on the two triangles of a cell split
++//! along its (i, j)-(i+1, j+1) diagonal (the PNG lane's projected-grid path), and the nearest point. A rule that is the
++//! PNG's gives 100 % on every pixel the PNG draws in a table colour.
++
++use std::collections::HashMap;
++use std::path::Path;
++
++use rustwx_render::{LeveledColormap, PanelGeoReference};
++use serde_json::{Value, json};
++
++use crate::cube::vec_of;
++use crate::texmap::{LatLonGrid, Locator};
++
++#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
++pub enum Rule {
++    Bilinear,
++    Triangles,
++    Nearest,
++}
++
++/// A value at fractional (fi, fj) by a rule; NaN where a needed point holds none.
++pub fn value_at(values: &[f32], nx: usize, ny: usize, fi: f64, fj: f64, rule: Rule) -> f64 {
++    let i0 = (fi.floor().max(0.0) as usize).min(nx.saturating_sub(2));
++    let j0 = (fj.floor().max(0.0) as usize).min(ny.saturating_sub(2));
++    let (x, y) = ((fi - i0 as f64).clamp(0.0, 1.0), (fj - j0 as f64).clamp(0.0, 1.0));
++    let at = |j: usize, i: usize| values[j * nx + i] as f64;
++    let (v00, v10, v01, v11) = (at(j0, i0), at(j0, i0 + 1), at(j0 + 1, i0), at(j0 + 1, i0 + 1));
++    match rule {
++        Rule::Nearest => at(fj.round().clamp(0.0, (ny - 1) as f64) as usize, fi.round().clamp(0.0, (nx - 1) as f64) as usize),
++        Rule::Bilinear => {
++            if v00 == v10 && v00 == v01 && v00 == v11 {
++                return v00;
++            }
++            (v00 * (1.0 - x) + v10 * x) * (1.0 - y) + (v01 * (1.0 - x) + v11 * x) * y
++        }
++        Rule::Triangles => {
++            if v00 == v10 && v00 == v01 && v00 == v11 {
++                return v00;
++            }
++            if x >= y { v00 + x * (v10 - v00) + y * (v11 - v10) } else { v00 + y * (v01 - v00) + x * (v11 - v01) }
++        }
++    }
++}
++
++/// The band a value falls in on the PNG's own band list (the index of its colour), None where the PNG draws none.
++fn band(cmap: &LeveledColormap, v: f64) -> Option<i64> {
++    if !v.is_finite() || cmap.mask_below.is_some_and(|m| v < m) {
++        return None;
++    }
++    let l = &cmap.levels;
++    if v < l[0] {
++        return Some(-1);
++    }
++    let n = l.len() - 1;
++    if v >= l[n] {
++        return Some(n as i64);
++    }
++    Some((l.partition_point(|e| *e <= v) - 1).min(n - 1) as i64)
++}
++
++/// Run the check on the PNG at `png`. Returns, per rule, the share of compared pixels whose band is the PNG's.
++pub fn check(png: &Path, georef: &PanelGeoReference, nx: usize, ny: usize, lat: &[f32], lon: &[f32], values: &[f32], cmap: &LeveledColormap) -> Value {
++    let Ok(img) = image::open(png).map(|i| i.to_rgba8()) else { return json!({"error": "no PNG"}) };
++    let hexc = |c: rustwx_render::Rgba| [c.r, c.g, c.b];
++    let mut bands_of: HashMap<[u8; 3], Vec<i64>> = HashMap::new();
++    for (i, c) in cmap.colors.iter().enumerate() {
++        bands_of.entry(hexc(*c)).or_default().push(i as i64);
++    }
++    if let Some(u) = cmap.under_color {
++        bands_of.entry(hexc(u)).or_default().push(-1);
++    }
++    if let Some(o) = cmap.over_color {
++        bands_of.entry(hexc(o)).or_default().push(cmap.levels.len() as i64 - 1);
++    }
++    let ll = LatLonGrid::detect(nx, ny, lat, lon);
++    let loc = if ll.is_none() { Some(Locator::new(nx, ny, lat, lon)) } else { None };
++    let rules = [Rule::Bilinear, Rule::Triangles, Rule::Nearest];
++    let mut hit: HashMap<(Rule, u8), u64> = HashMap::new();
++    let (mut compared, mut exact, mut drawn) = (0u64, 0u64, 0u64);
++    let r = georef.plot_rect_px;
++    let mut last: Option<(usize, usize)> = None;
++    for py in (r.y + 1..r.y + r.height.saturating_sub(1)).step_by(2) {
++        for px in (r.x + 1..r.x + r.width.saturating_sub(1)).step_by(2) {
++            let p = img.get_pixel(px, py);
++            if p.0[3] < 250 {
++                continue;
++            }
++            drawn += 1;
++            let Some(bs) = bands_of.get(&[p.0[0], p.0[1], p.0[2]]) else { continue };
++            exact += 1;
++            for (oi, off) in [0.0, 0.5].into_iter().enumerate() {
++                let Some((a, o)) = georef.pixel_to_lonlat(px as f64 + off, py as f64 + off) else { continue };
++                let place = if let Some(g) = ll {
++                    g.frac(nx, ny, a, o)
++                } else {
++                    let l = loc.as_ref().unwrap();
++                    let c = vec_of(a, o);
++                    let start = last.unwrap_or_else(|| l.seed(c));
++                    let f = l.find(c, start, 0.75 * l.spacing_km).or_else(|| l.find(c, l.seed(c), 0.75 * l.spacing_km));
++                    last = f.map(|f| (f.i, f.j));
++                    f.map(|f| (f.fi, f.fj))
++                };
++                let Some((fi, fj)) = place else { continue };
++                if oi == 0 {
++                    compared += 1;
++                }
++                for rule in rules {
++                    if let Some(b) = band(cmap, value_at(values, nx, ny, fi, fj, rule)) {
++                        if bs.contains(&b) {
++                            *hit.entry((rule, oi as u8)).or_default() += 1;
++                        }
++                    }
++                }
++            }
++        }
++    }
++    // Where the PNG's pixels really sample the grid (RW_TILES_SAMECHECK=2): bilinear matches for shifts of the place
++    // taken for each pixel, -1..1 px by 0.25, in each half of the map.
++    let mut shift = Value::Null;
++    if std::env::var("RW_TILES_SAMECHECK").is_ok_and(|v| v == "2") {
++        let mut halves = serde_json::Map::new();
++        for (name, xa, xb, ya, yb) in [("west", 0.0, 0.5, 0.0, 1.0), ("east", 0.5, 1.0, 0.0, 1.0), ("north", 0.0, 1.0, 0.0, 0.5), ("south", 0.0, 1.0, 0.5, 1.0)] {
++            let mut best = (0.0f64, 0.0, 0.0);
++            for sy in -4..=4 {
++                for sx in -4..=4 {
++                    let (ox, oy) = (sx as f64 * 0.25, sy as f64 * 0.25);
++                    let (mut n, mut ok) = (0u64, 0u64);
++                    let mut last: Option<(usize, usize)> = None;
++                    let x0 = r.x + 2 + (xa * r.width as f64) as u32;
++                    let x1 = r.x + (xb * r.width as f64) as u32;
++                    let y0 = r.y + 2 + (ya * r.height as f64) as u32;
++                    let y1 = r.y + (yb * r.height as f64) as u32;
++                    for py in (y0..y1.saturating_sub(2)).step_by(5) {
++                        for px in (x0..x1.saturating_sub(2)).step_by(5) {
++                            let p = img.get_pixel(px, py);
++                            if p.0[3] < 250 {
++                                continue;
++                            }
++                            let Some(bs) = bands_of.get(&[p.0[0], p.0[1], p.0[2]]) else { continue };
++                            let Some((a, o)) = georef.pixel_to_lonlat(px as f64 + ox, py as f64 + oy) else { continue };
++                            let place = if let Some(g) = ll {
++                                g.frac(nx, ny, a, o)
++                            } else {
++                                let l = loc.as_ref().unwrap();
++                                let c = vec_of(a, o);
++                                let f = l.find(c, last.unwrap_or_else(|| l.seed(c)), 0.75 * l.spacing_km);
++                                last = f.map(|f| (f.i, f.j));
++                                f.map(|f| (f.fi, f.fj))
++                            };
++                            let Some((fi, fj)) = place else { continue };
++                            n += 1;
++                            if band(cmap, value_at(values, nx, ny, fi, fj, Rule::Bilinear)).is_some_and(|b| bs.contains(&b)) {
++                                ok += 1;
++                            }
++                        }
++                    }
++                    let share = ok as f64 / n.max(1) as f64;
++                    if share > best.0 {
++                        best = (share, ox, oy);
++                    }
++                }
++            }
++            halves.insert(name.into(), json!({"best": (best.0 * 1e4).round() / 1e4, "dx": best.1, "dy": best.2}));
++        }
++        shift = Value::Object(halves);
++    }
++    let share = |rule: Rule, oi: u8| (*hit.get(&(rule, oi)).unwrap_or(&0) as f64 / compared.max(1) as f64 * 1e5).round() / 1e5;
++    json!({
++        "pixelsDrawn": drawn, "exactColour": exact, "compared": compared,
++        "atIndex": {"bilinear": share(Rule::Bilinear, 0), "triangles": share(Rule::Triangles, 0), "nearest": share(Rule::Nearest, 0)},
++        "atCentre": {"bilinear": share(Rule::Bilinear, 1), "triangles": share(Rule::Triangles, 1), "nearest": share(Rule::Nearest, 1)},
++        "sampleShift": shift,
++    })
++}
+diff --git a/tools/rustwx/crates/rw-wxtiles/src/sink.rs b/tools/rustwx/crates/rw-wxtiles/src/sink.rs
+new file mode 100644
+index 0000000000..c1b2b96eae
+--- /dev/null
++++ b/tools/rustwx/crates/rw-wxtiles/src/sink.rs
+@@ -0,0 +1,488 @@
++//! The tile sink: the renderer's save path hands it every finished product (see `rustwx_render::sink`).
++//!
++//! For each product it writes, per plane (the fill, each contour layer, the wind), this grid's tiles of this
++//! hour as one part file, plus the plane's style (the band list the PNG used, the contour and barb specs) and
++//! the product's row (which planes it draws). `rw_wxtiles pack` joins the parts of every grid of an hour into
++//! one file per plane-hour. Nothing here knows any product: a product is whatever the row's request holds.
++
++use std::collections::HashMap;
++use std::fs;
++use std::io::Write;
++use std::path::{Path, PathBuf};
++use std::sync::{Arc, Mutex, OnceLock};
++use std::time::Instant;
++
++use rayon::prelude::*;
++use rustwx_render::sink::ProductSink;
++use rustwx_render::{LeveledColormap, MapRenderRequest};
++use serde_json::{Value, json};
++
++use crate::codec::{Delta, encode_tile};
++use crate::coding::{Coder, VOID_BAND, VOID_LINEAR};
++use crate::cube::TILE_TEXELS;
++use crate::pack::{BLEND_ROWS, deflate_bytes};
++use crate::texmap::{MeshCells, NONE, TexelMap, TileMap, grid_key, sample};
++
++/// Where tiles go and which pyramid levels this grid writes.
++#[derive(Debug, Clone)]
++pub struct TileConfig {
++    pub root: PathBuf,
++    /// The grid's name in part files ("g", "pacific", ...).
++    pub domain: String,
++    pub levels: std::ops::RangeInclusive<u8>,
++    /// Also draw the PNG.
++    pub png: bool,
++    /// The slugs asked for, to name each product from its PNG's file name.
++    pub slugs: Vec<String>,
++    pub deflate_level: u32,
++    /// `RW_TILES_CELLS=<mesh-cells.bin>`: the grid holds a hex mesh's cells (a store kept with `--remap cells`), and
++    /// every texel a cell covers is read at that cell's own grid point (`TexelMap::build_cells`).
++    pub cells: Option<PathBuf>,
++}
++
++impl TileConfig {
++    /// `RW_OUTPUTS=png,tiles` (or `tiles`), `RW_TILES_DIR`, `RW_TILES_DOMAIN=name:LMIN-LMAX`, `RW_TILES_SLUGS=a,b`,
++    /// `RW_TILES_CELLS=<mesh-cells.bin>`.
++    pub fn from_env() -> Option<TileConfig> {
++        let outputs = std::env::var("RW_OUTPUTS").ok()?;
++        let outs: Vec<&str> = outputs.split(',').map(str::trim).collect();
++        if !outs.contains(&"tiles") {
++            return None;
++        }
++        let root = PathBuf::from(std::env::var("RW_TILES_DIR").expect("RW_OUTPUTS names tiles: RW_TILES_DIR is required"));
++        let dom = std::env::var("RW_TILES_DOMAIN").unwrap_or_else(|_| "grid:0-0".into());
++        let (domain, lv) = dom.split_once(':').unwrap_or((dom.as_str(), "0-0"));
++        let (a, b) = lv.split_once('-').unwrap_or((lv, lv));
++        let slugs = std::env::var("RW_TILES_SLUGS").unwrap_or_default().split(',').filter(|s| !s.is_empty()).map(String::from).collect();
++        Some(TileConfig {
++            root,
++            domain: domain.to_string(),
++            levels: a.parse().unwrap_or(0)..=b.parse().unwrap_or(0),
++            png: outs.contains(&"png"),
++            slugs,
++            // Level 6 by default: level 9 spends several times the time for about one per cent of the bytes.
++            deflate_level: std::env::var("RW_TILES_DEFLATE").ok().and_then(|v| v.parse().ok()).unwrap_or(6),
++            cells: std::env::var("RW_TILES_CELLS").ok().filter(|v| !v.is_empty()).map(PathBuf::from),
++        })
++    }
++}
++
++pub struct TileSink {
++    cfg: TileConfig,
++    maps: Mutex<HashMap<String, Arc<OnceLock<Arc<TexelMap>>>>>,
++    receipt: Mutex<Option<fs::File>>,
++    mesh: OnceLock<Arc<MeshCells>>,
++}
++
++/// Install the sink when the environment asks for tiles. Returns whether it did.
++pub fn install_from_env() -> bool {
++    let Some(cfg) = TileConfig::from_env() else { return false };
++    fs::create_dir_all(cfg.root.join("receipts")).ok();
++    let receipt = fs::OpenOptions::new().create(true).append(true).open(cfg.root.join("receipts").join(format!("{}.jsonl", cfg.domain))).ok();
++    rustwx_render::sink::install(Box::new(TileSink { cfg, maps: Mutex::new(HashMap::new()), receipt: Mutex::new(receipt), mesh: OnceLock::new() }))
++}
++
++fn color_hex(c: rustwx_render::Rgba) -> String {
++    format!("{:02x}{:02x}{:02x}{:02x}", c.r, c.g, c.b, c.a)
++}
++
++/// Write a file whole or not at all. A file that cannot be written is a failed product, said on a line of its own
++/// that begins `FAILED` (the run's drivers count those lines): a part lost to a full disk was silent, and an hour
++/// was taken as drawn with one window missing (check 3, defect 2: thirty-five hours of the round-3 run drawn on a
++/// helper node came home without their Pacific window, and round 2's six hours without their whole Earth).
++fn write_atomic(path: &Path, bytes: &[u8]) {
++    let tmp = path.with_extension(format!("tmp{}", std::process::id()));
++    let done = path
++        .parent()
++        .map_or(Ok(()), fs::create_dir_all)
++        .and_then(|_| fs::write(&tmp, bytes))
++        .and_then(|_| fs::rename(&tmp, path));
++    if let Err(e) = done {
++        fs::remove_file(&tmp).ok();
++        eprintln!("FAILED tiles {}: {e}", path.display());
++    }
++}
++
++/// The product slug and forecast hour a PNG file name carries: `..._f048_<grid>_<slug>.png`.
++fn slug_and_hour(path: &Path, slugs: &[String]) -> Option<(String, u32)> {
++    let stem = path.file_stem()?.to_str()?;
++    let at = stem.find("_f")?;
++    let digits: String = stem[at + 2..].chars().take_while(|c| c.is_ascii_digit()).collect();
++    let hour: u32 = digits.parse().ok()?;
++    let mut best: Option<&String> = None;
++    for s in slugs {
++        if stem.ends_with(&format!("_{s}")) && best.is_none_or(|b| s.len() > b.len()) {
++            best = Some(s);
++        }
++    }
++    let slug = match best {
++        Some(s) => s.clone(),
++        None => stem.rsplit_once('_').map(|(_, s)| s.to_string())?,
++    };
++    Some((slug, hour))
++}
++
++impl TileSink {
++    /// The mesh's cells named by `RW_TILES_CELLS`, read once. A file that cannot be read stops the renderer with a
++    /// `FAILED` line: tiles of a hex store drawn without their cells would be blended across cell edges again, and
++    /// would say nothing of it.
++    fn mesh(&self) -> Option<Arc<MeshCells>> {
++        let path = self.cfg.cells.as_ref()?;
++        Some(
++            self.mesh
++                .get_or_init(|| match MeshCells::load(path) {
++                    Ok(m) => Arc::new(m),
++                    Err(e) => {
++                        eprintln!("FAILED tiles: RW_TILES_CELLS {}: {e}", path.display());
++                        std::process::exit(2);
++                    }
++                })
++                .clone(),
++        )
++    }
++
++    fn map_for(&self, req: &MapRenderRequest) -> Arc<TexelMap> {
++        let g = &req.field.grid;
++        let key = grid_key(g.shape.nx, g.shape.ny, &g.lat_deg, &g.lon_deg);
++        let cell = {
++            let mut maps = self.maps.lock().unwrap();
++            maps.entry(key.clone()).or_insert_with(|| Arc::new(OnceLock::new())).clone()
++        };
++        cell.get_or_init(|| {
++            let lv = self.cfg.levels.clone();
++            let mesh = self.mesh();
++            let cells_key = mesh.as_ref().map(|m| format!("-cells{}", m.key)).unwrap_or_default();
++            let path = self.cfg.root.join("_maps").join(format!("{}-L{}-{}-{key}{cells_key}.bin", self.cfg.domain, lv.start(), lv.end()));
++            if let Ok(m) = TexelMap::load(&path) {
++                return Arc::new(m);
++            }
++            let t0 = Instant::now();
++            let m = match &mesh {
++                Some(cells) => {
++                    let (m, s) = TexelMap::build_cells(g.shape.nx, g.shape.ny, &g.lat_deg, &g.lon_deg, lv, cells);
++                    let line = json!({"map": self.cfg.domain, "cells": {"grid_points": s.grid_points, "cells_owning_a_point": s.cells_owning_a_point,
++                        "texels_by_cell": s.texels_by_cell, "texels_cell_smaller": s.texels_cell_smaller, "texels_cell_unowned": s.texels_cell_unowned}});
++                    eprintln!("WXTILES_CELLS\t{line}");
++                    if let Ok(mut r) = self.receipt.lock() {
++                        if let Some(f) = r.as_mut() {
++                            let _ = writeln!(f, "{line}");
++                        }
++                    }
++                    m
++                }
++                None => TexelMap::build(g.shape.nx, g.shape.ny, &g.lat_deg, &g.lon_deg, lv),
++            };
++            fs::create_dir_all(path.parent().unwrap()).ok();
++            m.save(&path).ok();
++            eprintln!("WXTILES_MAP\t{}\t{} tiles\t{:.1} km\t{} ms", self.cfg.domain, m.tiles.len(), m.spacing_km, t0.elapsed().as_millis());
++            Arc::new(m)
++        })
++        .clone()
++    }
++
++    /// Code one plane over every tile of the map and write its part file. Returns (tiles, bytes).
++    /// `code(tile, k)` gives texel `k` of a tile its code (the caller samples its own arrays with `texmap::sample`).
++    ///
++    /// A texel on the grid whose value is missing (NaN: a pressure level under the ground, say) takes `void`, not 0.
++    /// 0 is "this grid has nothing here", which sends the browser to the next coarser window, and a coarser window
++    /// does have a value there (its smoother ground is lower), so the hole was drawn as a rectangle of another
++    /// window's data (check 2, defect 3: dark rectangles over the Sierra where the PNG is blank). The wind plane has
++    /// no void (0).
++    ///
++    /// Tiles within `BLEND_ROWS` rows of the grid's edge carry those rows (one byte a texel) after the tiles, so the
++    /// packer can blend a nest into its parent there (SPEC 2.3).
++    fn write_plane(&self, map: &TexelMap, plane: &str, hour: u32, delta: Delta, void: u16, code: &(dyn Fn(&TileMap, usize) -> u16 + Sync)) -> (usize, usize) {
++        type Blob = (crate::cube::TileId, Vec<u8>, Option<Vec<u8>>);
++        let blobs: Vec<Blob> = map
++            .tiles
++            .par_iter()
++            .filter_map(|t| {
++                let mut codes = vec![0u16; TILE_TEXELS];
++                let mut any = false;
++                let mut near_edge = false;
++                for k in 0..TILE_TEXELS {
++                    if t.idx[k] != NONE {
++                        let c = code(t, k);
++                        codes[k] = if c == 0 { void } else { c };
++                        any |= codes[k] != 0;
++                        near_edge |= t.edge[k] < BLEND_ROWS;
++                    }
++                }
++                any.then(|| {
++                    let edges = near_edge.then(|| deflate_bytes(&t.edge.iter().map(|&e| e.min(BLEND_ROWS)).collect::<Vec<u8>>()));
++                    (t.id, encode_tile(&codes, delta, self.cfg.deflate_level), edges)
++                })
++            })
++            .collect();
++        let mut out = Vec::with_capacity(blobs.iter().map(|b| b.1.len() + 10).sum::<usize>() + 4);
++        out.extend_from_slice(&(blobs.len() as u32).to_le_bytes());
++        for (id, b, _) in &blobs {
++            out.extend_from_slice(&[id.level, id.face]);
++            out.extend_from_slice(&id.x.to_le_bytes());
++            out.extend_from_slice(&id.y.to_le_bytes());
++            out.extend_from_slice(&(b.len() as u32).to_le_bytes());
++            out.extend_from_slice(b);
++        }
++        let edged: Vec<_> = blobs.iter().filter_map(|(id, _, e)| e.as_ref().map(|e| (id, e))).collect();
++        if !edged.is_empty() {
++            out.extend_from_slice(b"EDG1");
++            out.extend_from_slice(&(edged.len() as u32).to_le_bytes());
++            for (id, e) in edged {
++                out.extend_from_slice(&[id.level, id.face]);
++                out.extend_from_slice(&id.x.to_le_bytes());
++                out.extend_from_slice(&id.y.to_le_bytes());
++                out.extend_from_slice(&(e.len() as u32).to_le_bytes());
++                out.extend_from_slice(e);
++            }
++        }
++        let path = self.cfg.root.join("parts").join(plane).join(format!("{hour:03}")).join(format!("{}.part", self.cfg.domain));
++        write_atomic(&path, &out);
++        (blobs.len(), out.len())
++    }
++
++    fn write_style(&self, plane: &str, style: &Value) {
++        let path = self.cfg.root.join("style").join(format!("{plane}.json"));
++        if !path.exists() {
++            write_atomic(&path, serde_json::to_string(style).unwrap().as_bytes());
++        }
++    }
++}
++
++/// What the renderer's own table says of a product, for the viewer's names (check 1, defect 9: the viewer named,
++/// grouped and gave units to products from lists of its own): the row's name and family, and its contour field's
++/// name and the units its levels are drawn in. A product outside the plot-recipe table gives what its request
++/// carries (its metadata's name and category).
++struct TableRow {
++    name: Option<String>,
++    family: Option<String>,
++    contour: Option<(String, String)>,
++}
++
++fn table_row(slug: &str, req: Option<&MapRenderRequest>) -> TableRow {
++    let recipe = rustwx_models::plot_recipe(slug);
++    let meta = req.and_then(|r| r.product_metadata.as_ref());
++    TableRow {
++        name: recipe.map(|r| r.title.to_string()).or_else(|| meta.map(|m| m.display_name.clone())),
++        family: recipe.map(|r| format!("{:?}", r.filled.family)).or_else(|| meta.and_then(|m| m.category.clone())),
++        contour: recipe.and_then(|r| r.contours.as_ref()).map(|c| {
++            let units = c.selector.map(|s| rustwx_products::plot_design::operational_contour_units(s).1).unwrap_or_default();
++            (c.label.to_string(), units)
++        }),
++    }
++}
++
++fn fill_style(req: &MapRenderRequest, cmap: &LeveledColormap, coder: &Coder) -> Value {
++    let ticks = rustwx_render::colorbar_ticks(cmap, req.cbar_tick_step);
++    let labels = rustwx_render::format_tick_labels(&ticks);
++    json!({
++        "kind": "fill",
++        "units": req.field.units,
++        "unitsLabel": rustwx_render::legend_units_label(&req.field.units),
++        "edges": cmap.levels,
++        "colors": cmap.colors.iter().map(|c| color_hex(*c)).collect::<Vec<_>>(),
++        "under": cmap.under_color.map(color_hex),
++        "over": cmap.over_color.map(color_hex),
++        "maskBelow": cmap.mask_below,
++        "categories": cmap.categories,
++        "equalBands": cmap.equal_bands,
++        "legendEdges": cmap.legend_levels,
++        "legendColors": cmap.legend_colors.iter().map(|c| color_hex(*c)).collect::<Vec<_>>(),
++        "ticks": ticks,
++        "tickLabels": labels,
++        "categoryCodes": cmap.category_codes(),
++        "coding": coder.to_json(),
++        "voidCode": VOID_BAND,
++    })
++}
++
++impl ProductSink for TileSink {
++    /// The highs and lows the PNG of this grid shows, as the renderer chose them on its canvas, beside the
++    /// candidates in each contour plane's marks: a globe showing this grid at its own scale shows these first (check
++    /// 3, defect 6: the page chose from the candidates by its own screen and showed lows the PNG does not).
++    fn drawn(&self, req: &MapRenderRequest, output_path: &Path, extrema: &[rustwx_render::sink::DrawnExtrema]) {
++        let Some((slug, hour)) = slug_and_hour(output_path, &self.cfg.slugs) else { return };
++        let g = &req.field.grid;
++        let (nx, ny) = (g.shape.nx, g.shape.ny);
++        for e in extrema {
++            let path = self.cfg.root.join("parts").join(format!("{slug}~c{}", e.contour)).join(format!("{hour:03}")).join(format!("{}.marks.json", self.cfg.domain));
++            let Ok(b) = fs::read(&path) else { continue };
++            let Ok(mut m) = serde_json::from_slice::<Value>(&b) else { continue };
++            let one = |&(j, i, v, s): &(usize, usize, f64, f64)| {
++                let (a, o) = crate::marks::place(&g.lat_deg, &g.lon_deg, nx, ny, i as f64, j as f64);
++                json!([crate::marks::r4(a), crate::marks::r4(o), rustwx_render::format_tick(v), crate::marks::r4(s)])
++            };
++            m["picks"] = json!({"highs": e.highs.iter().map(one).collect::<Vec<_>>(), "lows": e.lows.iter().map(one).collect::<Vec<_>>()});
++            write_atomic(&path, serde_json::to_string(&m).unwrap().as_bytes());
++        }
++    }
++
++    fn accept_members(&self, members: &[(&MapRenderRequest, &str, LeveledColormap)], output_path: &Path) {
++        let Some((slug, hour)) = slug_and_hour(output_path, &self.cfg.slugs) else { return };
++        let t0 = Instant::now();
++        let mut names = Vec::new();
++        let (mut tiles, mut bytes) = (0, 0);
++        for (req, member, cmap) in members {
++            if req.field.values.is_empty() || cmap.levels.is_empty() || cmap.colors.is_empty() {
++                continue;
++            }
++            let map = self.map_for(req);
++            let coder = Coder::band_masked(&cmap.levels, cmap.mask_below);
++            let name = format!("{slug}~{member}");
++            let vals = &req.field.values;
++            let nx = map.nx;
++            let (t, b) = self.write_plane(&map, &name, hour, Delta::Word, VOID_BAND, &|tm, k| coder.encode(sample(vals, tm, k, nx, true)));
++            tiles += t;
++            bytes += b;
++            let mut st = fill_style(req, cmap, &coder);
++            st["title"] = json!(req.title);
++            st["label"] = json!(req.title);
++            st["member"] = json!(member);
++            st["blend"] = json!("step");
++            self.write_style(&name, &st);
++            names.push(json!({"plane": name, "slug": member, "title": req.title}));
++        }
++        let tr = table_row(&slug, None);
++        let row = json!({"slug": slug, "title": null, "name": tr.name, "family": tr.family,
++            "planes": {"fill": null, "contours": [], "wind": null, "members": names}});
++        let rp = self.cfg.root.join("products").join(format!("{slug}.json"));
++        if !rp.exists() {
++            write_atomic(&rp, serde_json::to_string(&row).unwrap().as_bytes());
++        }
++        if let Ok(mut r) = self.receipt.lock() {
++            if let Some(f) = r.as_mut() {
++                let _ = writeln!(f, "{}", json!({"slug": slug, "hour": hour, "domain": self.cfg.domain, "ms": t0.elapsed().as_millis(), "tiles": tiles, "bytes": bytes, "members": members.len()}));
++            }
++        }
++    }
++
++    fn accept(&self, req: &MapRenderRequest, cmap: &LeveledColormap, output_path: &Path) -> bool {
++        let t0 = Instant::now();
++        let Some((slug, hour)) = slug_and_hour(output_path, &self.cfg.slugs) else { return true };
++        if req.rgba_grid.is_some() || req.mesh_cells.is_some() || req.field.values.is_empty() {
++            return true;
++        }
++        let map = self.map_for(req);
++        let t_map = t0.elapsed().as_millis();
++        let tr = table_row(&slug, Some(req));
++        let mut tiles = 0;
++        let mut bytes = 0;
++        let mut planes = json!({"fill": null, "contours": [], "wind": null});
++
++        // The fill: the request's plane in display units, coded in the PNG's own band space.
++        let finite = req.field.values.iter().any(|v| v.is_finite());
++        if !cmap.levels.is_empty() && !cmap.colors.is_empty() && finite {
++            let coder = Coder::band_masked(&cmap.levels, cmap.mask_below);
++            let vals = &req.field.values;
++            let nx = map.nx;
++            // The PNG lane's own sampling: bilinear unless the request asks for nearest; categories always nearest.
++            let nearest = cmap.categories || matches!(req.raster_sample_mode, rustwx_render::RasterSampleMode::Nearest);
++            let (t, b) = self.write_plane(&map, &slug, hour, Delta::Word, VOID_BAND, &|tm, k| coder.encode(sample(vals, tm, k, nx, nearest)));
++            tiles += t;
++            bytes += b;
++            let mut st = fill_style(req, cmap, &coder);
++            st["title"] = json!(req.title);
++            // The fill is read under the row's name, as the PNG titles it (its colour bar gives the units).
++            st["label"] = json!(tr.name.clone().or_else(|| req.title.clone()));
++            st["blend"] = json!(if cmap.categories { "step" } else { "value" });
++            self.write_style(&slug, &st);
++            planes["fill"] = json!(slug);
++        }
++        // Contour layers: linear codes over the contour ladder with a margin.
++        for (k, c) in req.contours.iter().enumerate() {
++            if c.levels.is_empty() || c.data.len() != req.field.values.len() {
++                continue;
++            }
++            let (l0, l1) = (c.levels[0], *c.levels.last().unwrap());
++            let pad = ((l1 - l0).abs()).max(1.0) * 0.5;
++            let coder = Coder::Linear { lo: l0 - pad, hi: l1 + pad };
++            let name = format!("{slug}~c{k}");
++            let data = &c.data;
++            let nx = map.nx;
++            let (t, b) = self.write_plane(&map, &name, hour, Delta::Word, VOID_LINEAR, &|tm, k| coder.encode(sample(data, tm, k, nx, false)));
++            tiles += t;
++            bytes += b;
++            let (label, units) = match (&tr.contour, k) {
++                (Some((l, u)), 0) => (json!(l), json!(u)),
++                _ => (Value::Null, Value::Null),
++            };
++            self.write_style(&name, &json!({
++                "kind": "contour", "label": label, "units": units, "levels": c.levels, "color": color_hex(c.color.into()), "width": c.width, "labels": c.labels,
++                "extrema": c.show_extrema, "majorEvery": c.major_every, "majorWidth": c.major_width,
++                "dashed": matches!(c.pattern, rustwx_render::ContourLinePattern::Dashed), "coding": coder.to_json(), "blend": "value",
++                "voidCode": VOID_LINEAR,
++                "levelText": c.levels.iter().map(|l| rustwx_render::format_tick(*l)).collect::<Vec<_>>(), "marks": crate::marks::rules(),
++            }));
++            // The renderer's contour labels and highs and lows on this grid, as data (`marks.rs`).
++            if (c.labels || c.show_extrema) && std::env::var("RW_TILES_MARKS").map_or(true, |v| v != "0") {
++                let g = &req.field.grid;
++                let mut m = crate::marks::marks_for(&c.data, g.shape.nx, g.shape.ny, &g.lat_deg, &g.lon_deg, &c.levels, c.major_every, c.labels, c.show_extrema);
++                m["domain"] = json!(self.cfg.domain);
++                m["levels"] = json!([self.cfg.levels.start(), self.cfg.levels.end()]);
++                m["box"] = json!(crate::marks::footprint(&g.lat_deg, &g.lon_deg));
++                let path = self.cfg.root.join("parts").join(&name).join(format!("{hour:03}")).join(format!("{}.marks.json", self.cfg.domain));
++                write_atomic(&path, serde_json::to_string(&m).unwrap().as_bytes());
++            }
++            planes["contours"].as_array_mut().unwrap().push(json!(name));
++        }
++        // Wind: the first barb (or streamline) layer, packed.
++        let wind = req.wind_barbs.first().map(|w| (&w.u, &w.v, Some(w))).or_else(|| req.wind_streamlines.first().map(|w| (&w.u, &w.v, None)));
++        if let Some((u, v, barb)) = wind {
++            if u.len() == req.field.values.len() {
++                // One wind curve for every window and hour (`coding.rs`): no step chosen from this window's winds.
++                let name = format!("{slug}~wind");
++                let nx = map.nx;
++                let (t, b) = self.write_plane(&map, &name, hour, Delta::Bytes, 0, &|tm, k| Coder::encode_wind(sample(u, tm, k, nx, false), sample(v, tm, k, nx, false)));
++                tiles += t;
++                bytes += b;
++                self.write_style(&name, &json!({
++                    "kind": "wind", "label": "Wind", "coding": Coder::Wind.to_json(), "blend": "value", "units": "kt",
++                    "barb": barb.map(|w| json!({"spacingPx": w.spacing_px, "lengthPx": w.length_px, "color": color_hex(w.color.into()),
++                        "halo": color_hex(w.halo_color.into()), "haloWidth": w.halo_width, "width": w.width, "arrows": w.direction_arrows})),
++                }));
++                planes["wind"] = json!(name);
++            }
++        }
++        // The parity test's picture: the same request with every overlay taken off, drawn by the same PNG path.
++        if self.cfg.png && std::env::var("RW_TILES_FILLPNG").is_ok_and(|v| v == "1") {
++            let mut bare = req.clone();
++            bare.contours.clear();
++            bare.wind_barbs.clear();
++            bare.wind_streamlines.clear();
++            bare.projected_lines.clear();
++            bare.projected_points.clear();
++            bare.projected_place_labels.clear();
++            let fill = output_path.with_file_name(format!("{}-fill.png", output_path.file_stem().and_then(|s| s.to_str()).unwrap_or("map")));
++            if let Ok(timing) = rustwx_render::sink::without_sink(|| rustwx_render::save_png_profile(&bare, &fill)) {
++                // Its own georeference: the fill-only picture is laid out on its own, not as the full PNG is.
++                if let Some(g) = timing.georeference {
++                    let _ = fs::write(fill.with_extension("georef.json"), serde_json::to_vec(&g).unwrap_or_default());
++                    // SPEC 4.2: the writer's sampling at the PNG's own pixels, by each rule a PNG lane uses.
++                    if std::env::var("RW_TILES_SAMECHECK").is_ok_and(|v| v == "1" || v == "2") {
++                        let gg = &req.field.grid;
++                        let mut r = crate::samecheck::check(&fill, &g, gg.shape.nx, gg.shape.ny, &gg.lat_deg, &gg.lon_deg, &req.field.values, cmap);
++                        r["slug"] = json!(slug);
++                        r["hour"] = json!(hour);
++                        r["domain"] = json!(self.cfg.domain);
++                        r["requestSample"] = json!(format!("{:?}", req.raster_sample_mode));
++                        let path = self.cfg.root.join("receipts").join("samecheck.jsonl");
++                        if let Ok(mut f) = fs::OpenOptions::new().create(true).append(true).open(path) {
++                            let _ = writeln!(f, "{r}");
++                        }
++                    }
++                }
++            }
++        }
++        let row = json!({"slug": slug, "title": req.title, "name": tr.name, "family": tr.family, "planes": planes, "units": req.field.units});
++        let rp = self.cfg.root.join("products").join(format!("{slug}.json"));
++        if !rp.exists() {
++            write_atomic(&rp, serde_json::to_string(&row).unwrap().as_bytes());
++        }
++        if let Ok(mut r) = self.receipt.lock() {
++            if let Some(f) = r.as_mut() {
++                let _ = writeln!(f, "{}", json!({"slug": slug, "hour": hour, "domain": self.cfg.domain, "map_ms": t_map,
++                    "ms": t0.elapsed().as_millis(), "tiles": tiles, "bytes": bytes, "png": self.cfg.png}));
++            }
++        }
++        self.cfg.png
++    }
++}
+diff --git a/tools/rustwx/crates/rw-wxtiles/src/texmap.rs b/tools/rustwx/crates/rw-wxtiles/src/texmap.rs
+new file mode 100644
+index 0000000000..d4c0152f95
+--- /dev/null
++++ b/tools/rustwx/crates/rw-wxtiles/src/texmap.rs
+@@ -0,0 +1,955 @@
++//! Where each cube texel takes its value from on one structured grid: the nearest grid point, by chord
++//! distance through `rw-mpas`'s own spherical k-d tree (the PNG lane's nearest-cell method), and how many rows
++//! that point lies inside the grid's edge (for blending a nest into its parent).
++//!
++//! A map is the same for every product and hour on a grid, so it is built once per grid and kept on disk.
++//!
++//! Each texel also keeps where it falls between grid points (its fractional row and column), because the PNG lane
++//! samples a grid bilinearly (`RasterSampleMode::Linear`, the default): the tiles sample it the same way, and
++//! nearest only where the request asks for nearest (categories).
++//!
++//! A grid that holds a hex mesh's cells (each point its nearest cell's own value: a kept store written with
++//! `rw_mpas_convert --remap cells`) can be drawn cell for cell instead (`TexelMap::build_cells`): wherever a cell is
++//! larger than a texel, the texel takes the value of the grid point its own mesh cell owns, read as it is. Every
++//! texel of a cell then holds that cell's value, so the tiles change value only at cell edges, at any depth, however
++//! coarse the grid is beside the texel.
++
++use std::collections::HashSet;
++use std::io::{Read, Write};
++use std::path::Path;
++use std::sync::atomic::{AtomicUsize, Ordering};
++
++use rayon::prelude::*;
++use rw_mpas::weights::KdTree;
++
++use crate::cube::{EARTH_KM, TILE, TILE_TEXELS, TileId, face_of, face_texels, texel_centre, texel_km, texel_of, vec_of};
++
++pub const NONE: u32 = u32::MAX;
++
++pub struct TileMap {
++    pub id: TileId,
++    /// Grid index of each texel's nearest point, `NONE` off the grid.
++    pub idx: Vec<u32>,
++    /// Grid index of the lower corner of the four points around the texel, and the texel's place between them
++    /// (0..255 along the column, then along the row).
++    pub corner: Vec<u32>,
++    pub fx: Vec<u8>,
++    pub fy: Vec<u8>,
++    /// Rows inside the grid's edge, capped at 255.
++    pub edge: Vec<u8>,
++    /// 1 where the texel is read at its mesh cell's own grid point, as it is (a cells map); empty when no texel is.
++    pub near: Vec<u8>,
++}
++
++pub struct TexelMap {
++    pub tiles: Vec<TileMap>,
++    pub spacing_km: f64,
++    pub nx: usize,
++    pub ny: usize,
++    /// Built from a mesh's cells (`build_cells`).
++    pub cells: bool,
++}
++
++/// A hex mesh's cells, as a kept store holds them (`mesh-cells.bin`, written by gpuwm-hex): the centres, their
++/// spacing, and the spherical k-d tree the converter finds a point's nearest cell with (`rw-mpas` weights.rs), so a
++/// texel falls in the cell the converter put the grid point in.
++pub struct MeshCells {
++    pub spacing_km: Vec<f32>,
++    pub tree: KdTree,
++    pub n: usize,
++    /// Changes whenever the cells do (it names the texel maps built from them).
++    pub key: String,
++}
++
++/// `mesh-cells.bin`: `RWCELLS1`, the cell count (u64), every centre's latitude then every longitude (f64 degrees),
++/// then every cell's spacing (f32 km, the centre-to-centre distance of a hexagon of the cell's area); little endian.
++pub const MESH_CELLS_MAGIC: &[u8; 8] = b"RWCELLS1";
++
++impl MeshCells {
++    pub fn new(lat_deg: &[f64], lon_deg: &[f64], spacing_km: Vec<f32>) -> MeshCells {
++        let n = lat_deg.len();
++        let pts: Vec<[f64; 3]> = lat_deg.iter().zip(lon_deg).map(|(&a, &o)| vec_of(a, o)).collect();
++        let mut h: u64 = 0xcbf2_9ce4_8422_2325;
++        let mut eat = |x: u64| {
++            h ^= x;
++            h = h.wrapping_mul(0x1000_0000_01b3);
++        };
++        eat(n as u64);
++        for k in (0..n).step_by((n / 64).max(1)) {
++            eat(lat_deg[k].to_bits());
++            eat(lon_deg[k].to_bits());
++        }
++        MeshCells { spacing_km, tree: KdTree::build(pts), n, key: format!("{n}-{h:016x}") }
++    }
++
++    pub fn load(path: &Path) -> std::io::Result<MeshCells> {
++        let mut bytes = Vec::new();
++        std::fs::File::open(path)?.read_to_end(&mut bytes)?;
++        let bad = |why: &str| std::io::Error::other(format!("{}: {why}", path.display()));
++        if bytes.len() < 16 || &bytes[0..8] != MESH_CELLS_MAGIC {
++            return Err(bad("not a mesh-cells file (RWCELLS1)"));
++        }
++        let n = u64::from_le_bytes(bytes[8..16].try_into().unwrap()) as usize;
++        if bytes.len() != 16 + n * 20 {
++            return Err(bad(&format!("{} bytes, not the {} of {n} cells", bytes.len(), 16 + n * 20)));
++        }
++        let f64s = |o: usize| -> Vec<f64> { bytes[o..o + 8 * n].chunks_exact(8).map(|c| f64::from_le_bytes(c.try_into().unwrap())).collect() };
++        let lat = f64s(16);
++        let lon = f64s(16 + 8 * n);
++        let o = 16 + 16 * n;
++        let spacing = bytes[o..o + 4 * n].chunks_exact(4).map(|c| f32::from_le_bytes(c.try_into().unwrap())).collect();
++        Ok(MeshCells::new(&lat, &lon, spacing))
++    }
++}
++
++/// What a cells map did, for the writer's receipt.
++#[derive(Debug, Clone, Default)]
++pub struct CellStats {
++    /// Grid points, and the cells that own at least one (the cells the grid can show as themselves).
++    pub grid_points: usize,
++    pub cells_owning_a_point: usize,
++    /// Texels read at their cell's own grid point; texels whose cell is smaller than the texel (read from the grid as
++    /// before); texels whose cell owns no point of this grid (read at the grid point nearest the texel, a neighbour's
++    /// value: the grid is too coarse for that cell, or the cell lies past its edge).
++    pub texels_by_cell: usize,
++    pub texels_cell_smaller: usize,
++    pub texels_cell_unowned: usize,
++}
++
++/// A value at a texel: bilinear between the four grid points around it, or the nearest point when asked, or when a
++/// corner holds no value (the nearest value keeps the edge of a domain). A texel of a cells map that its mesh cell
++/// covers is read at that cell's own grid point, whatever is asked: it holds the cell's value, not a blend.
++#[inline]
++pub fn sample(values: &[f32], t: &TileMap, k: usize, nx: usize, nearest: bool) -> f32 {
++    let i = t.idx[k];
++    if i == NONE {
++        return f32::NAN;
++    }
++    if nearest || t.near.get(k).is_some_and(|&n| n != 0) {
++        return values[i as usize];
++    }
++    let c = t.corner[k] as usize;
++    let (x, y) = (t.fx[k] as f32 / 255.0, t.fy[k] as f32 / 255.0);
++    let (a, b, cc, d) = (values[c], values[c + 1], values[c + nx], values[c + nx + 1]);
++    if !(a.is_finite() && b.is_finite() && cc.is_finite() && d.is_finite()) {
++        return values[i as usize];
++    }
++    (a * (1.0 - x) + b * x) * (1.0 - y) + (cc * (1.0 - x) + d * x) * y
++}
++
++/// A key that changes whenever the grid does.
++pub fn grid_key(nx: usize, ny: usize, lat: &[f32], lon: &[f32]) -> String {
++    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
++    let mut eat = |x: u32| {
++        h ^= x as u64;
++        h = h.wrapping_mul(0x1000_0000_01b3);
++    };
++    eat(nx as u32);
++    eat(ny as u32);
++    let n = lat.len();
++    for k in [0, n / 3, n / 2, (2 * n) / 3, n - 1] {
++        eat(lat[k].to_bits());
++        eat(lon[k].to_bits());
++    }
++    format!("{nx}x{ny}-{h:016x}")
++}
++
++fn chord_km(a: [f64; 3], b: [f64; 3]) -> f64 {
++    ((a[0] - b[0]).powi(2) + (a[1] - b[1]).powi(2) + (a[2] - b[2]).powi(2)).sqrt() * EARTH_KM
++}
++
++/// A regular latitude-longitude grid: its first point and its steps, when every row has one latitude and every
++/// column one longitude at even spacing. Such a grid needs no search: a texel's place on it is arithmetic.
++#[derive(Debug, Clone, Copy)]
++pub struct LatLonGrid {
++    pub lat0: f64,
++    pub dlat: f64,
++    pub lon0: f64,
++    pub dlon: f64,
++    /// The columns go once round the Earth (a global window): longitudes wrap.
++    pub wraps: bool,
++}
++
++impl LatLonGrid {
++    pub fn detect(nx: usize, ny: usize, lat: &[f32], lon: &[f32]) -> Option<LatLonGrid> {
++        if nx < 2 || ny < 2 || lat.len() != nx * ny || lon.len() != nx * ny {
++            return None;
++        }
++        let (lat0, lon0) = (lat[0] as f64, lon[0] as f64);
++        let dlat = (lat[(ny - 1) * nx] as f64 - lat0) / (ny - 1) as f64;
++        let mut span = lon[nx - 1] as f64 - lon0;
++        if span <= 0.0 {
++            span += 360.0;
++        }
++        let dlon = span / (nx - 1) as f64;
++        if !(dlat.abs() > 1e-9 && dlon > 1e-9) {
++            return None;
++        }
++        // Every row and column checked at a spread of places, to a hundredth of a step.
++        let tol_lat = dlat.abs() * 0.01 + 1e-5;
++        let tol_lon = dlon * 0.01 + 1e-5;
++        let wrap = |x: f64| ((x + 540.0).rem_euclid(360.0)) - 180.0;
++        let rows: Vec<usize> = (0..ny).step_by((ny / 17).max(1)).chain(std::iter::once(ny - 1)).collect();
++        let cols: Vec<usize> = (0..nx).step_by((nx / 17).max(1)).chain(std::iter::once(nx - 1)).collect();
++        for &j in &rows {
++            for &i in &cols {
++                let (a, o) = (lat[j * nx + i] as f64, lon[j * nx + i] as f64);
++                if (a - (lat0 + j as f64 * dlat)).abs() > tol_lat || wrap(o - (lon0 + i as f64 * dlon)).abs() > tol_lon {
++                    return None;
++                }
++            }
++        }
++        Some(LatLonGrid { lat0, dlat, lon0, dlon, wraps: (nx as f64 * dlon) >= 359.999 })
++    }
++
++    /// Fractional (column, row) of a place on the grid; None off it (more than half a step outside).
++    #[inline]
++    pub fn frac(&self, nx: usize, ny: usize, lat: f64, lon: f64) -> Option<(f64, f64)> {
++        let fj = (lat - self.lat0) / self.dlat;
++        let mut fi = (lon - self.lon0).rem_euclid(360.0) / self.dlon;
++        if !self.wraps && fi > (nx as f64 - 0.5) {
++            // A place west of the first column, written as a large eastward offset.
++            fi -= 360.0 / self.dlon;
++        }
++        if fj < -0.5 || fj > ny as f64 - 0.5 {
++            return None;
++        }
++        if self.wraps {
++            // Between the last column and the first (once round): the nearer of the two, as the search would.
++            if fi > nx as f64 - 0.5 {
++                fi = if fi > nx as f64 { 0.0 } else { (nx - 1) as f64 };
++            }
++        } else if fi < -0.5 || fi > nx as f64 - 0.5 {
++            return None;
++        }
++        Some((fi, fj))
++    }
++}
++
++/// Where places fall on a curvilinear grid (a Lambert or other projected grid), found by walking over the grid's own
++/// points from a nearby one: each step solves the place in the tangent plane of the local grid axes and moves to the
++/// point it lands nearest, until it stays. A place next to the last one starts where that one ended, so mapping a tile
++/// row by row costs a step or two a texel; a cold start is seeded from a sparse lattice of the grid's points.
++/// (Check 3, defect 11: the k-d tree search took 11.4 s for the California window's first map, ahead of every PNG.)
++pub struct Locator {
++    pub nx: usize,
++    pub ny: usize,
++    pts: Vec<[f64; 3]>,
++    seeds: Vec<(usize, usize)>,
++    pub spacing_km: f64,
++}
++
++/// A place on a grid: its fractional (column, row), the nearest point's (column, row), and the chord to that point.
++#[derive(Debug, Clone, Copy)]
++pub struct Found {
++    pub fi: f64,
++    pub fj: f64,
++    pub i: usize,
++    pub j: usize,
++    pub km: f64,
++}
++
++impl Locator {
++    pub fn new(nx: usize, ny: usize, lat: &[f32], lon: &[f32]) -> Locator {
++        let pts: Vec<[f64; 3]> = lat.iter().zip(lon).map(|(&a, &o)| if a.is_finite() && o.is_finite() { vec_of(a as f64, o as f64) } else { [9.0, 9.0, 9.0] }).collect();
++        let (cj, ci) = (ny / 2, nx / 2);
++        let at = |j: usize, i: usize| pts[j * nx + i];
++        let dx = chord_km(at(cj, ci), at(cj, (ci + 1).min(nx - 1)));
++        let dy = chord_km(at(cj, ci), at((cj + 1).min(ny - 1), ci));
++        let stride = (nx.max(ny) / 48).max(1);
++        let mut seeds = Vec::new();
++        for j in (0..ny).step_by(stride).chain(std::iter::once(ny - 1)) {
++            for i in (0..nx).step_by(stride).chain(std::iter::once(nx - 1)) {
++                if pts[j * nx + i][0] < 2.0 {
++                    seeds.push((i, j));
++                }
++            }
++        }
++        Locator { nx, ny, pts, seeds, spacing_km: dx.max(dy).max(1e-3) }
++    }
++
++    fn p(&self, i: usize, j: usize) -> [f64; 3] {
++        self.pts[j * self.nx + i]
++    }
++
++    /// The seed of the lattice nearest to a place.
++    pub fn seed(&self, c: [f64; 3]) -> (usize, usize) {
++        let mut best = (f64::MAX, (0, 0));
++        for &(i, j) in &self.seeds {
++            let d = chord_km(self.p(i, j), c);
++            if d < best.0 {
++                best = (d, (i, j));
++            }
++        }
++        best.1
++    }
++
++    /// The place's fractional position, walking from `start`; None where the walk leaves the grid's points (a
++    /// missing point) or ends more than `reach` km from every point.
++    pub fn find(&self, c: [f64; 3], start: (usize, usize), reach: f64) -> Option<Found> {
++        self.walk(c, start, reach).0
++    }
++
++    /// `find`, and the point the walk ended on (on the grid's edge when the place lies off the grid).
++    pub fn walk(&self, c: [f64; 3], start: (usize, usize), reach: f64) -> (Option<Found>, (usize, usize)) {
++        let (nx, ny) = (self.nx, self.ny);
++        let (mut i, mut j) = start;
++        let d3 = |a: [f64; 3], b: [f64; 3]| a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
++        let mut frac = (0.0, 0.0);
++        for _ in 0..(nx + ny).min(4096) {
++            let p0 = self.p(i, j);
++            if p0[0] > 2.0 {
++                return (None, (i, j));
++            }
++            // Local axes from the neighbours, forward where there is one.
++            let axis = |di: isize, dj: isize| -> Option<[f64; 3]> {
++                let (ii, jj) = (i as isize + di, j as isize + dj);
++                if ii < 0 || jj < 0 || ii >= nx as isize || jj >= ny as isize {
++                    return None;
++                }
++                let q = self.p(ii as usize, jj as usize);
++                if q[0] > 2.0 {
++                    return None;
++                }
++                let s = (di + dj) as f64;
++                Some([(q[0] - p0[0]) * s, (q[1] - p0[1]) * s, (q[2] - p0[2]) * s])
++            };
++            let (Some(ex), Some(ey)) = (axis(1, 0).or_else(|| axis(-1, 0)), axis(0, 1).or_else(|| axis(0, -1))) else { return (None, (i, j)) };
++            let dv = [c[0] - p0[0], c[1] - p0[1], c[2] - p0[2]];
++            let (a11, a12, a22) = (d3(ex, ex), d3(ex, ey), d3(ey, ey));
++            let (b1, b2) = (d3(ex, dv), d3(ey, dv));
++            let det = a11 * a22 - a12 * a12;
++            if det.abs() < 1e-30 {
++                return (None, (i, j));
++            }
++            let (fa, fb) = ((b1 * a22 - b2 * a12) / det, (b2 * a11 - b1 * a12) / det);
++            frac = (fa, fb);
++            // The point the place lands nearest, one cell at most at a time near the goal, by whole cells far away.
++            let step = |x: f64| if x.abs() <= 0.5 { 0 } else { x.round() as isize };
++            let (si, sj) = (step(fa), step(fb));
++            let ni = (i as isize + si).clamp(0, nx as isize - 1) as usize;
++            let nj = (j as isize + sj).clamp(0, ny as isize - 1) as usize;
++            if ni == i && nj == j {
++                break;
++            }
++            i = ni;
++            j = nj;
++        }
++        let km = chord_km(self.p(i, j), c);
++        if km > reach {
++            return (None, (i, j));
++        }
++        let fi = (i as f64 + frac.0).clamp(0.0, (nx - 1) as f64);
++        let fj = (j as f64 + frac.1).clamp(0.0, (ny - 1) as f64);
++        (Some(Found { fi, fj, i, j, km }), (i, j))
++    }
++
++    /// Whether a point is on the grid's outer row or column.
++    pub fn on_edge(&self, (i, j): (usize, usize)) -> bool {
++        i == 0 || j == 0 || i + 1 == self.nx || j + 1 == self.ny
++    }
++}
++
++impl TexelMap {
++    pub fn build(nx: usize, ny: usize, lat: &[f32], lon: &[f32], levels: std::ops::RangeInclusive<u8>) -> TexelMap {
++        if let Some(g) = LatLonGrid::detect(nx, ny, lat, lon) {
++            return Self::build_latlon(nx, ny, lat, lon, g, levels);
++        }
++        Self::build_walk(nx, ny, lat, lon, levels)
++    }
++
++    /// Any other structured grid: each tile's texels located by walking (`Locator`), row by row, each texel starting
++    /// where its neighbour ended.
++    fn build_walk(nx: usize, ny: usize, lat: &[f32], lon: &[f32], levels: std::ops::RangeInclusive<u8>) -> TexelMap {
++        let loc = Locator::new(nx, ny, lat, lon);
++        let spacing_km = loc.spacing_km;
++        let reach = 0.75 * spacing_km;
++        let mut tiles = Vec::new();
++        for level in levels {
++            let texel_km = std::f64::consts::FRAC_PI_2 / (TILE << level) as f64 * EARTH_KM;
++            let stride = ((texel_km / spacing_km) / 2.0).floor().max(1.0) as usize;
++            let mut touched: HashSet<(u8, u16, u16)> = HashSet::new();
++            for j in (0..ny).step_by(stride).chain(std::iter::once(ny - 1)) {
++                for i in (0..nx).step_by(stride).chain(std::iter::once(nx - 1)) {
++                    let p = loc.p(i, j);
++                    if p[0] > 2.0 {
++                        continue;
++                    }
++                    let f = face_of(p);
++                    let (gx, gy) = texel_of(f, p, level);
++                    touched.insert((f as u8, (gx / TILE) as u16, (gy / TILE) as u16));
++                }
++            }
++            let mut list: Vec<_> = touched.into_iter().collect();
++            list.sort();
++            let built: Vec<TileMap> = list
++                .par_iter()
++                .filter_map(|&(f, tx, ty)| {
++                    let mut idx = vec![NONE; TILE_TEXELS];
++                    let mut edge = vec![0u8; TILE_TEXELS];
++                    let mut corner = vec![0u32; TILE_TEXELS];
++                    let mut fxs = vec![0u8; TILE_TEXELS];
++                    let mut fys = vec![0u8; TILE_TEXELS];
++                    let mut any = false;
++                    let n = face_texels(level);
++                    let mut row_start: Option<(usize, usize)> = None;
++                    for y in 0..TILE {
++                        let mut last = row_start;
++                        for x in 0..TILE {
++                            let (gx, gy) = (tx as usize * TILE + x, ty as usize * TILE + y);
++                            if gx >= n || gy >= n {
++                                continue;
++                            }
++                            let c = texel_centre(f as usize, gx, gy, level);
++                            let start = last.unwrap_or_else(|| loc.seed(c));
++                            let (mut got, mut end) = loc.walk(c, start, reach);
++                            // A walk that stopped inside the grid without reaching the place (a missing point, or a
++                            // fold) tries once more from the lattice; one that stopped on the grid's edge is off it.
++                            if got.is_none() && !loc.on_edge(end) {
++                                (got, end) = loc.walk(c, loc.seed(c), reach);
++                            }
++                            let Some(g) = got else {
++                                // Off the grid: the next texel starts where this walk ended.
++                                last = Some(end);
++                                continue;
++                            };
++                            last = Some((g.i, g.j));
++                            if x == 0 || row_start.is_none() {
++                                row_start = Some((g.i, g.j));
++                            }
++                            let (i, j) = (g.i, g.j);
++                            let i0 = (g.fi.floor() as usize).min(nx.saturating_sub(2));
++                            let j0 = (g.fj.floor() as usize).min(ny.saturating_sub(2));
++                            let k = y * TILE + x;
++                            idx[k] = (j * nx + i) as u32;
++                            corner[k] = (j0 * nx + i0) as u32;
++                            fxs[k] = ((g.fi - i0 as f64).clamp(0.0, 1.0) * 255.0).round() as u8;
++                            fys[k] = ((g.fj - j0 as f64).clamp(0.0, 1.0) * 255.0).round() as u8;
++                            edge[k] = i.min(nx - 1 - i).min(j).min(ny - 1 - j).min(255) as u8;
++                            any = true;
++                        }
++                    }
++                    any.then_some(TileMap { id: TileId { level, face: f, x: tx, y: ty }, idx, edge, corner, fx: fxs, fy: fys, near: Vec::new() })
++                })
++                .collect();
++            tiles.extend(built);
++        }
++        TexelMap { tiles, spacing_km, nx, ny, cells: false }
++    }
++
++    /// The same map for a regular latitude-longitude grid, by arithmetic in place of the k-d tree search: the
++    /// nearest point is the rounded place and the four around it are its floor and ceiling. This is what made the
++    /// writer's first hour on a window cost 30 s (check 2: the 2.25 km core window's map took 29-31 s to search).
++    fn build_latlon(nx: usize, ny: usize, lat: &[f32], lon: &[f32], g: LatLonGrid, levels: std::ops::RangeInclusive<u8>) -> TexelMap {
++        let spacing_km = {
++            let (cj, ci) = (ny / 2, nx / 2);
++            let a = vec_of(lat[cj * nx + ci] as f64, lon[cj * nx + ci] as f64);
++            let bx = vec_of(lat[cj * nx + (ci + 1).min(nx - 1)] as f64, lon[cj * nx + (ci + 1).min(nx - 1)] as f64);
++            let by = vec_of(lat[(cj + 1).min(ny - 1) * nx + ci] as f64, lon[(cj + 1).min(ny - 1) * nx + ci] as f64);
++            chord_km(a, bx).max(chord_km(a, by)).max(1e-3)
++        };
++        let mut tiles = Vec::new();
++        for level in levels {
++            // The tiles the grid touches: its points, thinned to about four a texel of this level.
++            let texel_km = std::f64::consts::FRAC_PI_2 / (TILE << level) as f64 * EARTH_KM;
++            let stride = ((texel_km / spacing_km) / 2.0).floor().max(1.0) as usize;
++            let mut touched: HashSet<(u8, u16, u16)> = HashSet::new();
++            for j in (0..ny).step_by(stride).chain(std::iter::once(ny - 1)) {
++                for i in (0..nx).step_by(stride).chain(std::iter::once(nx - 1)) {
++                    let p = vec_of(lat[j * nx + i] as f64, lon[j * nx + i] as f64);
++                    let f = face_of(p);
++                    let (gx, gy) = texel_of(f, p, level);
++                    touched.insert((f as u8, (gx / TILE) as u16, (gy / TILE) as u16));
++                }
++            }
++            let mut list: Vec<_> = touched.into_iter().collect();
++            list.sort();
++            let built: Vec<TileMap> = list
++                .par_iter()
++                .filter_map(|&(f, tx, ty)| {
++                    let mut idx = vec![NONE; TILE_TEXELS];
++                    let mut edge = vec![0u8; TILE_TEXELS];
++                    let mut corner = vec![0u32; TILE_TEXELS];
++                    let mut fxs = vec![0u8; TILE_TEXELS];
++                    let mut fys = vec![0u8; TILE_TEXELS];
++                    let mut any = false;
++                    let n = face_texels(level);
++                    for y in 0..TILE {
++                        for x in 0..TILE {
++                            let (gx, gy) = (tx as usize * TILE + x, ty as usize * TILE + y);
++                            if gx >= n || gy >= n {
++                                continue;
++                            }
++                            let (a, o) = crate::cube::lat_lon_of(texel_centre(f as usize, gx, gy, level));
++                            let Some((fi, fj)) = g.frac(nx, ny, a, o) else { continue };
++                            let i = (fi.round().max(0.0) as usize).min(nx - 1);
++                            let j = (fj.round().max(0.0) as usize).min(ny - 1);
++                            let (ci, cj) = (fi.clamp(0.0, (nx - 1) as f64), fj.clamp(0.0, (ny - 1) as f64));
++                            let i0 = (ci.floor() as usize).min(nx.saturating_sub(2));
++                            let j0 = (cj.floor() as usize).min(ny.saturating_sub(2));
++                            let k = y * TILE + x;
++                            idx[k] = (j * nx + i) as u32;
++                            corner[k] = (j0 * nx + i0) as u32;
++                            fxs[k] = ((ci - i0 as f64).clamp(0.0, 1.0) * 255.0).round() as u8;
++                            fys[k] = ((cj - j0 as f64).clamp(0.0, 1.0) * 255.0).round() as u8;
++                            let e = if g.wraps { j.min(ny - 1 - j) } else { i.min(nx - 1 - i).min(j).min(ny - 1 - j) };
++                            edge[k] = e.min(255) as u8;
++                            any = true;
++                        }
++                    }
++                    any.then_some(TileMap { id: TileId { level, face: f, x: tx, y: ty }, idx, edge, corner, fx: fxs, fy: fys, near: Vec::new() })
++                })
++                .collect();
++            tiles.extend(built);
++        }
++        TexelMap { tiles, spacing_km, nx, ny, cells: false }
++    }
++
++    fn build_search(nx: usize, ny: usize, lat: &[f32], lon: &[f32], levels: std::ops::RangeInclusive<u8>) -> TexelMap {
++        let pts: Vec<[f64; 3]> = lat.iter().zip(lon).map(|(&a, &o)| if a.is_finite() && o.is_finite() { vec_of(a as f64, o as f64) } else { [9.0, 9.0, 9.0] }).collect();
++        // Spacing: the larger of the two neighbour distances at the middle of the grid.
++        let (cj, ci) = (ny / 2, nx / 2);
++        let at = |j: usize, i: usize| pts[j * nx + i];
++        let dx = chord_km(at(cj, ci), at(cj, (ci + 1).min(nx - 1)));
++        let dy = chord_km(at(cj, ci), at((cj + 1).min(ny - 1), ci));
++        let spacing_km = dx.max(dy).max(1e-3);
++        let tree = KdTree::build(pts.clone());
++        let mut tiles = Vec::new();
++        for level in levels {
++            let mut touched: HashSet<(u8, u16, u16)> = HashSet::new();
++            for p in pts.iter().filter(|p| p[0] < 2.0) {
++                let f = face_of(*p);
++                let (gx, gy) = texel_of(f, *p, level);
++                touched.insert((f as u8, (gx / TILE) as u16, (gy / TILE) as u16));
++            }
++            let mut list: Vec<_> = touched.into_iter().collect();
++            list.sort();
++            let reach = 0.75 * spacing_km;
++            let built: Vec<TileMap> = list
++                .par_iter()
++                .filter_map(|&(f, tx, ty)| {
++                    let mut idx = vec![NONE; TILE_TEXELS];
++                    let mut edge = vec![0u8; TILE_TEXELS];
++                    let mut corner = vec![0u32; TILE_TEXELS];
++                    let mut fxs = vec![0u8; TILE_TEXELS];
++                    let mut fys = vec![0u8; TILE_TEXELS];
++                    let mut any = false;
++                    let n = face_texels(level);
++                    for y in 0..TILE {
++                        for x in 0..TILE {
++                            let (gx, gy) = (tx as usize * TILE + x, ty as usize * TILE + y);
++                            if gx >= n || gy >= n {
++                                continue;
++                            }
++                            let c = texel_centre(f as usize, gx, gy, level);
++                            let (k, d2) = tree.nearest(c);
++                            if k == u32::MAX || d2.sqrt() * EARTH_KM > reach {
++                                continue;
++                            }
++                            let (j, i) = (k as usize / nx, k as usize % nx);
++                            let e = i.min(nx - 1 - i).min(j).min(ny - 1 - j);
++                            // Where the texel falls between grid points: the local grid axes, solved in the tangent plane.
++                            let p0 = pts[k as usize];
++                            let step = |di: isize, dj: isize| -> [f64; 3] {
++                                let (ii, jj) = (i as isize + di, j as isize + dj);
++                                if ii < 0 || jj < 0 || ii >= nx as isize || jj >= ny as isize {
++                                    return [0.0; 3];
++                                }
++                                let q = pts[jj as usize * nx + ii as usize];
++                                if q[0] > 2.0 {
++                                    return [0.0; 3];
++                                }
++                                let s = (di + dj) as f64;
++                                [(q[0] - p0[0]) * s, (q[1] - p0[1]) * s, (q[2] - p0[2]) * s]
++                            };
++                            let ex = if i + 1 < nx { step(1, 0) } else { step(-1, 0) };
++                            let ey = if j + 1 < ny { step(0, 1) } else { step(0, -1) };
++                            let dv = [c[0] - p0[0], c[1] - p0[1], c[2] - p0[2]];
++                            let d3 = |a: [f64; 3], b: [f64; 3]| a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
++                            let (a11, a12, a22) = (d3(ex, ex), d3(ex, ey), d3(ey, ey));
++                            let (b1, b2) = (d3(ex, dv), d3(ey, dv));
++                            let det = a11 * a22 - a12 * a12;
++                            let (fa, fb) = if det.abs() > 1e-30 { ((b1 * a22 - b2 * a12) / det, (b2 * a11 - b1 * a12) / det) } else { (0.0, 0.0) };
++                            let fi = (i as f64 + fa).clamp(0.0, (nx - 1) as f64);
++                            let fj = (j as f64 + fb).clamp(0.0, (ny - 1) as f64);
++                            let i0 = (fi.floor() as usize).min(nx.saturating_sub(2));
++                            let j0 = (fj.floor() as usize).min(ny.saturating_sub(2));
++                            corner[y * TILE + x] = (j0 * nx + i0) as u32;
++                            fxs[y * TILE + x] = ((fi - i0 as f64).clamp(0.0, 1.0) * 255.0).round() as u8;
++                            fys[y * TILE + x] = ((fj - j0 as f64).clamp(0.0, 1.0) * 255.0).round() as u8;
++                            idx[y * TILE + x] = k;
++                            edge[y * TILE + x] = e.min(255) as u8;
++                            any = true;
++                        }
++                    }
++                    any.then_some(TileMap { id: TileId { level, face: f, x: tx, y: ty }, idx, edge, corner, fx: fxs, fy: fys, near: Vec::new() })
++                })
++                .collect();
++            tiles.extend(built);
++        }
++        TexelMap { tiles, spacing_km, nx, ny, cells: false }
++    }
++
++    /// A map of a grid that holds a mesh's cells: where the texel's own cell (the cell nearest its centre, by the
++    /// converter's own search) is at least as large as the texel, the texel is read at the grid point that cell owns
++    /// (of the points whose nearest cell it is, the one nearest its centre), as it is. Where the cell is smaller than
++    /// the texel, the texel is read from the grid as `build` reads it (several cells fall in it).
++    ///
++    /// Such texels carry no nest blend: every view of one store holds a cell's own value at every point the cell
++    /// owns, so a finer view and the coarser one beneath agree there, and a blend would only mix two cells.
++    ///
++    /// THE BREAKAGE THIS PREVENTS (18Z live cycle, 24 Nov 2026): the tiles of a 2.25 km hex mesh were read
++    /// bilinearly from a 1.86 km grid; every cell showed about five values, and the value changed inside cells (43
++    /// of 90 steps along a line at the East Bay) far more often than at their edges (3 of 9), so the globe could not
++    /// show the cells it outlined.
++    pub fn build_cells(nx: usize, ny: usize, lat: &[f32], lon: &[f32], levels: std::ops::RangeInclusive<u8>, cells: &MeshCells) -> (TexelMap, CellStats) {
++        let mut map = Self::build(nx, ny, lat, lon, levels);
++        // Each grid point's own cell, then each cell's point: the one of its points nearest its centre.
++        let owner: Vec<(u32, f64)> = (0..nx * ny)
++            .into_par_iter()
++            .map(|g| {
++                let (a, o) = (lat[g], lon[g]);
++                if !(a.is_finite() && o.is_finite()) {
++                    return (NONE, f64::INFINITY);
++                }
++                cells.tree.nearest(vec_of(a as f64, o as f64))
++            })
++            .collect();
++        let mut rep = vec![NONE; cells.n];
++        let mut best = vec![f64::INFINITY; cells.n];
++        for (g, &(c, d2)) in owner.iter().enumerate() {
++            if c != NONE && d2 < best[c as usize] {
++                best[c as usize] = d2;
++                rep[c as usize] = g as u32;
++            }
++        }
++        drop(owner);
++        let (by_cell, smaller, unowned) = (AtomicUsize::new(0), AtomicUsize::new(0), AtomicUsize::new(0));
++        map.tiles.par_iter_mut().for_each(|t| {
++            let tk = texel_km(t.id.level);
++            let mut near = vec![0u8; TILE_TEXELS];
++            let (mut b, mut s, mut u) = (0usize, 0usize, 0usize);
++            for k in 0..TILE_TEXELS {
++                if t.idx[k] == NONE {
++                    continue;
++                }
++                let (gx, gy) = (t.id.x as usize * TILE + k % TILE, t.id.y as usize * TILE + k / TILE);
++                let (c, _) = cells.tree.nearest(texel_centre(t.id.face as usize, gx, gy, t.id.level));
++                if c == NONE {
++                    continue;
++                }
++                if (cells.spacing_km[c as usize] as f64) < tk {
++                    s += 1;
++                    continue;
++                }
++                let r = rep[c as usize];
++                if r == NONE {
++                    u += 1;
++                    continue;
++                }
++                t.idx[k] = r;
++                near[k] = 1;
++                t.edge[k] = 255;
++                b += 1;
++            }
++            t.near = near;
++            by_cell.fetch_add(b, Ordering::Relaxed);
++            smaller.fetch_add(s, Ordering::Relaxed);
++            unowned.fetch_add(u, Ordering::Relaxed);
++        });
++        map.cells = true;
++        let stats = CellStats {
++            grid_points: nx * ny,
++            cells_owning_a_point: rep.iter().filter(|&&r| r != NONE).count(),
++            texels_by_cell: by_cell.into_inner(),
++            texels_cell_smaller: smaller.into_inner(),
++            texels_cell_unowned: unowned.into_inner(),
++        };
++        (map, stats)
++    }
++
++    pub fn save(&self, path: &Path) -> std::io::Result<()> {
++        // A name of this process's own: two writers of one map once shared "<map>.tmp", and a reader then found a
++        // half-written map under the final name and panicked (18Z tiles, 24 Nov 2026: a lost view-hour).
++        let tmp = path.with_extension(format!("tmp{}", std::process::id()));
++        let mut w = std::io::BufWriter::new(std::fs::File::create(&tmp)?);
++        w.write_all(b"WXM3")?;
++        w.write_all(&self.spacing_km.to_le_bytes())?;
++        w.write_all(&(self.nx as u32).to_le_bytes())?;
++        w.write_all(&(self.ny as u32).to_le_bytes())?;
++        w.write_all(&(self.tiles.len() as u32).to_le_bytes())?;
++        w.write_all(&[self.cells as u8])?;
++        for t in &self.tiles {
++            w.write_all(&[t.id.level, t.id.face])?;
++            w.write_all(&t.id.x.to_le_bytes())?;
++            w.write_all(&t.id.y.to_le_bytes())?;
++            for v in &t.idx {
++                w.write_all(&v.to_le_bytes())?;
++            }
++            w.write_all(&t.edge)?;
++            for v in &t.corner {
++                w.write_all(&v.to_le_bytes())?;
++            }
++            w.write_all(&t.fx)?;
++            w.write_all(&t.fy)?;
++            w.write_all(&[!t.near.is_empty() as u8])?;
++            if !t.near.is_empty() {
++                w.write_all(&t.near)?;
++            }
++        }
++        w.flush()?;
++        drop(w);
++        std::fs::rename(&tmp, path).inspect_err(|_| {
++            std::fs::remove_file(&tmp).ok();
++        })
++    }
++
++    /// A map saved by `save`; an error (never a panic) for a file of another version or one cut short.
++    pub fn load(path: &Path) -> std::io::Result<TexelMap> {
++        let mut bytes = Vec::new();
++        std::fs::File::open(path)?.read_to_end(&mut bytes)?;
++        let short = || std::io::Error::other("a texel map cut short");
++        if bytes.len() < 25 || &bytes[0..4] != b"WXM3" {
++            return Err(std::io::Error::other("not a texel map of this version"));
++        }
++        let spacing_km = f64::from_le_bytes(bytes[4..12].try_into().unwrap());
++        let nx = u32::from_le_bytes(bytes[12..16].try_into().unwrap()) as usize;
++        let ny = u32::from_le_bytes(bytes[16..20].try_into().unwrap()) as usize;
++        let n = u32::from_le_bytes(bytes[20..24].try_into().unwrap()) as usize;
++        let cells = bytes[24] != 0;
++        let mut o = 25;
++        let mut tiles = Vec::with_capacity(n);
++        let fixed = 6 + 4 * TILE_TEXELS + TILE_TEXELS + 4 * TILE_TEXELS + 2 * TILE_TEXELS + 1;
++        for _ in 0..n {
++            if bytes.len() < o + fixed {
++                return Err(short());
++            }
++            let id = TileId {
++                level: bytes[o],
++                face: bytes[o + 1],
++                x: u16::from_le_bytes([bytes[o + 2], bytes[o + 3]]),
++                y: u16::from_le_bytes([bytes[o + 4], bytes[o + 5]]),
++            };
++            o += 6;
++            let idx: Vec<u32> = bytes[o..o + 4 * TILE_TEXELS].chunks_exact(4).map(|c| u32::from_le_bytes(c.try_into().unwrap())).collect();
++            o += 4 * TILE_TEXELS;
++            let edge = bytes[o..o + TILE_TEXELS].to_vec();
++            o += TILE_TEXELS;
++            let corner: Vec<u32> = bytes[o..o + 4 * TILE_TEXELS].chunks_exact(4).map(|c| u32::from_le_bytes(c.try_into().unwrap())).collect();
++            o += 4 * TILE_TEXELS;
++            let fx = bytes[o..o + TILE_TEXELS].to_vec();
++            o += TILE_TEXELS;
++            let fy = bytes[o..o + TILE_TEXELS].to_vec();
++            o += TILE_TEXELS;
++            let has_near = bytes[o] != 0;
++            o += 1;
++            let near = if has_near {
++                if bytes.len() < o + TILE_TEXELS {
++                    return Err(short());
++                }
++                o += TILE_TEXELS;
++                bytes[o - TILE_TEXELS..o].to_vec()
++            } else {
++                Vec::new()
++            };
++            tiles.push(TileMap { id, idx, edge, corner, fx, fy, near });
++        }
++        if o != bytes.len() {
++            return Err(short());
++        }
++        Ok(TexelMap { tiles, spacing_km, nx, ny, cells })
++    }
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++
++    /// The arithmetic map of a regular latitude-longitude grid is the search's map: the same nearest point and the
++    /// same four around it, texel for texel, but where a texel lies within a hair of halfway between two points.
++    #[test]
++    fn a_latlon_grid_maps_as_the_search_does() {
++        let (nx, ny) = (161usize, 121usize);
++        let mut lat = Vec::new();
++        let mut lon = Vec::new();
++        for j in 0..ny {
++            for i in 0..nx {
++                lat.push(42.0 - j as f32 * 0.05);
++                lon.push(-128.0 + i as f32 * 0.05);
++            }
++        }
++        let g = LatLonGrid::detect(nx, ny, &lat, &lon).expect("a regular grid");
++        assert!(!g.wraps);
++        let fast = TexelMap::build(nx, ny, &lat, &lon, 6..=6);
++        let slow = TexelMap::build_search(nx, ny, &lat, &lon, 6..=6);
++        let ids = |m: &TexelMap| m.tiles.iter().map(|t| t.id).collect::<Vec<_>>();
++        assert_eq!(ids(&fast), ids(&slow));
++        let (mut same, mut both) = (0usize, 0usize);
++        for (a, b) in fast.tiles.iter().zip(&slow.tiles) {
++            for k in 0..TILE_TEXELS {
++                if a.idx[k] != NONE && b.idx[k] != NONE {
++                    both += 1;
++                    same += (a.idx[k] == b.idx[k] && a.corner[k] == b.corner[k]) as usize;
++                }
++            }
++        }
++        assert!(both > 10_000, "{both}");
++        assert!(same as f64 / both as f64 > 0.995, "{same} of {both}");
++        // A grid that is not regular takes the search.
++        let mut bent = lat.clone();
++        bent[nx * 63 + 81] += 0.02; // a row and a column the check reads
++        assert!(LatLonGrid::detect(nx, ny, &bent, &lon).is_none());
++    }
++
++    /// A curved grid (a Lambert-like fan of rows and columns) mapped by walking covers the texels the search covers,
++    /// and puts each texel where it is: the grid's own latitudes and longitudes, read at the texel's fractional place,
++    /// give back the texel's centre to a few hundredths of a cell (as well as the search's map does, or better).
++    #[test]
++    fn a_curved_grid_maps_by_walking_as_the_search_does() {
++        let (nx, ny) = (150usize, 120usize);
++        let (mut lat, mut lon) = (Vec::new(), Vec::new());
++        for j in 0..ny {
++            for i in 0..nx {
++                // Rows bow and columns fan out, as a conic projection's do; spacing about 3 km.
++                let x = i as f64 - nx as f64 / 2.0;
++                let y = j as f64;
++                lat.push((32.0 + 0.027 * y + 0.000004 * x * x) as f32);
++                lon.push((-122.0 + 0.034 * x * (1.0 + 0.002 * y)) as f32);
++            }
++        }
++        assert!(LatLonGrid::detect(nx, ny, &lat, &lon).is_none());
++        let walk = TexelMap::build(nx, ny, &lat, &lon, 6..=6);
++        let slow = TexelMap::build_search(nx, ny, &lat, &lon, 6..=6);
++        let ids = |m: &TexelMap| m.tiles.iter().map(|t| t.id).collect::<Vec<_>>();
++        assert_eq!(ids(&walk), ids(&slow));
++        // How far (in cells) the place a map gives a texel lies from the texel's centre.
++        let miss = |t: &TileMap, k: usize| -> f64 {
++            let c = t.corner[k] as usize;
++            let (x, y) = (t.fx[k] as f64 / 255.0, t.fy[k] as f64 / 255.0);
++            let b = |v: &[f32]| ((v[c] as f64) * (1.0 - x) + v[c + 1] as f64 * x) * (1.0 - y) + (v[c + nx] as f64 * (1.0 - x) + v[c + nx + 1] as f64 * x) * y;
++            let p = vec_of(b(&lat), b(&lon));
++            let (gx, gy) = (t.id.x as usize * TILE + k % TILE, t.id.y as usize * TILE + k / TILE);
++            chord_km(p, texel_centre(t.id.face as usize, gx, gy, t.id.level)) / walk.spacing_km
++        };
++        let (mut both, mut only, mut near_w, mut near_s, mut same_point) = (0usize, 0usize, 0usize, 0usize, 0usize);
++        for (a, b) in walk.tiles.iter().zip(&slow.tiles) {
++            for k in 0..TILE_TEXELS {
++                match (a.idx[k] != NONE, b.idx[k] != NONE) {
++                    (true, true) => {
++                        both += 1;
++                        same_point += (a.idx[k] == b.idx[k]) as usize;
++                        // Inside the grid (the place of a texel beyond its edge is clamped onto the edge).
++                        let (i, j) = (a.idx[k] as usize % nx, a.idx[k] as usize / nx);
++                        if i == 0 || j == 0 || i + 1 == nx || j + 1 == ny {
++                            near_w += 1;
++                            near_s += 1;
++                            continue;
++                        }
++                        near_w += (miss(a, k) < 0.02) as usize;
++                        near_s += (miss(b, k) < 0.02) as usize;
++                    }
++                    (false, false) => {}
++                    _ => only += 1,
++                }
++            }
++        }
++        assert!(both > 10_000, "{both}");
++        assert!(near_w as f64 / both as f64 > 0.995, "walk: {near_w} of {both} texels placed within 0.02 of a cell");
++        assert!(near_w as f64 >= 0.999 * near_s as f64, "walk {near_w} placed well, search {near_s}");
++        assert!(same_point as f64 / both as f64 > 0.95, "{same_point} of {both} share the nearest point");
++        assert!((only as f64) < 0.002 * both as f64, "{only} texels on one map only");
++    }
++
++    /// A 2.2 km hex-like mesh (a jittered triangular lattice) kept on a 0.012-degree grid as the store keeps it
++    /// (`--remap cells`: each point its nearest cell's value; here the cell's number), drawn at level 7 (0.3 km
++    /// texels). Read as before (bilinear) a cell shows several values and most texels hold no cell's value at all;
++    /// read through its cells, every texel holds exactly its own cell's value, and every cell one value.
++    #[test]
++    fn a_cells_map_reads_every_texel_at_its_own_cell() {
++        let d_km = 2.2f64;
++        let (dlat, dlon) = (d_km / 111.19, d_km / (111.19 * 34.5f64.to_radians().cos()));
++        let (mut clat, mut clon) = (Vec::new(), Vec::new());
++        let mut seed = 12345u64;
++        let mut jitter = || {
++            seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
++            ((seed >> 33) as f64 / (1u64 << 31) as f64 - 0.5) * 0.3
++        };
++        let rows = (1.2 / (dlat * 0.866)) as usize;
++        let cols = (1.2 / dlon) as usize;
++        for r in 0..rows {
++            for c in 0..cols {
++                let shift = if r % 2 == 1 { 0.5 } else { 0.0 };
++                clat.push(33.9 + r as f64 * dlat * 0.866 + jitter() * dlat);
++                clon.push(-120.6 + (c as f64 + shift) * dlon + jitter() * dlon);
++            }
++        }
++        let cells = MeshCells::new(&clat, &clon, vec![d_km as f32; clat.len()]);
++        let (nx, ny) = (76usize, 76usize);
++        let (mut lat, mut lon, mut vals) = (Vec::new(), Vec::new(), Vec::new());
++        for j in 0..ny {
++            for i in 0..nx {
++                let (a, o) = (34.05 + j as f64 * 0.012, -120.45 + i as f64 * 0.012);
++                lat.push(a as f32);
++                lon.push(o as f32);
++                vals.push(cells.tree.nearest(vec_of(a as f32 as f64, o as f32 as f64)).0 as f32);
++            }
++        }
++        let before = TexelMap::build(nx, ny, &lat, &lon, 7..=7);
++        let (after, stats) = TexelMap::build_cells(nx, ny, &lat, &lon, 7..=7, &cells);
++        assert!(after.cells && !before.cells);
++        // (texels inside the box, texels holding their own cell's value, cells showing more than one value)
++        let measure = |m: &TexelMap| {
++            let mut per_cell: std::collections::HashMap<u32, HashSet<u32>> = std::collections::HashMap::new();
++            let (mut n, mut own) = (0usize, 0usize);
++            for t in &m.tiles {
++                for k in 0..TILE_TEXELS {
++                    if t.idx[k] == NONE {
++                        continue;
++                    }
++                    let (gx, gy) = (t.id.x as usize * TILE + k % TILE, t.id.y as usize * TILE + k / TILE);
++                    let c = texel_centre(t.id.face as usize, gx, gy, t.id.level);
++                    let (a, o) = crate::cube::lat_lon_of(c);
++                    if !(34.2..=34.8).contains(&a) || !(-120.3..=-119.7).contains(&o) {
++                        continue;
++                    }
++                    let cell = cells.tree.nearest(c).0;
++                    let v = sample(&vals, t, k, nx, false);
++                    n += 1;
++                    own += (v == cell as f32) as usize;
++                    per_cell.entry(cell).or_default().insert(v.to_bits());
++                }
++            }
++            (n, own, per_cell.values().filter(|s| s.len() > 1).count(), per_cell.len())
++        };
++        let (n0, own0, mixed0, cells0) = measure(&before);
++        let (n1, own1, mixed1, cells1) = measure(&after);
++        eprintln!("CELLS-TEST bilinear: {own0} of {n0} texels at their own cell's value, {mixed0} of {cells0} cells with more than one value; cells map: {own1} of {n1}, {mixed1} of {cells1}");
++        assert!(n1 > 40_000 && n0 == n1, "{n0} {n1}");
++        // Before: the defect this map removes.
++        assert!((own0 as f64) < 0.9 * n0 as f64, "bilinear: {own0} of {n0} texels at their own cell's value");
++        assert!(mixed0 * 2 > cells0, "bilinear: {mixed0} of {cells0} cells show more than one value");
++        // After: every texel its own cell's value, every cell one value.
++        assert_eq!(own1, n1, "cells map: {own1} of {n1} texels at their own cell's value");
++        assert_eq!(mixed1, 0, "cells map: {mixed1} of {cells1} cells show more than one value");
++        assert_eq!(stats.texels_cell_smaller, 0);
++        assert!(stats.texels_by_cell > 40_000, "{stats:?}");
++        // A cell smaller than the texel is read from the grid as before (level 2: 9.8 km texels over 2.2 km cells).
++        let (coarse, cstats) = TexelMap::build_cells(nx, ny, &lat, &lon, 2..=2, &cells);
++        assert_eq!(cstats.texels_by_cell, 0, "{cstats:?}");
++        assert!(coarse.tiles.iter().all(|t| t.near.iter().all(|&b| b == 0)));
++        // The map survives the disk.
++        let path = std::env::temp_dir().join(format!("wxm-cells-{}.bin", std::process::id()));
++        after.save(&path).unwrap();
++        let back = TexelMap::load(&path).unwrap();
++        std::fs::remove_file(&path).ok();
++        assert!(back.cells);
++        assert_eq!(measure(&back), (n1, own1, mixed1, cells1));
++        // A map cut short is an error, not a panic.
++        let cut = std::env::temp_dir().join(format!("wxm-cut-{}.bin", std::process::id()));
++        after.save(&cut).unwrap();
++        let full = std::fs::read(&cut).unwrap();
++        std::fs::write(&cut, &full[..full.len() / 2]).unwrap();
++        assert!(TexelMap::load(&cut).is_err());
++        std::fs::remove_file(&cut).ok();
++    }
++}

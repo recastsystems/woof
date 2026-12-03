@@ -1,8 +1,8 @@
 //! ANSI truecolor terminal renderer for RGBA pixel buffers.
 //!
 //! Two rendering modes:
-//! - **half**: Simple upper-half-block (▀) renderer, fast, good quality
-//! - **block**: img2ansi-style quadrant block renderer, 16 Unicode block characters,
+//! - **half**: Simple upper-half-block (▀) renderer — fast, good quality
+//! - **block**: img2ansi-style quadrant block renderer — 16 Unicode block characters,
 //!   optimal fg/bg color selection per 2x2 cell, Floyd-Steinberg error diffusion,
 //!   Redmean perceptual color distance. Significantly better output quality.
 
@@ -31,7 +31,7 @@ const BLOCK_CHARS: [char; 16] = [
     '\u{2588}', // 0b1111 █ full block
 ];
 
-// Quadrant membership for each pattern: [TL, TR, BL, BR], true = foreground
+// Quadrant membership for each pattern: [TL, TR, BL, BR] — true = foreground
 const QUADRANTS: [[bool; 4]; 16] = [
     [false, false, false, false], // 0
     [true, false, false, false],  // 1
@@ -264,7 +264,7 @@ fn render_quadrant_block(pixels: &[u8], width: u32, height: u32, target_width: u
             let bg_tuple = (bg[0], bg[1], bg[2]);
 
             if best_pattern == 15 {
-                // Full block, only need foreground
+                // Full block — only need foreground
                 if !has_prev || fg_tuple != prev_fg {
                     let _ = write!(out, "\x1b[38;2;{};{};{}m", fg[0], fg[1], fg[2]);
                 }
@@ -272,7 +272,7 @@ fn render_quadrant_block(pixels: &[u8], width: u32, height: u32, target_width: u
                     out.push_str("\x1b[49m");
                 }
             } else if best_pattern == 0 {
-                // Space, only need background
+                // Space — only need background
                 if !has_prev || bg_tuple != prev_bg {
                     let _ = write!(out, "\x1b[48;2;{};{};{}m", bg[0], bg[1], bg[2]);
                 }
@@ -370,7 +370,7 @@ fn find_best_block(block: &[[i16; 3]; 4]) -> (usize, [u8; 3], [u8; 3]) {
     (best_pattern, best_fg, best_bg)
 }
 
-/// Redmean color distance: fast perceptual color difference.
+/// Redmean color distance — fast perceptual color difference.
 ///
 /// Weights red and blue channels based on average redness, with green
 /// always weighted 4x. Approximates human color perception much faster than CIE LAB.
@@ -453,7 +453,7 @@ mod tests {
 
     #[test]
     fn test_quadrant_block_basic() {
-        // 4x4 image: top-left red, rest blue, should pick a quadrant char
+        // 4x4 image: top-left red, rest blue — should pick a quadrant char
         let mut pixels = vec![0u8; 4 * 4 * 4];
         for y in 0..4 {
             for x in 0..4 {

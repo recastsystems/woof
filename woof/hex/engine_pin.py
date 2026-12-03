@@ -3,7 +3,7 @@ Current public pin: gpuwm 2.9.7 at public engine commit
 4726b689c6db142577eca3968a1f74256e3c057f, tag v2.9.7. The measurement
 repin-297-20261025.json verifies all published platform wheels, the complete
 sixteen-path seam, composed glacier digest, contract surface and helper set.
-The dependency is gpuwm>=3.0.0,<3.1. The release installation minimum is 3.0.0: woof hex 0.5.0 and
+The dependency is gpuwm>=3.0.8,<3.1. The release installation minimum is 3.0.8 (3.0.0 up to woof hex 0.6.2): woof hex 0.5.0 and
 gpuwm 3.0.0 release together, and 3.0 carries the init, cumulus and radiation fixes the scheme picks need
 (declared species in rw_mpas_init, TEMPO with Grell-Freitas/Kain-Fritsch and RTE+RRTMGP) and KIM's
 orographic statistics builder. 3.0.0 runs on the engine-2.9.12-source radiation helper set (measured).
@@ -1334,7 +1334,7 @@ def engine(version: str) -> PublishedEngine | None:
     return None
 
 
-GPUWM_INSTALL_MINIMUM = "3.0.0"
+GPUWM_INSTALL_MINIMUM = "3.0.8"
 
 
 def measured_gpuwm_floor() -> str:

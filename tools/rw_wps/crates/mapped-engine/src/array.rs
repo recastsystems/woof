@@ -119,7 +119,7 @@ pub fn stack(members: &[ArrayD<f64>], axis: usize, name: &str) -> Result<ArrayD<
 /// was 8 GB per pass on a 3-km CONUS frameset and the frameset is walked
 /// three times (frame header digest, stream digest, stream write), so it
 /// was the single largest allocation in the engine and bought nothing.
-/// A non-standard array still gets its copy: the digest and the stream
+/// A non-standard array still gets its copy — the digest and the stream
 /// are defined over C order, and nothing here may hash a transposed
 /// view.
 pub fn contiguous(values: &ArrayD<f64>) -> std::borrow::Cow<'_, [f64]> {

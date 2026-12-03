@@ -1,0 +1,1145 @@
+diff --git a/tools/rustwx/crates/rustwx-calc/src/derived.rs b/tools/rustwx/crates/rustwx-calc/src/derived.rs
+index 8a7469a3..8eed7e88 100644
+--- a/tools/rustwx/crates/rustwx-calc/src/derived.rs
++++ b/tools/rustwx/crates/rustwx-calc/src/derived.rs
+@@ -459,7 +459,8 @@ pub fn compute_sbcin(
+     surface: SurfaceInputs<'_>,
+     top_m: Option<f64>,
+ ) -> Result<Vec<f64>, CalcError> {
+-    Ok(compute_sbcape_cin(grid, volume, surface, top_m)?.cin_jkg)
++    let out = compute_sbcape_cin(grid, volume, surface, top_m)?;
++    Ok(crate::severe::cin_plane(&out.cin_jkg, &out.lfc_m))
+ }
+ 
+ pub fn compute_sblcl(
+@@ -486,7 +487,8 @@ pub fn compute_mlcin(
+     surface: SurfaceInputs<'_>,
+     top_m: Option<f64>,
+ ) -> Result<Vec<f64>, CalcError> {
+-    Ok(compute_mlcape_cin(grid, volume, surface, top_m)?.cin_jkg)
++    let out = compute_mlcape_cin(grid, volume, surface, top_m)?;
++    Ok(crate::severe::cin_plane(&out.cin_jkg, &out.lfc_m))
+ }
+ 
+ pub fn compute_mucape(
+@@ -504,7 +506,8 @@ pub fn compute_mucin(
+     surface: SurfaceInputs<'_>,
+     top_m: Option<f64>,
+ ) -> Result<Vec<f64>, CalcError> {
+-    Ok(compute_mucape_cin(grid, volume, surface, top_m)?.cin_jkg)
++    let out = compute_mucape_cin(grid, volume, surface, top_m)?;
++    Ok(crate::severe::cin_plane(&out.cin_jkg, &out.lfc_m))
+ }
+ 
+ fn validate_surface_inputs(grid: GridShape, surface: SurfaceInputs<'_>) -> Result<(), CalcError> {
+diff --git a/tools/rustwx/crates/rustwx-calc/src/lib.rs b/tools/rustwx/crates/rustwx-calc/src/lib.rs
+index 040e2d00..321f8091 100644
+--- a/tools/rustwx/crates/rustwx-calc/src/lib.rs
++++ b/tools/rustwx/crates/rustwx-calc/src/lib.rs
+@@ -45,7 +45,7 @@ pub use severe::{
+     EffectiveSevereInputs, EffectiveSevereOutputs, EffectiveStpInputs, FixedStpInputs,
+     ScpEhiInputs, ScpEhiOutputs, ShipInputs, SupportedSevereFields, TornadicBetaInputs,
+     TornadicBetaOutputs, VtpModInputs, WindDiagnosticsBundle, WindGridInputs, compute_bri,
+-    compute_cape_cin, compute_cape_cin_triplet, compute_effective_severe, compute_ehi, compute_scp,
++    cin_plane, compute_cape_cin, compute_cape_cin_triplet, compute_effective_severe, compute_ehi, compute_scp,
+     compute_scp_effective, compute_scp_ehi, compute_shear, compute_ship, compute_srh,
+     compute_srh_hemispheric, compute_stp, compute_stp_effective, compute_stp_fixed,
+     compute_supported_severe_fields, compute_supported_severe_fields_hemispheric,
+diff --git a/tools/rustwx/crates/rustwx-calc/src/severe.rs b/tools/rustwx/crates/rustwx-calc/src/severe.rs
+index d7faaa1e..1334dfb6 100644
+--- a/tools/rustwx/crates/rustwx-calc/src/severe.rs
++++ b/tools/rustwx/crates/rustwx-calc/src/severe.rs
+@@ -162,6 +162,17 @@ pub struct WindDiagnosticsBundle {
+     pub shear_06km_ms: Vec<f64>,
+ }
+ 
++/// A CIN plane as a map or store shows it: missing (NaN) where the parcel has no LFC. CIN is the work needed to lift
++/// the parcel to its LFC (AMS glossary), so without one it has no value; the parcel routine returns 0 there so the
++/// composites that weigh CIN by CAPE keep reading 0.
++pub fn cin_plane(cin_jkg: &[f64], lfc_m: &[f64]) -> Vec<f64> {
++    cin_jkg
++        .iter()
++        .zip(lfc_m)
++        .map(|(&cin, &lfc)| if lfc.is_nan() { f64::NAN } else { cin })
++        .collect()
++}
++
+ pub fn compute_cape_cin(
+     grid: GridShape,
+     volume: EcapeVolumeInputs<'_>,
+diff --git a/tools/rustwx/crates/rustwx-products/src/derived/compute.rs b/tools/rustwx/crates/rustwx-products/src/derived/compute.rs
+index c57b1183..4345355b 100644
+--- a/tools/rustwx/crates/rustwx-products/src/derived/compute.rs
++++ b/tools/rustwx/crates/rustwx-products/src/derived/compute.rs
+@@ -559,16 +559,17 @@ where
+     // the kt conversions apply the same per-element scale as before).
+     if let Some(sb) = sb {
+         computed.sbcape_jkg = Some(sb.cape_jkg);
+-        computed.sbcin_jkg = Some(sb.cin_jkg);
++        // CIN is missing where the parcel has no LFC (rustwx_calc::cin_plane).
++        computed.sbcin_jkg = Some(rustwx_calc::cin_plane(&sb.cin_jkg, &sb.lfc_m));
+         computed.sblcl_m = Some(sb.lcl_m);
+     }
+     if let Some(ml) = ml {
+         computed.mlcape_jkg = Some(ml.cape_jkg);
+-        computed.mlcin_jkg = Some(ml.cin_jkg);
++        computed.mlcin_jkg = Some(rustwx_calc::cin_plane(&ml.cin_jkg, &ml.lfc_m));
+     }
+     if let Some(mu) = mu {
+         computed.mucape_jkg = Some(mu.cape_jkg);
+-        computed.mucin_jkg = Some(mu.cin_jkg);
++        computed.mucin_jkg = Some(rustwx_calc::cin_plane(&mu.cin_jkg, &mu.lfc_m));
+     }
+     if let Some(values) = shear_01km_ms {
+         computed.shear_01km_kt = Some(
+diff --git a/tools/rustwx/crates/rustwx-sounding/src/native_table.rs b/tools/rustwx/crates/rustwx-sounding/src/native_table.rs
+index 49c724db..ea7a2a92 100644
+--- a/tools/rustwx/crates/rustwx-sounding/src/native_table.rs
++++ b/tools/rustwx/crates/rustwx-sounding/src/native_table.rs
+@@ -1118,7 +1118,7 @@ fn build_table_data(
+     let (dgz_bot, dgz_top) = indices::dgz(profile);
+     let dgz_rh = indices::mean_relh(profile, Some(dgz_bot), Some(dgz_top)).unwrap_or(f64::NAN);
+     let mean_wind_1_35_ms = mean_wind_mag(profile, p1km, p3500m) * 0.514_444;
+-    let wndg = composites::wndg(p.mlpcl.bplus, lr03, mean_wind_1_35_ms, p.mlpcl.bminus)
++    let wndg = composites::wndg(p.mlpcl.bplus, lr03, mean_wind_1_35_ms, p.mlpcl.composite_cin())
+         .unwrap_or(f64::NAN);
+     let shr06_mag = vector_mag(p.shr06.0, p.shr06.1);
+     let mean06_mag = vector_mag(p.mean_wind_06.0, p.mean_wind_06.1);
+@@ -1258,7 +1258,8 @@ fn parcel_row(
+         cape: finite_or(native.bplus, ecape.cape),
+         cape_3km: finite_or(native.b3km, ecape.cape_3km),
+         cape_6km: finite_or(native.b6km, ecape.cape_6km),
+-        cinh: finite_or(native.bminus, ecape.cinh),
++        // A parcel with no LFC has CIN missing; the ECAPE parcel's CIN is not put in its place.
++        cinh: native.bminus,
+         lcl_m: native.lclhght,
+         lfc_m: native.lfchght,
+         el_m: native.elhght,
+diff --git a/tools/rustwx/crates/rw-soundings/src/render.rs b/tools/rustwx/crates/rw-soundings/src/render.rs
+index 2e408540..9ecb7e25 100644
+--- a/tools/rustwx/crates/rw-soundings/src/render.rs
++++ b/tools/rustwx/crates/rw-soundings/src/render.rs
+@@ -517,25 +517,26 @@ fn draw_sounding(ui: &mut egui::Ui, s: &SoundingScene) {
+             }
+         })
+         .inner;
+-    if let Some(ov) = &s.overlay {
+-        let rect = resp.rect;
+-        let (skew, hodo) = match s.view {
+-            ViewKind::Window { .. } => {
+-                let top = s.layout.top_height_fraction.clamp(0.40, 0.85);
+-                let sw = s.layout.skew_width_fraction.clamp(0.30, 0.70);
+-                (
+-                    Rect::from_min_max(
+-                        rect.min,
+-                        Pos2::new(
+-                            rect.min.x + rect.width() * sw,
+-                            rect.min.y + rect.height() * top,
+-                        ),
++    let rect = resp.rect;
++    let (skew, hodo) = match s.view {
++        ViewKind::Window { .. } => {
++            let top = s.layout.top_height_fraction.clamp(0.40, 0.85);
++            let sw = s.layout.skew_width_fraction.clamp(0.30, 0.70);
++            (
++                Rect::from_min_max(
++                    rect.min,
++                    Pos2::new(
++                        rect.min.x + rect.width() * sw,
++                        rect.min.y + rect.height() * top,
+                     ),
+-                    hodo_rect(&s.layout, rect),
+-                )
+-            }
+-            ViewKind::SkewT { .. } => (rect, None),
+-        };
++                ),
++                hodo_rect(&s.layout, rect),
++            )
++        }
++        ViewKind::SkewT { .. } => (rect, None),
++    };
++    draw_cin_legend(ui, skew, &s.style);
++    if let Some(ov) = &s.overlay {
+         draw_overlay(ui, skew, ov, &s.style);
+         if let Some(h) = hodo {
+             draw_hodo_overlay(ui, h, s.layout.hodo_zoom_kts, ov);
+@@ -804,6 +805,22 @@ fn draw_overlay(ui: &mut egui::Ui, skew: Rect, ov: &Overlay, st: &SkewTStyle) {
+     }
+ }
+ 
++/// The legend line naming how the parcel table's CIN is taken (with CAPE, LFC and EL, the dominant buoyant layer's;
++/// not SHARPpy's sum of every negative layer below 500 hPa).
++pub const CIN_LEGEND: &str = "CIN: below LFC of main buoyant layer";
++
++/// The CIN legend in the skew-T's top-right corner, on every sounding.
++fn draw_cin_legend(ui: &mut egui::Ui, skew: Rect, st: &SkewTStyle) {
++    let c = Geom::new(skew).clip();
++    ui.painter().text(
++        Pos2::new(c.max.x - 6.0, c.min.y + 4.0),
++        Align2::RIGHT_TOP,
++        CIN_LEGEND,
++        st.regular_font(11.0),
++        st.fg_color,
++    );
++}
++
+ /// Rasterises egui's tessellated meshes on the CPU the way egui-wgpu draws
+ /// them into an Rgba8Unorm target: premultiplied vertex colour times the
+ /// texture sample, blended `src + dst * (1 - src.a)` in gamma space, pixel
+diff --git a/tools/rustwx/crates/rw-wrfbatch/src/postproc_severe.rs b/tools/rustwx/crates/rw-wrfbatch/src/postproc_severe.rs
+index 82425a8e..47d6f7f6 100644
+--- a/tools/rustwx/crates/rw-wrfbatch/src/postproc_severe.rs
++++ b/tools/rustwx/crates/rw-wrfbatch/src/postproc_severe.rs
+@@ -172,9 +172,16 @@ pub(crate) fn compute(
+     stage("surface-based CAPE/CIN/LCL/LFC");
+     let (sbcape, sbcin, lcl, lfc) = in_pool(&pool, || cape_cin(inputs, "sb"));
+     stage("mixed-layer CAPE/CIN");
+-    let (mlcape, mlcin, _, _) = in_pool(&pool, || cape_cin(inputs, "ml"));
++    let (mlcape, mlcin, _, ml_lfc) = in_pool(&pool, || cape_cin(inputs, "ml"));
+     stage("most-unstable CAPE/CIN");
+-    let (mucape, mucin, _, _) = in_pool(&pool, || cape_cin(inputs, "mu"));
++    let (mucape, mucin, _, mu_lfc) = in_pool(&pool, || cape_cin(inputs, "mu"));
++    // CIN is the work needed to lift the parcel to its LFC: missing where the parcel has none.
++    let cin_plane = |cin: Vec<f64>, lfc: &[f64]| -> Vec<f64> {
++        cin.into_iter().zip(lfc).map(|(c, &l)| if l.is_nan() { f64::NAN } else { c }).collect()
++    };
++    let sbcin = cin_plane(sbcin, &lfc);
++    let mlcin = cin_plane(mlcin, &ml_lfc);
++    let mucin = cin_plane(mucin, &mu_lfc);
+ 
+     stage("equilibrium level");
+     let el = in_pool(&pool, || compute_el_grid(inputs, cells));
+diff --git a/tools/rustwx/crates/rw-wrfbatch/tests/cin_dominant_layer.rs b/tools/rustwx/crates/rw-wrfbatch/tests/cin_dominant_layer.rs
+new file mode 100644
+index 00000000..56975b5c
+--- /dev/null
++++ b/tools/rustwx/crates/rw-wrfbatch/tests/cin_dominant_layer.rs
+@@ -0,0 +1,66 @@
++//! wrf-core's parcel (the ArWen sbcin/mlcin/mucin maps and the composites that weigh CIN): CAPE, CIN and LFC are
++//! the dominant buoyant layer's, and CIN is the negative area from the parcel's start to that layer's LFC.
++//!
++//! The columns are the ones sharprs and wx-math test with (vendor/sharprs/src/params/cape.rs,
++//! vendor/wx-math/src/thermo.rs): ground row first, heights 8400 ln(1013/p) m.
++
++use wrf_core::met::thermo::cape_cin_core;
++
++/// (pressure hPa, temperature C, dewpoint C), ground first.
++type Column = (&'static [f64], &'static [f64], &'static [f64]);
++
++/// A shallow cloud under a warm, dry layer, with a thin buoyant layer near 300 hPa: the shallow layer holds more
++/// positive area, so it is the parcel's. Before, wrf-core summed every negative layer up to the thin layer's EL
++/// (CIN -548 J/kg with its LFC at 9.25 km).
++const SHALLOW_WITH_BLIP: Column = (
++    &[1010.0, 1000.0, 975.0, 950.0, 925.0, 900.0, 875.0, 850.0, 825.0, 800.0, 750.0, 700.0, 650.0, 600.0, 550.0, 500.0, 400.0, 300.0, 200.0, 100.0],
++    &[26.0, 25.2, 23.4, 21.8, 20.2, 18.6, 17.0, 15.4, 20.0, 21.0, 19.0, 16.0, 13.0, 9.5, 5.5, 1.0, -8.0, -28.0, -42.0, -58.0],
++    &[24.0, 23.5, 22.5, 21.3, 19.9, 18.4, 16.8, 15.2, 0.0, -5.0, -10.0, -14.0, -18.0, -22.0, -26.0, -30.0, -40.0, -50.0, -70.0, -85.0],
++);
++
++/// A thin buoyant layer just above the LCL, a cap, then a deep buoyant layer: the deep layer is the parcel's, and
++/// its CIN counts the cap (the first LFC's CIN would be about -1 J/kg).
++const THIN_UNDER_CAP: Column = (
++    &[1000.0, 975.0, 950.0, 925.0, 900.0, 875.0, 850.0, 825.0, 800.0, 750.0, 700.0, 650.0, 600.0, 550.0, 500.0, 400.0, 300.0, 250.0, 200.0, 150.0, 100.0],
++    &[26.0, 24.0, 21.6, 20.0, 18.6, 21.0, 23.0, 21.5, 19.0, 14.5, 10.0, 6.0, 1.5, -3.5, -9.0, -21.5, -37.0, -46.5, -55.0, -60.0, -65.0],
++    &[22.0, 21.5, 21.0, 19.8, 18.4, 5.0, 0.0, -2.0, -4.0, -8.0, -12.0, -16.0, -20.0, -25.0, -30.0, -40.0, -50.0, -55.0, -65.0, -70.0, -75.0],
++);
++
++fn lift(c: Column) -> (f64, f64, f64, f64) {
++    let (p, t, td) = c;
++    let z: Vec<f64> = p.iter().map(|p| 8400.0 * (1013.0_f64 / p).ln()).collect();
++    let h: Vec<f64> = z[1..].iter().map(|z1| z1 - z[0]).collect();
++    cape_cin_core(&p[1..], &t[1..], &td[1..], &h, p[0], t[0], td[0], "sb", 100.0, 300.0, None)
++}
++
++#[test]
++fn a_thin_layer_aloft_does_not_take_the_shallow_clouds_cin() {
++    let (cape, cin, _, lfc) = lift(SHALLOW_WITH_BLIP);
++    eprintln!("CAPE {cape:.1} CIN {cin:.1} LFC {lfc:.0} m");
++    assert!(lfc < 1000.0, "the shallow layer's LFC, got {lfc} m");
++    assert!(cin > -30.0 && cin <= 0.0, "CIN below the shallow layer's LFC, got {cin} J/kg");
++    assert!(cape > 1.0, "the shallow layer's CAPE, got {cape}");
++}
++
++#[test]
++fn the_deep_layer_over_a_cap_counts_the_cap() {
++    let (cape, cin, _, lfc) = lift(THIN_UNDER_CAP);
++    eprintln!("CAPE {cape:.1} CIN {cin:.1} LFC {lfc:.0} m");
++    assert!(lfc > 2000.0, "the deep layer's LFC, got {lfc} m");
++    assert!(cin < -50.0, "CIN counts the cap, got {cin} J/kg");
++    assert!(cape > 1500.0, "the deep layer's CAPE, got {cape}");
++}
++
++#[test]
++fn a_parcel_with_no_lfc_has_no_lfc() {
++    // Cold, dry and stable: no positive layer.
++    let p: Vec<f64> = vec![1000.0, 950.0, 900.0, 850.0, 800.0, 700.0, 600.0, 500.0, 400.0, 300.0, 200.0, 100.0];
++    let t: Vec<f64> = vec![5.0, 4.0, 5.0, 6.0, 4.0, -2.0, -9.0, -17.0, -27.0, -40.0, -52.0, -60.0];
++    let td: Vec<f64> = vec![-10.0, -12.0, -20.0, -25.0, -28.0, -32.0, -38.0, -45.0, -55.0, -60.0, -70.0, -80.0];
++    let z: Vec<f64> = p.iter().map(|p| 8400.0 * (1013.0_f64 / p).ln()).collect();
++    let h: Vec<f64> = z[1..].iter().map(|z1| z1 - z[0]).collect();
++    let (cape, cin, _, lfc) = cape_cin_core(&p[1..], &t[1..], &td[1..], &h, p[0], t[0], td[0], "sb", 100.0, 300.0, None);
++    assert_eq!(cape, 0.0);
++    assert_eq!(cin, 0.0, "the routine gives 0 (the maps mark it missing by the missing LFC)");
++    assert!(lfc.is_nan());
++}
+diff --git a/tools/rustwx/vendor/crates-io/wrf-core/.cargo-checksum.json b/tools/rustwx/vendor/crates-io/wrf-core/.cargo-checksum.json
+index f275d6a3..1f67956d 100644
+--- a/tools/rustwx/vendor/crates-io/wrf-core/.cargo-checksum.json
++++ b/tools/rustwx/vendor/crates-io/wrf-core/.cargo-checksum.json
+@@ -1 +1 @@
+-{"files":{"Cargo.toml":"042e3d2766b81cbb3f0ec0c98f570dda241665bfe82f8c84cc3bed406a11e52b","src/classic_netcdf_reader.rs":"29def7fb54c84bf99374afde97296c3bae9ee90000a74e5905fef28d4cdc1978","src/compute.rs":"f117b4a6b7148b9c71820a22ea0be9ff37ccff1830803fd2a85ead848dd4c12a","src/diag/cape.rs":"7a0efd904c83875211a85adf88d2762aeccd374c881392ffe6e7457adf9393ec","src/diag/cloud.rs":"9dc420f2d219997653c1af72a2bf469ad2776e1e7a43787ef01abf2a37904b1d","src/diag/ecape.rs":"44aa4511857c7fdc77f6fbaaac139ee18b2445efaa3c23bc5e80a2731c852d3e","src/diag/extra.rs":"bf92d4c7b555deccedb05fa425e0293249327b9c5dfb9697eff68cc9a9151a57","src/diag/helicity.rs":"ed2e68659d9b1591fc3ae51f3cda07d451771eefd77e29f63a60a5a1592dfe97","src/diag/mod.rs":"f7b90100081e969727e676d9f12c556c97cdaaa839eca8c2aa701ede4c0572ea","src/diag/moisture.rs":"80f4ce819ebe50977ba368b36e7ae2e54f8472b064f297662884f4f43e1cd0b1","src/diag/pressure.rs":"47d75e9edd595faceea87ddf7aa8b647979851c8d6272b14148d49c25322e917","src/diag/radar.rs":"0f915ef9050fc93e70253fea841661acf9bf2f1f8948b167297d7193bd7fc679","src/diag/severe.rs":"880d29b2bdfa55d89b1d34dcb4bdcb233e6aec7c29e9e338e910e41ae4de09fe","src/diag/srh.rs":"92bae6dd3bc7237e0e124c72bd0c4712531b48dedc0f6c235a0355808d9b372a","src/diag/thermo.rs":"5dc3f0fd2ea6c3e68f201c65ac325b046e7294ffbfd788e3a51f3322ac35b597","src/diag/vorticity.rs":"ce18921ed09112c916aff7429b70181246a82c17f91a18cc6a5b4e996de1b13a","src/diag/wind.rs":"5a55523ac64cf15bb5e32e4e25edd0b5d1ee5c997fd13c61eea17ffdfed11bd7","src/error.rs":"279ba772c5d0ae9b4856efac20574d6e4c89554f2bcf694477f674460f17a082","src/extract.rs":"a138a38c4affbc3e73217a4889fd6c402efb0ee5dfbe8f8ddbcea257cc9ff915","src/file.rs":"66ddde6611ddb2a22a15162e1b8052a5667df5a712137bba5e497a420f6743db","src/grid.rs":"e85509b59fd6cb01e39845f35026720aa33a71f1a5d53058328558b0b4969f8c","src/hdf5_reader.rs":"5b37dcfc595576b8be7f7b40005574553d64a614685adcefc3dbf20967183524","src/lib.rs":"a823a814554f7b5252e88a7dec22fda46bdc43a037f9c52ebd7f8085642828be","src/met/composite.rs":"f06276a782a41936f0adb15f2f95fd8ab4807736f8092533a532cc83646eac87","src/met/dynamics.rs":"547907524ab5fc174f8fefe3603df25320e23923b0da3d50bf35449a9f7a72d0","src/met/mod.rs":"e6c17aa00c3669dfdcec4fa1da6ffa32d088db54f31d4c37112314a086f0e626","src/met/thermo.rs":"9741f269d91a64bd79455d05238c391f8035d8aa020b8ebf1e090f3123d74a1a","src/met/wind.rs":"b16bf17c70b352a5326d5a40e392771acc97014863e18ad4b9e08276a4c1d855","src/multi.rs":"ad83f48854b433b484b86d56a8de992259776113fbf7490ae9261f32de7110b8","src/projection.rs":"fe882551ac2de74ee49ce9e5efd6c89fb749917874b9abc2268e1e00a188b603","src/pure_reader.rs":"29db5412ffdc001b3595690a754c4d7693ec9f1542e9c5376ac1f36d035ea425","src/units.rs":"0036b559904de79a802a1314d7e3f050998cf8709ab3a7897eab8f71c39b7926","src/variables.rs":"e4c3a80cd4c045ae174306b239b83b19d9e62b773b4d3a62ccc323471f8ee743"},"package":null}
+\ No newline at end of file
++{"files":{"Cargo.toml":"042e3d2766b81cbb3f0ec0c98f570dda241665bfe82f8c84cc3bed406a11e52b","src/classic_netcdf_reader.rs":"29def7fb54c84bf99374afde97296c3bae9ee90000a74e5905fef28d4cdc1978","src/compute.rs":"f117b4a6b7148b9c71820a22ea0be9ff37ccff1830803fd2a85ead848dd4c12a","src/diag/cape.rs":"8edd41bb2e1002dc7f9aa4e5b363dc8cdcefdfce0aad4914bca7d77c594fba27","src/diag/cloud.rs":"9dc420f2d219997653c1af72a2bf469ad2776e1e7a43787ef01abf2a37904b1d","src/diag/ecape.rs":"44aa4511857c7fdc77f6fbaaac139ee18b2445efaa3c23bc5e80a2731c852d3e","src/diag/extra.rs":"bf92d4c7b555deccedb05fa425e0293249327b9c5dfb9697eff68cc9a9151a57","src/diag/helicity.rs":"ed2e68659d9b1591fc3ae51f3cda07d451771eefd77e29f63a60a5a1592dfe97","src/diag/mod.rs":"f7b90100081e969727e676d9f12c556c97cdaaa839eca8c2aa701ede4c0572ea","src/diag/moisture.rs":"80f4ce819ebe50977ba368b36e7ae2e54f8472b064f297662884f4f43e1cd0b1","src/diag/pressure.rs":"47d75e9edd595faceea87ddf7aa8b647979851c8d6272b14148d49c25322e917","src/diag/radar.rs":"0f915ef9050fc93e70253fea841661acf9bf2f1f8948b167297d7193bd7fc679","src/diag/severe.rs":"98476e9aa32889fa46131eb81d1471066ff736b2a11f77de31305c4f0cedccd7","src/diag/srh.rs":"92bae6dd3bc7237e0e124c72bd0c4712531b48dedc0f6c235a0355808d9b372a","src/diag/thermo.rs":"5dc3f0fd2ea6c3e68f201c65ac325b046e7294ffbfd788e3a51f3322ac35b597","src/diag/vorticity.rs":"ce18921ed09112c916aff7429b70181246a82c17f91a18cc6a5b4e996de1b13a","src/diag/wind.rs":"5a55523ac64cf15bb5e32e4e25edd0b5d1ee5c997fd13c61eea17ffdfed11bd7","src/error.rs":"279ba772c5d0ae9b4856efac20574d6e4c89554f2bcf694477f674460f17a082","src/extract.rs":"a138a38c4affbc3e73217a4889fd6c402efb0ee5dfbe8f8ddbcea257cc9ff915","src/file.rs":"66ddde6611ddb2a22a15162e1b8052a5667df5a712137bba5e497a420f6743db","src/grid.rs":"e85509b59fd6cb01e39845f35026720aa33a71f1a5d53058328558b0b4969f8c","src/hdf5_reader.rs":"5b37dcfc595576b8be7f7b40005574553d64a614685adcefc3dbf20967183524","src/lib.rs":"a823a814554f7b5252e88a7dec22fda46bdc43a037f9c52ebd7f8085642828be","src/met/composite.rs":"f06276a782a41936f0adb15f2f95fd8ab4807736f8092533a532cc83646eac87","src/met/dynamics.rs":"547907524ab5fc174f8fefe3603df25320e23923b0da3d50bf35449a9f7a72d0","src/met/mod.rs":"e6c17aa00c3669dfdcec4fa1da6ffa32d088db54f31d4c37112314a086f0e626","src/met/thermo.rs":"249a18f42bb4b31ebb319f70342ec5b9d68059dbcbe5c92c72d9f142ddc76771","src/met/wind.rs":"b16bf17c70b352a5326d5a40e392771acc97014863e18ad4b9e08276a4c1d855","src/multi.rs":"ad83f48854b433b484b86d56a8de992259776113fbf7490ae9261f32de7110b8","src/projection.rs":"fe882551ac2de74ee49ce9e5efd6c89fb749917874b9abc2268e1e00a188b603","src/pure_reader.rs":"29db5412ffdc001b3595690a754c4d7693ec9f1542e9c5376ac1f36d035ea425","src/units.rs":"0036b559904de79a802a1314d7e3f050998cf8709ab3a7897eab8f71c39b7926","src/variables.rs":"e4c3a80cd4c045ae174306b239b83b19d9e62b773b4d3a62ccc323471f8ee743"},"package":null}
+\ No newline at end of file
+diff --git a/tools/rustwx/vendor/crates-io/wrf-core/src/diag/cape.rs b/tools/rustwx/vendor/crates-io/wrf-core/src/diag/cape.rs
+index d453f31e..e7aa8941 100644
+--- a/tools/rustwx/vendor/crates-io/wrf-core/src/diag/cape.rs
++++ b/tools/rustwx/vendor/crates-io/wrf-core/src/diag/cape.rs
+@@ -391,12 +391,29 @@ pub(crate) fn effective_inflow_layer_grid(
+ 
+ // ── Public compute functions ──
+ 
++/// A CIN plane as the maps show it: missing (NaN) where the parcel has no LFC. CIN is the work needed to lift the
++/// parcel to its LFC (AMS glossary), so without one it has no value.
++fn cin_plane(mut cin: Vec<f64>, lfc: &[f64]) -> Vec<f64> {
++    for (value, lfc) in cin.iter_mut().zip(lfc) {
++        if lfc.is_nan() {
++            *value = f64::NAN;
++        }
++    }
++    cin
++}
++
+ pub fn compute_sbcape(f: &WrfFile, t: usize, opts: &ComputeOpts) -> WrfResult<Vec<f64>> {
+     let (cape, _, _, _) = compute_cape_fields(f, t, "sb", opts.top_m, opts.lake_interp)?;
+     Ok(cape)
+ }
+ 
+ pub fn compute_sbcin(f: &WrfFile, t: usize, opts: &ComputeOpts) -> WrfResult<Vec<f64>> {
++    let (_, cin, _, lfc) = compute_cape_fields(f, t, "sb", opts.top_m, opts.lake_interp)?;
++    Ok(cin_plane(cin, &lfc))
++}
++
++/// The SB CIN the composites weigh (0 where the parcel has no LFC, so a CAPE-weighted composite reads 0).
++pub fn compute_sbcin_for_composites(f: &WrfFile, t: usize, opts: &ComputeOpts) -> WrfResult<Vec<f64>> {
+     let (_, cin, _, _) = compute_cape_fields(f, t, "sb", opts.top_m, opts.lake_interp)?;
+     Ok(cin)
+ }
+@@ -407,6 +424,12 @@ pub fn compute_mlcape(f: &WrfFile, t: usize, opts: &ComputeOpts) -> WrfResult<Ve
+ }
+ 
+ pub fn compute_mlcin(f: &WrfFile, t: usize, opts: &ComputeOpts) -> WrfResult<Vec<f64>> {
++    let (_, cin, _, lfc) = compute_cape_fields(f, t, "ml", opts.top_m, opts.lake_interp)?;
++    Ok(cin_plane(cin, &lfc))
++}
++
++/// The ML CIN the composites weigh (0 where the parcel has no LFC, so a CAPE-weighted composite reads 0).
++pub fn compute_mlcin_for_composites(f: &WrfFile, t: usize, opts: &ComputeOpts) -> WrfResult<Vec<f64>> {
+     let (_, cin, _, _) = compute_cape_fields(f, t, "ml", opts.top_m, opts.lake_interp)?;
+     Ok(cin)
+ }
+@@ -417,6 +440,12 @@ pub fn compute_mucape(f: &WrfFile, t: usize, opts: &ComputeOpts) -> WrfResult<Ve
+ }
+ 
+ pub fn compute_mucin(f: &WrfFile, t: usize, opts: &ComputeOpts) -> WrfResult<Vec<f64>> {
++    let (_, cin, _, lfc) = compute_cape_fields(f, t, "mu", opts.top_m, opts.lake_interp)?;
++    Ok(cin_plane(cin, &lfc))
++}
++
++/// The MU CIN the composites weigh (0 where the parcel has no LFC, so a CAPE-weighted composite reads 0).
++pub fn compute_mucin_for_composites(f: &WrfFile, t: usize, opts: &ComputeOpts) -> WrfResult<Vec<f64>> {
+     let (_, cin, _, _) = compute_cape_fields(f, t, "mu", opts.top_m, opts.lake_interp)?;
+     Ok(cin)
+ }
+diff --git a/tools/rustwx/vendor/crates-io/wrf-core/src/diag/severe.rs b/tools/rustwx/vendor/crates-io/wrf-core/src/diag/severe.rs
+index 50a97b02..8d742c96 100644
+--- a/tools/rustwx/vendor/crates-io/wrf-core/src/diag/severe.rs
++++ b/tools/rustwx/vendor/crates-io/wrf-core/src/diag/severe.rs
+@@ -458,14 +458,14 @@ fn compute_tornadic_low_level_components(
+     ml_opts.top_p = None;
+ 
+     let mlcape = crate::diag::cape::compute_mlcape(f, t, &ml_opts)?;
+-    let mlcin = crate::diag::cape::compute_mlcin(f, t, &ml_opts)?;
++    let mlcin = crate::diag::cape::compute_mlcin_for_composites(f, t, &ml_opts)?;
+     let mllcl = crate::diag::cape::compute_lcl(f, t, &ml_opts)?;
+ 
+     let mut ml3cape_opts = ml_opts.clone();
+     ml3cape_opts.top_m = Some(3000.0);
+     let ml3cape = crate::diag::cape::compute_mlcape(f, t, &ml3cape_opts)?;
+ 
+-    let sbcin = crate::diag::cape::compute_sbcin(f, t, opts)?;
++    let sbcin = crate::diag::cape::compute_sbcin_for_composites(f, t, opts)?;
+     let srh1 = crate::diag::srh::compute_srh_field(
+         f,
+         t,
+@@ -660,7 +660,7 @@ pub fn compute_vtp_mod(f: &WrfFile, t: usize, opts: &ComputeOpts) -> WrfResult<V
+     ml_opts.top_p = None;
+ 
+     let mlcape = crate::diag::cape::compute_mlcape(f, t, &ml_opts)?;
+-    let mlcin = crate::diag::cape::compute_mlcin(f, t, &ml_opts)?;
++    let mlcin = crate::diag::cape::compute_mlcin_for_composites(f, t, &ml_opts)?;
+     let mllcl = crate::diag::cape::compute_lcl(f, t, &ml_opts)?;
+ 
+     let mut ml3cape_opts = ml_opts.clone();
+diff --git a/tools/rustwx/vendor/crates-io/wrf-core/src/met/thermo.rs b/tools/rustwx/vendor/crates-io/wrf-core/src/met/thermo.rs
+index 0d5ab42a..af816629 100644
+--- a/tools/rustwx/vendor/crates-io/wrf-core/src/met/thermo.rs
++++ b/tools/rustwx/vendor/crates-io/wrf-core/src/met/thermo.rs
+@@ -389,6 +389,8 @@ pub fn cape_cin_core(
+ 
+     let mut found_positive_layer = false;
+     let mut in_pos_layer = false;
++    // Every positive layer, bottom up: (LFC pressure, EL pressure).
++    let mut layers: Vec<(f64, f64)> = Vec::new();
+ 
+     // Find start index (first level at or above LCL)
+     let mut start_idx = 0;
+@@ -435,6 +437,7 @@ pub fn cape_cin_core(
+                 lfc_p = curr_pos_bottom;
+                 el_p = p_prof[p_prof.len() - 1];
+                 found_positive_layer = true;
++                layers.push((curr_pos_bottom, el_p));
+             }
+         } else {
+             // buoyancy <= 0
+@@ -456,12 +459,18 @@ pub fn cape_cin_core(
+                 };
+ 
+                 el_p = curr_pos_top;
++                if let Some(layer) = layers.last_mut() {
++                    layer.1 = curr_pos_top;
++                }
+             }
+         }
+     }
+ 
+     if in_pos_layer {
+         el_p = p_prof[p_prof.len() - 1];
++        if let Some(layer) = layers.last_mut() {
++            layer.1 = el_p;
++        }
+     }
+ 
+     // Return zeros if no instability found
+@@ -474,6 +483,20 @@ pub fn cape_cin_core(
+         lfc_p = p_lcl;
+     }
+     let h_lfc = get_height_at_pres(lfc_p, &p_prof, &height_agl);
++    for layer in layers.iter_mut() {
++        if layer.0.is_nan() || layer.0 > p_lcl {
++            layer.0 = p_lcl;
++        }
++    }
++    // CAPE, CIN and LFC of the dominant positive layer (whole-column CAPE, top_m None): each layer gathers the
++    // positive area from its LFC up to the next layer's LFC (the lowest layer also what lies under its LFC, so a
++    // parcel with one layer keeps its CAPE to the bit), and its CIN is the negative area from the parcel's start to
++    // its LFC (AMS glossary). The layer with the most positive area is the parcel's. A capped CAPE (top_m Some, the
++    // 0-3 km CAPE) keeps the totals.
++    let per_layer = top_m.is_none();
++    let mut layer_cape = vec![0.0_f64; layers.len()];
++    let mut layer_cin = vec![f64::NAN; layers.len()];
++    let region = |p: f64| -> usize { layers.iter().rposition(|l| p <= l.0).unwrap_or(0) };
+ 
+     // --- PASS 2: Integration ---
+     let mut p_top_limit = el_p;
+@@ -550,6 +573,8 @@ pub fn cape_cin_core(
+         curr_dry_p = target_dry_p;
+     }
+ 
++    let mut neg_run = total_cin;
++
+     // --- Integrate from LCL to EL (moist adiabat) ---
+     let mut curr_p = p_lcl;
+     let mut idx = 0;
+@@ -599,15 +624,38 @@ pub fn cape_cin_core(
+ 
+             if val > 0.0 {
+                 total_cape += val;
++                if per_layer {
++                    layer_cape[region(p_mid)] += val;
++                }
+             } else {
+                 total_cin += val;
+             }
++            if per_layer {
++                for (j, layer) in layers.iter().enumerate() {
++                    if layer_cin[j].is_nan() && p2 <= layer.0 {
++                        let below = ((p1 / layer.0).ln() / (p1 / p2).ln()).clamp(0.0, 1.0);
++                        layer_cin[j] = neg_run + val.min(0.0) * below;
++                    }
++                }
++                neg_run += val.min(0.0);
++            }
+         }
+ 
+         curr_p = target_p;
+     }
+ 
+-    (total_cape, total_cin, h_lcl, h_lfc)
++    if !per_layer || layers.is_empty() {
++        return (total_cape, total_cin, h_lcl, h_lfc);
++    }
++    let mut best = 0;
++    for j in 1..layers.len() {
++        if layer_cape[j] > layer_cape[best] {
++            best = j;
++        }
++    }
++    let cin = if layer_cin[best].is_nan() { neg_run } else { layer_cin[best] };
++    let lfc_h = if best == layers.len() - 1 { h_lfc } else { get_height_at_pres(layers[best].0, &p_prof, &height_agl) };
++    (layer_cape[best], cin, h_lcl, lfc_h)
+ }
+ 
+ // =============================================================================
+diff --git a/tools/rustwx/vendor/sharppyrs/src/derived.rs b/tools/rustwx/vendor/sharppyrs/src/derived.rs
+index 6bdca2a5..229ef8cf 100644
+--- a/tools/rustwx/vendor/sharppyrs/src/derived.rs
++++ b/tools/rustwx/vendor/sharppyrs/src/derived.rs
+@@ -460,7 +460,7 @@ impl DerivedParams {
+         d.esp = composites::esp(mlpcl.b3km, d.lapserate_3km, mlpcl.bplus).unwrap_or(f64::NAN);
+         d.wndg = {
+             let mw = kts2ms(mag_c(mean_wind(inner, p1km, p3_5km, 0.0, 0.0)));
+-            composites::wndg(mlpcl.bplus, d.lapserate_3km, mw, mlpcl.bminus).unwrap_or(f64::NAN)
++            composites::wndg(mlpcl.bplus, d.lapserate_3km, mw, mlpcl.composite_cin()).unwrap_or(f64::NAN)
+         };
+         d.dcp =
+             composites::dcp(d.dcape, mupcl.bplus, shr06_kt, mag_c(mean_6km)).unwrap_or(f64::NAN);
+@@ -489,7 +489,7 @@ impl DerivedParams {
+             d.left_scp = composites::scp(mupcl.bplus, left_esrh, ebwd_ms).unwrap_or(f64::NAN);
+             // Cyclonic positive in either hemisphere (item 69): the effective SRH is already the cyclonic mover's.
+             d.stp_cin =
+-                composites::stp_cin(mlpcl.bplus, d.right_esrh, ebwd_ms, mlpcl.lclhght, mlpcl.bminus)
++                composites::stp_cin(mlpcl.bplus, d.right_esrh, ebwd_ms, mlpcl.lclhght, mlpcl.composite_cin())
+                     .unwrap_or(f64::NAN);
+         } else {
+             d.right_scp = 0.0;
+@@ -630,7 +630,7 @@ impl DerivedParams {
+         } else if !qc(prof.ebottom) || !qc(prof.etop) {
+             0.0
+         } else if !qc(mupcl.bplus)
+-            || !qc(mupcl.bminus)
++            || !qc(mupcl.composite_cin())
+             || !left_esrh.is_finite()
+             || !ebwspd.is_finite()
+         {
+@@ -644,10 +644,10 @@ impl DerivedParams {
+             } else if ebwd_ms < 10.0 {
+                 ebwd_ms = 0.0;
+             }
+-            let mucin_term = if mupcl.bminus > -40.0 {
++            let mucin_term = if mupcl.composite_cin() > -40.0 {
+                 1.0
+             } else {
+-                -40.0 / mupcl.bminus
++                -40.0 / mupcl.composite_cin()
+             };
+             (mupcl.bplus / 1000.0) * (left_esrh / 50.0) * (ebwd_ms / 20.0) * mucin_term
+         };
+diff --git a/tools/rustwx/vendor/sharppyrs/src/panels/hazard.rs b/tools/rustwx/vendor/sharppyrs/src/panels/hazard.rs
+index 8f3c1331..81ba71b1 100644
+--- a/tools/rustwx/vendor/sharppyrs/src/panels/hazard.rs
++++ b/tools/rustwx/vendor/sharppyrs/src/panels/hazard.rs
+@@ -44,8 +44,8 @@ fn classify(prof: &Profile, dv: &DerivedParams, style: &SkewTStyle) -> (&'static
+     };
+     let sfc_lcl = prof.sfcpcl.lclhght;
+     let ml_lcl = prof.mlpcl.lclhght;
+-    let ml_cin = prof.mlpcl.bminus;
+-    let mu_cin = prof.mupcl.bminus;
++    let ml_cin = prof.mlpcl.composite_cin();
++    let mu_cin = prof.mupcl.composite_cin();
+     // Surface-based effective layer. The Python compares `ebotm == 0`
+     // exactly; our interpolation round-trips through log-pressure and can
+     // return ±1e-13 m for a surface-based layer, which silently failed every
+diff --git a/tools/rustwx/vendor/sharprs/src/params/cape.rs b/tools/rustwx/vendor/sharprs/src/params/cape.rs
+index 7b7a848b..cc48cb5a 100644
+--- a/tools/rustwx/vendor/sharprs/src/params/cape.rs
++++ b/tools/rustwx/vendor/sharprs/src/params/cape.rs
+@@ -715,6 +715,15 @@ pub struct ParcelResult {
+     pub ttrace: Vec<f64>,
+ }
+ 
++impl ParcelResult {
++    /// CIN as a composite index takes it. A parcel with no LFC has CAPE 0 and CIN missing; every composite that
++    /// weighs CIN also weighs that parcel's CAPE, so it is 0 whatever the CIN term, and the CIN term is given 0 there
++    /// (the value such parcels printed before CIN became missing) so the composite reads 0, not missing.
++    pub fn composite_cin(&self) -> f64 {
++        if self.bminus.is_nan() && self.bplus == 0.0 { 0.0 } else { self.bminus }
++    }
++}
++
+ impl Default for ParcelResult {
+     fn default() -> Self {
+         ParcelResult {
+@@ -798,6 +807,103 @@ pub fn buoyancy(prof: &Profile, pcl_pres: f64, pcl_tmpc: f64, pcl_dwpc: f64, p:
+     tp - te
+ }
+ 
++// =========================================================================
++// Buoyant layers: one definition of CAPE, CIN, LFC and EL for parcelx and cape()
++// =========================================================================
++
++/// One positively buoyant layer of a lifted parcel: its LFC and EL, its positive area and the negative area from the
++/// parcel's start up to its LFC.
++#[derive(Clone, Copy, Debug)]
++struct BuoyantLayer {
++    lfcpres: f64,
++    lfchght: f64,
++    elpres: f64,
++    elhght: f64,
++    /// Positive area of this layer (J/kg).
++    cape: f64,
++    /// Negative area from the parcel's start to this layer's LFC (J/kg, <= 0).
++    cin: f64,
++    /// The running positive total before this layer began.
++    totp0: f64,
++}
++
++/// The positive layers of one ascent, in the order the parcel meets them.
++///
++/// The parcel's CAPE, CIN, LFC and EL are those of its DOMINANT layer, the one holding the most positive area, as a
++/// pair: CAPE is that layer's positive area, the LFC and EL are its bottom and top, and CIN is the negative area from
++/// the parcel's start to that LFC (AMS glossary: the work needed to lift the parcel to its LFC). A parcel with no
++/// positive layer has no LFC: CAPE 0 and CIN missing (NaN). SHARPpy instead sums every positive layer into CAPE and
++/// every negative layer below 500 hPa into CIN, the stable air above a shallow cloud's EL included; that once printed
++/// CIN -1392 J/kg for a parcel with 3 J/kg of CAPE.
++#[derive(Default)]
++struct BuoyantLayers {
++    done: Vec<BuoyantLayer>,
++    open: Option<BuoyantLayer>,
++}
++
++impl BuoyantLayers {
++    /// The parcel turns positively buoyant at (pres, hght); `totp_before` is the positive total before the segment
++    /// where it does, `neg_below` the negative total below it. A second LFC without an EL in between continues the
++    /// open layer.
++    fn lfc(&mut self, pres: f64, hght: f64, totp_before: f64, neg_below: f64) {
++        if self.open.is_none() {
++            self.open = Some(BuoyantLayer {
++                lfcpres: pres,
++                lfchght: hght,
++                elpres: f64::NAN,
++                elhght: f64::NAN,
++                cape: 0.0,
++                cin: neg_below,
++                totp0: totp_before,
++            });
++        }
++    }
++
++    /// The open layer ends at (pres, hght) with the running positive total `totp`.
++    fn el(&mut self, pres: f64, hght: f64, totp: f64) {
++        if let Some(mut layer) = self.open.take() {
++            layer.elpres = pres;
++            layer.elhght = hght;
++            layer.cape = totp - layer.totp0;
++            self.done.push(layer);
++        }
++    }
++
++    /// The dominant layer (a layer still open at the top of the ascent ends there); the lowest of equals.
++    fn dominant(mut self, top_pres: f64, top_hght: f64, totp: f64) -> Option<BuoyantLayer> {
++        self.el(top_pres, top_hght, totp);
++        let mut best: Option<BuoyantLayer> = None;
++        for layer in self.done {
++            if best.is_none_or(|b| layer.cape > b.cape) {
++                best = Some(layer);
++            }
++        }
++        best
++    }
++}
++
++/// Write the dominant layer (or its absence) into the parcel's CAPE, CIN, LFC and EL.
++fn set_dominant_layer(pcl: &mut ParcelResult, dominant: Option<BuoyantLayer>) {
++    match dominant {
++        Some(layer) => {
++            pcl.bplus = layer.cape;
++            pcl.bminus = layer.cin;
++            pcl.lfcpres = layer.lfcpres;
++            pcl.lfchght = layer.lfchght;
++            pcl.elpres = layer.elpres;
++            pcl.elhght = layer.elhght;
++        }
++        None => {
++            pcl.bplus = 0.0;
++            pcl.bminus = f64::NAN;
++            pcl.lfcpres = f64::NAN;
++            pcl.lfchght = f64::NAN;
++            pcl.elpres = f64::NAN;
++            pcl.elhght = f64::NAN;
++        }
++    }
++}
++
+ // =========================================================================
+ // cape — fast CAPE/CIN (stripped-down parcelx for iterative use)
+ // =========================================================================
+@@ -845,6 +951,9 @@ pub fn cape(
+     // --- Sub-LCL (dry adiabatic) CIN integration ---
+     let mut totp = 0.0_f64;
+     let mut totn = 0.0_f64;
++    // Every negative layer met so far (no 500 hPa limit), and the positive layers (see `BuoyantLayers`).
++    let mut negall = 0.0_f64;
++    let mut layers = BuoyantLayers::default();
+ 
+     // Lift parcel dry-adiabatically to LCL
+     let (lcl_pres, lcl_temp) = drylift(pres, tmpc, dwpc);
+@@ -879,6 +988,7 @@ pub fn cape(
+                 let lyre = G * (prev_tdef + tdef) / 2.0 * (h - prev_h);
+                 if lyre < 0.0 {
+                     totn += lyre;
++                    negall += lyre;
+                 }
+             }
+             prev_tdef = tdef;
+@@ -915,6 +1025,8 @@ pub fn cape(
+     if (pbot - lcl_pres).abs() > 0.01 {
+         tp1 = wetlift(lcl_pres, lcl_temp, pbot);
+     }
++    let mut lyrlast: f64;
++    let mut lyre_prev = 0.0_f64;
+ 
+     for i in lptr..prof.nlevels() {
+         if prof.tmpc[i].is_nan() {
+@@ -928,12 +1040,24 @@ pub fn cape(
+         let tdef1 = (virtemp(pe1, tp1, tp1) - te1) / ctok(te1);
+         let tdef2 = (virtemp(pe2, tp2, tp2) - te2) / ctok(te2);
+         let lyre = G * (tdef1 + tdef2) / 2.0 * (h2 - h1);
++        lyrlast = lyre_prev;
++        lyre_prev = lyre;
+ 
+         if lyre > 0.0 {
+             totp += lyre;
+         } else if pe2 > 500.0 {
+             totn += lyre;
+         }
++        if lyre < 0.0 {
++            negall += lyre;
++        }
++        // parcelx's LFC and EL tests, at this segment's bottom.
++        if lyre >= 0.0 && lyrlast <= 0.0 {
++            layers.lfc(pe1, to_agl(prof, h1), totp - lyre.max(0.0), negall - lyre.min(0.0));
++        }
++        if lyre <= 0.0 && lyrlast >= 0.0 {
++            layers.el(pe1, to_agl(prof, h1), totp);
++        }
+ 
+         pe1 = pe2;
+         h1 = h2;
+@@ -977,6 +1101,9 @@ pub fn cape(
+         pcl.bplus = totp;
+         pcl.bminus = totn;
+     }
++    // CAPE and CIN of the dominant buoyant layer, as parcelx gives them (`BuoyantLayers`): the effective inflow
++    // layer's CAPE and CIN tests see the numbers the parcel table prints.
++    set_dominant_layer(&mut pcl, layers.dominant(pe1, to_agl(prof, h1), totp));
+ 
+     pcl
+ }
+@@ -1029,8 +1156,10 @@ pub fn parcelx(
+     let mut totp = 0.0_f64;
+     let mut totn = 0.0_f64;
+     let mut tote = 0.0_f64;
+-    // The negative area below the LFC, taken when the LFC is found: the parcel's CIN (see the end of this function).
+-    let mut totn_lfc = f64::NAN;
++    // Every negative layer met so far (no 500 hPa limit), and the positive layers: the parcel's CAPE, CIN, LFC and
++    // EL are its dominant layer's (`BuoyantLayers`, applied at the end of this function).
++    let mut negall = 0.0_f64;
++    let mut layers = BuoyantLayers::default();
+ 
+     // --- Begin with the mixing layer ---
+     let pe1_init = pbot;
+@@ -1074,6 +1203,7 @@ pub fn parcelx(
+                 let lyre = G * (prev_tdef + tdef) / 2.0 * (h - prev_h);
+                 if lyre < 0.0 {
+                     totn += lyre;
++                    negall += lyre;
+                 }
+             }
+             prev_tdef = tdef;
+@@ -1147,6 +1277,9 @@ pub fn parcelx(
+         } else if pe2 > 500.0 {
+             totn += lyre;
+         }
++        if lyre < 0.0 {
++            negall += lyre;
++        }
+ 
+         // Max lifted index
+         let mli = virtemp(pe2, tp2, tp2) - te2;
+@@ -1364,6 +1497,7 @@ pub fn parcelx(
+ 
+         // --- LFC possibility ---
+         if lyre >= 0.0 && lyrlast <= 0.0 {
++            let mut lfc_now = false;
+             let tp3 = tp1;
+             let pe3 = pelast;
+             let wl = wetlift(pe1, tp3, pe3);
+@@ -1374,7 +1508,7 @@ pub fn parcelx(
+                 pcl.elpres = f64::NAN;
+                 pcl.elhght = f64::NAN;
+                 pcl.mplpres = f64::NAN;
+-                totn_lfc = totn;
++                lfc_now = true;
+             } else {
+                 // Search downward in 5 hPa steps for exact crossing
+                 let mut pe3s = pe3;
+@@ -1396,7 +1530,7 @@ pub fn parcelx(
+                         pcl.elpres = f64::NAN;
+                         pcl.elhght = f64::NAN;
+                         pcl.mplpres = f64::NAN;
+-                        totn_lfc = totn;
++                        lfc_now = true;
+                         break;
+                     }
+                     pe3s -= 5.0;
+@@ -1407,6 +1541,9 @@ pub fn parcelx(
+                 pcl.lfcpres = pcl.lclpres;
+                 pcl.lfchght = pcl.lclhght;
+             }
++            if lfc_now {
++                layers.lfc(pcl.lfcpres, pcl.lfchght, totp - lyre.max(0.0), negall - lyre.min(0.0));
++            }
+         }
+ 
+         // --- EL possibility ---
+@@ -1428,6 +1565,7 @@ pub fn parcelx(
+             pcl.mplpres = f64::NAN;
+             pcl.limax = -li_max;
+             pcl.limaxpres = li_maxpres;
++            layers.el(pcl.elpres, pcl.elhght, totp);
+         }
+ 
+         // --- MPL possibility ---
+@@ -1481,15 +1619,11 @@ pub fn parcelx(
+     if pcl.bminus.is_nan() {
+         pcl.bminus = totn;
+     }
+-    // CIN is the work needed to lift the parcel to its LFC (AMS glossary), so a parcel with an LFC keeps only the
+-    // negative area under it. SHARPpy's parcelx sums every negative layer below 500 hPa, above the EL too, which gave
+-    // a shallow cloud free from 830 m and stopped at 1.4 km a CIN of -773 J/kg. A parcel with no LFC keeps the sum.
+-    if !pcl.lfcpres.is_nan() && totn_lfc.is_finite() {
+-        pcl.bminus = totn_lfc;
+-    }
+-    if pcl.bplus.floor() == 0.0 {
+-        pcl.bminus = 0.0;
+-    }
++    // CAPE, CIN, LFC and EL of the dominant buoyant layer, as a pair (`BuoyantLayers`). SHARPpy's parcelx sums every
++    // negative layer below 500 hPa into CIN, above the EL too, which gave a shallow cloud free from 830 m and stopped
++    // at 1.4 km a CIN of -773 J/kg; and it zeroes CIN when CAPE rounds to 0. Now a parcel with no LFC has CIN missing.
++    let top = prof.top;
++    set_dominant_layer(&mut pcl, layers.dominant(prof.pres[top], to_agl(prof, prof.hght[top]), totp));
+ 
+     // Minimum buoyancy below 500 hPa (Trier et al. 2014)
+     let mut bmin_val = f64::INFINITY;
+@@ -1951,6 +2085,80 @@ mod tests {
+         );
+     }
+ 
++    /// The fast `cape()` (the effective inflow layer's CIN test) gives the same CIN as parcelx for the shallow cloud
++    /// above: the negative area below the LFC, not the stable air above the EL (-307 J/kg before).
++    #[test]
++    fn test_cape_fast_cin_is_below_the_lfc() {
++        let pres: Vec<f64> = vec![
++            1010.0, 1000.0, 975.0, 950.0, 925.0, 900.0, 875.0, 850.0, 825.0, 800.0, 750.0, 700.0, 650.0,
++            600.0, 550.0, 500.0, 400.0, 300.0, 200.0, 100.0,
++        ];
++        let hght: Vec<f64> = pres.iter().map(|p| 8400.0 * (1013.0_f64 / p).ln()).collect();
++        let tmpc: Vec<f64> = vec![
++            26.0, 25.2, 23.4, 21.8, 20.2, 18.6, 17.0, 15.4, 20.0, 21.0, 19.0, 16.0, 13.0, 9.5, 5.5, 1.0,
++            -8.0, -21.0, -42.0, -58.0,
++        ];
++        let dwpc: Vec<f64> = vec![
++            24.0, 23.5, 22.5, 21.3, 19.9, 18.4, 16.8, 15.2, 0.0, -5.0, -10.0, -14.0, -18.0, -22.0, -26.0,
++            -30.0, -40.0, -50.0, -70.0, -85.0,
++        ];
++        let prof = Profile::new(pres, hght, tmpc, dwpc, 0);
++        let lpl = define_parcel(&prof, ParcelType::Surface);
++        let fast = cape(&prof, &lpl, None, None);
++        let full = parcelx(&prof, &lpl, None, None);
++        assert!(fast.bplus > 1.0, "a shallow cloud has some CAPE, got {}", fast.bplus);
++        assert!(
++            fast.bminus > -30.0 && fast.bminus <= 0.0,
++            "cape() CIN is the negative area below the LFC, got {} J/kg",
++            fast.bminus
++        );
++        assert!((fast.bminus - full.bminus).abs() < 5.0, "cape() {} and parcelx() {} CIN", fast.bminus, full.bminus);
++    }
++
++    /// A shallow cloud with a thin buoyant layer near 300 hPa: the shallow layer is the parcel's (its CIN is about
++    /// 0, not the stable air under the thin layer); a thin layer under a cap below a deep layer: the deep layer is the
++    /// parcel's and its CIN counts the cap. No positive layer: CIN missing.
++    #[test]
++    fn test_cape_cin_lfc_el_are_the_dominant_layers() {
++        let lift = |c: (&[f64], &[f64], &[f64])| {
++            let (p, t, td) = c;
++            let hght: Vec<f64> = p.iter().map(|p| 8400.0 * (1013.0_f64 / p).ln()).collect();
++            let prof = Profile::new(p.to_vec(), hght, t.to_vec(), td.to_vec(), 0);
++            let lpl = define_parcel(&prof, ParcelType::Surface);
++            (parcelx(&prof, &lpl, None, None), cape(&prof, &lpl, None, None))
++        };
++        /// The columns rw-wrfbatch's tests/cin_dominant_layer.rs lifts through wrf-core: ground row first, heights
++        /// 8400 ln(1013/p) m.
++        const SHALLOW_WITH_BLIP: (&[f64], &[f64], &[f64]) = (
++            &[1010.0, 1000.0, 975.0, 950.0, 925.0, 900.0, 875.0, 850.0, 825.0, 800.0, 750.0, 700.0, 650.0, 600.0, 550.0, 500.0, 400.0, 300.0, 200.0, 100.0],
++            &[26.0, 25.2, 23.4, 21.8, 20.2, 18.6, 17.0, 15.4, 20.0, 21.0, 19.0, 16.0, 13.0, 9.5, 5.5, 1.0, -8.0, -28.0, -42.0, -58.0],
++            &[24.0, 23.5, 22.5, 21.3, 19.9, 18.4, 16.8, 15.2, 0.0, -5.0, -10.0, -14.0, -18.0, -22.0, -26.0, -30.0, -40.0, -50.0, -70.0, -85.0],
++        );
++        const THIN_UNDER_CAP: (&[f64], &[f64], &[f64]) = (
++            &[1000.0, 975.0, 950.0, 925.0, 900.0, 875.0, 850.0, 825.0, 800.0, 750.0, 700.0, 650.0, 600.0, 550.0, 500.0, 400.0, 300.0, 250.0, 200.0, 150.0, 100.0],
++            &[26.0, 24.0, 21.6, 20.0, 18.6, 21.0, 23.0, 21.5, 19.0, 14.5, 10.0, 6.0, 1.5, -3.5, -9.0, -21.5, -37.0, -46.5, -55.0, -60.0, -65.0],
++            &[22.0, 21.5, 21.0, 19.8, 18.4, 5.0, 0.0, -2.0, -4.0, -8.0, -12.0, -16.0, -20.0, -25.0, -30.0, -40.0, -50.0, -55.0, -65.0, -70.0, -75.0],
++        );
++        let (full, fast) = lift(SHALLOW_WITH_BLIP);
++        assert!(full.lfchght < 1000.0 && full.elhght < 3000.0, "shallow layer: LFC {} EL {}", full.lfchght, full.elhght);
++        assert!(full.bminus > -30.0 && full.bminus <= 0.0, "shallow CIN {}", full.bminus);
++        assert!((fast.bminus - full.bminus).abs() < 5.0 && (fast.bplus - full.bplus).abs() < 5.0);
++        let (full, fast) = lift(THIN_UNDER_CAP);
++        assert!(full.lfchght > 2000.0 && full.bminus < -50.0 && full.bplus > 1500.0, "deep: LFC {} CIN {} CAPE {}", full.lfchght, full.bminus, full.bplus);
++        assert!((fast.bminus - full.bminus).abs() < 10.0, "cape() {} parcelx() {}", fast.bminus, full.bminus);
++        let p = vec![1000.0, 950.0, 900.0, 850.0, 800.0, 700.0, 600.0, 500.0, 400.0, 300.0, 200.0, 100.0];
++        let hght: Vec<f64> = p.iter().map(|p: &f64| 8400.0 * (1013.0_f64 / p).ln()).collect();
++        let t = vec![5.0, 4.0, 5.0, 6.0, 4.0, -2.0, -9.0, -17.0, -27.0, -40.0, -52.0, -60.0];
++        let td = vec![-10.0, -12.0, -20.0, -25.0, -28.0, -32.0, -38.0, -45.0, -55.0, -60.0, -70.0, -80.0];
++        let prof = Profile::new(p, hght, t, td, 0);
++        let lpl = define_parcel(&prof, ParcelType::Surface);
++        let none = parcelx(&prof, &lpl, None, None);
++        assert_eq!(none.bplus, 0.0);
++        assert!(none.bminus.is_nan() && none.lfchght.is_nan() && none.elhght.is_nan(), "no LFC: CIN {}", none.bminus);
++        assert!(cape(&prof, &lpl, None, None).bminus.is_nan());
++        assert_eq!(none.composite_cin(), 0.0);
++    }
++
+     #[test]
+     fn test_cape_fast_vs_parcelx() {
+         let prof = make_test_profile();
+diff --git a/tools/rustwx/vendor/sharprs/src/render/compositor.rs b/tools/rustwx/vendor/sharprs/src/render/compositor.rs
+index e9eb8eaf..5886e1ff 100644
+--- a/tools/rustwx/vendor/sharprs/src/render/compositor.rs
++++ b/tools/rustwx/vendor/sharprs/src/render/compositor.rs
+@@ -339,7 +339,7 @@ pub fn compute_all_params(profile: &Profile) -> ComputedParams {
+             effective_srh.unwrap_or(f64::NAN),
+             ebwd,
+             mlpcl.lclhght,
+-            mlpcl.bminus,
++            mlpcl.composite_cin(),
+         )
+     });
+     let scp = effective_bwd
+@@ -368,8 +368,8 @@ pub fn compute_all_params(profile: &Profile) -> ComputedParams {
+             mlpcl.b3km,
+             shear06,
+             mlpcl.lclhght,
+-            mlpcl.bminus,
+-            sfcpcl.bminus,
++            mlpcl.composite_cin(),
++            sfcpcl.composite_cin(),
+         )
+     });
+     let tts = shr06_mag.and_then(|shear06| {
+@@ -379,8 +379,8 @@ pub fn compute_all_params(profile: &Profile) -> ComputedParams {
+             mlpcl.bplus,
+             shear06,
+             mlpcl.lclhght,
+-            mlpcl.bminus,
+-            sfcpcl.bminus,
++            mlpcl.composite_cin(),
++            sfcpcl.composite_cin(),
+         )
+     });
+     let vtp_mod = match (effective_srh, effective_bwd, lr75) {
+@@ -389,7 +389,7 @@ pub fn compute_all_params(profile: &Profile) -> ComputedParams {
+             esrh,
+             ebwd,
+             mlpcl.lclhght,
+-            mlpcl.bminus,
++            mlpcl.composite_cin(),
+             mlpcl.b3km,
+             lr75,
+         ),
+@@ -411,8 +411,8 @@ pub fn compute_all_params(profile: &Profile) -> ComputedParams {
+         lr1: lr03.unwrap_or(0.0),
+         sfcpcl_lclhght: sfcpcl.lclhght,
+         mlpcl_lclhght: mlpcl.lclhght,
+-        mlpcl_bminus: mlpcl.bminus,
+-        mupcl_bminus: mupcl.bminus,
++        mlpcl_bminus: mlpcl.composite_cin(),
++        mupcl_bminus: mupcl.composite_cin(),
+         ebotm: eff_inflow.0,
+         scp: scp.unwrap_or(0.0),
+         ship: ship.unwrap_or(0.0),
+@@ -593,7 +593,7 @@ fn build_param_table(profile: &Profile, p: &ComputedParams) -> ParamTableData {
+             cape: finite_or(p.sfcpcl.bplus, nan_or(p.sfc_ecape.cape)),
+             cape_3km: finite_or(p.sfcpcl.b3km, nan_or(p.sfc_ecape.cape_3km)),
+             cape_6km: finite_or(p.sfcpcl.b6km, nan_or(p.sfc_ecape.cape_6km)),
+-            cinh: finite_or(p.sfcpcl.bminus, nan_or(p.sfc_ecape.cinh)),
++            cinh: p.sfcpcl.bminus,
+             lcl_m: nan_or(p.sfcpcl.lclhght),
+             li: nan_or(p.sfcpcl.li5),
+             lfc_m: nan_or(p.sfcpcl.lfchght),
+@@ -606,7 +606,7 @@ fn build_param_table(profile: &Profile, p: &ComputedParams) -> ParamTableData {
+             cape: finite_or(p.mlpcl.bplus, nan_or(p.ml_ecape.cape)),
+             cape_3km: finite_or(p.mlpcl.b3km, nan_or(p.ml_ecape.cape_3km)),
+             cape_6km: finite_or(p.mlpcl.b6km, nan_or(p.ml_ecape.cape_6km)),
+-            cinh: finite_or(p.mlpcl.bminus, nan_or(p.ml_ecape.cinh)),
++            cinh: p.mlpcl.bminus,
+             lcl_m: nan_or(p.mlpcl.lclhght),
+             li: nan_or(p.mlpcl.li5),
+             lfc_m: nan_or(p.mlpcl.lfchght),
+@@ -619,7 +619,7 @@ fn build_param_table(profile: &Profile, p: &ComputedParams) -> ParamTableData {
+             cape: finite_or(p.mupcl.bplus, nan_or(p.mu_ecape.cape)),
+             cape_3km: finite_or(p.mupcl.b3km, nan_or(p.mu_ecape.cape_3km)),
+             cape_6km: finite_or(p.mupcl.b6km, nan_or(p.mu_ecape.cape_6km)),
+-            cinh: finite_or(p.mupcl.bminus, nan_or(p.mu_ecape.cinh)),
++            cinh: p.mupcl.bminus,
+             lcl_m: nan_or(p.mupcl.lclhght),
+             li: nan_or(p.mupcl.li5),
+             lfc_m: nan_or(p.mupcl.lfchght),
+@@ -698,7 +698,7 @@ fn build_param_table(profile: &Profile, p: &ComputedParams) -> ParamTableData {
+     let (dgz_bot, dgz_top) = indices::dgz(profile);
+     let dgz_rh = indices::mean_relh(profile, Some(dgz_bot), Some(dgz_top)).unwrap_or(f64::NAN);
+     let mean_wind_1_35_ms = mean_wind_mag(p1km, p3500m) * 0.514_444;
+-    let wndg = composites::wndg(p.mlpcl.bplus, lr03_table, mean_wind_1_35_ms, p.mlpcl.bminus)
++    let wndg = composites::wndg(p.mlpcl.bplus, lr03_table, mean_wind_1_35_ms, p.mlpcl.composite_cin())
+         .unwrap_or(f64::NAN);
+     let shr06_mag = mag(p.shr06.0, p.shr06.1);
+     let mean06_mag = mag(p.mean_wind_06.0, p.mean_wind_06.1);
+diff --git a/tools/rustwx/vendor/wx-math/src/thermo.rs b/tools/rustwx/vendor/wx-math/src/thermo.rs
+index e19cd30b..74f3032f 100644
+--- a/tools/rustwx/vendor/wx-math/src/thermo.rs
++++ b/tools/rustwx/vendor/wx-math/src/thermo.rs
+@@ -587,26 +587,30 @@ pub fn cape_cin_core(
+         p_prof[n - 1]
+     };
+ 
+-    // CIN is accumulated below the LFC.  We track the *last*
+-    // transition from negative to positive buoyancy (the true LFC).
+-    // This handles superadiabatic surface layers correctly.
+-
+-    // First, find the index of the last neg→pos crossing (the true LFC)
+-    let mut last_lfc_idx: Option<usize> = None;
++    // CAPE, CIN and LFC of the dominant positive layer (AMS glossary for CIN: the negative area from the parcel's
++    // start to its LFC). The parcel's layers begin at each negative-to-positive crossing of this pass's buoyancy;
++    // each gathers the positive area from its crossing up to the next one, and its CIN is the negative area up to and
++    // including its crossing segment. The layer with the most positive area is the parcel's (the lowest of equals).
++    // With one crossing this is the CAPE and CIN this function always gave. A parcel buoyant from its start (no
++    // crossing) has one layer from its start: CIN 0. No positive area at all: no LFC, CAPE 0, CIN 0 (the planes'
++    // writers mark CIN missing where the LFC is missing). A capped CAPE (top_m Some) keeps the old totals.
++    let mut crossings: Vec<usize> = Vec::new();
+     for i in 1..n {
+         if tv_parc_arr[i].is_nan() || tv_parc_arr[i - 1].is_nan() {
+             continue;
+         }
+-        let tv_e = tv_env_arr[i] + ZEROCNK;
+-        let tv_p = tv_parc_arr[i] + ZEROCNK;
+-        let tv_e_prev = tv_env_arr[i - 1] + ZEROCNK;
+-        let tv_p_prev = tv_parc_arr[i - 1] + ZEROCNK;
+-        let buoy = tv_p - tv_e;
+-        let buoy_prev = tv_p_prev - tv_e_prev;
++        let buoy = (tv_parc_arr[i] + ZEROCNK) - (tv_env_arr[i] + ZEROCNK);
++        let buoy_prev = (tv_parc_arr[i - 1] + ZEROCNK) - (tv_env_arr[i - 1] + ZEROCNK);
+         if buoy > 0.0 && buoy_prev <= 0.0 {
+-            last_lfc_idx = Some(i);
++            crossings.push(i);
+         }
+     }
++    let last_lfc_idx = crossings.last().copied();
++    let per_layer = top_m.is_none();
++    let starts: Vec<usize> = if crossings.is_empty() { vec![0] } else { crossings.clone() };
++    let mut layer_cape = vec![0.0_f64; starts.len()];
++    let mut layer_cin = vec![0.0_f64; starts.len()];
++    let mut any_positive = false;
+ 
+     for i in 1..n {
+         if p_prof[i] <= 0.0 || tv_parc_arr[i].is_nan() || tv_parc_arr[i - 1].is_nan() {
+@@ -629,6 +633,24 @@ pub fn cape_cin_core(
+         let buoy_hi = (tv_p_hi - tv_e_hi) / tv_e_hi;
+         let val = G * (buoy_lo + buoy_hi) / 2.0 * dz;
+ 
++        if per_layer {
++            if val > 0.0 {
++                any_positive = true;
++                // The layer whose crossing is the last at or below this segment (the lowest gathers what is under it).
++                let j = starts.iter().rposition(|&s| s <= i).unwrap_or(0);
++                if crossings.is_empty() || i >= starts[0] {
++                    layer_cape[j] += val;
++                }
++            } else if val < 0.0 {
++                for (j, &s) in starts.iter().enumerate() {
++                    if i <= s && !crossings.is_empty() {
++                        layer_cin[j] += val;
++                    }
++                }
++            }
++            continue;
++        }
++
+         if let Some(lfc_i) = last_lfc_idx {
+             if val > 0.0 && i >= lfc_i {
+                 total_cape += val;
+@@ -645,6 +667,29 @@ pub fn cape_cin_core(
+         }
+     }
+ 
++    if per_layer {
++        if !any_positive {
++            return (0.0, 0.0, h_lcl, f64::NAN);
++        }
++        let mut best = 0;
++        for j in 1..starts.len() {
++            if layer_cape[j] > layer_cape[best] {
++                best = j;
++            }
++        }
++        total_cape = layer_cape[best];
++        total_cin = layer_cin[best];
++        if best + 1 < starts.len() {
++            // A lower layer than the last crossing: its LFC is where this pass's buoyancy crosses zero.
++            let i = starts[best];
++            let b0 = tv_parc_arr[i - 1] - tv_env_arr[i - 1];
++            let b1 = tv_parc_arr[i] - tv_env_arr[i];
++            let w = if b1 != b0 { -b0 / (b1 - b0) } else { 0.0 };
++            let lfc_h = z_use[i - 1] + w * (z_use[i] - z_use[i - 1]);
++            return (total_cape, total_cin, h_lcl, lfc_h);
++        }
++    }
++
+     (total_cape, total_cin, h_lcl, h_lfc)
+ }
+ 
+@@ -2357,6 +2402,35 @@ pub fn isentropic_interpolation(
+ mod tests {
+     use super::*;
+ 
++    /// The columns rw-wrfbatch's tests/cin_dominant_layer.rs lifts through wrf-core: ground row first, heights
++    /// 8400 ln(1013/p) m.
++    const SHALLOW_WITH_BLIP: (&[f64], &[f64], &[f64]) = (
++        &[1010.0, 1000.0, 975.0, 950.0, 925.0, 900.0, 875.0, 850.0, 825.0, 800.0, 750.0, 700.0, 650.0, 600.0, 550.0, 500.0, 400.0, 300.0, 200.0, 100.0],
++        &[26.0, 25.2, 23.4, 21.8, 20.2, 18.6, 17.0, 15.4, 20.0, 21.0, 19.0, 16.0, 13.0, 9.5, 5.5, 1.0, -8.0, -28.0, -42.0, -58.0],
++        &[24.0, 23.5, 22.5, 21.3, 19.9, 18.4, 16.8, 15.2, 0.0, -5.0, -10.0, -14.0, -18.0, -22.0, -26.0, -30.0, -40.0, -50.0, -70.0, -85.0],
++    );
++    const THIN_UNDER_CAP: (&[f64], &[f64], &[f64]) = (
++        &[1000.0, 975.0, 950.0, 925.0, 900.0, 875.0, 850.0, 825.0, 800.0, 750.0, 700.0, 650.0, 600.0, 550.0, 500.0, 400.0, 300.0, 250.0, 200.0, 150.0, 100.0],
++        &[26.0, 24.0, 21.6, 20.0, 18.6, 21.0, 23.0, 21.5, 19.0, 14.5, 10.0, 6.0, 1.5, -3.5, -9.0, -21.5, -37.0, -46.5, -55.0, -60.0, -65.0],
++        &[22.0, 21.5, 21.0, 19.8, 18.4, 5.0, 0.0, -2.0, -4.0, -8.0, -12.0, -16.0, -20.0, -25.0, -30.0, -40.0, -50.0, -55.0, -65.0, -70.0, -75.0],
++    );
++
++    fn lift_column(c: (&[f64], &[f64], &[f64])) -> (f64, f64, f64, f64) {
++        let (p, t, td) = c;
++        let z: Vec<f64> = p.iter().map(|p| 8400.0 * (1013.0_f64 / p).ln()).collect();
++        let h: Vec<f64> = z[1..].iter().map(|z1| z1 - z[0]).collect();
++        cape_cin_core(&p[1..], &t[1..], &td[1..], &h, p[0], t[0], td[0], "sb", 100.0, 300.0, None)
++    }
++
++    /// CAPE, CIN and LFC are the dominant buoyant layer's; CIN is the negative area from the start to its LFC.
++    #[test]
++    fn test_cin_is_the_dominant_layers() {
++        let (cape, cin, _, lfc) = lift_column(SHALLOW_WITH_BLIP);
++        assert!(lfc < 1000.0 && cin > -30.0 && cin <= 0.0 && cape > 1.0, "shallow: CAPE {cape} CIN {cin} LFC {lfc}");
++        let (cape, cin, _, lfc) = lift_column(THIN_UNDER_CAP);
++        assert!(lfc > 2000.0 && cin < -50.0 && cape > 1500.0, "deep over a cap: CAPE {cape} CIN {cin} LFC {lfc}");
++    }
++
+     #[test]
+     fn test_wobf_negative() {
+         let result = wobf(-10.0);

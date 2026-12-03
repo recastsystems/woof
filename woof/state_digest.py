@@ -169,8 +169,7 @@ def lazy_inventory_member_class(name: str) -> str | None:
     scratch_slot = (
         name.removeprefix("scratch/") if name.startswith("scratch/") else None
     )
-    if (scratch_slot in _CANONICAL_NEST_SLOTS or _is_chem_nest_slot(scratch_slot)
-            or (scratch_slot is not None and is_archive_slot(scratch_slot))):
+    if scratch_slot in _CANONICAL_NEST_SLOTS or _is_chem_nest_slot(scratch_slot):
         return CANONICAL_LAZY_MEMBER_CLASSES[0]
     if scratch_slot in _CANONICAL_LBC_SLOTS:
         return CANONICAL_LAZY_MEMBER_CLASSES[1]

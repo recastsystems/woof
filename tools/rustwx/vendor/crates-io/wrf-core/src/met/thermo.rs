@@ -308,6 +308,28 @@ pub fn cape_cin_core(
     mu_depth: f64,
     top_m: Option<f64>,
 ) -> (f64, f64, f64, f64) {
+    let (cape, cin, h_lcl, h_lfc, _) = cape_cin_lfc_el_core(
+        p_prof, t_prof, td_prof, height_agl, psfc, t2m, td2m, parcel_type, ml_depth, mu_depth, top_m,
+    );
+    (cape, cin, h_lcl, h_lfc)
+}
+
+/// [`cape_cin_core`] with the EL height (m AGL) as a fifth value: the EL of the same positive layer the CAPE, CIN and
+/// LFC are taken from (the dominant layer; with `top_m`, which keeps the totals, the topmost layer's). A layer still
+/// buoyant at the top of the profile ends there. NaN when the parcel has no LFC.
+pub fn cape_cin_lfc_el_core(
+    p_prof: &[f64],
+    t_prof: &[f64],
+    td_prof: &[f64],
+    height_agl: &[f64],
+    psfc: f64,
+    t2m: f64,
+    td2m: f64,
+    parcel_type: &str,
+    ml_depth: f64,
+    mu_depth: f64,
+    top_m: Option<f64>,
+) -> (f64, f64, f64, f64, f64) {
     // --- 0. Unit Standardization ---
     let pressure_in_pa = psfc > 2000.0;
     let temperature_in_k = t2m > 150.0;
@@ -389,6 +411,8 @@ pub fn cape_cin_core(
 
     let mut found_positive_layer = false;
     let mut in_pos_layer = false;
+    // Every positive layer, bottom up: (LFC pressure, EL pressure).
+    let mut layers: Vec<(f64, f64)> = Vec::new();
 
     // Find start index (first level at or above LCL)
     let mut start_idx = 0;
@@ -435,6 +459,7 @@ pub fn cape_cin_core(
                 lfc_p = curr_pos_bottom;
                 el_p = p_prof[p_prof.len() - 1];
                 found_positive_layer = true;
+                layers.push((curr_pos_bottom, el_p));
             }
         } else {
             // buoyancy <= 0
@@ -456,17 +481,23 @@ pub fn cape_cin_core(
                 };
 
                 el_p = curr_pos_top;
+                if let Some(layer) = layers.last_mut() {
+                    layer.1 = curr_pos_top;
+                }
             }
         }
     }
 
     if in_pos_layer {
         el_p = p_prof[p_prof.len() - 1];
+        if let Some(layer) = layers.last_mut() {
+            layer.1 = el_p;
+        }
     }
 
     // Return zeros if no instability found
     if !found_positive_layer {
-        return (0.0, 0.0, h_lcl, f64::NAN);
+        return (0.0, 0.0, h_lcl, f64::NAN, f64::NAN);
     }
 
     // If LFC is below LCL, set to LCL
@@ -474,6 +505,20 @@ pub fn cape_cin_core(
         lfc_p = p_lcl;
     }
     let h_lfc = get_height_at_pres(lfc_p, &p_prof, &height_agl);
+    for layer in layers.iter_mut() {
+        if layer.0.is_nan() || layer.0 > p_lcl {
+            layer.0 = p_lcl;
+        }
+    }
+    // CAPE, CIN and LFC of the dominant positive layer (whole-column CAPE, top_m None): each layer gathers the
+    // positive area from its LFC up to the next layer's LFC (the lowest layer also what lies under its LFC, so a
+    // parcel with one layer keeps its CAPE to the bit), and its CIN is the negative area from the parcel's start to
+    // its LFC (AMS glossary). The layer with the most positive area is the parcel's. A capped CAPE (top_m Some, the
+    // 0-3 km CAPE) keeps the totals.
+    let per_layer = top_m.is_none();
+    let mut layer_cape = vec![0.0_f64; layers.len()];
+    let mut layer_cin = vec![f64::NAN; layers.len()];
+    let region = |p: f64| -> usize { layers.iter().rposition(|l| p <= l.0).unwrap_or(0) };
 
     // --- PASS 2: Integration ---
     let mut p_top_limit = el_p;
@@ -550,6 +595,8 @@ pub fn cape_cin_core(
         curr_dry_p = target_dry_p;
     }
 
+    let mut neg_run = total_cin;
+
     // --- Integrate from LCL to EL (moist adiabat) ---
     let mut curr_p = p_lcl;
     let mut idx = 0;
@@ -599,15 +646,40 @@ pub fn cape_cin_core(
 
             if val > 0.0 {
                 total_cape += val;
+                if per_layer {
+                    layer_cape[region(p_mid)] += val;
+                }
             } else {
                 total_cin += val;
+            }
+            if per_layer {
+                for (j, layer) in layers.iter().enumerate() {
+                    if layer_cin[j].is_nan() && p2 <= layer.0 {
+                        let below = ((p1 / layer.0).ln() / (p1 / p2).ln()).clamp(0.0, 1.0);
+                        layer_cin[j] = neg_run + val.min(0.0) * below;
+                    }
+                }
+                neg_run += val.min(0.0);
             }
         }
 
         curr_p = target_p;
     }
 
-    (total_cape, total_cin, h_lcl, h_lfc)
+    if !per_layer || layers.is_empty() {
+        let el_h = get_height_at_pres(el_p, &p_prof, &height_agl);
+        return (total_cape, total_cin, h_lcl, h_lfc, el_h);
+    }
+    let mut best = 0;
+    for j in 1..layers.len() {
+        if layer_cape[j] > layer_cape[best] {
+            best = j;
+        }
+    }
+    let cin = if layer_cin[best].is_nan() { neg_run } else { layer_cin[best] };
+    let lfc_h = if best == layers.len() - 1 { h_lfc } else { get_height_at_pres(layers[best].0, &p_prof, &height_agl) };
+    let el_h = get_height_at_pres(layers[best].1, &p_prof, &height_agl);
+    (layer_cape[best], cin, h_lcl, lfc_h, el_h)
 }
 
 // =============================================================================

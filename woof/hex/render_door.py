@@ -861,6 +861,51 @@ def mesh_median_spacing_m(mesh: Path) -> float | None:
     return float(np.median(spacing))
 
 
+def _mesh_terrain(path: Path) -> tuple[int | None, bool | None]:
+    """(nCells, whether the file carries ``ter``) of an MPAS netCDF, or (None, None) when it cannot be read."""
+
+    import netCDF4
+
+    from .netcdf_lock import NETCDF
+
+    try:
+        with NETCDF, netCDF4.Dataset(str(path)) as dataset:
+            cells = len(dataset.dimensions["nCells"]) if "nCells" in dataset.dimensions else None
+            return cells, "ter" in dataset.variables
+    except OSError:
+        return None, None
+
+
+def terrain_mesh(mesh: Path, init: Path | None) -> Path | None:
+    """The run's static beside a ``--mesh`` grid file, when the converter would otherwise find no terrain.
+
+    The converter takes each frame's ``HGT`` from the history, else from ``--init``'s ``ter``, else from the
+    ``--mesh`` file's ``ter``.  An MPAS grid file (``x1.40962.grid.nc``) has none, so with the grid as ``--mesh``
+    and no ``--init`` the frames had no terrain: sea-level pressure was not drawn and the column store was refused
+    ("column store not written: variable not found in WRF file: HGT", woof hex 0.6.2's README render on its own
+    120 km global run).  A static of the same mesh beside the grid carries the grid and ``ter`` (the global door
+    keeps ``<mesh>.native.static.nc`` there; MPAS's own name is ``<mesh>.static.nc``), so the converter reads that.
+    None when ``--init`` is given, the mesh carries ``ter`` itself, or no static of the same cell count is beside it.
+    """
+
+    if init is not None:
+        return None
+    cells, has_terrain = _mesh_terrain(mesh)
+    if has_terrain is not False or cells is None:
+        return None
+    stem = mesh.name
+    for suffix in (".grid.nc", ".nc"):
+        if stem.endswith(suffix):
+            stem = stem[: -len(suffix)]
+            break
+    named = [mesh.with_name(f"{stem}.static.nc"), mesh.with_name(f"{stem}.native.static.nc")]
+    others = sorted(path for path in mesh.parent.glob(f"{stem}.*static.nc") if path not in named)
+    for candidate in named + others:
+        if candidate.is_file() and _mesh_terrain(candidate) == (cells, True):
+            return candidate
+    return None
+
+
 def global_picture_window(mesh: Path | None, width: int) -> tuple[str, str] | None:
     """The converter window of the ``global`` door window when the mesh is finer than its picture can show, with the
     reason, or None (the mesh's own spacing, ``global-mesh``, as before).
@@ -892,6 +937,124 @@ def global_picture_window(mesh: Path | None, width: int) -> tuple[str, str] | No
     why = (f"the mesh's median spacing {median / 1000.0:.3f} km asks {mesh_columns} columns for a picture "
            f"{width} pixels across; drawn at {step:g} degrees ({columns} x {columns // 2 + 1})")
     return f"latlon:-90,90,-180,{180.0 - step!r},{step!r}", why
+
+
+#: The share of a mesh's cells at or finer than its far field: the far field's spacing is the spacing this share of
+#: cells does not exceed (a zoom globe's background, where most of the sphere's area lies).
+FAR_FIELD_PERCENTILE = 90.0
+
+
+def whole_sphere_window(window: str) -> bool:
+    """Whether a door window is the whole globe: ``global``, or the lat-lon window over every latitude and longitude
+    the products door hands its global view on a variable-resolution mesh (products_door.global_window)."""
+    if window == "global":
+        return True
+    match = re.fullmatch(r"latlon:([-0-9.e]+),([-0-9.e]+),([-0-9.e]+),([-0-9.e]+),([-0-9.e]+)", str(window))
+    if match is None:
+        return False
+    south, north, west, east, step = (float(v) for v in match.groups())
+    return south <= -89.9 and north >= 89.9 and east - west + step >= 359.9
+
+
+def global_column_window(mesh: Path | None, picture_window: str) -> tuple[str, str] | None:
+    """The lat-lon window the whole globe's click-anywhere column store is written on, with why, or None (the
+    picture's own grid serves: a uniform mesh, or a far field no coarser than the picture).
+
+    THE BREAKAGE THIS PREVENTS (render-anywhere item 17, the Cape, hex 0.6.2, 22 Nov 2026): the global view's store
+    was written on the picture's 0.2-degree grid (1800 x 901 columns) over a mesh whose background is 120 km, about
+    450 MB an hour, 76 GB for a 7-day hourly run, mostly the same coarse cell repeated 30 times. It is now written at
+    the far field's own spacing (the 90th-percentile cell spacing, about 1 degree for a 100-120 km background): a
+    sounding still answers any click on the globe, from the cells the model has there, and the fine regions keep
+    their full 3 km columns in their own views' stores (refined-core, refined-core-2 ...), which a click inside them
+    reads."""
+    # The converter's own whole-sphere window is spelt "global-mesh" (converter_window("global")); the door's word is
+    # "global". THE BREAKAGE THIS PREVENTS (render-anywhere item 17, reopened twice, verify-2 and engine-again,
+    # 22 Nov 2026): the products door's global view converts at "global-mesh", which this test did not know, so the
+    # Cape's global store was still 1,422,887,835 B for 4 frames on the products door's own path.
+    whole_mesh = str(picture_window) in ("global", "global-mesh")
+    if mesh is None or not (str(picture_window).startswith("latlon:") or whole_mesh):
+        return None
+    try:
+        # the picture's lat-lon step, or for the converter's own global window the mesh's median spacing
+        picture_step = (float(str(picture_window).split(",")[4]) if not whole_mesh else None)
+    except (IndexError, ValueError):
+        return None
+    try:
+        import numpy as np
+        from woof.netcdf_bridge import open_dataset
+
+        grid = open_dataset(Path(mesh))
+        radius = float(grid.getncattr("sphere_radius"))
+        area = np.asarray(grid.variables["areaCell"][:], dtype=np.float64).ravel()
+    except Exception:  # noqa: BLE001 - an unreadable mesh keeps the picture grid's store
+        return None
+    if not (radius > 0.0) or area.size == 0 or not np.all(np.isfinite(area)):
+        return None
+    spacing = np.sqrt(2.0 * (area / (radius * radius)) / math.sqrt(3.0)) * _MPAS_EARTH_RADIUS_M
+    far = float(np.percentile(spacing, FAR_FIELD_PERCENTILE))
+    degree_m = math.pi * _GLOBAL_WINDOW_RADIUS_M / 180.0
+    if picture_step is None:
+        picture_step = float(np.median(spacing)) / degree_m
+    step = far / degree_m
+    # whole steps that divide 180 degrees evenly, never finer than the picture's
+    step = 180.0 / max(2, math.floor(180.0 / max(step, picture_step)) // 2 * 2)
+    if step < 1.5 * picture_step:
+        return None
+    columns, rows = int(round(360.0 / step)), int(round(180.0 / step)) + 1
+    why = (f"the far field's spacing is {far / 1000.0:.0f} km (90th percentile of the cells): the whole globe's "
+           f"store is written at {step:g} degrees ({columns} x {rows} columns), not on the picture's "
+           f"{picture_step:g}-degree grid; the fine regions' columns are in their own views' stores")
+    return f"latlon:-90,90,-180,{180.0 - step!r},{step!r}", why
+
+
+#: The renderer's word for a whole-globe map's central meridian (rustwx-products, engine patch 0006). A renderer
+#: without the patch ignores it and draws about 0, as before.
+GLOBE_CENTRAL_MERIDIAN_ENV = "RUSTWX_GLOBE_CENTRAL_MERIDIAN"
+#: A mesh whose finest plateau holds more than this share of its cells is a uniform globe: no place to centre on.
+GLOBE_CENTRE_MAX_SHARE = 0.5
+
+
+def globe_central_meridian(mesh: Path | None) -> tuple[float, str] | None:
+    """(longitude, why) a variable-resolution mesh's whole-globe maps are drawn about: its largest fine region's.
+
+    THE BREAKAGE THIS PREVENTS (render-anywhere item 24, Fiji, hex 0.6.2, 22 Nov 2026): every whole-globe map was
+    Robinson about 0, so a fine region on the date line sat half at the right edge (Viti Levu, 178 E) and half at the
+    left (Taveuni and Lau, 179 W), and the 999.8 hPa low near Samoa was split the same way. None for a uniform mesh
+    or one that cannot be read (drawn about 0, as before)."""
+
+    from .fine_regions import mesh_regions
+
+    regions = mesh_regions(mesh)
+    if not regions or regions[0].get("share", 1.0) > GLOBE_CENTRE_MAX_SHARE:
+        return None
+    first = regions[0]
+    return first["lon"], (f"the mesh's {'largest ' if len(regions) > 1 else ''}fine region "
+                          f"({first['finest_km']:g} km at {first['lat']:.2f}, {first['lon']:.2f}) is in the "
+                          f"middle of the globe")
+
+
+#: The renderer's place for units by place (rustwx-products ``plot_design::UnitSystem``): metric outside the US, US
+#: units inside it, unless ``RUSTWX_UNITS`` says which.
+UNITS_PLACE_ENV = "RUSTWX_UNITS_PLACE"
+
+
+def units_place(mesh: Path | None) -> str | None:
+    """``lat,lon`` of a variable-resolution mesh's largest fine region: every map of one run is drawn in the units
+    of the place the run was made for (render-anywhere item 11, 22 Nov 2026: Singapore, Fiji, Cape Town, Svalbard and
+    Lhasa runs were drawn in degrees F and inches). None for a uniform mesh, or one that cannot be read; the renderer
+    then judges each map by its own centre."""
+
+    if mesh is None:
+        return None
+    try:
+        from .fine_regions import mesh_regions
+
+        regions = mesh_regions(mesh)
+    except Exception:  # noqa: BLE001 - a mesh that cannot be read leaves the renderer's own rule
+        return None
+    if not regions or regions[0].get("share", 1.0) > GLOBE_CENTRE_MAX_SHARE:
+        return None
+    return f"{regions[0]['lat']:.3f},{regions[0]['lon']:.3f}"
 
 
 def default_view(window: str) -> str:
@@ -1659,6 +1822,8 @@ SERIES_TAG = "series"
 GRATICULE_STEPS = (0.25, 0.5, 1.0, 2.0, 5.0, 10.0, 15.0, 30.0)
 #: Most lines across a regional window's longer side.
 GRATICULE_MAX_LINES = 6
+#: Most meridians across a regional window: near a pole the meridians of a small window converge and crowd.
+GRATICULE_MAX_MERIDIANS = 2 * GRATICULE_MAX_LINES
 GRATICULE_LINE_COLOUR = "#4a525c80"
 
 
@@ -1673,7 +1838,68 @@ def _degree_text(value: float, step: float, positive: str, negative: str) -> str
     return f"{number}°{positive if value > 0 else negative}"
 
 
-def graticule_overlays(lat, lon) -> dict | None:
+def _graticule_frame_labels(lat, lon, parallels, meridians, step, lon_step):
+    """One label per graticule line, just inside the frame where the line leaves the map.
+
+    THE BREAKAGE THIS PREVENTS (render-anywhere item 27, NW Spitsbergen at 79 N, and the Arctic view that contains
+    the pole, hex 0.6.2): longitude labels were put on one grid row 5 per cent above the foot of the map, so near a
+    pole, where meridians fan out and leave through the sides, they sat in a row of white boxes across the field, and
+    a meridian that never crossed that row went unlabelled. Now each line is followed to the frame: meridians are
+    labelled where they leave through the foot (else the top, the left or the right side), parallels where they
+    leave through the left side (else the right, the foot or the top), a few pixels inside the frame. A crossing
+    within 4 per cent of a corner is passed over for the next side, so two labels do not stack in a corner. The
+    same rule holds at any latitude and longitude, across 180 and around a pole."""
+
+    import numpy as np
+
+    ny, nx = lat.shape
+    inset_j = min(ny // 2, max(1, ny // 60))
+    inset_i = min(nx // 2, max(1, nx // 60))
+    # Each side as (lat, lon) along the edge itself and (lat, lon) of the label row/column just inside it.
+    sides = {
+        "foot": (lat[0, :], lon[0, :], lat[inset_j, :], lon[inset_j, :]),
+        "top": (lat[-1, :], lon[-1, :], lat[ny - 1 - inset_j, :], lon[ny - 1 - inset_j, :]),
+        "left": (lat[:, 0], lon[:, 0], lat[:, inset_i], lon[:, inset_i]),
+        "right": (lat[:, -1], lon[:, -1], lat[:, nx - 1 - inset_i], lon[:, nx - 1 - inset_i]),
+    }
+
+    def crossing(values, target, wrap):
+        difference = np.asarray(values, dtype=float) - target
+        if wrap:
+            difference = ((difference + 180.0) % 360.0) - 180.0
+        n = difference.size
+        margin = max(1, int(round(0.04 * n)))
+        for k in range(margin, n - 1 - margin):
+            a, b = difference[k], difference[k + 1]
+            if a == 0.0 or a * b < 0.0:
+                if wrap and abs(a - b) > 90.0:
+                    continue  # the jump at the antimeridian of the offset, not a crossing
+                return k if abs(a) <= abs(b) else k + 1
+        return None
+
+    labels = []
+    for value in meridians:
+        for side in ("foot", "top", "left", "right"):
+            edge_lat, edge_lon, in_lat, _ = sides[side]
+            k = crossing(edge_lon, value, True)
+            if k is None:
+                continue
+            labels.append({"lat": float(in_lat[k]), "lon": _wrap180(value),
+                           "text": _degree_text(_wrap180(value), lon_step, "E", "W")})
+            break
+    for value in parallels:
+        for side in ("left", "right", "foot", "top"):
+            edge_lat, edge_lon, _, in_lon = sides[side]
+            k = crossing(edge_lat, value, False)
+            if k is None:
+                continue
+            labels.append({"lat": value, "lon": float(in_lon[k]),
+                           "text": _degree_text(value, step, "N", "S")})
+            break
+    return labels
+
+
+def graticule_overlays(lat, lon, *, central_meridian: float | None = None) -> dict | None:
     """Latitude/longitude lines and their labels for one converted frame,
     in the renderer's ``--overlays`` schema (degrees).
 
@@ -1698,22 +1924,39 @@ def graticule_overlays(lat, lon) -> dict | None:
         return None
     south, north = float(lat.min()), float(lat.max())
     west, east = float(offset.min()), float(offset.max())
-    whole_globe = east - west > 300.0
+    # A window that contains a pole spans every longitude without being a globe (render-anywhere, the Arctic view
+    # region:80.0,20.0,4000,3600, 22 Nov 2026): it was taken for a whole globe, so its labels were placed at 45 S and
+    # beside a far meridian and the map carried none.
+    pole_view = east - west > 300.0 and north - south < 150.0
+    whole_globe = east - west > 300.0 and not pole_view
     if whole_globe:
         step = 30.0
     else:
         mid = math.radians(0.5 * (south + north))
-        span = max(north - south, (east - west) * max(0.2, math.cos(mid)))
+        span = (north - south) if pole_view else max(north - south, (east - west) * max(0.2, math.cos(mid)))
         step = next((s for s in GRATICULE_STEPS if span / s <= GRATICULE_MAX_LINES),
                     GRATICULE_STEPS[-1])
+    # Meridians take their own step once the parallels' would draw more than GRATICULE_MAX_MERIDIANS of them.
+    # THE BREAKAGE THIS PREVENTS (render-anywhere item 27, NW Spitsbergen 260 km window at 79 N, hex 0.6.2): one step
+    # for both, chosen from the span with cos(79 N) floored at 0.2, placed a meridian every 0.5 degrees, about 10 km
+    # apart, so 22 grey lines fanned across the map, denser than its wind barbs. Mid-latitude windows (California's
+    # bay-sierra, 1-degree lines) draw fewer than that cap and keep one step. A view around a pole draws a
+    # meridian every 30 degrees, like a globe.
+    lon_step = step if whole_globe else 30.0 if pole_view else next(
+        (s for s in GRATICULE_STEPS if s >= step and (east - west) / s <= GRATICULE_MAX_MERIDIANS),
+        GRATICULE_STEPS[-1])
     edge = 1e-3
     west, east = west + edge, east - edge
     parallels = [k * step for k in range(math.ceil(south / step), math.floor(north / step) + 1)
                  if south < k * step < north and abs(k * step) < 90.0]
-    meridians = [k * step for k in range(math.ceil((centre + west) / step),
-                                         math.floor((centre + east) / step) + 1)
-                 if west < k * step - centre < east]
-    densify = 2.0 if whole_globe else step / 10.0
+    if pole_view:
+        meridians = [k * lon_step for k in range(-int(180 // lon_step), int(180 // lon_step))]
+        west, east = -180.0, 180.0
+    else:
+        meridians = [k * lon_step for k in range(math.ceil((centre + west) / lon_step),
+                                                 math.floor((centre + east) / lon_step) + 1)
+                     if west < k * lon_step - centre < east]
+    densify = 2.0 if whole_globe else min(step / 10.0, 1.0) if pole_view else step / 10.0
     lines, labels = [], []
     for value in parallels:
         count = max(2, int(math.ceil((east - west) / densify)) + 1)
@@ -1721,39 +1964,31 @@ def graticule_overlays(lat, lon) -> dict | None:
                   for i in range(count)]
         lines.append({"points": points, "color": GRATICULE_LINE_COLOUR, "width": 1})
     for value in meridians:
-        count = max(2, int(math.ceil((north - south) / densify)) + 1)
-        points = [(south + (north - south) * i / (count - 1), _wrap180(value))
+        top = 90.0 if pole_view and north > 0 else north
+        bottom = -90.0 if pole_view and north <= 0 else south
+        count = max(2, int(math.ceil((top - bottom) / densify)) + 1)
+        points = [(bottom + (top - bottom) * i / (count - 1), _wrap180(value))
                   for i in range(count)]
         lines.append({"points": points, "color": GRATICULE_LINE_COLOUR, "width": 1})
-    # Labels sit on the lines just inside the west and south edges (on a
-    # whole globe: between the first two meridians and two parallels).
     if whole_globe:
-        label_lon = _wrap180(centre - 165.0)
+        # Labels between the first two meridians and two parallels; the map's own centre when the globe is drawn
+        # about the run's fine region (globe_central_meridian).
+        label_lon = _wrap180((centre if central_meridian is None else central_meridian) - 165.0)
         label_lat = -45.0
         for value in parallels:
             labels.append({"lat": value, "lon": label_lon,
                            "text": _degree_text(value, step, "N", "S")})
         for value in meridians:
             labels.append({"lat": label_lat, "lon": _wrap180(value),
-                           "text": _degree_text(_wrap180(value), step, "E", "W")})
+                           "text": _degree_text(_wrap180(value), lon_step, "E", "W")})
     else:
-        column = min(nx - 1, max(1, nx // 20))
-        row = min(ny - 1, max(1, ny // 20))
-        for value in parallels:
-            j = int(np.argmin(np.abs(lat[:, column] - value)))
-            if abs(lat[j, column] - value) > 0.5 * step or j in (0, ny - 1):
-                continue
-            labels.append({"lat": value, "lon": float(lon[j, column]),
-                           "text": _degree_text(value, step, "N", "S")})
-        for value in meridians:
-            i = int(np.argmin(np.abs(offset[row, :] - (value - centre))))
-            if abs(offset[row, i] - (value - centre)) > 0.5 * step or i in (0, nx - 1):
-                continue
-            labels.append({"lat": float(lat[row, i]), "lon": _wrap180(value),
-                           "text": _degree_text(_wrap180(value), step, "E", "W")})
+        labels = _graticule_frame_labels(lat, lon, parallels, meridians, step, lon_step)
     if not lines:
         return None
-    return {"lines": lines, "labels": labels, "step_deg": step}
+    out = {"lines": lines, "labels": labels, "step_deg": step}
+    if lon_step != step:
+        out["meridian_step_deg"] = lon_step
+    return out
 
 
 def merge_overlays(graticule: Path | None, extra: Path, scratch: Path) -> Path:
@@ -1763,16 +1998,19 @@ def merge_overlays(graticule: Path | None, extra: Path, scratch: Path) -> Path:
     against; the door put only its own graticule on them, so those maps went around it (the CF route, no state product
     path).  The caller's file is the renderer's own ``--overlays`` schema; its entries are drawn over the graticule.
     """
-    merged = {"lines": [], "labels": [], "points": []}
+    # rings (radii in km about a point) are the renderer's own entry too: a tropical cyclone's wind radii
+    # (woof.hex.tc_products, render-anywhere item 25).
+    merged = {"lines": [], "labels": [], "points": [], "rings": []}
     for path in (graticule, extra):
         if path is None:
             continue
         doc = json.loads(Path(path).read_text(encoding="utf-8"))
         if not isinstance(doc, dict):
-            raise RenderDoorError(f"--overlays {path}: a JSON object with lines, labels and points")
+            raise RenderDoorError(f"--overlays {path}: a JSON object with lines, labels, points and rings")
         for key, value in doc.items():
             if key not in merged or not isinstance(value, list):
-                raise RenderDoorError(f"--overlays {path}: unknown entry {key!r} (lines, labels and points only)")
+                raise RenderDoorError(f"--overlays {path}: unknown entry {key!r} (lines, labels, points and rings "
+                                      "only)")
             merged[key].extend(value)
     out = Path(scratch) / "overlays.json"
     out.write_text(json.dumps({k: v for k, v in merged.items() if v}) + "\n", encoding="utf-8")
@@ -1780,7 +2018,8 @@ def merge_overlays(graticule: Path | None, extra: Path, scratch: Path) -> Path:
     return out
 
 
-def write_graticule_overlays(frame: Path, scratch: Path) -> tuple[Path | None, dict | None]:
+def write_graticule_overlays(frame: Path, scratch: Path, *,
+                             central_meridian: float | None = None) -> tuple[Path | None, dict | None]:
     """Write :func:`graticule_overlays` for ``frame`` (a converted
     wrfout-shaped file) into ``scratch``; ``(None, None)`` when the frame
     carries no usable XLAT/XLONG."""
@@ -1801,14 +2040,17 @@ def write_graticule_overlays(frame: Path, scratch: Path) -> tuple[Path | None, d
         return None, None
     while getattr(lat, "ndim", 0) > 2:
         lat, lon = lat[0], lon[0]
-    overlays = graticule_overlays(lat, lon)
+    overlays = graticule_overlays(lat, lon, central_meridian=central_meridian)
     if overlays is None:
         return None, None
     step = overlays.pop("step_deg")
+    meridian_step = overlays.pop("meridian_step_deg", None)
     path = Path(scratch) / "graticule-overlays.json"
     path.write_text(json.dumps(overlays) + "\n", encoding="utf-8")
-    return path, {"step_deg": step, "lines": len(overlays["lines"]),
-                  "labels": len(overlays["labels"])}
+    summary = {"step_deg": step, "lines": len(overlays["lines"]), "labels": len(overlays["labels"])}
+    if meridian_step is not None:
+        summary["meridian_step_deg"] = meridian_step
+    return path, summary
 
 
 def render_frame(renderer_exe: Path, wrfout: Path | list[Path], *, scratch: Path,
@@ -2155,6 +2397,14 @@ def _run_render_inner(args, tile, overlap) -> tuple[int, dict]:
             "can lead a filename on every platform the tree is copied to")
     window = str(getattr(args, "window", "mesh") or "mesh")
     convert_window = tile["window"] if tile else converter_window(window)
+    if tile is None and compose is None and window == "mesh":
+        # A mesh with separate fine regions: 'mesh' frames the largest, not one box over all of them and the sea
+        # between (woof.hex.fine_regions; render-anywhere item 4).
+        from .fine_regions import mesh_window
+
+        convert_window, regions_why = mesh_window(mesh)
+        if regions_why:
+            print(f"WINDOW mesh -> {convert_window}: {regions_why}", flush=True)
     view = checked_view(tile["view"] if tile else (getattr(args, "view", None) or default_view(window)))
     # The plot names the model from --model-label alone: --label is the
     # filenames' leading token (hex_x1.2621442), not a model name.
@@ -2167,12 +2417,30 @@ def _run_render_inner(args, tile, overlap) -> tuple[int, dict]:
         raise RenderDoorError(
             f"--size must be WIDTHxHEIGHT (e.g. 1200x900), got {args.size!r}"
         ) from None
+    if compose is not None or tile is not None:
+        beside = None
+    else:
+        beside = terrain_mesh(mesh, init)
+    if beside is not None:
+        print(f"TERRAIN {beside}: --mesh {mesh.name} carries no terrain (ter), so the converter reads the grid and "
+              "the terrain from the static beside it", flush=True)
+        mesh = beside
+        # The tiled cuts convert from the same file, and file their pictures under the grid's label.
+        args.mesh, args.label = str(beside), label
     if tile is None and window == "global" and compose is None:
         # The whole sphere at no more grid columns than its picture has pixels (global_picture_window).
         picture = global_picture_window(mesh, width)
         if picture is not None:
             convert_window = picture[0]
             print(f"GLOBAL picture grid {convert_window}: {picture[1]}", flush=True)
+    globe_meridian = (globe_central_meridian(mesh)
+                      if tile is None and compose is None and window.startswith("global") else None)
+    if globe_meridian is not None:
+        renderer_env = {**renderer_env, GLOBE_CENTRAL_MERIDIAN_ENV: f"{globe_meridian[0]:.2f}"}
+        print(f"GLOBAL centred on {globe_meridian[0]:.2f}: {globe_meridian[1]}", flush=True)
+    place = units_place(mesh) if UNITS_PLACE_ENV not in os.environ else None
+    if place is not None:
+        renderer_env = {**renderer_env, UNITS_PLACE_ENV: place}
 
     scratch.mkdir(parents=True, exist_ok=True)
     out_root.mkdir(parents=True, exist_ok=True)
@@ -2318,7 +2586,8 @@ def _run_render_inner(args, tile, overlap) -> tuple[int, dict]:
     overlays_path, graticule = None, None
     if frames_meta and engine_accepts(renderer_exe, "--overlays"):
         overlays_path, graticule = write_graticule_overlays(
-            Path(frames_meta[0]["output"]), scratch)
+            Path(frames_meta[0]["output"]), scratch,
+            central_meridian=globe_meridian[0] if globe_meridian else None)
     print(f"GRATICULE {graticule if graticule else 'none'}", flush=True)
     if getattr(args, "overlays", None):
         overlays_path = merge_overlays(overlays_path, Path(args.overlays), Path(scratch))
@@ -2587,11 +2856,37 @@ def _run_render_inner(args, tile, overlap) -> tuple[int, dict]:
         total_failed = manifest["counts"]["failed"]
         manifest["elapsed_seconds"] = round(time.monotonic() - started, 3)
     if compose is None:
-        from .column_store import write as write_columns
-        # The converted frames this pass rendered, wherever they are (its scratch, or the run's frame cache).
-        manifest["columns"] = write_columns(sorted({Path(meta["output"]) for meta in frames_meta},
-                                                   key=lambda path: path.name),
-                                            out_root / view / "columns", field_set=args.field_set)
+        from .column_store import column_frames, write as write_columns
+        # The converted frames this pass rendered, wherever they are (its scratch, or the run's frame cache). A
+        # column needs the ground and the heights, so a frame without them (no --init: the converter takes the
+        # base geopotential from the init's zgrid alone) is not offered; with none left the store is not attempted
+        # and nothing is said, and the receipt names what would make one.
+        columned = column_frames(frames_meta)
+        column_grid = (global_column_window(mesh, convert_window)
+                       if columned and tile is None and whole_sphere_window(window) else None)
+        if column_grid is not None:
+            # The whole globe's store on the far field's own spacing (global_column_window, render-anywhere item 17).
+            print(f"COLUMNS global grid {column_grid[0]}: {column_grid[1]}", flush=True)
+            try:
+                coarse, coarse_invocation = convert_frames(
+                    convert_exe, histories=histories, mesh=mesh, scratch=Path(scratch) / "columns-grid",
+                    window=column_grid[0], field_set="full", simulation_start=args.simulation_start,
+                    nc_format=args.nc_format, init=init, model_label=model_label, remap=remap,
+                    jobs=convert_jobs, env=renderer_env)
+                invocations.append(coarse_invocation)
+                columned = column_frames(coarse.get("frames", [])) or columned
+            except (MpasPortError, OSError, ValueError) as error:
+                column_grid = (column_grid[0], f"not converted ({error}); the picture grid's store instead")
+                print(f"COLUMNS global grid {column_grid[1]}", flush=True)
+        if columned:
+            manifest["columns"] = write_columns(sorted({Path(meta["output"]) for meta in columned},
+                                                       key=lambda path: path.name),
+                                                out_root / view / "columns", field_set=args.field_set)
+            if column_grid is not None:
+                manifest["columns"]["grid"] = {"window": column_grid[0], "why": column_grid[1]}
+        else:
+            manifest["columns"] = {"files": 0, "skipped": "the frames carry no column heights (HGT, PHB): the "
+                                                          "column store is written when --init is given"}
     # A second run into the same delivered tree is legitimate (one full
     # catalog pass plus a restricted pass is the proof shape); its receipt
     # must not overwrite the first run's.  Each view keeps its receipts in
@@ -2610,6 +2905,12 @@ def _run_render_inner(args, tile, overlap) -> tuple[int, dict]:
         print(f"SCRATCH kept {scratch}", flush=True)
     print(f"DOOR rendered={total_rendered} skipped={total_skipped} "
           f"failed={total_failed} out={out_root}", flush=True)
+    from .column_store import missing_line
+    missing = missing_line(manifest.get("columns"))
+    if missing:
+        # The maps are filed; the hours without a sounding fail the door, named (column_store.write).
+        print(f"DOOR {missing}", flush=True)
+        return 1, manifest
     if total_rendered + total_preserved == 0:
         print("DOOR nothing rendered: every requested product was skipped "
               "or failed; see the manifest's frames[] for each reason",
@@ -2628,7 +2929,10 @@ def add_render_arguments(parser) -> None:
     parser.add_argument(
         "--mesh", default=None, metavar="FILE",
         help="the run's grid/static netCDF with cell coordinates. Required "
-             "unless --compose names it instead")
+             "unless --compose names it instead. Given a grid file (no ter) and no "
+             "--init, the door reads the grid and terrain from the static beside it "
+             "(<mesh>.static.nc or <mesh>.native.static.nc), for sea-level pressure "
+             "and the column store")
     parser.add_argument(
         "--init", default=None, metavar="FILE",
         help="the run's init netCDF (the file the forecast started from). "
@@ -2729,8 +3033,10 @@ def add_render_arguments(parser) -> None:
              "--grid-label; an older one keeps the mesh's headline and the door "
              "says so. File names keep the mesh's token. Not with --compose")
     parser.add_argument(
-        "--field-set", default="full", choices=("full", "surface"),
-        help="converter field set (default: full)")
+        "--field-set", default="full", choices=("full", "surface", "record"),
+        help="converter field set (default: full). record also carries every other 2-D plane of the history "
+             "under its own name (MPAS_<NAME>), drawn as var:wrf_mpas_<name>: the GFS v17 history stream "
+             "(gfs-sfcf.*.nc, woof.hex.gfs_history) is drawn this way")
     parser.add_argument(
         "--remap", default=REMAP_AUTO, choices=REMAP_CHOICES,
         help="how mesh fields reach the render grid. 'product' (the "

@@ -1372,6 +1372,7 @@ def advance_acoustic_step_regional_cuda_v841(
     gravity: float = 9.80616,
     rgas: float = 287.0,
     cp_dry: float = 1004.5,
+    fused_damp: tuple[Any, Any, float, int] | None = None,
 ) -> Any:
     """One regional acoustic substep: L5's three kernels plus the shared prepare.
 
@@ -1389,19 +1390,38 @@ def advance_acoustic_step_regional_cuda_v841(
     nlev, nedges = map(int, out.ru_p.shape)
     ncells = int(out.rho_pp.shape[1])
     max_edges = int(mesh.max_edges)
-    kernels.launch(
-        "acoustic_ru_regional_v841",
-        nlev * nedges,
-        (
-            np.int32(nlev), np.int32(nedges), np.int32(ncells),
-            np.int32(small_step), np.float32(dts), np.float32(gravity),
-            np.float32(rgas), np.float32(cp_dry),
-            runtime.cells_on_edge_sentinel, context.inv_dc_edge,
-            mesh.spec_zone_mask_edge, forcing.zz, forcing.exner, forcing.cqu,
-            forcing.zxu, forcing.tend_ru, out.rho_pp, out.rtheta_pp,
-            out.ru_p, out.ru_avg, runtime.acoustic_invalid,
-        ),
-    )
+    if fused_damp is not None and small_step > 1:
+        _damp_theta_m, _damp_spec_mask, _damp_coeff, _damp_solve = fused_damp
+        _lpt_ru = 8
+        _nchunks_ru = (nlev + _lpt_ru - 1) // _lpt_ru
+        kernels.launch(
+            "acoustic_damp_and_ru_regional_v841",
+            nedges * _nchunks_ru,
+            (
+                np.int32(nlev), np.int32(nedges), np.int32(ncells),
+                np.float32(dts), np.float32(gravity), np.float32(rgas), np.float32(cp_dry),
+                np.float32(_damp_coeff), np.int32(_damp_solve),
+                runtime.cells_on_edge_sentinel, mesh.cells_on_edge,
+                context.inv_dc_edge, _damp_spec_mask, _damp_theta_m,
+                forcing.zz, forcing.exner, forcing.cqu,
+                forcing.zxu, forcing.tend_ru, out.rho_pp, out.rtheta_pp, out.rtheta_pp_old,
+                out.ru_p, out.ru_avg, runtime.acoustic_invalid, np.int32(_lpt_ru),
+            ),
+        )
+    else:
+        kernels.launch(
+            "acoustic_ru_regional_v841",
+            nlev * nedges,
+            (
+                np.int32(nlev), np.int32(nedges), np.int32(ncells),
+                np.int32(small_step), np.float32(dts), np.float32(gravity),
+                np.float32(rgas), np.float32(cp_dry),
+                runtime.cells_on_edge_sentinel, context.inv_dc_edge,
+                mesh.spec_zone_mask_edge, forcing.zz, forcing.exner, forcing.cqu,
+                forcing.zxu, forcing.tend_ru, out.rho_pp, out.rtheta_pp,
+                out.ru_p, out.ru_avg, runtime.acoustic_invalid,
+            ),
+        )
     from .cuda_acoustic_fusion_v841 import fusion_enabled, advance_cell
     if fusion_enabled():
         advance_cell(runtime, mesh, out, forcing, coefficients, context,
@@ -1420,8 +1440,14 @@ def advance_acoustic_step_regional_cuda_v841(
     # acoustic_rs_ts_regional_v841 writes every (level, cell) of rs and ts,
     # the specified zone included (zero there), so the scratch needs no
     # memset of its own.
-    rs = cp.empty((nlev, ncells), dtype=cp.float32)
-    ts = cp.empty_like(rs)
+    _scratch = getattr(runtime, "_rs_ts_scratch", None)
+    if _scratch is None or _scratch[0].shape != (nlev, ncells):
+        _scratch = (
+            cp.empty((nlev, ncells), dtype=cp.float32),
+            cp.empty((nlev, ncells), dtype=cp.float32),
+        )
+        runtime._rs_ts_scratch = _scratch
+    rs, ts = _scratch
     split = regional_acoustic_split_enabled()
 
     def rs_ts(slot_major: bool, rs_out: Any, ts_out: Any) -> None:
@@ -1468,6 +1494,24 @@ def advance_acoustic_step_regional_cuda_v841(
             ),
         )
 
+    from .cuda_acoustic_v841 import fused_column_solve_enabled
+    if fused_column_solve_enabled(nlev):
+        kernels.launch(
+            "acoustic_column_solve_fused_regional_v841",
+            ncells,
+            (
+                np.int32(nlev), np.int32(ncells), np.float32(dts), forcing.zz,
+                forcing.rho_zz, fzm, fzp, rdzw, forcing.dss, forcing.w,
+                forcing.rw, forcing.rw_save, forcing.tend_rw, forcing.tend_rho,
+                forcing.tend_rt, rs, ts, runtime.spec_zone_mask_cell,
+                coefficients.cofwr, coefficients.cofwz, coefficients.coftz,
+                coefficients.cofwt, coefficients.cofrz, coefficients.a_tri,
+                coefficients.alpha_tri, coefficients.gamma_tri, context.etp,
+                context.etm, context.ewp, context.ewm, out.rw_p, out.rho_pp,
+                out.rtheta_pp, out.ww_avg,
+            ),
+        )
+        return out
     if not split:
         column_solve(out.rw_p, out.rho_pp, out.rtheta_pp, out.ww_avg)
         return out
@@ -1676,51 +1720,90 @@ def advance_scalars_regional_cuda_v841(
     output = cp.empty_like(scalar_old)
     # Tracer groups (see _regional_scalar_chunk): every kernel here computes each tracer on its own, so a group is the
     # same words as the whole block; the edge-value and vertical-flux scratch are group-sized.
-    edge_values = cp.zeros((chunk, nlev, nedges), dtype=cp.float32)
-    vertical_flux = cp.zeros((chunk, nlev + 1, ncells), dtype=cp.float32)
+    _use_reg_hoist = os.environ.get("WOOF_HEX_REGIONAL_TRANSPORT_HOIST", "1") != "0"
+    edge_values = cp.empty((chunk, nlev, nedges), dtype=cp.float32) if _use_reg_hoist else cp.zeros((chunk, nlev, nedges), dtype=cp.float32)
+    vertical_flux = cp.empty((chunk, nlev + 1, ncells), dtype=cp.float32) if _use_reg_hoist else cp.zeros((chunk, nlev + 1, ncells), dtype=cp.float32)
     for first in range(0, ntracers, chunk):
         last = min(ntracers, first + chunk)
         group = last - first
         group_edges = edge_values[:group]
         group_flux = vertical_flux[:group]
-        if first:
+        if first and not _use_reg_hoist:
             group_edges.fill(0.0)
             group_flux.fill(0.0)
         stage_group = scalar_stage[first:last]
-        runtime.kernels.launch(
-            "transport_edge_values_regional_v841",
-            group * nlev * nedges,
-            (
-                np.int32(group), np.int32(nlev), np.int32(ncells),
-                np.int32(nedges), np.int32(width),
-                np.float32(config_coef_3rd_order), runtime.bdy_mask_edge,
-                mesh.dv_edge, mesh.cells_on_edge, stage_group, uh_avg,
-                coefficients.adv_coefs, coefficients.adv_coefs_3rd,
-                coefficients.n_adv_cells_for_edge, coefficients.adv_cells_for_edge,
-                group_edges,
-            ),
-        )
-        runtime.shared_transport_launch(
-            "transport_vertical_flux",
-            ncells,
-            (
-                np.int32(group), np.int32(nlev), np.int32(ncells),
-                np.float32(config_coef_3rd_order), stage_group, ww_avg,
-                fzm, fzp, group_flux,
-            ),
-        )
-        runtime.kernels.launch(
-            "transport_standard_finish_regional_v841",
-            group * nlev * ncells,
-            (
-                np.int32(group), np.int32(nlev), np.int32(ncells),
-                np.int32(nedges), np.int32(max_edges), np.float32(dt),
-                runtime.bdy_mask_cell, mesh.n_edges_on_cell, mesh.edges_on_cell,
-                mesh.edge_sign_on_cell, context.inv_area_cell, uh_avg,
-                group_edges, group_flux, rdzw, scalar_old[first:last], rho_zz_old, target,
-                zero_source[:group] if source is None else source[first:last], stage_group, output[first:last],
-            ),
-        )
+        if _use_reg_hoist:
+            _lpt_tr = 8
+            _nchunks_tr = (nlev + _lpt_tr - 1) // _lpt_tr
+            runtime.kernels.launch(
+                "transport_edge_values_regional_hoist_v841",
+                nedges * _nchunks_tr,
+                (
+                    np.int32(group), np.int32(nlev), np.int32(ncells),
+                    np.int32(nedges), np.int32(width),
+                    np.float32(config_coef_3rd_order), runtime.bdy_mask_edge,
+                    mesh.dv_edge, mesh.cells_on_edge, stage_group, uh_avg,
+                    coefficients.adv_coefs, coefficients.adv_coefs_3rd,
+                    coefficients.n_adv_cells_for_edge, coefficients.adv_cells_for_edge,
+                    group_edges, np.int32(_lpt_tr),
+                ),
+            )
+            runtime.shared_transport_launch(
+                "transport_vertical_flux_hoist",
+                (nlev + 1) * ncells,
+                (
+                    np.int32(group), np.int32(nlev), np.int32(ncells),
+                    np.float32(config_coef_3rd_order), stage_group, ww_avg,
+                    fzm, fzp, group_flux,
+                ),
+            )
+            runtime.kernels.launch(
+                "transport_standard_finish_regional_hoist_v841",
+                nlev * ncells,
+                (
+                    np.int32(group), np.int32(nlev), np.int32(ncells),
+                    np.int32(nedges), np.int32(max_edges), np.float32(dt),
+                    runtime.bdy_mask_cell, mesh.n_edges_on_cell, mesh.edges_on_cell,
+                    mesh.edge_sign_on_cell, context.inv_area_cell, uh_avg,
+                    group_edges, group_flux, rdzw, scalar_old[first:last], rho_zz_old, target,
+                    zero_source[:group] if source is None else source[first:last], stage_group, output[first:last],
+                ),
+            )
+        else:
+            runtime.kernels.launch(
+                "transport_edge_values_regional_v841",
+                group * nlev * nedges,
+                (
+                    np.int32(group), np.int32(nlev), np.int32(ncells),
+                    np.int32(nedges), np.int32(width),
+                    np.float32(config_coef_3rd_order), runtime.bdy_mask_edge,
+                    mesh.dv_edge, mesh.cells_on_edge, stage_group, uh_avg,
+                    coefficients.adv_coefs, coefficients.adv_coefs_3rd,
+                    coefficients.n_adv_cells_for_edge, coefficients.adv_cells_for_edge,
+                    group_edges,
+                ),
+            )
+            runtime.shared_transport_launch(
+                "transport_vertical_flux",
+                ncells,
+                (
+                    np.int32(group), np.int32(nlev), np.int32(ncells),
+                    np.float32(config_coef_3rd_order), stage_group, ww_avg,
+                    fzm, fzp, group_flux,
+                ),
+            )
+            runtime.kernels.launch(
+                "transport_standard_finish_regional_v841",
+                group * nlev * ncells,
+                (
+                    np.int32(group), np.int32(nlev), np.int32(ncells),
+                    np.int32(nedges), np.int32(max_edges), np.float32(dt),
+                    runtime.bdy_mask_cell, mesh.n_edges_on_cell, mesh.edges_on_cell,
+                    mesh.edge_sign_on_cell, context.inv_area_cell, uh_avg,
+                    group_edges, group_flux, rdzw, scalar_old[first:last], rho_zz_old, target,
+                    zero_source[:group] if source is None else source[first:last], stage_group, output[first:last],
+                ),
+            )
     return output, target
 
 

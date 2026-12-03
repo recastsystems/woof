@@ -273,3 +273,45 @@ def test_go_prints_the_note_and_the_dry_run_lake_ice_line_only_on_gfs():
     assert "unread_gfs_ingest_note(payload" in source[flag:flag + 300]
     dry = source.index("lake_ice = (lake_ice_sentence(plan[\"config\"]) if prepares_on_gfs_route(")
     assert dry > 0
+
+
+def test_go_lake_state_writes_the_source_into_every_domain_of_a_restated_copy(tmp_path, capsys):
+    """`woof go CONFIG --lake-state observed` was refused as a WRF-input control; the CONFIG route
+    reads lake_state_source per [[domain]], so the flag is written there."""
+    from woof import go_cli
+    from woof.experiment import load_experiment
+
+    config = _quickstart(tmp_path)
+    payload = tomllib.loads(config.read_text(encoding="utf-8"))
+    args = SimpleNamespace(lake_state="observed", lake_state_path=None, prepared_root=None,
+                           restart=None, outdir=tmp_path / "out", config=config, data_dir=None)
+    out, restated = go_cli._at_flag_lake_state(args, config, payload)
+    assert out == tmp_path / "out" / "lake-state" / "observed" / config.name
+    assert [d["lake_state_source"] for d in restated["domain"]] == ["observed"] * len(payload["domain"])
+    assert args.config == out
+    assert "lake_state_source = 'observed'" in capsys.readouterr().out
+    assert all(d.run.lake_state_source == "observed" for d in load_experiment(out).domains)
+    assert go_cli._at_flag_lake_state(args, out, restated) == (out, restated)
+    args.lake_state = None
+    assert go_cli._at_flag_lake_state(args, config, payload) == (config, payload)
+
+
+def test_the_config_route_no_longer_refuses_lake_state_but_still_refuses_wrf_only_controls():
+    from woof.cli import build_parser
+    from woof.wrfinput_go import refuse_unrouted_go_controls
+
+    refuse_unrouted_go_controls(build_parser().parse_args(["go", "x.toml", "--lake-state", "observed"]))
+    with pytest.raises(ValueError, match="--benchmark.*would not consume"):
+        refuse_unrouted_go_controls(build_parser().parse_args(["go", "x.toml", "--benchmark"]))
+
+
+def test_go_lake_state_is_refused_where_nothing_would_read_it(tmp_path):
+    from woof import go_cli
+
+    args = SimpleNamespace(lake_state="observed", lake_state_path=None, prepared_root=tmp_path,
+                           restart=None, outdir=None, data_dir=None)
+    with pytest.raises(go_cli.GoRefusal, match="prepared bundle"):
+        go_cli._at_flag_lake_state(args, tmp_path / "x.toml", {"fetch": {}})
+    args.prepared_root = None
+    with pytest.raises(go_cli.GoRefusal, match=r"\[case_data\]"):
+        go_cli._at_flag_lake_state(args, tmp_path / "x.toml", {"case_data": {}})

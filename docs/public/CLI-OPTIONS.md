@@ -129,6 +129,33 @@ Everything is listed with the help text the tool itself prints.  A door's positi
 | `--skeleton JSON` | create a review-required descriptor scaffold and stop |
 | `--vtable VTABLE` | 11-column WPS Vtable selector authority. Required for GRIB descriptors, and never defaulted: this command adapts arbitrary sources, and quietly reaching for a GFS Vtable would mis-map every other product. Must be omitted for NetCDF descriptors, whose selectors name CF variables directly. A worked GFS example installs with the package -- <woof package>/authorities/Vtable.GFS.rw-wps |
 
+## `woof adjoint-test`
+
+| argument | what it does |
+|---|---|
+| `[case]` | a built-in case of the regional adjoint (storm32, storm32-radstep, storm32-diff6off, storm64, storm32-msf, storm48-real, storm48calm-real, storm48calm-real-diff6off, les-smag-kessler, les-smag-thompson, les-tke-kessler, les-tke-thompson, les256-smag-kessler, les256-smag-thompson, les256-tke-kessler, les256-tke-thompson, les48-smag-kessler, les48-smag-kessler-diff6off, les48-smag-thompson, les48-smag-thompson-diff6off, les48-tke-kessler, les48-tke-kessler-diff6off, les48-tke-thompson, les48-tke-thompson-diff6off): run its gates |
+
+| option | what it does |
+|---|---|
+| `--allow-unproven-arch` | run kernels whose checks never ran on this card's architecture (refused by name otherwise; the self-test's kernels and a regional case's alike, the large-eddy les-* cases included); a pass is then this card's own proof, not a recorded one |
+| `--cloud-fraction {live,held}` | live (default): radiation's cloud fraction is differentiated; held: an approximation that omits the sensitivity of radiation to cloud fraction |
+| `--columns POOL` | with --suite gfs_v17: a reference-harness pool (00_pool_before_get_prs_fv3.nc, CCPP standard names) to run the twins' gates on: tangent-linear against centred finite differences of the real slot for every input and output, switch columns named, the dot test |
+| `--diff6-limiter-width W` | smooth the 6th-order filter's limiter in the derivative with width W (0, the default, is the exact derivative; docs/adjoint.md) |
+| `--directions` | regional: finite-difference directions, comma-separated: white-all, white-dyn, smooth-dyn, white-qv, white-hyd, white-land, field:<name>, per-field (see docs/adjoint.md) |
+| `--explain` | print the full reasoning, alternate routes and per-item evidence behind this command's output, instead of the default one-line-per-item summary |
+| `--grid` | forecast grid points per side for --strict (default 48) |
+| `--json FILE` | write the full receipt here |
+| `--kernels` | run the woof.ad self-test on woof's own coriolis and diffusion kernels |
+| `--no-kernel-g2` | regional: skip the per-kernel dot tests |
+| `--reach` | experimental: check one offered kernel of each physics family the generator reaches among woof's own kernels (woof.ad.reach) |
+| `--reference-python PYTHON` | regional: also compare with this interpreter's woof (for example a venv holding the released wheel); finite differences then come from it |
+| `--spinup STEPS` | with --wrfinput: engine steps run from the folder's start before the window (default 0; nothing is recorded over them) |
+| `--steps` | regional: window lengths in steps, comma-separated (default 1) |
+| `--strict` | capture states from a forecast now (48x48x40, 30 steps) and check a 6-call window with 1, 3 and 6 checkpoint slots (the release-cut gate) |
+| `--suite SUITE` | gfs_v17: the twins of the GFS v17 physics step (woof.ad.gfs_v17). Prints which slots of the step have a tangent-linear and adjoint and which schemes still lack one; with --columns, runs every existing twin's gates on real columns. Exit 0 when the whole step has a derivative and its gates pass, 1 when a twin's gate fails or a gate record is missing, 2 on a refusal, 5 when every gated twin passes and pieces are still refused by name (slots with no twin, or pieces outside the physics group that --columns does not gate) |
+| `--workdir` | regional: keep the gate files here |
+| `--wrfinput DIR` | a WRF real-data start folder (wrfinput_d01, wrfbdy_d01, namelist.input), as woof run --wrfinput takes; read with RTE+RRTMGP radiation (--rrtmg-variant rte-rrtmgp), the only radiation the adjoint differentiates. One domain, a cold start and the supported suite; anything else is refused by name before the card is used |
+
 ## `woof branch`
 
 | argument | what it does |
@@ -543,6 +570,7 @@ Everything is listed with the help text the tool itself prints.  A door's positi
 | `--hours N` | forecast length (run_seconds = N*3600) |
 | `--isftcflx {0,1,2}` | surface flux over water on every grid (WRF isftcflx): 0 standard MM5 roughness, 1 Donelan drag with constant heat and moisture roughness (the tropical cyclone option), 2 Donelan drag with Garratt heat and moisture roughness. Default: the suite's own (0) |
 | `--ladder {12,12-3,12-3-1,12-3-1-0.5,auto}` | preset nest dx chain in km (default: 12 -- one 12 km domain, the shape `woof go` runs end to end, same as the interactive session). Nest trees are explicit opt-in: a deeper preset, `auto` (the deepest preset that fits the card), or --root-dx / --chain for anything else; their closing block names the tree runner they route to |
+| `--lake-model {off,clm}` | inland lakes on every grid (WRF sf_lake_physics). off: a lake keeps its start water temperature and ice all run. clm: WRF's CLM lake column (experimental) cools, mixes and freezes every lake cell through the run, started from the start's lake skin and ice, with the WPS lake_depth bathymetry (woof fetch-geog --datasets lake_depth). Default: the suite's own |
 | `--les-below-m METRES` | write the resolved-turbulence closure (PBL off, a 3-D closure, isotropic mixing) on every real-data domain at or below this spacing (default 250 m; 0 never) |
 | `--les-closure {smagorinsky,tke}` | the 3-D closure an LES domain runs: smagorinsky (km_opt 3, the default) or tke (km_opt 2, 1.5-order prognostic TKE) |
 | `--les-inflow-seeding {on,off}` | cell perturbations on the inflow faces of an LES nest whose parent runs a 1-D PBL (default on) |
@@ -567,9 +595,10 @@ Everything is listed with the help text the tool itself prints.  A door's positi
 | `--region ID\|GEOJSON` | with --recipe: region row id (e.g. US) or local polygon GeoJSON the recipe is laid out on; requires --spacing-km |
 | `--region-table` | region JSON table override; adding a region requires data only |
 | `--root-dx KM` | custom root grid spacing in km [0.05, 200]; use with --chain instead of --ladder |
-| `--sf-surface-mosaic {0,1}` | Noah land-use tiles on every grid (WRF sf_surface_mosaic) |
+| `--sf-surface-mosaic {0,1}` | Noah land-use tiles on every grid (WRF sf_surface_mosaic); 1 needs a suite whose land surface is Noah |
 | `--smoke` | with --recipe: turn on HRRR-Smoke (transported smoke, its radiative feedback, RAVE fires); in 2.9.4 it costs about 11x per step on full CONUS (measured on 8x RTX 5090) |
 | `--source SOURCE` | forcing source: any registered source id or alias -- hrrr, hrrr-prs, gem-gdps, gem-hrdps, gem-rdps, icon-global, icon-eu, icon-d2, gfs, gfs-pressure, hafs-a, hafs-b, gdas, gefs-v11-flat, gefs-reforecast, gefs-reforecast-weekly, gefs-v11, gefs, aigfs, aigefs, ecmwf-open-data, ecmwf-open-data-0p1, ecmwf-ens, aifs, earth2, rap-native, hrrr-native, rap, rrfs, rrfs-ens, era5, era5-l137, 20crv3, 20crv3-cf, earth2-fcn3, earth2-sfno, earth2-pangu, earth2-aurora, earth2-fengwu, earth2-aifs, earth2-fuxi, earth2-stormcast, earth2-atlas, earth2-atlas-si, earth2-aifs2, earth2-aifs-ens, earth2-aifs2-ens, earth2-aurora15, earth2-aurora15-6h, earth2-aurora15-ensemble, earth2-aurora15-ensemble-6h, earth2-gencast-mini, earth2-weathernext2, earth2-weathernext2-mini, earth2-ucast, earth2-graphcast-operational, earth2-graphcast-small, earth2-stormcast-conus, earth2-atlas-crps today, plus hex-global, mapped with --cadence naming the spacing of the history files it will be handed (`woof prep --list-sources` lists the whole registry). It sets the boundary cadence written into the companion namelist.wps, bounds the domain by the source's own grid where that grid is regional, and (era5) declares [case_data]. A source `woof fetch` cannot download still emits the same geometry: one whose registry row declares a local input contract gets a [fetch] table (source, cycle, hours and its staging source_root) with the staging step named beside it, and any other has the acquisition step named in place of the table |
+| `--source-parameters KEY=VALUE,...` | values for the parameters the source's published object names carry, as `woof fetch --source-parameters` takes them (HAFS: STORM=<ATCF basin-coded storm id, e.g. 09l>); written into the [fetch] table and the printed fetch command |
 | `--spacing-km` | with --recipe: grid spacing in kilometres; required whenever --region or --polygon is given with --recipe |
 | `--target-host-memory-json` | selected target host-memory snapshot for an explicit --card or --vram-gib budget; no local RAM sizing |
 | `--terrain-smoothing SPEC` | WPS terrain smoothing per domain, in domain order, the last repeating: none, 1-2-1, smth-desmth or smth-desmth_special, each with an optional :PASSES (e.g. none or smth-desmth_special,none); default: WPS's one smth-desmth_special pass |
@@ -803,7 +832,7 @@ Everything is listed with the help text the tool itself prints.  A door's positi
 | `--keep-checkpoints N` | how many complete checkpoint sets the run keeps in its folder (default 1, enough to resume); 0 keeps every hourly set, which a later branch or downscale from an earlier checkpoint needs |
 | `--keep-member-files` | also retain every member's full history files |
 | `--lake-ice {observed,wps}` | GFS route lake ice: observed (default) freezes lakes the IMS daily analysis sees frozen, fetched only when a domain has lakes; wps keeps the forcing's ice and fetches nothing. Written as [ingest] gfs_lake_ice |
-| `--lake-state {auto,forcing,glsea,era5-land,stated}` | WRF and met_em inputs: where the lakes start from at a cold start: auto (default) requests the analysis of an automatic source that covers the domain's lakes (the NOAA GLERL Great Lakes analysis), forcing keeps the input files' own lake surface and requests nothing, or a source-table row by id |
+| `--lake-state {auto,forcing,glsea,era5-land,acspo-l3s,acspo-l3s-na,observed,stated}` | WRF and met_em inputs: where the lakes start from at a cold start: auto (default) requests the analysis of an automatic source that covers the domain's lakes (the NOAA GLERL Great Lakes analysis), forcing keeps the input files' own lake surface and requests nothing, or a source-table row by id |
 | `--lake-state-path FILE` | WRF and met_em inputs: the acquired CF NetCDF file a --lake-state row reads, for a row with no download address |
 | `--late-after-minutes MIN` | download routes only: how far past its scheduled time a lead may be before the run stops with exit 75; wins over the config's [fetch] late_after_minutes and the source row's budget |
 | `--live-products-width` | _(accepted, but not listed by --help)_ |
@@ -1022,10 +1051,10 @@ Everything is listed with the help text the tool itself prints.  A door's positi
 | `--artifact NAME` | with --partial, select this artifact (repeatable); renderer launchers also fetch their shared rw_wrfbatch executable |
 | `--dest DIR` | stage into DIR instead of this release's own ~/.woof/bridges/<release>-<digest> (woof finds the default on its own; anywhere else needs the per-artifact environment variables) |
 | `--explain` | print the full reasoning, alternate routes and per-item evidence behind this command's output, instead of the default one-line-per-item summary |
-| `--from DIR` | stage from a local directory instead of downloading (offline installs): either the bundle archive or the artifacts loose in it; verification is identical |
+| `--from DIR` | stage from a local directory instead of downloading (offline installs): either the bundle archive or the artifacts loose in it, or the bundle archive's own path; verification is identical |
 | `--keep-bundle` | keep the verified archive under <dest>/.fetch-bridges after staging (default: remove it) |
 | `--list` | print the platform, bundle and per-artifact staged state, then exit without touching the network |
-| `--partial` | fetch only missing or stale pinned binaries with HTTP byte ranges; map assets require a full fetch and servers must support ranges |
+| `--partial` | fetch only missing or stale pinned binaries with HTTP byte ranges, or read them from the local bundle --from or WOOF_BRIDGE_ASSET_URL_BASE names; map assets require a full fetch and servers must support ranges |
 
 ## `woof fetch-geog`
 
@@ -1033,12 +1062,12 @@ Everything is listed with the help text the tool itself prints.  A door's positi
 |---|---|
 | `--allow-upstream-drift` | legacy spelling; refused by the native production route because unpinned geography changes prepared fields under the same dataset version |
 | `--bundle` | fetch NCAR's single geog_high_res_mandatory.tar.gz (2.6 GiB) instead of the per-dataset tarballs and extract the requested datasets from it (fallback; NCAR only) |
-| `--config FILE` | resolve only the geography this experiment's domains read; includes selected published static sources |
-| `--datasets default\|all\|CONSUMER\|NAME,NAME` | which datasets to stage (default keeps the WRF and mesh set; chem-dust opts into the three upstream dust datasets; all selects every pin). A consumer name stands for one door's whole set: 'wrf' is the 8 the WRF static builder opens, 'mesh' is what woof mesh needs for the static half of its pair. Use '--datasets wrf' to skip the ~1.7 GiB of land-use pins that only woof mesh reads |
+| `--config FILE` | resolve only the geography this experiment's domains read; includes selected published static sources. An ArWen Global experiment works too, by path or, with woof global installed, by its shipped name |
+| `--datasets default\|all\|CONSUMER\|NAME,NAME` | which datasets to stage (default keeps the WRF and mesh set; chem-dust opts into the three upstream dust datasets; all selects every pin). A consumer name stands for one door's whole set: 'wrf' is the 8 the WRF static builder opens, 'mesh' is what woof mesh needs for the static half of its pair. Use '--datasets wrf' to stage only those 8 and skip the rest of the default set, about 5.4 GiB unpacked (--list prints both totals) |
 | `--explain` | print the full reasoning, alternate routes and per-item evidence behind this command's output, instead of the default one-line-per-item summary |
 | `--keep-archives` | keep the verified tarballs under <root>/.fetch-geog after extraction (default: remove each one after its datasets validate) |
 | `--list` | print the dataset/size/source table and per-dataset staged state, then exit without touching the network (--explain does the same and adds which door needs each dataset and its URL) |
-| `--root DIR` | geog root to stage into (default: $GPUWM_CASE_DATA_ROOT/WPS_GEOG, exactly what woof doctor checks and wizard configs reference) |
+| `--root DIR` | geog root to stage into (default: $GPUWM_WPS_GEOG when set, else $GPUWM_CASE_DATA_ROOT/WPS_GEOG, exactly what woof doctor checks and wizard configs reference) |
 | `--source {hf,ncar}` | download host: 'ncar' (default) is the upstream NCAR server (no upstream checksums; the packaged pins are enforced); 'hf' is a byte-for-byte mirror of the same tarballs on Hugging Face (CDN bandwidth, pinned bytes) |
 | `--static-source ID` | stage only the published static file of this static-source row (woof/data/static_sources/static-sources.v1.toml), the file a configuration names with [static] source; verified against the row's size and SHA-256 and staged under <root>/static_sources/<ID>/ |
 
@@ -1151,7 +1180,7 @@ Everything is listed with the help text the tool itself prints.  A door's positi
 | `--keep-checkpoints N` | how many complete checkpoint sets the run keeps in its folder (default 1, enough to resume); 0 keeps every hourly set, which a later branch or downscale from an earlier checkpoint needs |
 | `--keep-member-files` | also retain every member's full history files |
 | `--lake-ice {observed,wps}` | GFS route lake ice: observed (default) freezes lakes the IMS daily analysis sees frozen, fetched only when a domain has lakes; wps keeps the forcing's ice and fetches nothing. Written as [ingest] gfs_lake_ice |
-| `--lake-state {auto,forcing,glsea,era5-land,stated}` | WRF and met_em inputs: where the lakes start from at a cold start: auto (default) requests the analysis of an automatic source that covers the domain's lakes (the NOAA GLERL Great Lakes analysis), forcing keeps the input files' own lake surface and requests nothing, or a source-table row by id |
+| `--lake-state {auto,forcing,glsea,era5-land,acspo-l3s,acspo-l3s-na,observed,stated}` | WRF and met_em inputs: where the lakes start from at a cold start: auto (default) requests the analysis of an automatic source that covers the domain's lakes (the NOAA GLERL Great Lakes analysis), forcing keeps the input files' own lake surface and requests nothing, or a source-table row by id |
 | `--lake-state-path FILE` | WRF and met_em inputs: the acquired CF NetCDF file a --lake-state row reads, for a row with no download address |
 | `--late-after-minutes MIN` | download routes only: how far past its scheduled time a lead may be before the run stops with exit 75; wins over the config's [fetch] late_after_minutes and the source row's budget |
 | `--live-products-width` | _(accepted, but not listed by --help)_ |
@@ -2517,7 +2546,7 @@ Takes no options of its own.
 |---|---|
 | `--annotate FILE.json` | rust engine: override the panel title and the three subtitle slots (title, title_suffix, subtitle_left, subtitle_center, subtitle_right). A short badge belongs in the centre slot; anything sentence-length belongs on the left, which owns the row's width |
 | `--barbs` | rust engine: draw the wind as BARBS, overruling both the automatic choice and any inherited RUSTWX_WIND_STREAMLINES |
-| `--bounds W,E,S,N` | CF geographic extent in degrees, e.g. --bounds=-125,-66,24,50 |
+| `--bounds W,E,S,N` | zoom: draw the map over this geographic extent in degrees, e.g. --bounds=-94.6,-92.8,45.45,46.55; the engine lays out the title and colour bar for the zoomed frame (wrfout, --diff and --cf renders) |
 | `--cf FILE.nc` | render a native CF diagnostic grid with file source provenance |
 | `--cf-table FILE.json` | CF variable product table (default: packaged production rows) |
 | `--compare REFERENCE[,REFERENCE...]` | draw each frame beside ordered native references (for example hrrr,mrms or hrrr,rrfs,mrms), on one grid and colour scale. Forecast references share the valid time; observation panels label their actual observation time. The native --list-products catalogue lists references and supported products. WRFOUT may be frames or a run folder. The map rasters are filled on a CUDA card: the first one CUDA_VISIBLE_DEVICES exposes (CUDA's device 0 when it is unset; the run names the card it uses). RUSTWX_RASTER_DEVICE=cpu fills them on the CPU |
@@ -2563,7 +2592,7 @@ Takes no options of its own.
 | `--section-top-km N` | rust engine: the ceiling of a section's height axis, 1-40 km; absent, the engine fits up to 14 km, which draws a shallow feature in the bottom fourteenth of the frame -- give it 3 for a boundary-layer cut |
 | `--series` | render compatible files from each run/domain/episode as one timeline, including multi-hour products |
 | `--size WxH\|auto` | output pixels, rust engine; 'auto' (the default) sizes each canvas from its domain's shape, WxH draws a fixed canvas |
-| `--source-label TEXT` | model/provenance label stamped on every plot (default 'WOOF-ArWen <the executing version>'); set it when rendering wrfout files this model did not produce, so the sheet does not claim them |
+| `--source-label TEXT` | model/provenance label stamped on every plot (default: the model a file names in its GPUWM_MODEL_LABEL attribute, else 'WOOF-ArWen <the executing version>'); set it when rendering wrfout files this model did not produce, so the sheet does not claim them |
 | `--streamlines` | rust engine: draw the wind as STREAMLINES instead of barbs on every product that carries a wind layer. Without either flag the engine keeps its automatic choice (streamlines on curvilinear and projected grids, barbs on plain lat/lon), and the RUSTWX_WIND_STREAMLINES environment variable still works; this flag and --barbs outrank it |
 | `--theme NAME\|FILE.json` | rust engine: the render theme -- a built-in name (default, dark) or a JSON theme file naming the surface, the inks, the basemap linework, the colorbar chrome, the fonts and the colormap overrides (schema in tools/rustwx/crates/rustwx-render/src/theme.rs; RUSTWX_THEME is the environment spelling). Omitted, the engine draws its own look and the PNGs are byte-identical |
 | `--timeidx N\|all` | frame index within each file (within each timeline with --series), or 'all' (default) |
@@ -2692,7 +2721,7 @@ Takes no options of its own.
 | `--iau-window-seconds S` | with --analysis and IAU: the window, overriding the bundle's iau.window_s |
 | `--icechunk-store URL` | Output store base: local path or s3://bucket/prefix; domain and member paths are appended (default RUN/icechunk) |
 | `--keep-member-files` | also retain every member's full history files |
-| `--lake-state {auto,forcing,glsea,era5-land,stated}` | WRF and met_em inputs: where the lakes start from at a cold start: auto (default) requests the analysis of an automatic source that covers the domain's lakes (the NOAA GLERL Great Lakes analysis), forcing keeps the input files' own lake surface and requests nothing, or a source-table row by id |
+| `--lake-state {auto,forcing,glsea,era5-land,acspo-l3s,acspo-l3s-na,observed,stated}` | WRF and met_em inputs: where the lakes start from at a cold start: auto (default) requests the analysis of an automatic source that covers the domain's lakes (the NOAA GLERL Great Lakes analysis), forcing keeps the input files' own lake surface and requests nothing, or a source-table row by id |
 | `--lake-state-path FILE` | WRF and met_em inputs: the acquired CF NetCDF file a --lake-state row reads, for a row with no download address |
 | `--members N` | make an N-member ensemble with aggregate products |
 | `--met-em DIR` | WPS metgrid directory with met_em.d0*.nc and producing namelist.input; native WOOF-ArWen initialization |
@@ -2751,6 +2780,33 @@ Takes no options of its own.
 |---|---|
 | `--explain` | print the full reasoning, alternate routes and per-item evidence behind this command's output, instead of the default one-line-per-item summary |
 | `--request` | woof.scoreboard.request.v1 JSON request for the Rust scorer |
+
+## `woof sensitivity`
+
+| argument | what it does |
+|---|---|
+| `[case]` | a built-in case (storm32, storm32-radstep, storm32-diff6off, storm64, storm32-msf, storm48-real, storm48calm-real, storm48calm-real-diff6off, les-smag-kessler, les-smag-thompson, les-tke-kessler, les-tke-thompson, les256-smag-kessler, les256-smag-thompson, les256-tke-kessler, les256-tke-thompson, les48-smag-kessler, les48-smag-kessler-diff6off, les48-smag-thompson, les48-smag-thompson-diff6off, les48-tke-kessler, les48-tke-kessler-diff6off, les48-tke-thompson, les48-tke-thompson-diff6off) |
+
+| option | what it does |
+|---|---|
+| `--allow-unproven-arch` | run on a card architecture the regional adjoint's derivative kernels were not proven on (refused by name otherwise; the large-eddy les-* cases need the les family proven there too) |
+| `--checkpoints {card,host}` | where --slots keeps its stored states (default card) |
+| `--cloud-fraction {live,held}` | live (default): radiation's cloud fraction is differentiated; held: an approximation that omits the sensitivity of radiation to cloud fraction |
+| `--damping TAU_S` | after each step, multiply the cotangents by exp(-dt / TAU_S) |
+| `--diff6-limiter-width W` | smooth the 6th-order filter's limiter in the derivative with width W (0, the default, is the exact derivative; docs/adjoint.md) |
+| `--eddy-viscosity SCALE` | multiply the diffusion operators' eddy viscosity by SCALE (>= 1) |
+| `--explain` | print the full reasoning, alternate routes and per-item evidence behind this command's output, instead of the default one-line-per-item summary |
+| `--filter6 SCALE` | multiply the 6th-order filter's coefficient by SCALE (>= 1) |
+| `--held SWITCH[,SWITCH]` | experimental: hold these switches in the derivative (pbl_top, cloud_top_mixing, limiters, microphysics, radiation; docs/adjoint.md 'Held switches'). Default: none |
+| `--lowpass GAMMA` | after each step, a spectral low-pass exp(-GAMMA (k/k_nyquist)^4) on the cotangents (periodic domains) |
+| `--measure FIELD[:k0-k1,j0-j1,i0-i1]` | the field and box J averages at the end (inclusive index ranges) |
+| `--out` | output file (.npz) |
+| `--sgs-k {exact,held}` | held: the diffusion operators hold the eddy viscosity at its forward value |
+| `--slots` | store this many model states and recompute the rest (checkpoint schedule) |
+| `--spinup STEPS` | with --wrfinput: engine steps run from the folder's start before the window (default 0; nothing is recorded over them) |
+| `--steps` | window length in steps |
+| `--suite SUITE` | gfs_v17 (experimental): the GFS v17 physics step's derivative; refused with the slots that have no derivative twin yet, naming each scheme and what is missing (woof.ad.gfs_v17) |
+| `--wrfinput DIR` | a WRF real-data start folder (wrfinput_d01, wrfbdy_d01, namelist.input), as woof run --wrfinput takes; read with RTE+RRTMGP radiation (--rrtmg-variant rte-rrtmgp), the only radiation the adjoint differentiates. One domain, a cold start and the supported suite; anything else is refused by name before the card is used |
 
 ## `woof setup`
 

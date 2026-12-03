@@ -1,0 +1,1388 @@
+diff --git a/tools/rustwx/crates/rustwx-products/src/direct/rendering.rs b/tools/rustwx/crates/rustwx-products/src/direct/rendering.rs
+index 743db03..034e9c8 100644
+--- a/tools/rustwx/crates/rustwx-products/src/direct/rendering.rs
++++ b/tools/rustwx/crates/rustwx-products/src/direct/rendering.rs
+@@ -735,7 +735,7 @@ fn narrow_range_isotherms(
+         return None;
+     }
+     Some((
+-        ContourLayer {
++        ContourLayer { no_extrema: None,
+             data: values.to_vec(),
+             levels,
+             color: Color::rgba(40, 40, 40, 200),
+@@ -1331,11 +1331,186 @@ fn build_contour_layers(
+                 field.grid.shape.ny,
+                 mslp_terrain_mask_m(),
+             );
++            layer.no_extrema = terrain_bound_extrema_mask(
++                &layer.data,
++                &terrain.values,
++                &field.grid.lat_deg,
++                &field.grid.lon_deg,
++                field.grid.shape.nx,
++                field.grid.shape.ny,
++                &layer.levels,
++            );
+         }
+     }
+     layer.into_iter().collect()
+ }
+ 
++/// How far (m) the smoothed ground must stand above its own 200 km mean for an extremum there to be the reduction's.
++const EXTREMA_TERRAIN_EXCESS_M: f64 = 300.0;
++/// Half the width (km) of the square the ground and the pressure are compared with.
++const EXTREMA_HALF_WIDTH_KM: f64 = 100.0;
++/// The most a sea-level pressure reduction through a mountain column is taken to err, hPa per km of that excess
++/// ground: an extremum no deeper than this against its own 200 km mean is the mountain's.
++const EXTREMA_HPA_PER_KM: f64 = 3.0;
++
++/// Where no H or L may be marked on a sea-level pressure map: where the smoothed ground (one 3x3 pass) stands more
++/// than [`EXTREMA_TERRAIN_EXCESS_M`] above its own mean over a square [`EXTREMA_HALF_WIDTH_KM`] each way (an island
++/// mountain, a range above its plain), and the pressure stands above its own mean there (no H) or below it (no L) by
++/// no more than [`EXTREMA_HPA_PER_KM`] for each km of that excess ground: the size of a reduction error, not of a
++/// weather system. A high or low over a plain (no excess ground) keeps its mark, and so does one over a mountain
++/// that is deeper than the mountain explains. None when nothing is masked.
++///
++/// THE BREAKAGE THIS PREVENTS (renderer-again and verify-4 notes, 22 Nov 2026): in a 300 km view of a tropical island
++/// at night, sea-level pressure reduced through the cool mountain column makes a closed high over the island, in the
++/// view's top tenth, so it was marked: "H 1015.4" over Lingga (Singapore-Riau), "H 1016.2" over the Crocker Range
++/// (Sabah). The 1,500 m isobar mask could not be lowered without losing isobars over ordinary high plains; this mask
++/// moves only the marks. (A first form that masked any extremum over ground above 300 m standing off its 200 km mean
++/// took the "L 1004.7" off a real low over the upper Great Lakes: the ground's own relief is what tells them apart.)
++pub(crate) fn terrain_bound_extrema_mask(
++    data: &[f32],
++    terrain_m: &[f32],
++    lat_deg: &[f32],
++    lon_deg: &[f32],
++    nx: usize,
++    ny: usize,
++    levels: &[f64],
++) -> Option<Vec<u8>> {
++    let n = nx * ny;
++    if nx < 3 || ny < 3 || data.len() != n || terrain_m.len() != n || lat_deg.len() != n || lon_deg.len() != n {
++        return None;
++    }
++    let ground: Vec<f32> = terrain_m.iter().map(|v| if v.is_finite() { *v } else { 0.0 }).collect();
++    let ground = box_smooth_once(&ground, nx, ny);
++    if !ground.iter().any(|h| f64::from(*h) > EXTREMA_TERRAIN_EXCESS_M) {
++        return None;
++    }
++    // Pressure in hPa or Pa, by the contour levels' size.
++    let mid_level = levels.get(levels.len() / 2).copied().unwrap_or(1000.0);
++    let per_hpa = if mid_level.abs() > 5000.0 { 100.0 } else { 1.0 };
++    // Grid spacing (km) at the middle of the grid.
++    let (jm, im) = (ny / 2, nx / 2);
++    let km = |a: usize, b: usize| {
++        let (la1, lo1, la2, lo2) = (
++            f64::from(lat_deg[a]).to_radians(),
++            f64::from(lon_deg[a]).to_radians(),
++            f64::from(lat_deg[b]).to_radians(),
++            f64::from(lon_deg[b]).to_radians(),
++        );
++        let h = ((la2 - la1) / 2.0).sin().powi(2) + la1.cos() * la2.cos() * ((lo2 - lo1) / 2.0).sin().powi(2);
++        2.0 * 6371.0 * h.sqrt().min(1.0).asin()
++    };
++    let spacing = 0.5 * (km(jm * nx + im, jm * nx + im + 1) + km(jm * nx + im, (jm + 1) * nx + im));
++    if !(spacing > 0.0) {
++        return None;
++    }
++    let r = ((EXTREMA_HALF_WIDTH_KM / spacing).ceil() as usize).clamp(1, nx.max(ny));
++    // Summed-area tables of the finite pressure, its count, and the ground.
++    let w = nx + 1;
++    let mut sum = vec![0.0f64; w * (ny + 1)];
++    let mut cnt = vec![0.0f64; w * (ny + 1)];
++    let mut gsum = vec![0.0f64; w * (ny + 1)];
++    for j in 0..ny {
++        let (mut rs, mut rc, mut rg) = (0.0, 0.0, 0.0);
++        for i in 0..nx {
++            let v = data[j * nx + i];
++            if v.is_finite() {
++                rs += f64::from(v);
++                rc += 1.0;
++            }
++            rg += f64::from(ground[j * nx + i]);
++            sum[(j + 1) * w + i + 1] = sum[j * w + i + 1] + rs;
++            cnt[(j + 1) * w + i + 1] = cnt[j * w + i + 1] + rc;
++            gsum[(j + 1) * w + i + 1] = gsum[j * w + i + 1] + rg;
++        }
++    }
++    let mut mask = vec![0u8; n];
++    let mut any = false;
++    for j in 0..ny {
++        for i in 0..nx {
++            let k = j * nx + i;
++            let v = data[k];
++            if !v.is_finite() {
++                continue;
++            }
++            let (j0, j1, i0, i1) = (j.saturating_sub(r), (j + r + 1).min(ny), i.saturating_sub(r), (i + r + 1).min(nx));
++            let area = |t: &[f64]| t[j1 * w + i1] - t[j0 * w + i1] - t[j1 * w + i0] + t[j0 * w + i0];
++            let cells = ((j1 - j0) * (i1 - i0)) as f64;
++            let ground_excess = f64::from(ground[k]) - area(&gsum) / cells;
++            if !(ground_excess > EXTREMA_TERRAIN_EXCESS_M) {
++                continue;
++            }
++            let c = area(&cnt);
++            if c <= 0.0 {
++                continue;
++            }
++            let anomaly_hpa = (f64::from(v) - area(&sum) / c) / per_hpa;
++            let explained = EXTREMA_HPA_PER_KM * ground_excess / 1000.0;
++            if anomaly_hpa > 0.0 && anomaly_hpa <= explained {
++                mask[k] |= 1;
++                any = true;
++            } else if anomaly_hpa < 0.0 && -anomaly_hpa <= explained {
++                mask[k] |= 2;
++                any = true;
++            }
++        }
++    }
++    any.then_some(mask)
++}
++
++#[cfg(test)]
++mod terrain_bound_extrema_tests {
++    use super::*;
++
++    fn grid(nx: usize, ny: usize, km: f64) -> (Vec<f32>, Vec<f32>) {
++        let d = km / 111.2;
++        let lat = (0..nx * ny).map(|k| (1.0 + (k / nx) as f64 * d) as f32).collect();
++        let lon = (0..nx * ny).map(|k| (104.0 + (k % nx) as f64 * d) as f32).collect();
++        (lat, lon)
++    }
++
++    fn bump(nx: usize, ny: usize, km: f64, centre: (f64, f64), base: f32, height: f32, radius_km: f64) -> Vec<f32> {
++        (0..nx * ny)
++            .map(|k| {
++                let (j, i) = ((k / nx) as f64 - centre.0, (k % nx) as f64 - centre.1);
++                let d = (i * i + j * j).sqrt() * km;
++                base + height * (-(d / radius_km).powi(2)).exp() as f32
++            })
++            .collect()
++    }
++
++    /// The Lingga high (Singapore-Riau, verify-4, 22 Nov 2026): a 1.2 hPa high 40 km wide over a 1,000 m island
++    /// mountain gets no H. Kept: the same high over the sea; a Plains high 1,000 km wide over 600 m ground; a real
++    /// low 6 hPa deep over 500 m hills (the upper Great Lakes low of the US check, "L 1004.7"); and the same island
++    /// mountain's high by day turned into a low of 4 hPa, deeper than the mountain explains.
++    #[test]
++    fn a_narrow_high_over_an_island_mountain_gets_no_mark_and_weather_keeps_its_marks() {
++        let (nx, ny, km) = (120usize, 100usize, 3.0);
++        let (lat, lon) = grid(nx, ny, km);
++        let island = bump(nx, ny, km, (50.0, 60.0), 0.0, 1000.0, 20.0);
++        let high = bump(nx, ny, km, (50.0, 60.0), 1014.2, 1.2, 20.0);
++        let levels = [1012.0, 1014.0, 1016.0];
++        let mask = terrain_bound_extrema_mask(&high, &island, &lat, &lon, nx, ny, &levels).expect("masked");
++        assert_eq!(mask[50 * nx + 60] & 1, 1, "no H at the island's summit");
++        assert_eq!(mask[5 * nx + 5], 0, "the sea is never masked");
++        assert!(terrain_bound_extrema_mask(&high, &vec![0.0; nx * ny], &lat, &lon, nx, ny, &levels).is_none());
++        let deep_low = bump(nx, ny, km, (50.0, 60.0), 1012.0, -4.0, 20.0);
++        let kept = terrain_bound_extrema_mask(&deep_low, &island, &lat, &lon, nx, ny, &levels);
++        assert!(kept.is_none_or(|m| m[50 * nx + 60] == 0), "a low deeper than the mountain explains keeps its L");
++        // A Plains high, 1,000 km wide, 1035 hPa, over 600 m ground: kept.
++        let (nx, ny, km) = (200usize, 160usize, 12.0);
++        let (lat, lon) = grid(nx, ny, km);
++        let plains = vec![600.0f32; nx * ny];
++        let wide = bump(nx, ny, km, (80.0, 100.0), 1015.0, 20.0, 1000.0);
++        let mask = terrain_bound_extrema_mask(&wide, &plains, &lat, &lon, nx, ny, &[1012.0, 1016.0, 1020.0]);
++        assert!(mask.is_none_or(|m| m[80 * nx + 100] == 0), "a Plains high keeps its H");
++        // A real low, 6 hPa, 300 km wide, over hills 500 m above a 200 m plain: kept.
++        let hills = bump(nx, ny, km, (80.0, 100.0), 200.0, 300.0, 150.0);
++        let low = bump(nx, ny, km, (80.0, 100.0), 1010.0, -6.0, 300.0);
++        let mask = terrain_bound_extrema_mask(&low, &hills, &lat, &lon, nx, ny, &[1004.0, 1008.0, 1012.0]);
++        assert!(mask.is_none_or(|m| m[80 * nx + 100] == 0), "a real low over hills keeps its L");
++    }
++}
++
+ /// The terrain height above which sea-level pressure is not contoured:
+ /// `RUSTWX_MSLP_TERRAIN_MASK_M`, default 1,500 m; 0 draws isobars everywhere.
+ pub(crate) const MSLP_TERRAIN_MASK_ENV: &str = "RUSTWX_MSLP_TERRAIN_MASK_M";
+@@ -1831,7 +2006,7 @@ mod render_anywhere_tests {
+     #[test]
+     fn a_level_below_ground_everywhere_says_so() {
+         let mut request = request_with(vec![f32::NAN; NX * NY]);
+-        request.contours.push(ContourLayer {
++        request.contours.push(ContourLayer { no_extrema: None,
+             data: vec![f32::NAN; NX * NY],
+             levels: vec![150.0],
+             color: Color::rgba(0, 0, 0, 255),
+diff --git a/tools/rustwx/crates/rustwx-products/src/plot_design.rs b/tools/rustwx/crates/rustwx-products/src/plot_design.rs
+index 0daf533..b06cf67 100644
+--- a/tools/rustwx/crates/rustwx-products/src/plot_design.rs
++++ b/tools/rustwx/crates/rustwx-products/src/plot_design.rs
+@@ -801,7 +801,7 @@ pub fn operational_contour_layer_for_values(
+         ),
+     };
+ 
+-    Some(ContourLayer {
++    Some(ContourLayer { no_extrema: None,
+         data,
+         levels,
+         color,
+diff --git a/tools/rustwx/crates/rustwx-products/tests/fixtures/product_catalog_inventory_v1.json b/tools/rustwx/crates/rustwx-products/tests/fixtures/product_catalog_inventory_v1.json
+index d69bb4b..a9033e2 100644
+--- a/tools/rustwx/crates/rustwx-products/tests/fixtures/product_catalog_inventory_v1.json
++++ b/tools/rustwx/crates/rustwx-products/tests/fixtures/product_catalog_inventory_v1.json
+@@ -82,6 +82,7 @@
+       "500mb_omega",
+       "500mb_rh_height_winds",
+       "500mb_temperature_height_winds",
++      "600mb_temperature_height_winds",
+       "700mb_absolute_vorticity_height_winds",
+       "700mb_dewpoint_height_winds",
+       "700mb_height_winds",
+@@ -625,14 +626,14 @@
+   "summary": {
+     "blocked_entries": 54,
+     "derived_entries": 48,
+-    "direct_entries": 299,
++    "direct_entries": 300,
+     "experimental_entries": 15,
+     "heavy_entries": 1,
+-    "partial_entries": 292,
++    "partial_entries": 293,
+     "proof_entries": 1,
+     "proxy_entries": 2,
+     "supported_entries": 51,
+-    "total_entries": 397,
++    "total_entries": 398,
+     "windowed_entries": 49
+   }
+ }
+diff --git a/tools/rustwx/crates/rustwx-render/src/lib.rs b/tools/rustwx/crates/rustwx-render/src/lib.rs
+index 4f5609f..32ff357 100644
+--- a/tools/rustwx/crates/rustwx-render/src/lib.rs
++++ b/tools/rustwx/crates/rustwx-render/src/lib.rs
+@@ -1237,6 +1237,7 @@ fn with_render_state_profile_with_style<T>(
+                 pattern: layer.pattern,
+                 major_every: layer.major_every,
+                 major_width: layer.major_width,
++                no_extrema: layer.no_extrema.clone(),
+             });
+         }
+         let contour_prep_ms = contour_start.elapsed().as_millis();
+diff --git a/tools/rustwx/crates/rustwx-render/src/overlay.rs b/tools/rustwx/crates/rustwx-render/src/overlay.rs
+index 301a1fd..4eaa0c9 100644
+--- a/tools/rustwx/crates/rustwx-render/src/overlay.rs
++++ b/tools/rustwx/crates/rustwx-render/src/overlay.rs
+@@ -116,6 +116,8 @@ pub struct ContourOverlay {
+     pub pattern: crate::request::ContourLinePattern,
+     pub major_every: Option<usize>,
+     pub major_width: Option<u32>,
++    /// Bit 1: no H at this grid point; bit 2: no L (see `ContourLayer::no_extrema`).
++    pub no_extrema: Option<Vec<u8>>,
+ }
+ 
+ #[derive(Clone, Debug)]
+diff --git a/tools/rustwx/crates/rustwx-render/src/projection.rs b/tools/rustwx/crates/rustwx-render/src/projection.rs
+index 58a54b8..cd5e3c3 100644
+--- a/tools/rustwx/crates/rustwx-render/src/projection.rs
++++ b/tools/rustwx/crates/rustwx-render/src/projection.rs
+@@ -554,10 +554,18 @@ impl PolarStereographic {
+         south_pole_on_projection_plane: bool,
+     ) -> Self {
+         let lat_ts = stabilize_reference_latitude(true_latitude_deg) * DEG2RAD;
++        // The scale is true at the true latitude's distance from the map's own pole, so a south map reads its true
++        // latitude's size: 71 S is to the south pole what 71 N is to the north one.
++        //
++        // THE BREAKAGE THIS PREVENTS (render-anywhere item 49 b, 22 Nov 2026): with the south true latitude
++        // negative, (1 + sin) made a south polar map about 36 times smaller in metres than the north one. The
++        // picture is the same (a uniform scale), but the receipt's extent was not in metres on the map, so every
++        // reader placing points from it (the map kit's geo_inv, the site's georef) carried the same factor.
++        let sin_ts = if south_pole_on_projection_plane { lat_ts.sin().abs() } else { lat_ts.sin() };
+         Self {
+             central_meridian_deg,
+             south_pole_on_projection_plane,
+-            k: (1.0 + lat_ts.sin()) / 2.0,
++            k: (1.0 + sin_ts) / 2.0,
+             true_latitude_deg,
+         }
+     }
+@@ -938,6 +946,30 @@ fn normalize_longitude_positive_deg(lon_deg: f64) -> f64 {
+     lon
+ }
+ 
++#[cfg(test)]
++mod south_polar_scale_tests {
++    use super::*;
++
++    /// render-anywhere item 49 (b): the south polar map's extent is in metres on the map, the mirror of the north
++    /// map's: 70 S lies as far from the south pole as 70 N from the north one, with the true latitude given either
++    /// way round. North is unchanged.
++    #[test]
++    fn a_south_polar_map_is_in_the_same_metres_as_the_north_one() {
++        let north = PolarStereographic::new(71.0, 0.0, false);
++        let (nx, ny) = north.project(70.0, 30.0);
++        let rho_n = nx.hypot(ny);
++        for ts in [-71.0, 71.0] {
++            let south = PolarStereographic::new(ts, 0.0, true);
++            let (sx, sy) = south.project(-70.0, 30.0);
++            let rho_s = sx.hypot(sy);
++            assert!((rho_s / rho_n - 1.0).abs() < 1e-12, "true latitude {ts}: south {rho_s} north {rho_n}");
++        }
++        // About 2,185 km from the pole to 70 degrees at true scale near 71: metres, not a 36th of them.
++        assert!((rho_n / 1000.0 - 2185.0).abs() < 30.0, "{rho_n}");
++        assert_eq!(north.k, (1.0 + (71.0f64 * DEG2RAD).sin()) / 2.0);
++    }
++}
++
+ #[cfg(test)]
+ mod tests {
+     use super::*;
+diff --git a/tools/rustwx/crates/rustwx-render/src/rasterize.rs b/tools/rustwx/crates/rustwx-render/src/rasterize.rs
+index 489cc2c..fcff42d 100644
+--- a/tools/rustwx/crates/rustwx-render/src/rasterize.rs
++++ b/tools/rustwx/crates/rustwx-render/src/rasterize.rs
+@@ -674,7 +674,19 @@ impl RegularLatLonAxes {
+         let lon0 = lon_deg[0];
+         let lon1 = lon_deg[1];
+         let lat_step = (lat_last - lat0) / (ny - 1) as f64;
+-        let lon_step = normalize_axis_lon_delta(lon1 - lon0);
++        // The first two columns give the step, as before, unless they disagree with the row's own mean step (a
++        // first column repeated or a hair apart, render-anywhere item 48: such a grid rendered nothing at all).
++        let first_step = normalize_axis_lon_delta(lon1 - lon0);
++        let mean_step = (0..nx - 1).map(|i| normalize_axis_lon_delta(lon_deg[i + 1] - lon_deg[i])).sum::<f64>()
++            / (nx - 1) as f64;
++        let lon_step = if mean_step.is_finite()
++            && mean_step.abs() > 1.0e-9
++            && (first_step - mean_step).abs() > 0.01 * mean_step.abs()
++        {
++            mean_step
++        } else {
++            first_step
++        };
+         if !lat_step.is_finite()
+             || !lon_step.is_finite()
+             || lat_step.abs() < 1.0e-9
+diff --git a/tools/rustwx/crates/rustwx-render/src/render.rs b/tools/rustwx/crates/rustwx-render/src/render.rs
+index 54f33aa..169fe19 100644
+--- a/tools/rustwx/crates/rustwx-render/src/render.rs
++++ b/tools/rustwx/crates/rustwx-render/src/render.rs
+@@ -3814,6 +3814,21 @@ fn percentile_pair(values: &[f64], low_percent: usize, high_percent: usize) -> O
+     Some((low, high))
+ }
+ 
++/// Whether a contour field's finite values span less than its smallest contour interval (no isobar can close
++/// round an extremum there; see `draw_extrema_labels`). A layer with fewer than two levels is never too flat.
++fn field_spans_under_one_interval(levels: &[f64], values: &[f64]) -> bool {
++    let interval = levels
++        .windows(2)
++        .map(|p| (p[1] - p[0]).abs())
++        .filter(|d| *d > 0.0)
++        .fold(f64::INFINITY, f64::min);
++    let (lo, hi) = values
++        .iter()
++        .filter(|v| v.is_finite())
++        .fold((f64::INFINITY, f64::NEG_INFINITY), |(a, b), v| (a.min(*v), b.max(*v)));
++    interval.is_finite() && hi >= lo && hi - lo < interval
++}
++
+ fn draw_extrema_labels(
+     img: &mut RgbaImage,
+     layout: &Layout,
+@@ -3839,6 +3854,14 @@ fn draw_extrema_labels(
+         smoothed = finite_box_blur(&smoothed, nx, ny, r);
+     }
+ 
++    // No H or L on a field that spans less than one contour interval across the view: no isobar can close round
++    // it, and its top tenth is noise. THE BREAKAGE THIS PREVENTS (verify-4 note, 22 Nov 2026): the Singapore-Riau
++    // view at night spans 1014 to 1015.4 hPa with no isobar drawn, and was marked "H 1015.4" and "L 1014" over
++    // small islands.
++    if field_spans_under_one_interval(&overlay.levels, &smoothed) {
++        return;
++    }
++
+     // Find local extrema
+     let source_window = (source_ny / 10).max(10).min(30);
+     let window = source_window.div_ceil(analysis_stride).max(2).min(30);
+@@ -3854,6 +3877,15 @@ fn draw_extrema_labels(
+     let mut highs: Vec<(usize, usize, f64, f64)> = Vec::new();
+     let mut lows: Vec<(usize, usize, f64, f64)> = Vec::new();
+ 
++    // The layer's own extrema mask at an analysis point's source point: bit 1 no H, bit 2 no L.
++    let masked = |j: usize, i: usize, bit: u8| -> bool {
++        let Some(mask) = overlay.no_extrema.as_deref() else {
++            return false;
++        };
++        let source_j = (j * analysis_stride + analysis_stride / 2).min(source_ny.saturating_sub(1));
++        let source_i = (i * analysis_stride + analysis_stride / 2).min(source_nx.saturating_sub(1));
++        mask.get(source_j * source_nx + source_i).is_some_and(|m| m & bit != 0)
++    };
+     for j in edge..(ny - edge) {
+         for i in edge..(nx - edge) {
+             let idx = j * nx + i;
+@@ -3862,10 +3894,10 @@ fn draw_extrema_labels(
+                 continue;
+             }
+             let raw_value = data[idx];
+-            if raw_value > p90 && val == local_max[idx] {
++            if raw_value > p90 && val == local_max[idx] && !masked(j, i, 1) {
+                 highs.push((j, i, raw_value, val));
+             }
+-            if raw_value < p20 && val == local_min[idx] {
++            if raw_value < p20 && val == local_min[idx] && !masked(j, i, 2) {
+                 lows.push((j, i, raw_value, val));
+             }
+         }
+diff --git a/tools/rustwx/crates/rustwx-render/src/render/tests.rs b/tools/rustwx/crates/rustwx-render/src/render/tests.rs
+index 2eebb15..fdfa930 100644
+--- a/tools/rustwx/crates/rustwx-render/src/render/tests.rs
++++ b/tools/rustwx/crates/rustwx-render/src/render/tests.rs
+@@ -291,7 +291,7 @@ fn supersample_scaling_expands_overlay_dimensions() {
+         width_px: 2,
+         shape: ProjectedMarkerShape::Plus,
+     }];
+-    opts.contours = vec![ContourOverlay {
++    opts.contours = vec![ContourOverlay { no_extrema: None,
+         data: vec![500.0, 504.0, 508.0, 512.0],
+         ny: 2,
+         nx: 2,
+@@ -587,7 +587,7 @@ fn slanted_projected_fixture() -> (Layout, ProjectedGrid, Arc<[Option<(f64, f64)
+ #[test]
+ fn bucketed_contours_match_legacy_for_sorted_levels() {
+     let layout = contour_test_layout();
+-    let overlay = ContourOverlay {
++    let overlay = ContourOverlay { no_extrema: None,
+         data: vec![0.0, 1.0, 2.0, 1.0, 2.0, 3.0, 2.0, 3.0, 4.0],
+         ny: 3,
+         nx: 3,
+@@ -630,7 +630,7 @@ fn bucketed_contours_match_legacy_for_sorted_levels() {
+ #[test]
+ fn bucketed_contours_match_legacy_with_nan_corner() {
+     let layout = contour_test_layout();
+-    let overlay = ContourOverlay {
++    let overlay = ContourOverlay { no_extrema: None,
+         data: vec![0.0, 1.0, f64::NAN, 3.0],
+         ny: 2,
+         nx: 2,
+@@ -716,7 +716,7 @@ fn contour_label_state_allows_repeated_spaced_labels_per_level() {
+ 
+ #[test]
+ fn contour_labels_only_use_major_levels_when_configured() {
+-    let overlay = ContourOverlay {
++    let overlay = ContourOverlay { no_extrema: None,
+         data: Vec::new(),
+         ny: 0,
+         nx: 0,
+@@ -738,7 +738,7 @@ fn contour_labels_only_use_major_levels_when_configured() {
+ 
+ #[test]
+ fn contour_stroke_supports_major_width_and_dashes() {
+-    let overlay = ContourOverlay {
++    let overlay = ContourOverlay { no_extrema: None,
+         data: Vec::new(),
+         ny: 0,
+         nx: 0,
+@@ -1040,7 +1040,7 @@ fn crop_canvas_whitespace_removes_blank_border() {
+ #[test]
+ fn bucketed_contours_match_legacy_when_projected_corner_is_missing() {
+     let layout = contour_test_layout();
+-    let overlay = ContourOverlay {
++    let overlay = ContourOverlay { no_extrema: None,
+         data: vec![0.0, 1.0, 2.0, 3.0],
+         ny: 2,
+         nx: 2,
+@@ -1089,7 +1089,7 @@ fn bucketed_contours_match_legacy_when_projected_corner_is_missing() {
+ #[test]
+ fn contour_cells_reject_projected_seam_jumps() {
+     let layout = contour_test_layout();
+-    let overlay = ContourOverlay {
++    let overlay = ContourOverlay { no_extrema: None,
+         data: vec![0.0, 1.0, 2.0, 3.0],
+         ny: 2,
+         nx: 2,
+@@ -1125,7 +1125,7 @@ fn projected_pixel_bilinear_rejects_projected_seam_jumps() {
+ }
+ 
+ fn isobar_cell_overlay(data: Vec<f64>, nx: usize, ny: usize, levels: Vec<f64>) -> ContourOverlay {
+-    ContourOverlay {
++    ContourOverlay { no_extrema: None,
+         data,
+         ny,
+         nx,
+@@ -1533,7 +1533,7 @@ fn render_to_png_suppresses_contours_when_overlay_data_is_nan() {
+     let _guard = PROJECTED_PIXEL_CACHE_TEST_LOCK.lock().unwrap();
+     let mut opts = sample_projected_opts();
+     opts.title = None;
+-    opts.contours = vec![ContourOverlay {
++    opts.contours = vec![ContourOverlay { no_extrema: None,
+         data: vec![f64::NAN; 4],
+         ny: 2,
+         nx: 2,
+@@ -2381,7 +2381,7 @@ fn dense_contour_overlay(nx: usize, ny: usize) -> ContourOverlay {
+             data.push(540.0 + 60.0 * x + 12.0 * (3.0 * y).sin());
+         }
+     }
+-    ContourOverlay {
++    ContourOverlay { no_extrema: None,
+         data,
+         ny,
+         nx,
+@@ -2584,3 +2584,14 @@ fn a_narrow_map_is_centred_on_its_own_rows_not_its_header() {
+     }
+     assert_eq!(center_horizontal_canvas_content(&wide, bg, 80..860).1, center_horizontal_canvas_content(&wide, bg, 0..0).1);
+ }
++
++/// verify-4 note (Singapore-Riau, 22 Nov 2026): a view spanning 1014 to 1015.4 hPa with 2 hPa isobars, none drawn,
++/// was marked "H 1015.4" and "L 1014". A field under one contour interval gets no H or L; one interval or more does.
++#[test]
++fn a_field_under_one_contour_interval_gets_no_extrema() {
++    let levels: Vec<f64> = (0..20).map(|k| 996.0 + 2.0 * k as f64).collect();
++    assert!(field_spans_under_one_interval(&levels, &[1014.0, 1014.6, 1015.4, f64::NAN]));
++    assert!(!field_spans_under_one_interval(&levels, &[1013.9, 1016.0]));
++    assert!(!field_spans_under_one_interval(&[1016.0], &[1014.0, 1014.1]));
++    assert!(!field_spans_under_one_interval(&levels, &[f64::NAN]));
++}
+diff --git a/tools/rustwx/crates/rustwx-render/src/request.rs b/tools/rustwx/crates/rustwx-render/src/request.rs
+index 0fe4be7..b3adc50 100644
+--- a/tools/rustwx/crates/rustwx-render/src/request.rs
++++ b/tools/rustwx/crates/rustwx-render/src/request.rs
+@@ -624,6 +624,10 @@ pub struct ContourLayer {
+     pub major_every: Option<usize>,
+     #[serde(default, skip_serializing_if = "Option::is_none")]
+     pub major_width: Option<u32>,
++    /// Where no H or L may be marked, one byte per grid point: bit 1 no H, bit 2 no L. None marks anywhere. It is
++    /// separate from `data`, so the isobars stay where the marks go (render-anywhere, H and L over island mountains).
++    #[serde(default, skip_serializing_if = "Option::is_none")]
++    pub no_extrema: Option<Vec<u8>>,
+ }
+ 
+ #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+@@ -678,6 +682,7 @@ impl ContourLayer {
+             pattern: style.pattern,
+             major_every: style.major_every,
+             major_width: style.major_width,
++            no_extrema: None,
+         }
+     }
+ }
+diff --git a/tools/rustwx/crates/rw-soundings/src/analysis.rs b/tools/rustwx/crates/rw-soundings/src/analysis.rs
+index a8e5ce5..291fa69 100644
+--- a/tools/rustwx/crates/rw-soundings/src/analysis.rs
++++ b/tools/rustwx/crates/rw-soundings/src/analysis.rs
+@@ -22,6 +22,8 @@ const HEIGHT_EPSILON_M: f64 = 1.0;
+ /// Bunkers right, non-parcel fallback).
+ #[derive(Clone, Copy, Debug, PartialEq)]
+ pub enum StormMotion {
++    /// The default: the cyclonic Bunkers mover, right north of the equator and left south of it (item 69).
++    Cyclonic,
+     Brm,
+     Blm,
+     Mean06,
+@@ -35,7 +37,8 @@ pub enum StormMotion {
+ impl StormMotion {
+     pub fn parse(s: &str, dir: Option<f64>, spd: Option<f64>) -> Res<Self> {
+         Ok(match s {
+-            "" | "brm" | "bunkers_right" | "bunkers_rm" => StormMotion::Brm,
++            "" | "cyclonic" => StormMotion::Cyclonic,
++            "brm" | "bunkers_right" | "bunkers_rm" => StormMotion::Brm,
+             "blm" | "bunkers_left" | "bunkers_lm" => StormMotion::Blm,
+             "mean06" | "mean_0_6km" | "mean_wind" => StormMotion::Mean06,
+             "mean06npw" | "mean_0_6km_npw" | "mean_wind_npw" => StormMotion::Mean06Npw,
+@@ -51,6 +54,7 @@ impl StormMotion {
+     }
+     pub fn label(&self) -> String {
+         match self {
++            StormMotion::Cyclonic => "Bunkers (cyclonic mover)".into(),
+             StormMotion::Brm => "Bunkers Right".into(),
+             StormMotion::Blm => "Bunkers Left".into(),
+             StormMotion::Mean06 => "0-6 km Mean".into(),
+@@ -79,7 +83,7 @@ impl Default for AnalysisOpts {
+             ml_depth_hpa: 100.0,
+             mu_depth_hpa: 300.0,
+             user_parcel: None,
+-            storm_motion: StormMotion::Brm,
++            storm_motion: StormMotion::Cyclonic,
+         }
+     }
+ }
+@@ -254,13 +258,21 @@ pub fn analyze(column: SoundingColumn, opts: &AnalysisOpts) -> Res<Analysis> {
+         ));
+     }
+     let mut sm_label = None;
+-    if opts.storm_motion != StormMotion::Brm {
++    // North of the equator the right mover is the default itself, so naming it changes nothing (as before); south
++    // of it the default is the left mover (item 69) and the right mover is a choice like any other.
++    let is_default = match opts.storm_motion {
++        StormMotion::Cyclonic => true,
++        StormMotion::Brm => prof.latitude() >= 0.0,
++        _ => false,
++    };
++    if !is_default {
+         let inner = &prof.inner;
+         let sfc_p = inner.sfc_pressure();
+         let p6 = inner.pres_at_height(inner.to_msl(6000.0));
+         let (lu, lv) = (prof.srwind.2, prof.srwind.3);
+         let uv: Option<(f64, f64)> = match opts.storm_motion {
+             StormMotion::Blm => Some((lu, lv)),
++            StormMotion::Brm => Some((prof.srwind.0, prof.srwind.1)),
+             StormMotion::Mean06 => sharprs::winds::mean_wind(inner, sfc_p, p6, -1.0, 0.0, 0.0).ok(),
+             StormMotion::Mean06Npw => {
+                 sharprs::winds::mean_wind_npw(inner, sfc_p, p6, -1.0, 0.0, 0.0).ok()
+@@ -278,14 +290,13 @@ pub fn analyze(column: SoundingColumn, opts: &AnalysisOpts) -> Res<Analysis> {
+                 let r = dir_deg.to_radians();
+                 Some((-spd_kt * r.sin(), -spd_kt * r.cos()))
+             }
+-            StormMotion::Brm => None,
++            StormMotion::Cyclonic => None,
+         };
+         let (u, v) = uv.ok_or("storm motion could not be computed for this profile")?;
+-        prof.srwind.0 = u;
+-        prof.srwind.1 = v;
++        prof.storm_override = Some((u, v));
+         if prof.ebotm.is_finite() && prof.etopm.is_finite() {
+-            prof.right_esrh =
+-                sharppyrs::extras::helicity(&prof.inner, prof.ebotm, prof.etopm, u, v).0;
++            prof.right_esrh = prof.cyclonic_sign()
++                * sharppyrs::extras::helicity(&prof.inner, prof.ebotm, prof.etopm, u, v).0;
+         }
+         sm_label = Some(opts.storm_motion.label());
+         notes.push(format!(
+@@ -293,6 +304,9 @@ pub fn analyze(column: SoundingColumn, opts: &AnalysisOpts) -> Res<Analysis> {
+             opts.storm_motion.label()
+         ));
+     }
++    if sm_label.is_none() && prof.latitude() < 0.0 {
++        notes.push("south of the equator: storm motion Bunkers left, helicity cyclonic positive".into());
++    }
+     let mut derived = sharppyrs::DerivedParams::compute(&prof);
+     // Never ECAPE.
+     derived.ecape = f64::NAN;
+@@ -382,7 +396,9 @@ pub fn analysis_json(a: &Analysis) -> Value {
+         },
+         "effective_inflow": {"bottom_hpa": f(p.ebottom), "top_hpa": f(p.etop), "bottom_m_agl": f(p.ebotm), "top_m_agl": f(p.etopm), "esrh_m2s2": f(p.right_esrh)},
+         "storm_motion": {
+-            "label": a.sm_label.clone().unwrap_or_else(|| "Bunkers Right".into()),
++            "label": a.sm_label.clone().unwrap_or_else(|| if p.latitude() < 0.0 { "Bunkers Left".into() } else { "Bunkers Right".into() }),
++            "used": comp(p.storm_motion()),
++            "helicity_sign": "cyclonic positive",
+             "right": comp((p.srwind.0, p.srwind.1)),
+             "left": comp((p.srwind.2, p.srwind.3)),
+             "corfidi_up": comp(d.corfidi_up), "corfidi_down": comp(d.corfidi_dn),
+diff --git a/tools/rustwx/crates/rw-soundings/src/api.rs b/tools/rustwx/crates/rw-soundings/src/api.rs
+index b482ace..2abaa72 100644
+--- a/tools/rustwx/crates/rw-soundings/src/api.rs
++++ b/tools/rustwx/crates/rw-soundings/src/api.rs
+@@ -10,7 +10,7 @@ pub(crate) fn patches(d: &DisplayOpts, a: &Analysis) -> sharppyrs::NativeDiagnos
+         p.push(sharppyrs::NativeDiagnosticPatch::blank(*k, id.clone()));
+     }
+     if let Some(label) = &a.sm_label {
+-        let (u, v) = (a.prof.srwind.0, a.prof.srwind.1);
++        let (u, v) = a.prof.storm_motion();
+         let dir = (-u).atan2(-v).to_degrees().rem_euclid(360.0);
+         p.push(sharppyrs::NativeDiagnosticPatch::replace(
+             sharppyrs::DiagnosticTablePanelKind::Kinematics,
+diff --git a/tools/rustwx/crates/rw-wrfbatch/src/bin/compare.rs b/tools/rustwx/crates/rw-wrfbatch/src/bin/compare.rs
+index 4ebcca5..7f9aa9c 100644
+--- a/tools/rustwx/crates/rw-wrfbatch/src/bin/compare.rs
++++ b/tools/rustwx/crates/rw-wrfbatch/src/bin/compare.rs
+@@ -2469,7 +2469,7 @@ fn draw_one_panel(
+     let mut contours = if contour_levels.is_empty() {
+         Vec::new()
+     } else {
+-        vec![rustwx_render::ContourLayer {
++        vec![rustwx_render::ContourLayer { no_extrema: None,
+             data: values.clone(),
+             levels: contour_levels.to_vec(),
+             color: rustwx_render::Color::rgba(20, 20, 20, 255),
+diff --git a/tools/rustwx/crates/rw-wrfbatch/src/bin/ensbatch.rs b/tools/rustwx/crates/rw-wrfbatch/src/bin/ensbatch.rs
+index ca06ddc..ff754f1 100644
+--- a/tools/rustwx/crates/rw-wrfbatch/src/bin/ensbatch.rs
++++ b/tools/rustwx/crates/rw-wrfbatch/src/bin/ensbatch.rs
+@@ -1194,7 +1194,7 @@ fn render_product(
+             // so the map, basemap and chrome are the panel's own.
+             let mut contours = Vec::with_capacity(members);
+             for (number, grid) in stack.members() {
+-                contours.push(ContourLayer {
++                contours.push(ContourLayer { no_extrema: None,
+                     data: grid
+                         .iter()
+                         .map(|value| if value.is_finite() { *value as f32 } else { f32::NAN })
+diff --git a/tools/rustwx/crates/rw-wrfbatch/src/bin/hex_points.rs b/tools/rustwx/crates/rw-wrfbatch/src/bin/hex_points.rs
+index b888c3c..8141826 100644
+--- a/tools/rustwx/crates/rw-wrfbatch/src/bin/hex_points.rs
++++ b/tools/rustwx/crates/rw-wrfbatch/src/bin/hex_points.rs
+@@ -1151,6 +1151,25 @@ fn panel_axes(img: &mut RgbaImage, p: &Panel, title: &str, unit: &str, xs: &[f64
+     step
+ }
+ 
++/// The x span of the bar for the precipitation that fell between two times drawn at `x_prev` and `x`: the middle
++/// 70 per cent of that interval, inside the panel frame `[x0, x1]`.
++///
++/// THE BREAKAGE THIS PREVENTS (render-anywhere item 68, verify-4, 22 Nov 2026): each bar was centred on the time
++/// that ends its interval, so the last one reached 0.35 of an interval past the last time: on a 3-hour meteogram at
++/// Mount Kinabalu and Longyearbyen it ran over the panel frame to the picture's edge. Any run where it rains in the
++/// last interval.
++fn precip_bar_span(x_prev: f64, x: f64, x0: f64, x1: f64) -> (f64, f64) {
++    let dx = x - x_prev;
++    let inset = dx * 0.15;
++    let (mut left, mut right) = (x_prev + inset, x - inset);
++    if right - left < 4.0 {
++        let mid = 0.5 * (x_prev + x);
++        left = mid - 2.0;
++        right = mid + 2.0;
++    }
++    (left.max(x0), right.min(x1))
++}
++
+ fn padded(lo: f64, hi: f64, min_span: f64) -> (f64, f64) {
+     // No valid samples: retain a labelled empty panel with a finite axis.
+     let (lo, hi) = if lo.is_finite() && hi.is_finite() && hi >= lo {
+@@ -1295,13 +1314,8 @@ fn draw_meteogram(
+         if amount <= 0.0 {
+             continue;
+         }
+-        let half = ((xs[i] - xs[i - 1]) * 0.35).max(2.0);
+-        let ring = vec![
+-            (xs[i] - half, p.y(0.0)),
+-            (xs[i] + half, p.y(0.0)),
+-            (xs[i] + half, p.y(amount)),
+-            (xs[i] - half, p.y(amount)),
+-        ];
++        let (left, right) = precip_bar_span(xs[i - 1], xs[i], p.x0, p.x1);
++        let ring = vec![(left, p.y(0.0)), (right, p.y(0.0)), (right, p.y(amount)), (left, p.y(amount))];
+         fill_polygon(&mut img, &[ring], Rgba::new(70, 150, 90), None);
+     }
+     let al: Vec<(f64, f64)> = xs.iter().zip(precip.iter()).map(|(x, v)| (*x, p.y(*v))).collect();
+@@ -1683,6 +1697,44 @@ mod tests {
+         assert!(x > 80.0 && x < 900.0);
+     }
+ 
++    /// render-anywhere item 68 (verify-4, 22 Nov 2026): the meteogram's last precipitation bar ran past the panel
++    /// frame to the picture's edge at Mount Kinabalu and Longyearbyen. A 3-hour meteogram with rain in every hour,
++    /// the last the heaviest: no bar pixel lies right of the frame, and every bar sits inside its own interval.
++    #[test]
++    fn every_precipitation_bar_stays_inside_the_meteogram_frame() {
++        let point = parse_points("Mount Kinabalu@6.075,116.558").unwrap().remove(0);
++        let init = Timestamp::parse("2026-11-22_12:00:00").unwrap();
++        let valid: Vec<Timestamp> = (12..16).map(|h| Timestamp::parse(&format!("2026-11-22_{h:02}:00:00")).unwrap()).collect();
++        let s = Series {
++            leads_h: vec![0.0, 1.0, 2.0, 3.0],
++            valid,
++            t2_f: vec![45.0, 44.0, 43.0, 43.0],
++            td2_f: vec![41.0, 41.0, 41.0, 42.0],
++            wind_kt: vec![5.0; 4],
++            u10_kt: vec![3.0; 4],
++            v10_kt: vec![4.0; 4],
++            mslp_hpa: vec![1010.0, 1010.5, 1011.0, 1011.0],
++            precip_in: vec![0.0, 0.05, 0.12, 0.40],
++            psfc_hpa: vec![700.0; 4],
++            terrain_m: 3000.0,
++        };
++        let dir = std::env::temp_dir().join(format!("hexpoints-item68-{}", std::process::id()));
++        std::fs::create_dir_all(&dir).unwrap();
++        let file = dir.join("meteogram.png");
++        draw_meteogram(&file, &s, &point, "Meteogram", None, &init).unwrap();
++        let img = image::open(&file).unwrap().to_rgba8();
++        let _ = std::fs::remove_dir_all(&dir);
++        // The frame is x 110..1350 of a 1400-px picture; the bars are the only (70, 150, 90) pixels.
++        let bar = |x: u32, y: u32| { let p = img.get_pixel(x, y).0; p[0] == 70 && p[1] == 150 && p[2] == 90 };
++        let (w, h) = img.dimensions();
++        let outside: usize = (1351..w).flat_map(|x| (0..h).map(move |y| (x, y))).filter(|&(x, y)| bar(x, y)).count();
++        assert_eq!(outside, 0, "bar pixels right of the frame");
++        let inside: usize = (110..1351).flat_map(|x| (0..h).map(move |y| (x, y))).filter(|&(x, y)| bar(x, y)).count();
++        assert!(inside > 1000, "the bars are drawn ({inside} px)");
++        let (l, r) = precip_bar_span(1000.0, 1310.0, 110.0, 1350.0);
++        assert!(l > 1000.0 && r < 1310.0 && r - l > 200.0);
++    }
++
+     #[test]
+     fn storm_readouts_are_left_out_on_high_ground_with_no_cape() {
+         assert!(!storm_readouts_apply(8000.0, 0.0));
+diff --git a/tools/rustwx/crates/rw-wrfbatch/src/cf_grid.rs b/tools/rustwx/crates/rw-wrfbatch/src/cf_grid.rs
+index 8394662..2c983cb 100644
+--- a/tools/rustwx/crates/rw-wrfbatch/src/cf_grid.rs
++++ b/tools/rustwx/crates/rw-wrfbatch/src/cf_grid.rs
+@@ -302,23 +302,7 @@ impl CfGrid {
+         lat.par_chunks_mut(nx)
+             .zip(lon.par_chunks_mut(nx))
+             .zip(order.par_chunks_mut(nx))
+-            .for_each(|((a, b), idx)| {
+-                // A westward axis must be reversed together with its values
+-                // before locating the cyclic seam.
+-                if b.windows(2)
+-                    .find(|p| (p[1] - p[0]).abs() < 180. && p[1] != p[0])
+-                    .is_some_and(|p| p[1] < p[0])
+-                {
+-                    a.reverse();
+-                    b.reverse();
+-                    idx.reverse();
+-                }
+-                if let Some(k) = b.windows(2).position(|p| p[1] - p[0] < -180.) {
+-                    a.rotate_left(k + 1);
+-                    b.rotate_left(k + 1);
+-                    idx.rotate_left(k + 1);
+-                }
+-            });
++            .for_each(|((a, b), idx)| order_row(a, b, idx));
+         let source = file
+             .attribute("source")
+             .and_then(|a| a.as_string().map(str::to_string))
+@@ -436,6 +420,58 @@ impl CfGrid {
+     }
+ }
+ 
++/// One row of a CF grid as one eastward run of longitudes the renderer can read as a regular axis.
++///
++/// A westward axis is reversed together with its values. A whole circle with no repeated end column starts at the
++/// cyclic seam (-180), as before. Any other row keeps the order it was written in, made contiguous: each step back
++/// across 180 adds 360, so a grid 160..216 E (or -200..-144) reads 160..216 and a whole circle with a repeated end
++/// column reads -180..180.
++///
++/// THE BREAKAGE THIS PREVENTS (render-anywhere items 48 and 67, 22 Nov 2026): the longitudes were folded into
++/// -180..180 and the row was turned to start at the fold, so a grid that crossed 180 without covering the globe
++/// became -180..-144 then 160..180 (or 180..216 then 160..180 after a recentre): the renderer reads a regular axis
++/// from its first two columns, so only the part east of 180 was drawn (the Bering Sea storm zooms' blank slab); a
++/// grid 130..186 behind a frame west of 180 rendered almost nothing; and a whole circle with its end column repeated
++/// started with two equal columns, so it rendered nothing at all.
++pub(crate) fn order_row(a: &mut [f32], b: &mut [f32], idx: &mut [usize]) {
++    let n = b.len();
++    if n < 2 {
++        return;
++    }
++    if b.windows(2)
++        .find(|p| (p[1] - p[0]).abs() < 180. && p[1] != p[0])
++        .is_some_and(|p| p[1] < p[0])
++    {
++        a.reverse();
++        b.reverse();
++        idx.reverse();
++    }
++    let delta = |x: f32, y: f32| {
++        let d = f64::from(y) - f64::from(x);
++        if d > 180. { d - 360. } else if d < -180. { d + 360. } else { d }
++    };
++    let span: f64 = b.windows(2).map(|p| delta(p[0], p[1])).sum();
++    let step = span / (n - 1) as f64;
++    let repeated_end = step > 0. && delta(b[0], b[n - 1]).abs() < 0.5 * step;
++    let whole_without_repeat =
++        step > 0. && !repeated_end && ((n as f64 * step) - 360.).abs() <= (0.5 * step).max(1e-6);
++    if whole_without_repeat {
++        if let Some(k) = b.windows(2).position(|p| p[1] - p[0] < -180.) {
++            a.rotate_left(k + 1);
++            b.rotate_left(k + 1);
++            idx.rotate_left(k + 1);
++        }
++        return;
++    }
++    let mut shift = 0f32;
++    for i in 1..n {
++        if b[i] + shift < b[i - 1] - 180. {
++            shift += 360.;
++        }
++        b[i] += shift;
++    }
++}
++
+ /// A rectangle of source indices. The panel frame itself uses the exact requested bounds.
+ pub fn window(
+     lat: &[f32],
+@@ -471,6 +507,54 @@ pub fn window(
+         .collect())
+ }
+ 
++#[cfg(test)]
++mod seam_tests {
++    use super::order_row;
++
++    fn folded(lons: impl Iterator<Item = f64>) -> Vec<f32> {
++        lons.map(|x| ((x + 180.).rem_euclid(360.) - 180.) as f32).collect()
++    }
++
++    fn run(mut lon: Vec<f32>) -> (Vec<f32>, Vec<usize>) {
++        let mut lat = vec![0f32; lon.len()];
++        let mut idx: Vec<usize> = (0..lon.len()).collect();
++        order_row(&mut lat, &mut lon, &mut idx);
++        (lon, idx)
++    }
++
++    /// render-anywhere items 48 and 67 (22 Nov 2026): a grid across 180 rendered only its part east of 180, and a whole
++    /// circle with a repeated end column rendered nothing. Every row comes out as one regular eastward axis.
++    #[test]
++    fn a_row_across_180_reads_as_one_regular_eastward_axis() {
++        let regular = |lon: &[f32]| {
++            let step = lon[1] - lon[0];
++            step > 0.0 && lon.windows(2).all(|p| ((p[1] - p[0]) - step).abs() < 1e-3)
++        };
++        // 160..216 E, written either way round 180: 160..216 in the written order.
++        for start in [160.0, -200.0] {
++            let (lon, idx) = run(folded((0..57).map(|i| start + i as f64)));
++            assert!(regular(&lon), "{lon:?}");
++            assert_eq!((lon[0], lon[56]), (160.0, 216.0));
++            assert_eq!(idx, (0..57).collect::<Vec<_>>());
++        }
++        // A whole circle with its end column repeated: -180..180, no two equal columns.
++        let (lon, _) = run(folded((0..361).map(|i| -180.0 + i as f64)));
++        assert!(regular(&lon) && lon[0] == -180.0 && lon[360] == 180.0, "{:?}", &lon[..3]);
++        // A grid ending at exactly 180.
++        let (lon, _) = run(folded((0..5).map(|i| 176.0 + i as f64)));
++        assert_eq!(lon, vec![176.0, 177.0, 178.0, 179.0, 180.0]);
++        // A whole circle with no repeat (0..359) starts at the seam, as before.
++        let (lon, idx) = run(folded((0..360).map(|i| i as f64)));
++        assert_eq!((lon[0], lon[359], idx[0]), (-180.0, 179.0, 180));
++        // A westward row is reversed with its values.
++        let (lon, idx) = run(folded((0..5).map(|i| 10.0 - i as f64)));
++        assert_eq!((lon, idx), (vec![6.0, 7.0, 8.0, 9.0, 10.0], vec![4, 3, 2, 1, 0]));
++        // A US row is untouched.
++        let (lon, idx) = run(folded((0..71).map(|i| -130.0 + i as f64)));
++        assert_eq!((lon[0], lon[70], idx[0]), (-130.0, -60.0, 0));
++    }
++}
++
+ #[cfg(test)]
+ mod tests {
+     use super::*;
+diff --git a/tools/rustwx/crates/rw-wrfbatch/src/cf_render.rs b/tools/rustwx/crates/rw-wrfbatch/src/cf_render.rs
+index 43ad90f..b703ae7 100644
+--- a/tools/rustwx/crates/rw-wrfbatch/src/cf_render.rs
++++ b/tools/rustwx/crates/rw-wrfbatch/src/cf_render.rs
+@@ -458,7 +458,7 @@ fn run(mut args: Args) -> Result<(), String> {
+                 .count();
+             contour_metrics.push(serde_json::json!({"variable":name,"source":companion.source,"level":level,"region_cells":region.len(),"region_at_or_above":above}));
+             contour_details.push(format!("{name}={level} ({})", companion.source));
+-            contours.push(ContourLayer {
++            contours.push(ContourLayer { no_extrema: None,
+                 data: values,
+                 levels: vec![level],
+                 color: Color::rgba(16, 16, 16, 255),
+diff --git a/tools/rustwx/crates/rw-wrfbatch/src/coverage.rs b/tools/rustwx/crates/rw-wrfbatch/src/coverage.rs
+index 29e9578..466f4c3 100644
+--- a/tools/rustwx/crates/rw-wrfbatch/src/coverage.rs
++++ b/tools/rustwx/crates/rw-wrfbatch/src/coverage.rs
+@@ -94,7 +94,7 @@ pub fn outline_layer(unobserved: &[bool]) -> Option<ContourLayer> {
+     if !any || all {
+         return None;
+     }
+-    Some(ContourLayer {
++    Some(ContourLayer { no_extrema: None,
+         data: unobserved.iter().map(|cell| if *cell { 1.0 } else { 0.0 }).collect(),
+         levels: vec![0.5],
+         color: NO_COVERAGE_LINE,
+diff --git a/tools/rustwx/crates/rw-wrfbatch/src/da_sheet.rs b/tools/rustwx/crates/rw-wrfbatch/src/da_sheet.rs
+index eb732ad..14e94ae 100644
+--- a/tools/rustwx/crates/rw-wrfbatch/src/da_sheet.rs
++++ b/tools/rustwx/crates/rw-wrfbatch/src/da_sheet.rs
+@@ -1795,7 +1795,7 @@ fn stamp_sheet(options: &Options, scratch: &Path) -> Result<Drawn, String> {
+                     for threshold in &thresholds {
+                         let contours = stack
+                             .members()
+-                            .map(|(number, plane)| ContourLayer {
++                            .map(|(number, plane)| ContourLayer { no_extrema: None,
+                                 data: plane.iter().map(|value| style.convert(*value)).collect(),
+                                 levels: vec![*threshold],
+                                 color: parse_color(member_color(number)),
+diff --git a/tools/rustwx/crates/rw-wrfbatch/src/ensemble_products.rs b/tools/rustwx/crates/rw-wrfbatch/src/ensemble_products.rs
+index d2fcd15..d894cc5 100644
+--- a/tools/rustwx/crates/rw-wrfbatch/src/ensemble_products.rs
++++ b/tools/rustwx/crates/rw-wrfbatch/src/ensemble_products.rs
+@@ -484,7 +484,7 @@ pub fn render(path: &Path, out: &Path, fields: &[String], domain: &str,
+                 typed_shape(&file, &paint_name, &[&threshold_dim, &word_dim, "south_north", "west_east"], &[count, words, ny, nx])?;
+                 let masks = file.read_array::<u64>(&paint_name).map_err(|e| e.to_string())?;
+                 let masks = masks.as_slice().ok_or("paintball words are not contiguous")?;
+-                let contours = (0..members).map(|member| ContourLayer {
++                let contours = (0..members).map(|member| ContourLayer { no_extrema: None,
+                     data: (0..ny * nx).map(|cell| if counts[cell] != members as f32 { f32::NAN }
+                         else { ((masks[(index * words + member / 64) * ny * nx + cell] >> (member % 64)) & 1) as f32 }).collect(),
+                     levels: vec![0.5], color: crate::annotate::parse_color(rustwx_ensemble::member_color(member as u32 + 1)),
+diff --git a/tools/rustwx/crates/rw-wrfbatch/src/fire_observations.rs b/tools/rustwx/crates/rw-wrfbatch/src/fire_observations.rs
+index f151f4d..f44674f 100644
+--- a/tools/rustwx/crates/rw-wrfbatch/src/fire_observations.rs
++++ b/tools/rustwx/crates/rw-wrfbatch/src/fire_observations.rs
+@@ -122,7 +122,7 @@ pub fn overlay(
+         serde_json::to_vec_pretty(&receipt).map_err(|e| e.to_string())?,
+     )
+     .map_err(|e| e.to_string())?;
+-    Ok(Some(ContourLayer {
++    Ok(Some(ContourLayer { no_extrema: None,
+         data: full,
+         levels: vec![0.],
+         color: Color::rgba(0, 170, 225, 255),
+diff --git a/tools/rustwx/crates/rw-wrfbatch/src/sfire.rs b/tools/rustwx/crates/rw-wrfbatch/src/sfire.rs
+index 92e3d05..acca4fd 100644
+--- a/tools/rustwx/crates/rw-wrfbatch/src/sfire.rs
++++ b/tools/rustwx/crates/rw-wrfbatch/src/sfire.rs
+@@ -280,14 +280,14 @@ pub fn render(products:&[String],config:&RenderConfig<'_>) -> Result<(usize,usiz
+                 let mut overlays=config.overlays.cloned().unwrap_or_default();
+                 overlays.labels.extend(graticule_labels(&lat,&lon,shape));
+                 let mut contours=Vec::new();
+-                for coordinates in [&lat,&lon] {contours.push(ContourLayer {data:coordinates.clone(),levels:graticule(coordinates),
++                for coordinates in [&lat,&lon] {contours.push(ContourLayer { no_extrema: None,data:coordinates.clone(),levels:graticule(coordinates),
+                     color:Color::rgba(90,98,106,155),width:1,labels:true,show_extrema:false,pattern:Default::default(),major_every:None,major_width:None});}
+                 let output_path=map_path(config.out_dir,&folder,slug,&time);
+                 let observed_overlay=crate::fire_observations::overlay(&file,record,&time,&lat,&lon,&lfn,
+                     shape,fdx,fdy,&output_path)?;
+                 let overlay_label=if observed_overlay.is_some() {" | model red, observed cyan"} else {""};
+                 if let Some(observed)=observed_overlay {contours.push(observed);}
+-                contours.push(ContourLayer {data:lfn,levels:vec![0.0],color:Color::rgba(88,12,25,255),
++                contours.push(ContourLayer { no_extrema: None,data:lfn,levels:vec![0.0],color:Color::rgba(88,12,25,255),
+                     width:3,labels:false,show_extrema:false,pattern:Default::default(),major_every:None,major_width:None});
+                 let grid_label=match (attr("DX"),attr("SR_X")) { (Some(dx),Some(sr)) if sr>0.=>format!("{} m fire grid",(dx as f32)/(sr as f32)),_=>format!("{} x {} fire grid",shape[1],shape[0])};
+                 render_panel_with_rgba(PanelRequest {lat_deg:&lat,lon_deg:&lon,projection:projection.as_ref(),ny:shape[0],nx:shape[1],values,
+diff --git a/tools/rustwx/vendor/sharppyrs/src/derived.rs b/tools/rustwx/vendor/sharppyrs/src/derived.rs
+index fa5d8a0..9681879 100644
+--- a/tools/rustwx/vendor/sharppyrs/src/derived.rs
++++ b/tools/rustwx/vendor/sharppyrs/src/derived.rs
+@@ -240,7 +240,12 @@ impl DerivedParams {
+         let mupcl = &prof.mupcl;
+         let sfcpcl = &prof.sfcpcl;
+         let mlpcl = &prof.mlpcl;
+-        let (rstu, rstv, lstu, lstv) = prof.srwind;
++        // The storm motion and the other mover, and the sign that makes a helicity cyclonic positive: north of the
++        // equator the Bunkers right mover and +1, exactly SHARPpy's; south of it the left mover and -1, as the
++        // products door's maps and soundings take them (render-anywhere item 69).
++        let (rstu, rstv) = prof.storm_motion();
++        let (lstu, lstv) = prof.other_mover();
++        let cyc = prof.cyclonic_sign();
+         let sfc_pres = inner.sfc_pressure();
+ 
+         // Pressures of the fixed AGL levels used throughout (log-p interp by
+@@ -312,12 +317,12 @@ impl DerivedParams {
+         d.srw_sfc_500m = mean_wind(inner, sfc_pres, p500m, rstu, rstv);
+ 
+         // --- helicity ------------------------------------------------------
+-        d.srh500 = helicity(inner, 0.0, 500.0, rstu, rstv);
+-        d.srh1km = helicity(inner, 0.0, 1000.0, rstu, rstv);
+-        d.srh3km = helicity(inner, 0.0, 3000.0, rstu, rstv);
++        d.srh500 = cyc * helicity(inner, 0.0, 500.0, rstu, rstv);
++        d.srh1km = cyc * helicity(inner, 0.0, 1000.0, rstu, rstv);
++        d.srh3km = cyc * helicity(inner, 0.0, 3000.0, rstu, rstv);
+         d.right_esrh = prof.right_esrh;
+         let left_esrh = if qc(prof.ebotm) && qc(prof.etopm) {
+-            helicity(inner, prof.ebotm, prof.etopm, lstu, lstv)
++            cyc * helicity(inner, prof.ebotm, prof.etopm, lstu, lstv)
+         } else {
+             f64::NAN
+         };
+@@ -472,27 +477,16 @@ impl DerivedParams {
+             let ebwd_ms = kts2ms(ebwspd);
+             d.right_scp = composites::scp(mupcl.bplus, d.right_esrh, ebwd_ms).unwrap_or(f64::NAN);
+             d.left_scp = composites::scp(mupcl.bplus, left_esrh, ebwd_ms).unwrap_or(f64::NAN);
+-            let stp_esrh = if prof.latitude() < 0.0 {
+-                -left_esrh
+-            } else {
+-                d.right_esrh
+-            };
++            // Cyclonic positive in either hemisphere (item 69): the effective SRH is already the cyclonic mover's.
+             d.stp_cin =
+-                composites::stp_cin(mlpcl.bplus, stp_esrh, ebwd_ms, mlpcl.lclhght, mlpcl.bminus)
++                composites::stp_cin(mlpcl.bplus, d.right_esrh, ebwd_ms, mlpcl.lclhght, mlpcl.bminus)
+                     .unwrap_or(f64::NAN);
+-            if prof.latitude() < 0.0 {
+-                d.stp_cin = -d.stp_cin;
+-            }
+         } else {
+             d.right_scp = 0.0;
+             d.left_scp = 0.0;
+             d.stp_cin = 0.0;
+         }
+-        let fixed_srh = if prof.latitude() < 0.0 {
+-            helicity(inner, 0.0, 1000.0, lstu, lstv)
+-        } else {
+-            d.srh1km
+-        };
++        let fixed_srh = d.srh1km;
+         d.stp_fixed = composites::stp_fixed(sfcpcl.bplus, sfcpcl.lclhght, fixed_srh, shr06_ms)
+             .unwrap_or(f64::NAN);
+         // With a constant wind column, Bunkers' deviation vector is
+@@ -504,7 +498,7 @@ impl DerivedParams {
+         if constant_wind {
+             d.right_scp = 0.0;
+             d.left_scp = 0.0;
+-            d.stp_cin = if prof.latitude() < 0.0 { -0.0 } else { 0.0 };
++            d.stp_cin = 0.0;
+             d.stp_fixed = 0.0;
+         }
+         d.sweat = {
+@@ -568,10 +562,8 @@ impl DerivedParams {
+         ));
+         // EHI (sharpmod `derived.ehi`): SBCAPE x SRH with the active cached
+         // Bunkers right mover.
+-        d.ehi_0_1km = composites::ehi(sfcpcl.bplus, helicity(inner, 0.0, 1000.0, rstu, rstv))
+-            .unwrap_or(f64::NAN);
+-        d.ehi_0_3km = composites::ehi(sfcpcl.bplus, helicity(inner, 0.0, 3000.0, rstu, rstv))
+-            .unwrap_or(f64::NAN);
++        d.ehi_0_1km = composites::ehi(sfcpcl.bplus, d.srh1km).unwrap_or(f64::NAN);
++        d.ehi_0_3km = composites::ehi(sfcpcl.bplus, d.srh3km).unwrap_or(f64::NAN);
+         // VGP (sharpmod): sqrt(SBCAPE) * (0-4 km shear [m/s] / 4000 m).
+         d.vgp = {
+             let sh = kts2ms(mag_c(shear(inner, sfc_pres, p4km)));
+diff --git a/tools/rustwx/vendor/sharppyrs/src/panels/hazard.rs b/tools/rustwx/vendor/sharppyrs/src/panels/hazard.rs
+index 79b959e..8f3c133 100644
+--- a/tools/rustwx/vendor/sharppyrs/src/panels/hazard.rs
++++ b/tools/rustwx/vendor/sharppyrs/src/panels/hazard.rs
+@@ -25,22 +25,18 @@ fn classify(prof: &Profile, dv: &DerivedParams, style: &SkewTStyle) -> (&'static
+ 
+     // lr1 = lapse_rate(0, 1000 m AGL) on virtual temperature, like the vendored params.
+     let lr1 = sharprs::params::indices::lapse_rate(inner, 0.0, 1000.0, false).unwrap_or(f64::NAN);
+-    let mut stp_eff = dv.stp_cin;
+-    let mut stp_fixed = dv.stp_fixed;
++    // Cyclonic positive in either hemisphere already (render-anywhere item 69).
++    let stp_eff = dv.stp_cin;
++    let stp_fixed = dv.stp_fixed;
+     // right_srw_4_6km: SR wind over the 4-6 km AGL layer, right mover.
+     let p4 = inner.pres_at_height(inner.to_msl(4000.0));
+     let p6 = inner.pres_at_height(inner.to_msl(6000.0));
+-    let srw_4_6km = sharprs::winds::sr_wind(inner, p4, p6, prof.srwind.0, prof.srwind.1, -1.0)
++    let (smu, smv) = prof.storm_motion();
++    let srw_4_6km = sharprs::winds::sr_wind(inner, p4, p6, smu, smv, -1.0)
+         .map(|(u, v)| u.hypot(v))
+         .unwrap_or(f64::NAN);
+-    let mut esrh = prof.right_esrh;
+-    let mut srh1km = dv.srh1km;
+-    if prof.latitude() < 0.0 {
+-        stp_eff = -stp_eff;
+-        stp_fixed = -stp_fixed;
+-        esrh = -esrh;
+-        srh1km = -srh1km;
+-    }
++    let esrh = prof.right_esrh;
++    let srh1km = dv.srh1km;
+     let sfc_8km_shear = if qc(dv.sfc_8km_shear.0) {
+         dv.sfc_8km_shear.0.hypot(dv.sfc_8km_shear.1)
+     } else {
+diff --git a/tools/rustwx/vendor/sharppyrs/src/panels/hodo.rs b/tools/rustwx/vendor/sharppyrs/src/panels/hodo.rs
+index 877bc7d..c951c41 100644
+--- a/tools/rustwx/vendor/sharppyrs/src/panels/hodo.rs
++++ b/tools/rustwx/vendor/sharppyrs/src/panels/hodo.rs
+@@ -341,6 +341,9 @@ fn draw_smv(p: &Painter, g: &Geom, fonts: &Fonts, prof: &Profile, style: &SkewTS
+     // Effective inflow layer markers: lines from the right mover to the
+     // interpolated wind at the layer bottom/top.
+     if qc(prof.etop) && qc(prof.ebottom) {
++        // From the storm motion the helicity is about: the left mover south of the equator (item 69).
++        let (smu, smv) = prof.storm_motion();
++        let (rx, ry) = g.uv_to_pix(smu, smv);
+         let (utop, vtop) = prof.inner.interp_wind(prof.etop);
+         let (ubot, vbot) = prof.inner.interp_wind(prof.ebottom);
+         let eff = Stroke::new(1.0, EFF_INFLOW_COLOR);
+diff --git a/tools/rustwx/vendor/sharppyrs/src/panels/index_board.rs b/tools/rustwx/vendor/sharppyrs/src/panels/index_board.rs
+index 6500ec2..1f41442 100644
+--- a/tools/rustwx/vendor/sharppyrs/src/panels/index_board.rs
++++ b/tools/rustwx/vendor/sharppyrs/src/panels/index_board.rs
+@@ -1198,7 +1198,9 @@ impl Board<'_> {
+         let value_ws = [srh_w, shear_w, vector_w, srw_w];
+         // Two-line headers: short label on top, unit on a small second line.
+         let units = ["m2/s2", "kt", "\u{b0}/kt", "\u{b0}/kt"];
+-        for (i, hh) in ["SRH", "Shear", "MnWind", "SRW"].iter().enumerate() {
++        // South of the equator the helicity is the left mover's, cyclonic positive (render-anywhere item 69).
++        let srh_head = if self.prof.latitude() < 0.0 && self.prof.storm_override.is_none() { "SRH LM" } else { "SRH" };
++        for (i, hh) in [srh_head, "Shear", "MnWind", "SRW"].iter().enumerate() {
+             self.text(
+                 p,
+                 self.cell(value_xs[i], y, value_ws[i]),
+diff --git a/tools/rustwx/vendor/sharppyrs/src/panels/slinky.rs b/tools/rustwx/vendor/sharppyrs/src/panels/slinky.rs
+index 02976ec..ab96e3a 100644
+--- a/tools/rustwx/vendor/sharppyrs/src/panels/slinky.rs
++++ b/tools/rustwx/vendor/sharppyrs/src/panels/slinky.rs
+@@ -114,7 +114,7 @@ pub fn draw(painter: &Painter, rect: Rect, prof: &Profile, dv: &DerivedParams, s
+     }
+ 
+     // Storm motion vector (right mover), scaled to 3000 m in slinky space.
+-    let (smu, smv) = (prof.srwind.0, prof.srwind.1);
++    let (smu, smv) = prof.storm_motion(); // the cyclonic mover (render-anywhere item 69)
+     if qc(smu) && qc(smv) {
+         let m = smu.hypot(smv);
+         if m > 0.0 {
+diff --git a/tools/rustwx/vendor/sharppyrs/src/panels/srwinds.rs b/tools/rustwx/vendor/sharppyrs/src/panels/srwinds.rs
+index 777817e..97631bb 100644
+--- a/tools/rustwx/vendor/sharppyrs/src/panels/srwinds.rs
++++ b/tools/rustwx/vendor/sharppyrs/src/panels/srwinds.rs
+@@ -180,7 +180,7 @@ pub fn draw(painter: &Painter, rect: Rect, prof: &Profile, dv: &DerivedParams, s
+     // ------------------------------------------------------------------
+     // Data
+     // ------------------------------------------------------------------
+-    let (smu, smv) = (prof.srwind.0, prof.srwind.1);
++    let (smu, smv) = prof.storm_motion(); // the cyclonic mover (render-anywhere item 69)
+     if !qc(smu) || !qc(smv) {
+         return;
+     }
+diff --git a/tools/rustwx/vendor/sharppyrs/src/panels/stp.rs b/tools/rustwx/vendor/sharppyrs/src/panels/stp.rs
+index 4d70aca..c282865 100644
+--- a/tools/rustwx/vendor/sharppyrs/src/panels/stp.rs
++++ b/tools/rustwx/vendor/sharppyrs/src/panels/stp.rs
+@@ -304,14 +304,10 @@ pub fn draw(painter: &Painter, rect: Rect, prof: &Profile, dv: &DerivedParams, s
+     } else {
+         f64::NAN
+     };
+-    let mut esrh = prof.right_esrh;
+-    let mut stpc = dv.stp_cin;
+-    let mut stpf = dv.stp_fixed;
+-    if prof.latitude() < 0.0 {
+-        esrh = -esrh;
+-        stpc = -stpc;
+-        stpf = -stpf;
+-    }
++    // Cyclonic positive in either hemisphere already (render-anywhere item 69).
++    let esrh = prof.right_esrh;
++    let stpc = dv.stp_cin;
++    let stpf = dv.stp_fixed;
+ 
+     draw_stp(&painter, &g, style, stpc);
+     draw_prob_box(
+diff --git a/tools/rustwx/vendor/sharppyrs/src/panels/streamwiseness.rs b/tools/rustwx/vendor/sharppyrs/src/panels/streamwiseness.rs
+index f95283c..4d4c15c 100644
+--- a/tools/rustwx/vendor/sharppyrs/src/panels/streamwiseness.rs
++++ b/tools/rustwx/vendor/sharppyrs/src/panels/streamwiseness.rs
+@@ -99,7 +99,7 @@ fn streamwiseness_profile(prof: &Profile) -> Option<StreamwisenessData> {
+     let grid: Vec<f64> = (0..npts).map(|i| i as f64 * STEP_M).collect();
+ 
+     // Bunkers right-mover storm motion (kts -> m/s).
+-    let (storm_u_kt, storm_v_kt) = (prof.srwind.0, prof.srwind.1);
++    let (storm_u_kt, storm_v_kt) = prof.storm_motion(); // the cyclonic mover (render-anywhere item 69)
+     if !qc(storm_u_kt) || !qc(storm_v_kt) {
+         return None;
+     }
+@@ -166,7 +166,8 @@ fn streamwiseness_profile(prof: &Profile) -> Option<StreamwisenessData> {
+             let omega_streamwise = omega_u * (u_sr[i] / sr_speed) + omega_v * (v_sr[i] / sr_speed);
+             let (p, signed_p) = streamwiseness_percent(omega_streamwise, omega_mag);
+             percent[i] = p;
+-            signed[i] = signed_p;
++            // Cyclonic is the positive sign in either hemisphere (item 69).
++            signed[i] = signed_p * prof.cyclonic_sign();
+         }
+     }
+     if !any_usable {
+diff --git a/tools/rustwx/vendor/sharppyrs/src/profile.rs b/tools/rustwx/vendor/sharppyrs/src/profile.rs
+index 40fb0de..3cd35d7 100644
+--- a/tools/rustwx/vendor/sharppyrs/src/profile.rs
++++ b/tools/rustwx/vendor/sharppyrs/src/profile.rs
+@@ -115,8 +115,11 @@ pub struct Profile {
+     /// Bunkers storm motion `(right_u, right_v, left_u, left_v)` (kts),
+     /// parcel-based like the original renderer.
+     pub srwind: (f64, f64, f64, f64),
+-    /// Effective SRH (right mover) (m2/s2).
++    /// Effective SRH (m2/s2) about [`Profile::storm_motion`], cyclonic positive: north of the equator the right
++    /// mover's, as SHARPpy; south of it the left mover's with the sign turned (render-anywhere item 69).
+     pub right_esrh: f64,
++    /// A storm motion (kts) the caller chose in place of the cyclonic Bunkers mover; see [`Profile::storm_motion`].
++    pub storm_override: Option<(f64, f64)>,
+     /// Max 2-6 km AGL lapse rate: `(value C/km, pbot hPa, ptop hPa)`.
+     pub max_lapse_rate_2_6: (f64, f64, f64),
+     /// DCAPE (J/kg).
+@@ -147,6 +150,11 @@ fn storm_readouts_withheld_for(inner: &sharprs::Profile, mucape: f64) -> bool {
+     ground_m > STORM_READOUT_MAX_GROUND_M && !(mucape >= STORM_READOUT_MIN_CAPE)
+ }
+ 
++/// +1 at or north of the equator (and for a column with no latitude), -1 south of it.
++fn cyclonic_sign_at(lat: f64) -> f64 {
++    if lat < 0.0 { -1.0 } else { 1.0 }
++}
++
+ fn clean(v: &[f64], missing: f64) -> Vec<f64> {
+     v.iter()
+         .map(|x| {
+@@ -216,7 +224,11 @@ impl Profile {
+             etopm = inner.to_agl(inner.interp_hght(etop));
+             srwind = extras::bunkers_storm_motion(&inner, &mupcl, ebottom);
+             if qc(ebotm) && qc(etopm) {
+-                right_esrh = extras::helicity(&inner, ebotm, etopm, srwind.0, srwind.1).0;
++                // About the cyclonic mover, cyclonic positive (render-anywhere item 69): north of the equator the
++                // right mover exactly as before, south of it the left mover with the sign turned.
++                let lat = inner.station.latitude;
++                let (su, sv) = if lat < 0.0 { (srwind.2, srwind.3) } else { (srwind.0, srwind.1) };
++                right_esrh = cyclonic_sign_at(lat) * extras::helicity(&inner, ebotm, etopm, su, sv).0;
+             }
+         } else {
+             srwind = winds::non_parcel_bunkers_motion(&inner).unwrap_or((
+@@ -261,6 +273,7 @@ impl Profile {
+             etopm,
+             srwind,
+             right_esrh,
++            storm_override: None,
+             max_lapse_rate_2_6,
+             dcape: dc.dcape,
+             dpcl_ttrace: dc.ttrace,
+@@ -300,6 +313,39 @@ impl Profile {
+     pub fn latitude(&self) -> f64 {
+         self.inner.station.latitude
+     }
++
++    /// +1 north of the equator, -1 south of it: a helicity times this is cyclonic positive.
++    pub fn cyclonic_sign(&self) -> f64 {
++        cyclonic_sign_at(self.latitude())
++    }
++
++    /// The storm motion (kts) every helicity, storm-relative wind and composite of the window is about: the
++    /// caller's when it chose one, else the cyclonic Bunkers mover, the right mover north of the equator and the
++    /// left mover south of it, as the products door's maps and soundings (rw_hex_points) take it.
++    ///
++    /// THE BREAKAGE THIS PREVENTS (render-anywhere item 69, verify-4, 22 Nov 2026): a click at Cape Town at 15Z read
++    /// SFC-1 km -31 and SFC-3 km 23 m2/s2 about the right mover, while the run's own 0-3 km map, titled cyclonic
++    /// positive, read about 160 there and the door's point 163.5: a click on the map contradicted the map. North of
++    /// the equator nothing changes.
++    pub fn storm_motion(&self) -> (f64, f64) {
++        if let Some(sm) = self.storm_override {
++            return sm;
++        }
++        if self.latitude() < 0.0 {
++            (self.srwind.2, self.srwind.3)
++        } else {
++            (self.srwind.0, self.srwind.1)
++        }
++    }
++
++    /// The other Bunkers mover (kts): the left one north of the equator, the right one south of it.
++    pub fn other_mover(&self) -> (f64, f64) {
++        if self.latitude() < 0.0 {
++            (self.srwind.0, self.srwind.1)
++        } else {
++            (self.srwind.2, self.srwind.3)
++        }
++    }
+ }
+ 
+ /// SHARPpy-compatible effective-inflow search using the fast CAPE/CIN solver.
+@@ -434,3 +480,53 @@ mod storm_readout_tests {
+         assert!(low.srwind.0.is_finite(), "{:?}", low.srwind);
+     }
+ }
++
++#[cfg(test)]
++mod southern_helicity_tests {
++    use super::*;
++    use crate::derived::DerivedParams;
++
++    /// A warm, moist column with a hodograph that turns clockwise with height (a northern supercell's), at
++    /// `lat`; `mirror` reflects every wind about the east-west axis (v -> -v), which makes it the southern
++    /// hemisphere's cyclonic twin (counter-clockwise turning).
++    fn column(lat: f64, mirror: bool) -> SoundingData {
++        let n = 40;
++        let hght: Vec<f64> = (0..n).map(|k| 100.0 + 300.0 * k as f64).collect();
++        let pres: Vec<f64> = hght.iter().map(|z| 1000.0 * (-(z - 100.0) / 8000.0).exp()).collect();
++        let tmpc: Vec<f64> = hght.iter().map(|z| 28.0 - 7.0 * (z - 100.0) / 1000.0).collect();
++        let dwpc: Vec<f64> = hght.iter().zip(&tmpc).map(|(z, t)| if *z < 1500.0 { t - 4.0 } else { t - 4.0 - 6.0 * (z - 1500.0) / 1000.0 }).collect();
++        let mut wdir = vec![];
++        let mut wspd = vec![];
++        for z in &hght {
++            // Southeasterly at the ground veering to westerly by 6 km, strengthening.
++            let f = (z / 6000.0).min(1.0);
++            let dir: f64 = 140.0 + 130.0 * f;
++            wdir.push(if mirror { (180.0 - dir).rem_euclid(360.0) } else { dir });
++            wspd.push(10.0 + 40.0 * f);
++        }
++        SoundingData { pres, hght, tmpc, dwpc, wdir, wspd, omeg: None, latitude: Some(lat), longitude: Some(18.4), missing: None }
++    }
++
++    /// render-anywhere item 69 (verify-4, 22 Nov 2026): a click at Cape Town read SFC-1 km -31 and SFC-3 km 23 m2/s2
++    /// about the right mover while the run's own map, cyclonic positive about the left mover, read about 160 there.
++    /// The southern twin of a northern supercell column must read the northern column's helicity, positive, and its
++    /// storm motion must be the mirror of the northern right mover (the left mover). North is unchanged.
++    #[test]
++    fn a_southern_column_reckons_helicity_on_the_left_mover_cyclonic_positive() {
++        let north = Profile::new(column(35.0, false)).unwrap();
++        let south = Profile::new(column(-33.9, true)).unwrap();
++        let dn = DerivedParams::compute(&north);
++        let ds = DerivedParams::compute(&south);
++        assert!(dn.srh1km > 20.0 && dn.srh3km > 50.0, "north {} {}", dn.srh1km, dn.srh3km);
++        for (n, s) in [(dn.srh500, ds.srh500), (dn.srh1km, ds.srh1km), (dn.srh3km, ds.srh3km), (dn.right_esrh, ds.right_esrh)] {
++            assert!((n - s).abs() < 1e-6 * n.abs().max(1.0), "north {n} south {s}");
++        }
++        assert!((dn.stp_fixed - ds.stp_fixed).abs() < 1e-9 && (dn.ehi_0_3km - ds.ehi_0_3km).abs() < 1e-9);
++        // Storm motion: the southern one is the mirror of the northern right mover.
++        let (nu, nv) = north.storm_motion();
++        let (su, sv) = south.storm_motion();
++        assert!((nu - su).abs() < 1e-6 && (nv + sv).abs() < 1e-6, "{:?} {:?}", (nu, nv), (su, sv));
++        assert_eq!((nu, nv), (north.srwind.0, north.srwind.1));
++        assert_eq!((su, sv), (south.srwind.2, south.srwind.3));
++    }
++}

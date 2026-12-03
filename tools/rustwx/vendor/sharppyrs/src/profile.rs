@@ -1,5 +1,5 @@
 //! Analysis view-model for the Skew-T widget, backed by
-//! [`sharprs`](https://github.com/FahrenheitResearch/sharprs): the pure-Rust
+//! [`sharprs`](https://github.com/FahrenheitResearch/sharprs) — the pure-Rust
 //! SHARPpy engine. All numerics live in `sharprs`; this struct just computes
 //! and caches, once, everything the widget draws.
 

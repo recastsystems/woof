@@ -1,0 +1,1309 @@
+{
+ "schema": "gpuwm-hex.mpas-rank-ledger/v1",
+ "about": "What one rank of an MPAS-route member holds on its own card (hexcore.mpasphys.rank_ledger).  A row is one physics suite on one build; a term is a group of arrays, the extent it scales with and the measured bytes per unit.  A new suite, build or measured run is a row or a run here, then rank_ledger.refit(row); never a code path.",
+ "rows": [
+  {
+   "id": "mesoscale_reference-55l-hex0.7.0",
+   "suites": [
+    "mesoscale_reference"
+   ],
+   "general": true,
+   "levels": 55,
+   "build": "gpuwm-hex 0.7.0 tree (rank processes release halo round fields after the fence) on the 0.6.2 wheel, gpuwm 3.0.6, fast numerics, one rank process per card",
+   "card": "RTX PRO 6000 Blackwell Server Edition (97,887 MiB, 188 SM)",
+   "about": "MPAS-A mesoscale_reference on 55 levels after the halo-release fix: 24 km on 2 and 4 cards, 15 km on 4 and 3, and the variable globe g2b on 2 and 4; 19 ranks of 260,930 to 664,285 local columns.  A rank that returned cached blocks at most once counts as roomy (24 km on 2 cards returned once, at start); 15 km on 4 returned 15 to 24 times a rank and sets the cached term.  The census terms are the 0.6.2 rank's (the fix removed only referenced dead temporaries, which the census did not count).  The squeezed run is now 15 km on 3 cards: it filled its cards and completed, so what it needs is taken as the free memory it ran in (an empty card's 96,693 MiB).",
+   "process_bytes": 600834048,
+   "terms": [
+    {
+     "name": "rank process (CUDA context and kernel images)",
+     "per": "card",
+     "fit": "process",
+     "bytes": 600834048.0,
+     "from": "each card read 559 to 573 MiB after its rank process started and before any model array (24 km, c2/c4/c8 cards.log)"
+    },
+    {
+     "name": "resident physics fields",
+     "per": "owned column",
+     "fit": "resident physics fields",
+     "bytes": 29243.522,
+     "from": "receipt native-physics-receipt.rankN.json resident_physics.transfers.initial_upload_bytes over the rank's owned columns; 29,237 to 29,244 bytes on all 32 ranks",
+     "levels": "scale"
+    },
+    {
+     "name": "output diagnostics buffers",
+     "per": "local column",
+     "fit": "output diagnostics buffers",
+     "bytes": 5002.157,
+     "from": "receipt native-physics-receipt.rankN.json output_diagnostics.device_buffer_bytes over the rank's local columns; 5,001 to 5,003 bytes on all 32 ranks"
+    },
+    {
+     "name": "arrays with a level dimension: dynamics cell, edge and vertex fields, tendencies, transport stages, physics work arrays (allocation census)",
+     "per": "local column",
+     "levels": "scale",
+     "fit": "census arrays with a level dimension",
+     "bytes": 34468.0,
+     "from": "the row's census: live arrays with 55 to 57 rows, less the receipt terms"
+    },
+    {
+     "name": "arrays with no level dimension: 2D fields, mesh tables, advection coefficients, halo packets (allocation census)",
+     "per": "local column",
+     "levels": "fixed",
+     "fit": "census arrays with no level dimension",
+     "bytes": 3648.0,
+     "from": "the row's census: live arrays with no level dimension"
+    },
+    {
+     "name": "the rest of the measured line: pool block rounding and fragmentation, peak-time transients, halo-held step temporaries, allocations outside CuPy arrays",
+     "per": "local column",
+     "fit": "state and work arrays, per local column, beyond the census",
+     "bytes": 36824.999,
+     "from": "the measured line per local column (what the cards held beyond the terms above: slope over the 12 ranks whose pool never returned a block (24 km on 4 and 8 cards), less the cached work arrays below; edge and vertex arrays are inside it at the measured 3.003 to 3.011 edges and 2.003 to 2.011 vertices per local cell) less the two census terms"
+    },
+    {
+     "name": "the same, the part that does not grow with the mesh (radiation chunk, tiled workspaces, local-memory store)",
+     "per": "card",
+     "fit": "state and work arrays, per card",
+     "bytes": 4655793755.94,
+     "from": "intercept of that line, raised until no measured card of any of the 32 ranks is above it (the 13 km 24 h run, card 7)"
+    },
+    {
+     "name": "cached work arrays the pool keeps while the card has room",
+     "per": "local column",
+     "fit": "cached work arrays",
+     "bytes": 20930.081,
+     "returned_under_pressure": true,
+     "from": "the 15 km run on 4 cards (664,285 local columns) completed 6 h with its fullest card at 92,730 MiB, returning cached blocks at 477 physics boundaries per rank: that card's distance under the roomy runs' line, per local column"
+    }
+   ],
+   "measured_runs": [
+    {
+     "run": "24km-c2",
+     "numerics": "fast",
+     "ranks": [
+      {
+       "rank": 0,
+       "card": 1,
+       "owned_cells": 512007,
+       "local_cells": 517286,
+       "local_edges": 1553613,
+       "local_vertices": 1036328,
+       "card_peak_mib": 67317,
+       "initial_upload_bytes": 14971102616,
+       "diagnostics_buffer_bytes": 2586933484,
+       "pool_releases": 1,
+       "pool_keeps": 431,
+       "pool_bytes_returned": 28969843200
+      },
+      {
+       "rank": 1,
+       "card": 2,
+       "owned_cells": 511995,
+       "local_cells": 517275,
+       "local_edges": 1553582,
+       "local_vertices": 1036308,
+       "card_peak_mib": 67474,
+       "initial_upload_bytes": 14970709512,
+       "diagnostics_buffer_bytes": 2586879052,
+       "pool_releases": 1,
+       "pool_keeps": 431,
+       "pool_bytes_returned": 28791216128
+      }
+     ],
+     "from": "a rented 8-card machine, 26 Nov 2026, leg hexadm-a24c2: GFS 2026-11-25 12Z, 1 h, hourly history, gpuwm-hex 0.6.2 wheel with the 0.7.0 admission and halo-release files over it; whole-card nvidia-smi rows every 1 s of cards reserved for the leg"
+    },
+    {
+     "run": "24km-c4",
+     "numerics": "fast",
+     "ranks": [
+      {
+       "rank": 0,
+       "card": 0,
+       "owned_cells": 255996,
+       "local_cells": 261391,
+       "local_edges": 785976,
+       "local_vertices": 524586,
+       "card_peak_mib": 36109,
+       "initial_upload_bytes": 7485249920,
+       "diagnostics_buffer_bytes": 1307472116,
+       "pool_releases": 0,
+       "pool_keeps": 432,
+       "pool_bytes_returned": 0
+      },
+      {
+       "rank": 1,
+       "card": 1,
+       "owned_cells": 256004,
+       "local_cells": 260981,
+       "local_edges": 784603,
+       "local_vertices": 523623,
+       "card_peak_mib": 36062,
+       "initial_upload_bytes": 7485697200,
+       "diagnostics_buffer_bytes": 1305381504,
+       "pool_releases": 0,
+       "pool_keeps": 432,
+       "pool_bytes_returned": 0
+      },
+      {
+       "rank": 2,
+       "card": 2,
+       "owned_cells": 255999,
+       "local_cells": 260930,
+       "local_edges": 784434,
+       "local_vertices": 523505,
+       "card_peak_mib": 35920,
+       "initial_upload_bytes": 7485477528,
+       "diagnostics_buffer_bytes": 1305121960,
+       "pool_releases": 0,
+       "pool_keeps": 432,
+       "pool_bytes_returned": 0
+      },
+      {
+       "rank": 3,
+       "card": 6,
+       "owned_cells": 256003,
+       "local_cells": 261646,
+       "local_edges": 786824,
+       "local_vertices": 525179,
+       "card_peak_mib": 37196,
+       "initial_upload_bytes": 7485387960,
+       "diagnostics_buffer_bytes": 1308770688,
+       "pool_releases": 0,
+       "pool_keeps": 432,
+       "pool_bytes_returned": 0
+      }
+     ],
+     "from": "a rented 8-card machine, 26 Nov 2026, leg hexadm-a24c4: GFS 2026-11-25 12Z, 1 h, hourly history, gpuwm-hex 0.6.2 wheel with the 0.7.0 admission and halo-release files over it; whole-card nvidia-smi rows every 1 s of cards reserved for the leg"
+    },
+    {
+     "run": "15km-c4",
+     "numerics": "fast",
+     "ranks": [
+      {
+       "rank": 0,
+       "card": 4,
+       "owned_cells": 655363,
+       "local_cells": 663472,
+       "local_edges": 1993120,
+       "local_vertices": 1329649,
+       "card_peak_mib": 82625,
+       "initial_upload_bytes": 19162657672,
+       "diagnostics_buffer_bytes": 3318133000,
+       "pool_releases": 18,
+       "pool_keeps": 554,
+       "pool_bytes_returned": 363619005440
+      },
+      {
+       "rank": 1,
+       "card": 5,
+       "owned_cells": 655356,
+       "local_cells": 664285,
+       "local_edges": 1995834,
+       "local_vertices": 1331550,
+       "card_peak_mib": 84194,
+       "initial_upload_bytes": 19162545728,
+       "diagnostics_buffer_bytes": 3322276100,
+       "pool_releases": 15,
+       "pool_keeps": 557,
+       "pool_bytes_returned": 304714869248
+      },
+      {
+       "rank": 2,
+       "card": 6,
+       "owned_cells": 655351,
+       "local_cells": 664258,
+       "local_edges": 1995748,
+       "local_vertices": 1331491,
+       "card_peak_mib": 84066,
+       "initial_upload_bytes": 19162895576,
+       "diagnostics_buffer_bytes": 3322139680,
+       "pool_releases": 23,
+       "pool_keeps": 549,
+       "pool_bytes_returned": 431110206464
+      },
+      {
+       "rank": 3,
+       "card": 7,
+       "owned_cells": 655372,
+       "local_cells": 663920,
+       "local_edges": 1994611,
+       "local_vertices": 1330692,
+       "card_peak_mib": 83212,
+       "initial_upload_bytes": 19162859232,
+       "diagnostics_buffer_bytes": 3320414748,
+       "pool_releases": 24,
+       "pool_keeps": 548,
+       "pool_bytes_returned": 466676859392
+      }
+     ],
+     "from": "a rented 8-card machine, 26 Nov 2026, leg hexadm-a15c4: GFS 2026-11-25 12Z, 1 h, hourly history, gpuwm-hex 0.6.2 wheel with the 0.7.0 admission and halo-release files over it; whole-card nvidia-smi rows every 1 s of cards reserved for the leg"
+    },
+    {
+     "run": "g2b-c2",
+     "numerics": "fast",
+     "ranks": [
+      {
+       "rank": 0,
+       "card": 1,
+       "owned_cells": 268673,
+       "local_cells": 271636,
+       "card_peak_mib": 37929,
+       "initial_upload_bytes": 7855957488,
+       "diagnostics_buffer_bytes": 1358465088,
+       "pool_releases": 0,
+       "pool_keeps": 2812,
+       "pool_bytes_returned": 0,
+       "local_edges": null,
+       "local_vertices": null
+      },
+      {
+       "rank": 1,
+       "card": 2,
+       "owned_cells": 268673,
+       "local_cells": 271641,
+       "card_peak_mib": 38638,
+       "initial_upload_bytes": 7856033200,
+       "diagnostics_buffer_bytes": 1358491224,
+       "pool_releases": 0,
+       "pool_keeps": 2812,
+       "pool_bytes_returned": 0,
+       "local_edges": null,
+       "local_vertices": null
+      }
+     ],
+     "from": "a rented 8-card machine, 26 Nov 2026, leg hexadm-vm2c2: the variable globe g2b (537,346 cells, 3 km cap over 38N 92W, 96 km elsewhere, maxEdges 10, 55 levels), GFS 2026-11-25 12Z, 1 h (200 steps of 18 s), whole-card nvidia-smi rows every 1 s of cards reserved for the leg; first run as the check outside the fit (on 2 cards one card held 154 MiB over its comfortable price), then added"
+    },
+    {
+     "run": "g2b-c4",
+     "numerics": "fast",
+     "ranks": [
+      {
+       "rank": 0,
+       "card": 0,
+       "owned_cells": 134342,
+       "local_cells": 137168,
+       "card_peak_mib": 19907,
+       "initial_upload_bytes": 3928518552,
+       "diagnostics_buffer_bytes": 686114012,
+       "pool_releases": 0,
+       "pool_keeps": 2812,
+       "pool_bytes_returned": 0,
+       "local_edges": null,
+       "local_vertices": null
+      },
+      {
+       "rank": 1,
+       "card": 1,
+       "owned_cells": 134323,
+       "local_cells": 137347,
+       "card_peak_mib": 20388,
+       "initial_upload_bytes": 3927196128,
+       "diagnostics_buffer_bytes": 687027188,
+       "pool_releases": 0,
+       "pool_keeps": 2812,
+       "pool_bytes_returned": 0,
+       "local_edges": null,
+       "local_vertices": null
+      },
+      {
+       "rank": 2,
+       "card": 2,
+       "owned_cells": 134321,
+       "local_cells": 137337,
+       "card_peak_mib": 20486,
+       "initial_upload_bytes": 3927116872,
+       "diagnostics_buffer_bytes": 686976620,
+       "pool_releases": 0,
+       "pool_keeps": 2812,
+       "pool_bytes_returned": 0,
+       "local_edges": null,
+       "local_vertices": null
+      },
+      {
+       "rank": 3,
+       "card": 4,
+       "owned_cells": 134360,
+       "local_cells": 137430,
+       "card_peak_mib": 20548,
+       "initial_upload_bytes": 3929159616,
+       "diagnostics_buffer_bytes": 687446448,
+       "pool_releases": 0,
+       "pool_keeps": 2812,
+       "pool_bytes_returned": 0,
+       "local_edges": null,
+       "local_vertices": null
+      }
+     ],
+     "from": "a rented 8-card machine, 26 Nov 2026, leg hexadm-vm2c4: the variable globe g2b (537,346 cells, 3 km cap over 38N 92W, 96 km elsewhere, maxEdges 10, 55 levels), GFS 2026-11-25 12Z, 1 h (200 steps of 18 s), whole-card nvidia-smi rows every 1 s of cards reserved for the leg; first run as the check outside the fit (on 2 cards one card held 154 MiB over its comfortable price), then added"
+    },
+    {
+     "run": "15km-c3",
+     "numerics": "fast",
+     "ranks": [
+      {
+       "rank": 0,
+       "card": 4,
+       "owned_cells": 873808,
+       "local_cells": 882061,
+       "card_peak_mib": 97015,
+       "initial_upload_bytes": 25549917316,
+       "diagnostics_buffer_bytes": 4411091632,
+       "pool_releases": 41,
+       "pool_keeps": 531,
+       "pool_bytes_returned": 873982704128,
+       "local_edges": null,
+       "local_vertices": null
+      },
+      {
+       "rank": 1,
+       "card": 6,
+       "owned_cells": 873805,
+       "local_cells": 882700,
+       "card_peak_mib": 96540,
+       "initial_upload_bytes": 25550160360,
+       "diagnostics_buffer_bytes": 4414347408,
+       "pool_releases": 43,
+       "pool_keeps": 529,
+       "pool_bytes_returned": 856350766080,
+       "local_edges": null,
+       "local_vertices": null
+      },
+      {
+       "rank": 2,
+       "card": 7,
+       "owned_cells": 873829,
+       "local_cells": 882871,
+       "card_peak_mib": 96894,
+       "initial_upload_bytes": 25550880292,
+       "diagnostics_buffer_bytes": 4415216324,
+       "pool_releases": 41,
+       "pool_keeps": 531,
+       "pool_bytes_returned": 856891348992,
+       "local_edges": null,
+       "local_vertices": null
+      }
+     ],
+     "from": "a rented 8-card machine, 26 Nov 2026, leg hexadm-a15c3: the 15 km globe on 3 cards after the halo-release fix, 1 h (40 steps), completed; admission held open for the measurement (the ledger of that hour asked 121,511 MiB a card); the cards filled (96,540 to 97,015 MiB) and each rank returned cached blocks 41 to 43 times"
+    }
+   ],
+   "census": {
+    "about": "live CuPy arrays of rank 1 (517,275 local columns, 511,995 owned) of the 24 km globe x1.1024002 on two 96 GB cards at its high-water (the WSM6 bind of a step), walked every 8 s inside the rank process and counted once per memory block (hexadm2 allocation census, box 2b, 26 Nov 2026): 68,417 bytes a local column in arrays with a level dimension (55, 56 or 57 rows; cell, edge and vertex fields) less the two receipt terms (28,946 + 5,003), and 3,648 in arrays with none (2D fields, mesh tables, advection coefficients, halo packets).  Not counted here: 45,570 bytes a column of dead step temporaries the halo transport of that build still referenced (released once the fence is queued since 0.7.0).",
+    "local_cells": 517275,
+    "level_arrays_bytes_per_local_column": 34468.0,
+    "flat_arrays_bytes_per_local_column": 3648.0
+   },
+   "roomy_max_releases": 1,
+   "squeezed_card_free_mib": 96693
+  },
+  {
+   "id": "convection_permitting-55l-hex0.4.14",
+   "suites": [
+    "convection_permitting"
+   ],
+   "general": true,
+   "levels": 55,
+   "unsampled_allowance": 0.1,
+   "build": "gpuwm-hex 0.4.14, fast numerics, one rank process per card (release measurement, 2026-11-06)",
+   "card": "RTX PRO 6000 (97,887 MiB, 188 SM)",
+   "about": "MPAS-A convection_permitting on 55 levels, the 120 km and 60 km globes on two cards: the fuller card of each. No per-rank receipts on that build, so one line through the two measured rank sizes; it prices small ranks, where its fixed part is the larger.",
+   "process_bytes": 600834048,
+   "measured_points": [
+    [
+     21449,
+     7972.0
+    ],
+    [
+     84060,
+     14812.0
+    ]
+   ],
+   "terms": [
+    {
+     "name": "rank process (CUDA context and kernel images)",
+     "per": "card",
+     "fit": "process",
+     "bytes": 600834048.0,
+     "from": "as measured on the mesoscale_reference row"
+    },
+    {
+     "name": "everything else a rank holds, per local column",
+     "per": "local column",
+     "fit": "per local column",
+     "bytes": 114552.712,
+     "from": "x1.40962 on 2 cards: 21,449 local columns, 7,972 MiB; x1.163842 on 2 cards: 84,060 local columns, 14,812 MiB (nvidia-smi rows every 0.5 s)"
+    },
+    {
+     "name": "everything else a rank holds, the part that does not grow with the mesh",
+     "per": "card",
+     "fit": "per card",
+     "bytes": 5301372708.091,
+     "from": "intercept of the line through those two ranks"
+    }
+   ]
+  },
+  {
+   "id": "hrrrv5-59l-hex0.5.0",
+   "suites": [
+    "hrrrv5"
+   ],
+   "general": false,
+   "levels": 59,
+   "smallest_measured_local_columns": 168450,
+   "unsampled_allowance": 0.1,
+   "build": "gpuwm-hex 0.5.0, fast numerics, one rank process per card (2026-11-09)",
+   "card": "RTX PRO 6000 (97,887 MiB, 188 SM)",
+   "about": "RRFS hrrrv5 (TEMPO, MYNN-EDMF, RUC land, GSL drag) on 59 levels, the 30 km globe x1.655362 on 4 and 2 cards: the fullest card of each.  No per-rank receipts on that build, so one line through the two measured rank sizes.",
+   "process_bytes": 600834048,
+   "measured_points": [
+    [
+     168450,
+     38445.0
+    ],
+    [
+     331942,
+     65810.0
+    ]
+   ],
+   "terms": [
+    {
+     "name": "rank process (CUDA context and kernel images)",
+     "per": "card",
+     "fit": "process",
+     "bytes": 600834048.0,
+     "from": "as measured on the mesoscale_reference row"
+    },
+    {
+     "name": "everything else a rank holds, per local column",
+     "per": "local column",
+     "fit": "per local column",
+     "bytes": 175508.785,
+     "from": "x1.655362 on 4 cards: 168,450 local columns, 38,445 MiB; on 2 cards: 331,942 local columns, 65,810 MiB (each card's nvidia-smi row every 2 s)"
+    },
+    {
+     "name": "everything else a rank holds, the part that does not grow with the mesh",
+     "per": "card",
+     "fit": "per card",
+     "bytes": 10147215477.099,
+     "from": "intercept of the line through those two ranks"
+    }
+   ]
+  },
+  {
+   "id": "tempo_edmf-arwen-hex0.7.0",
+   "route": "arwen",
+   "suites": [
+    "tempo_edmf"
+   ],
+   "general": false,
+   "levels": 127,
+   "species": 14,
+   "build": "gpuwm-hex 0.7.0 candidate tree (rank-threads and limiter branches), fast numerics, one process rank per card",
+   "card": "RTX PRO 6000 Blackwell Server Edition (97,887 MiB, 188 SM)",
+   "about": "tempo_edmf (14 species) through the ArWen same-host driver, one process rank per card.  Two measured ranks: the 15 km globe at 127 levels on 8 cards with one species a limiter pass, whose ranks filled their cards (96,676 to 97,186 MiB, the pool returning blocks to fit; with 7 a pass ranks 4 and 6 ran out of memory at step 2), and the 60 km globe at 55 levels on 2 cards (22.7 GB a process).  The 15 km point is taken at what an empty card offers (96,693 MiB), the squeeze that run demonstrated, so its price is what a rank needs there, not what a roomy card would show.",
+   "process_bytes": 600834048,
+   "measured_runs": [
+    {
+     "run": "15km-L127-c8",
+     "local_cells": 334953,
+     "local_edges": 1007286,
+     "levels": 127,
+     "species": 14,
+     "species_per_pass": 1,
+     "held_mib": 96693.0,
+     "from": "a rented 8-card machine, 26 Nov 2026, gem-g15-l127-tempo-edmf-c8-3h-b1v2 (3 h, rc 0): per-rank peaks 96,676 to 97,186 MiB of 97,887 (meta per_rank_vram), GPUWM_HEX_LIMITER_SPECIES_PER_PASS=1; largest rank of the seed-841 8-way partition"
+    },
+    {
+     "run": "60km-L55-c2",
+     "local_cells": 84060,
+     "local_edges": 253020,
+     "levels": 55,
+     "species": 14,
+     "species_per_pass": 7,
+     "held_mib": 23245.0,
+     "from": "a rented 8-card machine, 26 Nov 2026, the rank-threads fold: tempo_edmf at 60 km on 2 process ranks, 22.7 GB a process by nvidia-smi (taken as 22.7 GiB); largest rank of the 2-way partition"
+    }
+   ],
+   "bytes_per_local_column_level": 1563.948,
+   "per_card_bytes": 12134317763.006,
+   "terms": [],
+   "terms_about": "priced by rank_ledger.arwen_rank_ledger from bytes_per_local_column_level and per_card_bytes (fit_arwen over measured_runs) with the named scalar-block and limiter-scratch terms"
+  }
+ ],
+ "retired_rows": [
+  {
+   "id": "mesoscale_reference-55l-hex0.6.2",
+   "suites": [
+    "mesoscale_reference"
+   ],
+   "general": false,
+   "levels": 55,
+   "build": "gpuwm-hex 0.6.2 on gpuwm 3.0.6, cupy-cuda12x 14.2.0, fast numerics, one rank process per card",
+   "card": "RTX PRO 6000 Blackwell Server Edition (97,887 MiB, 188 SM)",
+   "about": "MPAS-A mesoscale_reference (WSM6, New Tiedtke, YSU, YSU GWDO, Noah, RRTMG) on 55 levels, global quasi-uniform meshes split one rank per card: 24 km on 2, 4 and 8 cards, 15 km on 4, 13 km on 6 and 8; 32 ranks of 131,921 to 664,285 local columns.  Card peaks are whole-card nvidia-smi rows (every 5 s at 24 km, every 1 s at 15 and 13 km) of cards reserved for the run.",
+   "process_bytes": 600834048,
+   "terms": [
+    {
+     "name": "rank process (CUDA context and kernel images)",
+     "per": "card",
+     "fit": "process",
+     "bytes": 600834048.0,
+     "from": "each card read 559 to 573 MiB after its rank process started and before any model array (24 km, c2/c4/c8 cards.log)"
+    },
+    {
+     "name": "resident physics fields",
+     "per": "owned column",
+     "fit": "resident physics fields",
+     "bytes": 29243.722,
+     "from": "receipt native-physics-receipt.rankN.json resident_physics.transfers.initial_upload_bytes over the rank's owned columns; 29,237 to 29,244 bytes on all 32 ranks",
+     "levels": "scale"
+    },
+    {
+     "name": "output diagnostics buffers",
+     "per": "local column",
+     "fit": "output diagnostics buffers",
+     "bytes": 5003.03,
+     "from": "receipt native-physics-receipt.rankN.json output_diagnostics.device_buffer_bytes over the rank's local columns; 5,001 to 5,003 bytes on all 32 ranks"
+    },
+    {
+     "name": "arrays with a level dimension: dynamics cell, edge and vertex fields, tendencies, transport stages, physics work arrays (allocation census)",
+     "per": "local column",
+     "levels": "scale",
+     "fit": "census arrays with a level dimension",
+     "bytes": 34468.0,
+     "from": "the row's census: live arrays with 55 to 57 rows, less the receipt terms"
+    },
+    {
+     "name": "arrays with no level dimension: 2D fields, mesh tables, advection coefficients, halo packets (allocation census)",
+     "per": "local column",
+     "levels": "fixed",
+     "fit": "census arrays with no level dimension",
+     "bytes": 3648.0,
+     "from": "the row's census: live arrays with no level dimension"
+    },
+    {
+     "name": "the rest of the measured line: pool block rounding and fragmentation, peak-time transients, halo-held step temporaries, allocations outside CuPy arrays",
+     "per": "local column",
+     "fit": "state and work arrays, per local column, beyond the census",
+     "bytes": 65715.943,
+     "from": "the measured line per local column (what the cards held beyond the terms above: slope over the 12 ranks whose pool never returned a block (24 km on 4 and 8 cards), less the cached work arrays below; edge and vertex arrays are inside it at the measured 3.003 to 3.011 edges and 2.003 to 2.011 vertices per local cell) less the two census terms"
+    },
+    {
+     "name": "the same, the part that does not grow with the mesh (radiation chunk, tiled workspaces, local-memory store)",
+     "per": "card",
+     "fit": "state and work arrays, per card",
+     "bytes": 5171129793.817,
+     "from": "intercept of that line, raised until no measured card of any of the 32 ranks is above it (the 13 km 24 h run, card 7)"
+    },
+    {
+     "name": "cached work arrays the pool keeps while the card has room",
+     "per": "local column",
+     "fit": "cached work arrays",
+     "bytes": 13562.224,
+     "returned_under_pressure": true,
+     "from": "the 15 km run on 4 cards (664,285 local columns) completed 6 h with its fullest card at 92,730 MiB, returning cached blocks at 477 physics boundaries per rank: that card's distance under the roomy runs' line, per local column"
+    }
+   ],
+   "measured_runs": [
+    {
+     "mesh": "x1.1024002",
+     "cells": 1024002,
+     "suite": "mesoscale_reference",
+     "levels": 55,
+     "dt_seconds": 120,
+     "hours": 6,
+     "history_every_minutes": 60,
+     "sample_seconds": 5,
+     "build": "gpuwm-hex 0.6.2, gpuwm 3.0.6, cupy-cuda12x 14.2.0",
+     "card": "RTX PRO 6000 Blackwell Server Edition, 97,887 MiB, 188 SM",
+     "date": "2026-11-25",
+     "run": "24km-c2",
+     "cards": 2,
+     "numerics": "fast",
+     "ranks": [
+      {
+       "rank": 0,
+       "card": 1,
+       "owned_cells": 512007,
+       "local_cells": 517286,
+       "local_edges": 1553613,
+       "local_vertices": 1036328,
+       "card_peak_mib": 73823,
+       "initial_upload_bytes": 14971102616,
+       "diagnostics_buffer_bytes": 2586933484,
+       "pool_releases": 177,
+       "pool_keeps": 2415,
+       "pool_bytes_returned": 5456022309888
+      },
+      {
+       "rank": 1,
+       "card": 2,
+       "owned_cells": 511995,
+       "local_cells": 517275,
+       "local_edges": 1553582,
+       "local_vertices": 1036308,
+       "card_peak_mib": 74914,
+       "initial_upload_bytes": 14970709512,
+       "diagnostics_buffer_bytes": 2586879052,
+       "pool_releases": 177,
+       "pool_keeps": 2415,
+       "pool_bytes_returned": 5116993927680
+      }
+     ],
+     "receipt": "the run's own files: whole-card nvidia-smi rows every 5 s of cards reserved for it, device-memory-admission.json and native-physics-receipt.rankN.json (global door, row global-24km, GFS 2026-11-25 12Z, 6 h, history hourly, no products)"
+    },
+    {
+     "mesh": "x1.1024002",
+     "cells": 1024002,
+     "suite": "mesoscale_reference",
+     "levels": 55,
+     "dt_seconds": 120,
+     "hours": 6,
+     "history_every_minutes": 60,
+     "sample_seconds": 5,
+     "build": "gpuwm-hex 0.6.2, gpuwm 3.0.6, cupy-cuda12x 14.2.0",
+     "card": "RTX PRO 6000 Blackwell Server Edition, 97,887 MiB, 188 SM",
+     "date": "2026-11-25",
+     "run": "24km-c4",
+     "cards": 4,
+     "numerics": "fast",
+     "ranks": [
+      {
+       "rank": 0,
+       "card": 0,
+       "owned_cells": 255996,
+       "local_cells": 261391,
+       "local_edges": 785976,
+       "local_vertices": 524586,
+       "card_peak_mib": 41563,
+       "initial_upload_bytes": 7485249920,
+       "diagnostics_buffer_bytes": 1307472116,
+       "pool_releases": 0,
+       "pool_keeps": 2592,
+       "pool_bytes_returned": 0
+      },
+      {
+       "rank": 1,
+       "card": 3,
+       "owned_cells": 256004,
+       "local_cells": 260981,
+       "local_edges": 784603,
+       "local_vertices": 523623,
+       "card_peak_mib": 41594,
+       "initial_upload_bytes": 7485697200,
+       "diagnostics_buffer_bytes": 1305381504,
+       "pool_releases": 0,
+       "pool_keeps": 2592,
+       "pool_bytes_returned": 0
+      },
+      {
+       "rank": 2,
+       "card": 4,
+       "owned_cells": 255999,
+       "local_cells": 260930,
+       "local_edges": 784434,
+       "local_vertices": 523505,
+       "card_peak_mib": 41650,
+       "initial_upload_bytes": 7485477528,
+       "diagnostics_buffer_bytes": 1305121960,
+       "pool_releases": 0,
+       "pool_keeps": 2592,
+       "pool_bytes_returned": 0
+      },
+      {
+       "rank": 3,
+       "card": 5,
+       "owned_cells": 256003,
+       "local_cells": 261646,
+       "local_edges": 786824,
+       "local_vertices": 525179,
+       "card_peak_mib": 42508,
+       "initial_upload_bytes": 7485387960,
+       "diagnostics_buffer_bytes": 1308770688,
+       "pool_releases": 0,
+       "pool_keeps": 2592,
+       "pool_bytes_returned": 0
+      }
+     ],
+     "receipt": "the run's own files: whole-card nvidia-smi rows every 5 s of cards reserved for it, device-memory-admission.json and native-physics-receipt.rankN.json (global door, row global-24km, GFS 2026-11-25 12Z, 6 h, history hourly, no products)"
+    },
+    {
+     "mesh": "x1.1024002",
+     "cells": 1024002,
+     "suite": "mesoscale_reference",
+     "levels": 55,
+     "dt_seconds": 120,
+     "hours": 6,
+     "history_every_minutes": 60,
+     "sample_seconds": 5,
+     "build": "gpuwm-hex 0.6.2, gpuwm 3.0.6, cupy-cuda12x 14.2.0",
+     "card": "RTX PRO 6000 Blackwell Server Edition, 97,887 MiB, 188 SM",
+     "date": "2026-11-25",
+     "run": "24km-c8",
+     "cards": 8,
+     "numerics": "fast",
+     "ranks": [
+      {
+       "rank": 0,
+       "card": 0,
+       "owned_cells": 128061,
+       "local_cells": 132121,
+       "local_edges": 397723,
+       "local_vertices": 265603,
+       "card_peak_mib": 22857,
+       "initial_upload_bytes": 3744165276,
+       "diagnostics_buffer_bytes": 660996304,
+       "pool_releases": 0,
+       "pool_keeps": 2592,
+       "pool_bytes_returned": 0
+      },
+      {
+       "rank": 1,
+       "card": 1,
+       "owned_cells": 127959,
+       "local_cells": 132000,
+       "local_edges": 397352,
+       "local_vertices": 265353,
+       "card_peak_mib": 23234,
+       "initial_upload_bytes": 3741813608,
+       "diagnostics_buffer_bytes": 660389032,
+       "pool_releases": 0,
+       "pool_keeps": 2592,
+       "pool_bytes_returned": 0
+      },
+      {
+       "rank": 2,
+       "card": 2,
+       "owned_cells": 127997,
+       "local_cells": 131921,
+       "local_edges": 397078,
+       "local_vertices": 265158,
+       "card_peak_mib": 23152,
+       "initial_upload_bytes": 3742767004,
+       "diagnostics_buffer_bytes": 659983524,
+       "pool_releases": 0,
+       "pool_keeps": 2592,
+       "pool_bytes_returned": 0
+      },
+      {
+       "rank": 3,
+       "card": 3,
+       "owned_cells": 127962,
+       "local_cells": 131967,
+       "local_edges": 397241,
+       "local_vertices": 265275,
+       "card_peak_mib": 23232,
+       "initial_upload_bytes": 3741602988,
+       "diagnostics_buffer_bytes": 660220624,
+       "pool_releases": 0,
+       "pool_keeps": 2592,
+       "pool_bytes_returned": 0
+      },
+      {
+       "rank": 4,
+       "card": 4,
+       "owned_cells": 128020,
+       "local_cells": 131953,
+       "local_edges": 397177,
+       "local_vertices": 265225,
+       "card_peak_mib": 23196,
+       "initial_upload_bytes": 3743163948,
+       "diagnostics_buffer_bytes": 660144376,
+       "pool_releases": 0,
+       "pool_keeps": 2592,
+       "pool_bytes_returned": 0
+      },
+      {
+       "rank": 5,
+       "card": 5,
+       "owned_cells": 128001,
+       "local_cells": 132148,
+       "local_edges": 397831,
+       "local_vertices": 265684,
+       "card_peak_mib": 23210,
+       "initial_upload_bytes": 3742794168,
+       "diagnostics_buffer_bytes": 661138972,
+       "pool_releases": 0,
+       "pool_keeps": 2592,
+       "pool_bytes_returned": 0
+      },
+      {
+       "rank": 6,
+       "card": 6,
+       "owned_cells": 127992,
+       "local_cells": 132147,
+       "local_edges": 397833,
+       "local_vertices": 265687,
+       "card_peak_mib": 23338,
+       "initial_upload_bytes": 3742568360,
+       "diagnostics_buffer_bytes": 661135392,
+       "pool_releases": 0,
+       "pool_keeps": 2592,
+       "pool_bytes_returned": 0
+      },
+      {
+       "rank": 7,
+       "card": 7,
+       "owned_cells": 128010,
+       "local_cells": 132036,
+       "local_edges": 397455,
+       "local_vertices": 265420,
+       "card_peak_mib": 23210,
+       "initial_upload_bytes": 3742938216,
+       "diagnostics_buffer_bytes": 660567612,
+       "pool_releases": 0,
+       "pool_keeps": 2592,
+       "pool_bytes_returned": 0
+      }
+     ],
+     "receipt": "the run's own files: whole-card nvidia-smi rows every 5 s of cards reserved for it, device-memory-admission.json and native-physics-receipt.rankN.json (global door, row global-24km, GFS 2026-11-25 12Z, 6 h, history hourly, no products)"
+    },
+    {
+     "mesh": "x1.1024002",
+     "cells": 1024002,
+     "suite": "mesoscale_reference",
+     "levels": 55,
+     "dt_seconds": 120,
+     "hours": 6,
+     "history_every_minutes": 60,
+     "sample_seconds": 5,
+     "build": "gpuwm-hex 0.6.2, gpuwm 3.0.6, cupy-cuda12x 14.2.0",
+     "card": "RTX PRO 6000 Blackwell Server Edition, 97,887 MiB, 188 SM",
+     "date": "2026-11-25",
+     "run": "24km-c8s",
+     "cards": 8,
+     "numerics": "strict",
+     "ranks": [
+      {
+       "rank": 0,
+       "card": 0,
+       "owned_cells": 128061,
+       "local_cells": 132121,
+       "local_edges": 397723,
+       "local_vertices": 265603,
+       "card_peak_mib": 22599,
+       "initial_upload_bytes": 3744165276,
+       "diagnostics_buffer_bytes": 660996304,
+       "pool_releases": 0,
+       "pool_keeps": 2592,
+       "pool_bytes_returned": 0
+      },
+      {
+       "rank": 1,
+       "card": 1,
+       "owned_cells": 127959,
+       "local_cells": 132000,
+       "local_edges": 397352,
+       "local_vertices": 265353,
+       "card_peak_mib": 22972,
+       "initial_upload_bytes": 3741813608,
+       "diagnostics_buffer_bytes": 660389032,
+       "pool_releases": 0,
+       "pool_keeps": 2592,
+       "pool_bytes_returned": 0
+      },
+      {
+       "rank": 2,
+       "card": 2,
+       "owned_cells": 127997,
+       "local_cells": 131921,
+       "local_edges": 397078,
+       "local_vertices": 265158,
+       "card_peak_mib": 23136,
+       "initial_upload_bytes": 3742767004,
+       "diagnostics_buffer_bytes": 659983524,
+       "pool_releases": 0,
+       "pool_keeps": 2592,
+       "pool_bytes_returned": 0
+      },
+      {
+       "rank": 3,
+       "card": 3,
+       "owned_cells": 127962,
+       "local_cells": 131967,
+       "local_edges": 397241,
+       "local_vertices": 265275,
+       "card_peak_mib": 23126,
+       "initial_upload_bytes": 3741602988,
+       "diagnostics_buffer_bytes": 660220624,
+       "pool_releases": 0,
+       "pool_keeps": 2592,
+       "pool_bytes_returned": 0
+      },
+      {
+       "rank": 4,
+       "card": 4,
+       "owned_cells": 128020,
+       "local_cells": 131953,
+       "local_edges": 397177,
+       "local_vertices": 265225,
+       "card_peak_mib": 23186,
+       "initial_upload_bytes": 3743163948,
+       "diagnostics_buffer_bytes": 660144376,
+       "pool_releases": 0,
+       "pool_keeps": 2592,
+       "pool_bytes_returned": 0
+      },
+      {
+       "rank": 5,
+       "card": 5,
+       "owned_cells": 128001,
+       "local_cells": 132148,
+       "local_edges": 397831,
+       "local_vertices": 265684,
+       "card_peak_mib": 23148,
+       "initial_upload_bytes": 3742794168,
+       "diagnostics_buffer_bytes": 661138972,
+       "pool_releases": 0,
+       "pool_keeps": 2592,
+       "pool_bytes_returned": 0
+      },
+      {
+       "rank": 6,
+       "card": 6,
+       "owned_cells": 127992,
+       "local_cells": 132147,
+       "local_edges": 397833,
+       "local_vertices": 265687,
+       "card_peak_mib": 23164,
+       "initial_upload_bytes": 3742568360,
+       "diagnostics_buffer_bytes": 661135392,
+       "pool_releases": 0,
+       "pool_keeps": 2592,
+       "pool_bytes_returned": 0
+      },
+      {
+       "rank": 7,
+       "card": 7,
+       "owned_cells": 128010,
+       "local_cells": 132036,
+       "local_edges": 397455,
+       "local_vertices": 265420,
+       "card_peak_mib": 23134,
+       "initial_upload_bytes": 3742938216,
+       "diagnostics_buffer_bytes": 660567612,
+       "pool_releases": 0,
+       "pool_keeps": 2592,
+       "pool_bytes_returned": 0
+      }
+     ],
+     "receipt": "the run's own files: whole-card nvidia-smi rows every 5 s of cards reserved for it, device-memory-admission.json and native-physics-receipt.rankN.json (global door, row global-24km, GFS 2026-11-25 12Z, 6 h, history hourly, no products)"
+    },
+    {
+     "suite": "mesoscale_reference",
+     "levels": 55,
+     "history_every_minutes": 180,
+     "sample_seconds": 1,
+     "numerics": "fast",
+     "build": "gpuwm-hex 0.6.2, gpuwm 3.0.6",
+     "card": "RTX PRO 6000 Blackwell Server Edition, 97,887 MiB, 188 SM",
+     "run": "15km-c4",
+     "mesh": "x1.2621442",
+     "cells": 2621442,
+     "dt_seconds": 90,
+     "hours": 6,
+     "date": "2026-11-26",
+     "cards": 4,
+     "ranks": [
+      {
+       "rank": 0,
+       "card": 4,
+       "owned_cells": 655363,
+       "local_cells": 663472,
+       "local_edges": 1993120,
+       "local_vertices": 1329649,
+       "card_peak_mib": 91623,
+       "initial_upload_bytes": 19162657672,
+       "diagnostics_buffer_bytes": 3318133000,
+       "pool_releases": 477,
+       "pool_keeps": 2955,
+       "pool_bytes_returned": 9041168406016
+      },
+      {
+       "rank": 1,
+       "card": 5,
+       "owned_cells": 655356,
+       "local_cells": 664285,
+       "local_edges": 1995834,
+       "local_vertices": 1331550,
+       "card_peak_mib": 92730,
+       "initial_upload_bytes": 19162545728,
+       "diagnostics_buffer_bytes": 3322276100,
+       "pool_releases": 477,
+       "pool_keeps": 2955,
+       "pool_bytes_returned": 9016221184000
+      },
+      {
+       "rank": 2,
+       "card": 6,
+       "owned_cells": 655351,
+       "local_cells": 664258,
+       "local_edges": 1995748,
+       "local_vertices": 1331491,
+       "card_peak_mib": 92332,
+       "initial_upload_bytes": 19162895576,
+       "diagnostics_buffer_bytes": 3322139680,
+       "pool_releases": 477,
+       "pool_keeps": 2955,
+       "pool_bytes_returned": 8814597732352
+      },
+      {
+       "rank": 3,
+       "card": 7,
+       "owned_cells": 655372,
+       "local_cells": 663920,
+       "local_edges": 1994611,
+       "local_vertices": 1330692,
+       "card_peak_mib": 92610,
+       "initial_upload_bytes": 19162859232,
+       "diagnostics_buffer_bytes": 3320414748,
+       "pool_releases": 477,
+       "pool_keeps": 2955,
+       "pool_bytes_returned": 9503054082560
+      }
+     ],
+     "receipt": "the run's own files: whole-card nvidia-smi rows every 1 s of cards reserved for it, device-memory-admission.json and native-physics-receipt.rankN.json (forecast door, GFS analysis, history every 3 h)"
+    },
+    {
+     "suite": "mesoscale_reference",
+     "levels": 55,
+     "history_every_minutes": 180,
+     "sample_seconds": 1,
+     "numerics": "fast",
+     "build": "gpuwm-hex 0.6.2, gpuwm 3.0.6",
+     "card": "RTX PRO 6000 Blackwell Server Edition, 97,887 MiB, 188 SM",
+     "run": "13km-c6",
+     "mesh": "x1.13km_uniform",
+     "cells": 3485322,
+     "dt_seconds": 75,
+     "hours": 6,
+     "date": "2026-11-25",
+     "cards": 6,
+     "ranks": [
+      {
+       "rank": 0,
+       "card": 0,
+       "owned_cells": 580892,
+       "local_cells": 589502,
+       "local_edges": 1771381,
+       "local_vertices": 1181880,
+       "card_peak_mib": 86029,
+       "initial_upload_bytes": 16985794468,
+       "diagnostics_buffer_bytes": 2948331564,
+       "pool_releases": 325,
+       "pool_keeps": 3779,
+       "pool_bytes_returned": 7689033030656
+      },
+      {
+       "rank": 1,
+       "card": 1,
+       "owned_cells": 580888,
+       "local_cells": 589839,
+       "local_edges": 1772505,
+       "local_vertices": 1182667,
+       "card_peak_mib": 83036,
+       "initial_upload_bytes": 16986073372,
+       "diagnostics_buffer_bytes": 2950048656,
+       "pool_releases": 384,
+       "pool_keeps": 3720,
+       "pool_bytes_returned": 6850769392640
+      },
+      {
+       "rank": 2,
+       "card": 4,
+       "owned_cells": 580871,
+       "local_cells": 589139,
+       "local_edges": 1770178,
+       "local_vertices": 1181040,
+       "card_peak_mib": 84028,
+       "initial_upload_bytes": 16983219616,
+       "diagnostics_buffer_bytes": 2946484188,
+       "pool_releases": 410,
+       "pool_keeps": 3694,
+       "pool_bytes_returned": 6711879787520
+      },
+      {
+       "rank": 3,
+       "card": 5,
+       "owned_cells": 580888,
+       "local_cells": 589367,
+       "local_edges": 1770932,
+       "local_vertices": 1181566,
+       "card_peak_mib": 88099,
+       "initial_upload_bytes": 16984630504,
+       "diagnostics_buffer_bytes": 2947644068,
+       "pool_releases": 364,
+       "pool_keeps": 3740,
+       "pool_bytes_returned": 6887784753664
+      },
+      {
+       "rank": 4,
+       "card": 6,
+       "owned_cells": 580896,
+       "local_cells": 589596,
+       "local_edges": 1771691,
+       "local_vertices": 1182096,
+       "card_peak_mib": 85168,
+       "initial_upload_bytes": 16984458788,
+       "diagnostics_buffer_bytes": 2948809516,
+       "pool_releases": 413,
+       "pool_keeps": 3691,
+       "pool_bytes_returned": 6896682673664
+      },
+      {
+       "rank": 5,
+       "card": 7,
+       "owned_cells": 580887,
+       "local_cells": 588933,
+       "local_edges": 1769486,
+       "local_vertices": 1180554,
+       "card_peak_mib": 84384,
+       "initial_upload_bytes": 16986633140,
+       "diagnostics_buffer_bytes": 2945433172,
+       "pool_releases": 387,
+       "pool_keeps": 3717,
+       "pool_bytes_returned": 6448477214720
+      }
+     ],
+     "receipt": "the run's own files: whole-card nvidia-smi rows every 1 s of cards reserved for it, device-memory-admission.json and native-physics-receipt.rankN.json (forecast door, GFS analysis, history every 3 h)"
+    },
+    {
+     "suite": "mesoscale_reference",
+     "levels": 55,
+     "history_every_minutes": 180,
+     "sample_seconds": 1,
+     "numerics": "fast",
+     "build": "gpuwm-hex 0.6.2, gpuwm 3.0.6",
+     "card": "RTX PRO 6000 Blackwell Server Edition, 97,887 MiB, 188 SM",
+     "run": "13km-c8",
+     "mesh": "x1.13km_uniform",
+     "cells": 3485322,
+     "dt_seconds": 75,
+     "hours": 24,
+     "date": "2026-11-25",
+     "cards": 8,
+     "ranks": [
+      {
+       "rank": 0,
+       "card": 0,
+       "owned_cells": 435673,
+       "local_cells": 442972,
+       "local_edges": 1331354,
+       "local_vertices": 888383,
+       "card_peak_mib": 64939,
+       "initial_upload_bytes": 12739689328,
+       "diagnostics_buffer_bytes": 2215557456,
+       "pool_releases": 3,
+       "pool_keeps": 16413,
+       "pool_bytes_returned": 89089035264
+      },
+      {
+       "rank": 1,
+       "card": 1,
+       "owned_cells": 435665,
+       "local_cells": 443060,
+       "local_edges": 1331650,
+       "local_vertices": 888591,
+       "card_peak_mib": 65562,
+       "initial_upload_bytes": 12737743824,
+       "diagnostics_buffer_bytes": 2216006544,
+       "pool_releases": 2,
+       "pool_keeps": 16414,
+       "pool_bytes_returned": 63940858368
+      },
+      {
+       "rank": 2,
+       "card": 2,
+       "owned_cells": 435666,
+       "local_cells": 443067,
+       "local_edges": 1331675,
+       "local_vertices": 888609,
+       "card_peak_mib": 65642,
+       "initial_upload_bytes": 12739143804,
+       "diagnostics_buffer_bytes": 2216042680,
+       "pool_releases": 3,
+       "pool_keeps": 16413,
+       "pool_bytes_returned": 82791794688
+      },
+      {
+       "rank": 3,
+       "card": 3,
+       "owned_cells": 435641,
+       "local_cells": 443043,
+       "local_edges": 1331603,
+       "local_vertices": 888561,
+       "card_peak_mib": 66020,
+       "initial_upload_bytes": 12737283312,
+       "diagnostics_buffer_bytes": 2215922680,
+       "pool_releases": 2,
+       "pool_keeps": 16414,
+       "pool_bytes_returned": 61289318400
+      },
+      {
+       "rank": 4,
+       "card": 4,
+       "owned_cells": 435658,
+       "local_cells": 443225,
+       "local_edges": 1332204,
+       "local_vertices": 888980,
+       "card_peak_mib": 65952,
+       "initial_upload_bytes": 12740261332,
+       "diagnostics_buffer_bytes": 2216848300,
+       "pool_releases": 3,
+       "pool_keeps": 16413,
+       "pool_bytes_returned": 90099459584
+      },
+      {
+       "rank": 5,
+       "card": 5,
+       "owned_cells": 435668,
+       "local_cells": 443505,
+       "local_edges": 1333132,
+       "local_vertices": 889628,
+       "card_peak_mib": 69014,
+       "initial_upload_bytes": 12738669724,
+       "diagnostics_buffer_bytes": 2218273292,
+       "pool_releases": 11,
+       "pool_keeps": 16405,
+       "pool_bytes_returned": 299633736192
+      },
+      {
+       "rank": 6,
+       "card": 6,
+       "owned_cells": 435668,
+       "local_cells": 443188,
+       "local_edges": 1332075,
+       "local_vertices": 888888,
+       "card_peak_mib": 67592,
+       "initial_upload_bytes": 12738019872,
+       "diagnostics_buffer_bytes": 2216658188,
+       "pool_releases": 2,
+       "pool_keeps": 16414,
+       "pool_bytes_returned": 65206191616
+      },
+      {
+       "rank": 7,
+       "card": 7,
+       "owned_cells": 435683,
+       "local_cells": 443776,
+       "local_edges": 1334032,
+       "local_vertices": 890257,
+       "card_peak_mib": 69456,
+       "initial_upload_bytes": 12739999172,
+       "diagnostics_buffer_bytes": 2219653000,
+       "pool_releases": 429,
+       "pool_keeps": 15987,
+       "pool_bytes_returned": 10080792324608
+      }
+     ],
+     "receipt": "the run's own files: whole-card nvidia-smi rows every 1 s of cards reserved for it, device-memory-admission.json and native-physics-receipt.rankN.json (forecast door, GFS analysis, history every 3 h)"
+    }
+   ],
+   "census": {
+    "about": "live CuPy arrays of rank 1 (517,275 local columns, 511,995 owned) of the 24 km globe x1.1024002 on two 96 GB cards at its high-water (the WSM6 bind of a step), walked every 8 s inside the rank process and counted once per memory block (hexadm2 allocation census, box 2b, 26 Nov 2026): 68,417 bytes a local column in arrays with a level dimension (55, 56 or 57 rows; cell, edge and vertex fields) less the two receipt terms (28,946 + 5,003), and 3,648 in arrays with none (2D fields, mesh tables, advection coefficients, halo packets).  Not counted here: 45,570 bytes a column of dead step temporaries the halo transport of that build still referenced (released once the fence is queued since 0.7.0).",
+    "local_cells": 517275,
+    "level_arrays_bytes_per_local_column": 34468.0,
+    "flat_arrays_bytes_per_local_column": 3648.0
+   },
+   "retired": "the 0.6.2 ranks held dead halo-round temporaries; priced by the hex0.7.0 row since 26 Nov 2026"
+  }
+ ]
+}

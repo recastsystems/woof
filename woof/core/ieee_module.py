@@ -18,7 +18,11 @@ class _LoadedModule:
             self.cubin = image
 
     def get_function(self, name):
-        return _Function(self.module.get_function(name))
+        from woof.core import launch_observer
+        function = _Function(self.module.get_function(name))
+        if launch_observer.OBSERVER is None:
+            return function
+        return launch_observer.observed(function, "woof.core.ieee_module", name)
 
     def get_global(self, name):
         import cupy as cp

@@ -1,5 +1,5 @@
 //! Hour-file reader: mmap-backed (RAM fallback) access to one rw-store hour
-//! file with true windowed 2D reads, only the tiles intersecting a requested
+//! file with true windowed 2D reads — only the tiles intersecting a requested
 //! window are ever decompressed.
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -460,7 +460,7 @@ impl std::fmt::Debug for HourReader {
 
 impl HourReader {
     /// Open and validate an hour file: header, meta JSON, full chunk index
-    /// (including sort order, trust nothing on disk).
+    /// (including sort order — trust nothing on disk).
     pub fn open(path: &Path) -> RwResult<Self> {
         let bytes = Self::open_bytes(path)?;
         let data = bytes.as_slice();
@@ -1032,7 +1032,7 @@ impl HourReader {
     }
 
     /// Decode one 3D column chunk to `value_count` f32s in `[y][x][z]`
-    /// order. EMPTY and CONSTANT chunks are produced from flags alone: no
+    /// order. EMPTY and CONSTANT chunks are produced from flags alone — no
     /// payload bytes are read.
     fn decode_column_chunk(
         &self,
@@ -1066,7 +1066,7 @@ impl HourReader {
     }
 
     /// Decode one tile to `value_count` f32s. EMPTY and CONSTANT chunks are
-    /// produced from flags alone: no payload bytes are read.
+    /// produced from flags alone — no payload bytes are read.
     fn decode_tile(
         &self,
         var_name: &str,
@@ -1098,7 +1098,7 @@ impl HourReader {
         decode_f32_tile(record.flags, record.center, &raw, value_count)
     }
 
-    /// Bounds-checked payload slice for `record`: validated against the
+    /// Bounds-checked payload slice for `record` — validated against the
     /// file length before any indexing, so corrupt offsets error instead of
     /// panicking.
     fn payload_slice(&self, var_name: &str, record: &ChunkRecord) -> RwResult<&[u8]> {
@@ -1233,7 +1233,7 @@ mod tests {
     }
 
     /// Var A "temp_2m": smooth field with tile (0,0) all-NaN (EMPTY),
-    /// tile (0,1) all 42.0 (CONSTANT) (both full 256x256 aligned tiles)
+    /// tile (0,1) all 42.0 (CONSTANT) — both full 256x256 aligned tiles —
     /// plus scattered NaN inside the dense tile (1,0).
     fn grid_a() -> Vec<f32> {
         let mut values: Vec<f32> = (0..NY)
@@ -1436,7 +1436,7 @@ mod tests {
         let pristine = HourReader::open(&path).unwrap();
         let full_b = pristine.read_full_2d("dewpoint_2m").unwrap();
 
-        // Corrupt the payload of var B's LAST dense tile: tile (1,2), far
+        // Corrupt the payload of var B's LAST dense tile — tile (1,2), far
         // from the (10,10,50,50) window which lives entirely in tile (0,0).
         let mut bytes = fs::read(&path).unwrap();
         let (_, records) = parse_records(&bytes);
@@ -1483,7 +1483,7 @@ mod tests {
         let path = dir.join("hour.rws");
         write_sample(&path);
 
-        // Writer stores EMPTY/CONSTANT chunks with len == 0: no payload
+        // Writer stores EMPTY/CONSTANT chunks with len == 0 — no payload
         // bytes exist for them on disk at all.
         let bytes = fs::read(&path).unwrap();
         let (_, records) = parse_records(&bytes);

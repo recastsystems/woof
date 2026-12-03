@@ -3429,7 +3429,7 @@
         "resolution_deg": null,
         "winds": "earth-relative, cell centres; remapped to a regular 0.25-degree grid before decoding"
       },
-      "archive": "DWD open data keeps one run per cycle hour: the newest 00, 06, 12 and 18 UTC runs (about the last 24 hours), each with every posted forecast hour (listing read 2026-11-13); older dates are not obtainable from this source",
+      "archive": "DWD open data keeps one run per cycle hour: the newest 00, 06, 12 and 18 UTC runs (about the last 24 hours), each with every posted forecast hour; older dates are not obtainable from this source. DWD's v1 open-data tree (opendata.dwd.de/weather/nwp/v1/m/<model>/p/<PARAM>[/lvt1/<type>/lv1/<level>]/r/<run>/s/<step>.grib2): one plain GRIB2 message per object, CCSDS-packed, no bz2. The old tree (/weather/nwp/<model>/grib/...) ends after 30 Nov 2026 (DWD notices of 2 Sep, 3 Nov and 25 Nov 2026). ICON global's v1 objects are byte-identical to the old tree's after bunzip2 (cmp, 25 Nov 2026 12Z).",
       "sets": {
         "pressure_levels": [
           {
@@ -3508,77 +3508,93 @@
         "soil_nodes": [
           {
             "name": "5",
-            "depth_m": "0.005"
+            "depth_m": "0.005",
+            "lv1": "0.005"
           },
           {
             "name": "2",
-            "depth_m": "0.02"
+            "depth_m": "0.02",
+            "lv1": "0.02"
           },
           {
             "name": "6",
-            "depth_m": "0.06"
+            "depth_m": "0.06",
+            "lv1": "0.06"
           },
           {
             "name": "18",
-            "depth_m": "0.18"
+            "depth_m": "0.18",
+            "lv1": "0.18"
           },
           {
             "name": "54",
-            "depth_m": "0.54"
+            "depth_m": "0.54",
+            "lv1": "0.54"
           },
           {
             "name": "162",
-            "depth_m": "1.62"
+            "depth_m": "1.62",
+            "lv1": "1.62"
           },
           {
             "name": "486",
-            "depth_m": "4.86"
+            "depth_m": "4.86",
+            "lv1": "4.86"
           },
           {
             "name": "1458",
-            "depth_m": "14.58"
+            "depth_m": "14.58",
+            "lv1": "14.58"
           }
         ],
         "soil_layers": [
           {
             "name": "0",
             "top_m": "0",
-            "bottom_m": "0.01"
+            "bottom_m": "0.01",
+            "lv1": "0.0"
           },
           {
             "name": "1",
             "top_m": "0.01",
-            "bottom_m": "0.03"
+            "bottom_m": "0.03",
+            "lv1": "0.01"
           },
           {
             "name": "3",
             "top_m": "0.03",
-            "bottom_m": "0.09"
+            "bottom_m": "0.09",
+            "lv1": "0.03"
           },
           {
             "name": "9",
             "top_m": "0.09",
-            "bottom_m": "0.27"
+            "bottom_m": "0.27",
+            "lv1": "0.09"
           },
           {
             "name": "27",
             "top_m": "0.27",
-            "bottom_m": "0.81"
+            "bottom_m": "0.81",
+            "lv1": "0.27"
           },
           {
             "name": "81",
             "top_m": "0.81",
-            "bottom_m": "2.43"
+            "bottom_m": "2.43",
+            "lv1": "0.81"
           },
           {
             "name": "243",
             "top_m": "2.43",
-            "bottom_m": "7.29"
+            "bottom_m": "7.29",
+            "lv1": "2.43"
           },
           {
             "name": "729",
             "top_m": "7.29",
-            "bottom_m": "21.87"
+            "bottom_m": "21.87",
+            "lv1": "7.29"
           }
         ]
       },
@@ -3608,251 +3624,251 @@
           "role": "coordinate",
           "transport": "https",
           "filename": "icon_global_icosahedral_time-invariant_{yyyymmdd}{hh}_CLAT.grib2",
-          "url": "https://opendata.dwd.de/weather/nwp/icon/grib/{hh}/clat/icon_global_icosahedral_time-invariant_{yyyymmdd}{hh}_CLAT.grib2.bz2",
-          "codec": "bz2",
-          "id": "clat"
+          "url": "https://opendata.dwd.de/weather/nwp/v1/m/icon/p/CLAT/r/{yyyy}-{mm}-{dd}T{hh}:00/s/PT000H00M.grib2",
+          "id": "clat",
+          "streams": 1
         },
         {
           "role": "coordinate",
           "transport": "https",
           "filename": "icon_global_icosahedral_time-invariant_{yyyymmdd}{hh}_CLON.grib2",
-          "url": "https://opendata.dwd.de/weather/nwp/icon/grib/{hh}/clon/icon_global_icosahedral_time-invariant_{yyyymmdd}{hh}_CLON.grib2.bz2",
-          "codec": "bz2",
-          "id": "clon"
+          "url": "https://opendata.dwd.de/weather/nwp/v1/m/icon/p/CLON/r/{yyyy}-{mm}-{dd}T{hh}:00/s/PT000H00M.grib2",
+          "id": "clon",
+          "streams": 1
         },
         {
           "role": "primary",
           "transport": "https",
           "filename": "icon_global_icosahedral_time-invariant_{yyyymmdd}{hh}_FR_LAND.grib2",
-          "url": "https://opendata.dwd.de/weather/nwp/icon/grib/{hh}/fr_land/icon_global_icosahedral_time-invariant_{yyyymmdd}{hh}_FR_LAND.grib2.bz2",
-          "codec": "bz2",
+          "url": "https://opendata.dwd.de/weather/nwp/v1/m/icon/p/FR_LAND/r/{yyyy}-{mm}-{dd}T{hh}:00/s/PT000H00M.grib2",
           "id": "fr_land",
           "remap": {
             "selector": "2,0,0,1,0,255,0",
             "method": "nearest"
-          }
+          },
+          "streams": 1
         },
         {
           "role": "primary",
           "transport": "https",
           "filename": "icon_global_icosahedral_time-invariant_{yyyymmdd}{hh}_HSURF.grib2",
-          "url": "https://opendata.dwd.de/weather/nwp/icon/grib/{hh}/hsurf/icon_global_icosahedral_time-invariant_{yyyymmdd}{hh}_HSURF.grib2.bz2",
-          "codec": "bz2",
+          "url": "https://opendata.dwd.de/weather/nwp/v1/m/icon/p/HSURF/r/{yyyy}-{mm}-{dd}T{hh}:00/s/PT000H00M.grib2",
           "remap": {
             "selector": "0,3,6,1,0,101,0",
             "method": "surface-idw4"
-          }
+          },
+          "streams": 1
         },
         {
           "role": "primary",
           "transport": "https",
           "filename": "icon_global_icosahedral_pressure-level_{yyyymmdd}{hh}_{lead:03d}_{hpa}_T.grib2",
-          "url": "https://opendata.dwd.de/weather/nwp/icon/grib/{hh}/t/icon_global_icosahedral_pressure-level_{yyyymmdd}{hh}_{lead:03d}_{hpa}_T.grib2.bz2",
-          "codec": "bz2",
+          "url": "https://opendata.dwd.de/weather/nwp/v1/m/icon/p/T/lvt1/100/lv1/{pa}/r/{yyyy}-{mm}-{dd}T{hh}:00/s/PT{lead:03d}H00M.grib2",
           "expand": "pressure_levels",
           "remap": {
             "selector": "0,0,0,100,{pa},255,0",
             "method": "idw4",
             "lead": "{lead}"
-          }
+          },
+          "streams": 1
         },
         {
           "role": "primary",
           "transport": "https",
           "filename": "icon_global_icosahedral_pressure-level_{yyyymmdd}{hh}_{lead:03d}_{hpa}_U.grib2",
-          "url": "https://opendata.dwd.de/weather/nwp/icon/grib/{hh}/u/icon_global_icosahedral_pressure-level_{yyyymmdd}{hh}_{lead:03d}_{hpa}_U.grib2.bz2",
-          "codec": "bz2",
+          "url": "https://opendata.dwd.de/weather/nwp/v1/m/icon/p/U/lvt1/100/lv1/{pa}/r/{yyyy}-{mm}-{dd}T{hh}:00/s/PT{lead:03d}H00M.grib2",
           "expand": "pressure_levels",
           "remap": {
             "selector": "0,2,2,100,{pa},255,0",
             "method": "idw4",
             "lead": "{lead}"
-          }
+          },
+          "streams": 1
         },
         {
           "role": "primary",
           "transport": "https",
           "filename": "icon_global_icosahedral_pressure-level_{yyyymmdd}{hh}_{lead:03d}_{hpa}_V.grib2",
-          "url": "https://opendata.dwd.de/weather/nwp/icon/grib/{hh}/v/icon_global_icosahedral_pressure-level_{yyyymmdd}{hh}_{lead:03d}_{hpa}_V.grib2.bz2",
-          "codec": "bz2",
+          "url": "https://opendata.dwd.de/weather/nwp/v1/m/icon/p/V/lvt1/100/lv1/{pa}/r/{yyyy}-{mm}-{dd}T{hh}:00/s/PT{lead:03d}H00M.grib2",
           "expand": "pressure_levels",
           "remap": {
             "selector": "0,2,3,100,{pa},255,0",
             "method": "idw4",
             "lead": "{lead}"
-          }
+          },
+          "streams": 1
         },
         {
           "role": "primary",
           "transport": "https",
           "filename": "icon_global_icosahedral_pressure-level_{yyyymmdd}{hh}_{lead:03d}_{hpa}_RELHUM.grib2",
-          "url": "https://opendata.dwd.de/weather/nwp/icon/grib/{hh}/relhum/icon_global_icosahedral_pressure-level_{yyyymmdd}{hh}_{lead:03d}_{hpa}_RELHUM.grib2.bz2",
-          "codec": "bz2",
+          "url": "https://opendata.dwd.de/weather/nwp/v1/m/icon/p/RELHUM/lvt1/100/lv1/{pa}/r/{yyyy}-{mm}-{dd}T{hh}:00/s/PT{lead:03d}H00M.grib2",
           "expand": "pressure_levels",
           "remap": {
             "selector": "0,1,1,100,{pa},255,0",
             "method": "idw4",
             "lead": "{lead}"
-          }
+          },
+          "streams": 1
         },
         {
           "role": "primary",
           "transport": "https",
           "filename": "icon_global_icosahedral_pressure-level_{yyyymmdd}{hh}_{lead:03d}_{hpa}_FI.grib2",
-          "url": "https://opendata.dwd.de/weather/nwp/icon/grib/{hh}/fi/icon_global_icosahedral_pressure-level_{yyyymmdd}{hh}_{lead:03d}_{hpa}_FI.grib2.bz2",
-          "codec": "bz2",
+          "url": "https://opendata.dwd.de/weather/nwp/v1/m/icon/p/FI/lvt1/100/lv1/{pa}/r/{yyyy}-{mm}-{dd}T{hh}:00/s/PT{lead:03d}H00M.grib2",
           "expand": "pressure_levels",
           "remap": {
             "selector": "0,3,4,100,{pa},255,0",
             "method": "idw4",
             "lead": "{lead}"
-          }
+          },
+          "streams": 1
         },
         {
           "role": "primary",
           "transport": "https",
           "filename": "icon_global_icosahedral_single-level_{yyyymmdd}{hh}_{lead:03d}_T_2M.grib2",
-          "url": "https://opendata.dwd.de/weather/nwp/icon/grib/{hh}/t_2m/icon_global_icosahedral_single-level_{yyyymmdd}{hh}_{lead:03d}_T_2M.grib2.bz2",
-          "codec": "bz2",
+          "url": "https://opendata.dwd.de/weather/nwp/v1/m/icon/p/T_2M/r/{yyyy}-{mm}-{dd}T{hh}:00/s/PT{lead:03d}H00M.grib2",
           "remap": {
             "selector": "0,0,0,103,2,255,0",
             "method": "surface-idw4",
             "lead": "{lead}"
-          }
+          },
+          "streams": 1
         },
         {
           "role": "primary",
           "transport": "https",
           "filename": "icon_global_icosahedral_single-level_{yyyymmdd}{hh}_{lead:03d}_TD_2M.grib2",
-          "url": "https://opendata.dwd.de/weather/nwp/icon/grib/{hh}/td_2m/icon_global_icosahedral_single-level_{yyyymmdd}{hh}_{lead:03d}_TD_2M.grib2.bz2",
-          "codec": "bz2",
+          "url": "https://opendata.dwd.de/weather/nwp/v1/m/icon/p/TD_2M/r/{yyyy}-{mm}-{dd}T{hh}:00/s/PT{lead:03d}H00M.grib2",
           "remap": {
             "selector": "0,0,6,103,2,255,0",
             "method": "surface-idw4",
             "lead": "{lead}"
-          }
+          },
+          "streams": 1
         },
         {
           "role": "primary",
           "transport": "https",
           "filename": "icon_global_icosahedral_single-level_{yyyymmdd}{hh}_{lead:03d}_U_10M.grib2",
-          "url": "https://opendata.dwd.de/weather/nwp/icon/grib/{hh}/u_10m/icon_global_icosahedral_single-level_{yyyymmdd}{hh}_{lead:03d}_U_10M.grib2.bz2",
-          "codec": "bz2",
+          "url": "https://opendata.dwd.de/weather/nwp/v1/m/icon/p/U_10M/r/{yyyy}-{mm}-{dd}T{hh}:00/s/PT{lead:03d}H00M.grib2",
           "remap": {
             "selector": "0,2,2,103,10,255,0",
             "method": "surface-idw4",
             "lead": "{lead}"
-          }
+          },
+          "streams": 1
         },
         {
           "role": "primary",
           "transport": "https",
           "filename": "icon_global_icosahedral_single-level_{yyyymmdd}{hh}_{lead:03d}_V_10M.grib2",
-          "url": "https://opendata.dwd.de/weather/nwp/icon/grib/{hh}/v_10m/icon_global_icosahedral_single-level_{yyyymmdd}{hh}_{lead:03d}_V_10M.grib2.bz2",
-          "codec": "bz2",
+          "url": "https://opendata.dwd.de/weather/nwp/v1/m/icon/p/V_10M/r/{yyyy}-{mm}-{dd}T{hh}:00/s/PT{lead:03d}H00M.grib2",
           "remap": {
             "selector": "0,2,3,103,10,255,0",
             "method": "surface-idw4",
             "lead": "{lead}"
-          }
+          },
+          "streams": 1
         },
         {
           "role": "primary",
           "transport": "https",
           "filename": "icon_global_icosahedral_single-level_{yyyymmdd}{hh}_{lead:03d}_PS.grib2",
-          "url": "https://opendata.dwd.de/weather/nwp/icon/grib/{hh}/ps/icon_global_icosahedral_single-level_{yyyymmdd}{hh}_{lead:03d}_PS.grib2.bz2",
-          "codec": "bz2",
+          "url": "https://opendata.dwd.de/weather/nwp/v1/m/icon/p/PS/r/{yyyy}-{mm}-{dd}T{hh}:00/s/PT{lead:03d}H00M.grib2",
           "remap": {
             "selector": "0,3,0,1,0,255,0",
             "method": "surface-idw4",
             "lead": "{lead}"
-          }
+          },
+          "streams": 1
         },
         {
           "role": "primary",
           "transport": "https",
           "filename": "icon_global_icosahedral_single-level_{yyyymmdd}{hh}_{lead:03d}_PMSL.grib2",
-          "url": "https://opendata.dwd.de/weather/nwp/icon/grib/{hh}/pmsl/icon_global_icosahedral_single-level_{yyyymmdd}{hh}_{lead:03d}_PMSL.grib2.bz2",
-          "codec": "bz2",
+          "url": "https://opendata.dwd.de/weather/nwp/v1/m/icon/p/PMSL/r/{yyyy}-{mm}-{dd}T{hh}:00/s/PT{lead:03d}H00M.grib2",
           "remap": {
             "selector": "0,3,1,101,0,255,0",
             "method": "idw4",
             "lead": "{lead}"
-          }
+          },
+          "streams": 1
         },
         {
           "role": "primary",
           "transport": "https",
           "filename": "icon_global_icosahedral_single-level_{yyyymmdd}{hh}_{lead:03d}_T_G.grib2",
-          "url": "https://opendata.dwd.de/weather/nwp/icon/grib/{hh}/t_g/icon_global_icosahedral_single-level_{yyyymmdd}{hh}_{lead:03d}_T_G.grib2.bz2",
-          "codec": "bz2",
+          "url": "https://opendata.dwd.de/weather/nwp/v1/m/icon/p/T_G/r/{yyyy}-{mm}-{dd}T{hh}:00/s/PT{lead:03d}H00M.grib2",
           "remap": {
             "selector": "0,0,0,1,0,255,0",
             "method": "surface-idw4",
             "lead": "{lead}"
-          }
+          },
+          "streams": 1
         },
         {
           "role": "primary",
           "transport": "https",
           "filename": "icon_global_icosahedral_single-level_{yyyymmdd}{hh}_{lead:03d}_W_SNOW.grib2",
-          "url": "https://opendata.dwd.de/weather/nwp/icon/grib/{hh}/w_snow/icon_global_icosahedral_single-level_{yyyymmdd}{hh}_{lead:03d}_W_SNOW.grib2.bz2",
-          "codec": "bz2",
+          "url": "https://opendata.dwd.de/weather/nwp/v1/m/icon/p/W_SNOW/r/{yyyy}-{mm}-{dd}T{hh}:00/s/PT{lead:03d}H00M.grib2",
           "remap": {
             "selector": "0,1,60,1,0,255,0",
             "method": "surface-idw4",
             "lead": "{lead}"
-          }
+          },
+          "streams": 1
         },
         {
           "role": "primary",
           "transport": "https",
           "filename": "icon_global_icosahedral_single-level_{yyyymmdd}{hh}_{lead:03d}_H_SNOW.grib2",
-          "url": "https://opendata.dwd.de/weather/nwp/icon/grib/{hh}/h_snow/icon_global_icosahedral_single-level_{yyyymmdd}{hh}_{lead:03d}_H_SNOW.grib2.bz2",
-          "codec": "bz2",
+          "url": "https://opendata.dwd.de/weather/nwp/v1/m/icon/p/H_SNOW/r/{yyyy}-{mm}-{dd}T{hh}:00/s/PT{lead:03d}H00M.grib2",
           "remap": {
             "selector": "0,1,11,1,0,255,0",
             "method": "surface-idw4",
             "lead": "{lead}"
-          }
+          },
+          "streams": 1
         },
         {
           "role": "primary",
           "transport": "https",
           "filename": "icon_global_icosahedral_single-level_{yyyymmdd}{hh}_{lead:03d}_FR_ICE.grib2",
-          "url": "https://opendata.dwd.de/weather/nwp/icon/grib/{hh}/fr_ice/icon_global_icosahedral_single-level_{yyyymmdd}{hh}_{lead:03d}_FR_ICE.grib2.bz2",
-          "codec": "bz2",
+          "url": "https://opendata.dwd.de/weather/nwp/v1/m/icon/p/FR_ICE/r/{yyyy}-{mm}-{dd}T{hh}:00/s/PT{lead:03d}H00M.grib2",
           "remap": {
             "selector": "10,2,0,1,0,255,0",
             "method": "seaice-nearest",
             "lead": "{lead}"
-          }
+          },
+          "streams": 1
         },
         {
           "role": "primary",
           "transport": "https",
           "filename": "icon_global_icosahedral_soil-level_{yyyymmdd}{hh}_{lead:03d}_{name}_T_SO.grib2",
-          "url": "https://opendata.dwd.de/weather/nwp/icon/grib/{hh}/t_so/icon_global_icosahedral_soil-level_{yyyymmdd}{hh}_{lead:03d}_{name}_T_SO.grib2.bz2",
-          "codec": "bz2",
+          "url": "https://opendata.dwd.de/weather/nwp/v1/m/icon/p/T_SO/lvt1/106/lv1/{lv1}/r/{yyyy}-{mm}-{dd}T{hh}:00/s/PT{lead:03d}H00M.grib2",
           "expand": "soil_nodes",
           "remap": {
             "selector": "2,3,18,106,{depth_m},255,0",
             "method": "soil-nearest",
             "lead": "{lead}"
-          }
+          },
+          "streams": 1
         },
         {
           "role": "primary",
           "transport": "https",
           "filename": "icon_global_icosahedral_soil-level_{yyyymmdd}{hh}_{lead:03d}_{name}_W_SO.grib2",
-          "url": "https://opendata.dwd.de/weather/nwp/icon/grib/{hh}/w_so/icon_global_icosahedral_soil-level_{yyyymmdd}{hh}_{lead:03d}_{name}_W_SO.grib2.bz2",
-          "codec": "bz2",
+          "url": "https://opendata.dwd.de/weather/nwp/v1/m/icon/p/W_SO/lvt1/106/lv1/{lv1}/r/{yyyy}-{mm}-{dd}T{hh}:00/s/PT{lead:03d}H00M.grib2",
           "expand": "soil_layers",
           "remap": {
             "selector": "2,3,20,106,{top_m},106,{bottom_m}",
             "method": "soil-nearest",
             "lead": "{lead}"
-          }
+          },
+          "streams": 1
         }
       ],
       "decode": {
@@ -3890,7 +3906,7 @@
           18
         ],
         "lag_minutes": 158,
-        "basis": "2.64 h, measured (posting lags, 2026-10-16); forecast hours read from DWD's own listing (opendata.dwd.de/weather/nwp/icon/grib/<hh>/<var>/, 2026-11-13 00Z run): 00/12 UTC every hour to f078 then every 3 h to f180, 06/18 UTC the same to f120, every variable the row reads at every step; the 00Z run's f078 was posted at 03:00Z and f180 at 03:22Z (cycle + 3 h 22 min), so later hours post up to 44 min after step 0"
+        "basis": "2.64 h, measured (posting lags, 2026-10-16); forecast hours read from DWD's own listing (opendata.dwd.de/weather/nwp/icon/grib/<hh>/<var>/, the old tree; the v1 tree posts the same runs and hours (content.log, 25 Nov 2026), 2026-11-13 00Z run): 00/12 UTC every hour to f078 then every 3 h to f180, 06/18 UTC the same to f120, every variable the row reads at every step; the 00Z run's f078 was posted at 03:00Z and f180 at 03:22Z (cycle + 3 h 22 min), so later hours post up to 44 min after step 0"
       },
       "forecast": {
         "interval_hours": 6,
@@ -4009,6 +4025,1457 @@
         "horizontal": {
           "kind": "bilinear"
         }
+      }
+    },
+    {
+      "id": "icon-eu",
+      "aliases": [
+        "dwd-icon-eu",
+        "icon-europe"
+      ],
+      "engine_source_id": null,
+      "display_name": "DWD ICON-EU open data (native R03B08 nest of ICON, about 6.5 km, Europe), any posted lead",
+      "role": "deterministic",
+      "license": "DWD open data (CC-BY-4.0)",
+      "grid": {
+        "family": "icosahedral_unstructured",
+        "resolution_deg": null,
+        "winds": "earth-relative, cell centres; remapped to a regular 0.0625-degree window over the domain before decoding"
+      },
+      "archive": "DWD open data keeps about the last 24 hours of runs (8 runs, every 3 h); older dates are not obtainable from this source. DWD's v1 open-data tree (opendata.dwd.de/weather/nwp/v1/m/<model>/p/<PARAM>[/lvt1/<type>/lv1/<level>]/r/<run>/s/<step>.grib2): one plain GRIB2 message per object, CCSDS-packed, no bz2. The old tree (/weather/nwp/<model>/grib/...) ends after 30 Nov 2026 (DWD notices of 2 Sep, 3 Nov and 25 Nov 2026).",
+      "sets": {
+        "pressure_levels": [
+          {
+            "hpa": "50",
+            "pa": "5000"
+          },
+          {
+            "hpa": "70",
+            "pa": "7000"
+          },
+          {
+            "hpa": "100",
+            "pa": "10000"
+          },
+          {
+            "hpa": "150",
+            "pa": "15000"
+          },
+          {
+            "hpa": "200",
+            "pa": "20000"
+          },
+          {
+            "hpa": "250",
+            "pa": "25000"
+          },
+          {
+            "hpa": "300",
+            "pa": "30000"
+          },
+          {
+            "hpa": "400",
+            "pa": "40000"
+          },
+          {
+            "hpa": "500",
+            "pa": "50000"
+          },
+          {
+            "hpa": "600",
+            "pa": "60000"
+          },
+          {
+            "hpa": "700",
+            "pa": "70000"
+          },
+          {
+            "hpa": "775",
+            "pa": "77500"
+          },
+          {
+            "hpa": "800",
+            "pa": "80000"
+          },
+          {
+            "hpa": "825",
+            "pa": "82500"
+          },
+          {
+            "hpa": "850",
+            "pa": "85000"
+          },
+          {
+            "hpa": "875",
+            "pa": "87500"
+          },
+          {
+            "hpa": "900",
+            "pa": "90000"
+          },
+          {
+            "hpa": "925",
+            "pa": "92500"
+          },
+          {
+            "hpa": "950",
+            "pa": "95000"
+          },
+          {
+            "hpa": "1000",
+            "pa": "100000"
+          }
+        ],
+        "soil_nodes": [
+          {
+            "name": "5",
+            "depth_m": "0.005",
+            "lv1": "0.005"
+          },
+          {
+            "name": "2",
+            "depth_m": "0.02",
+            "lv1": "0.02"
+          },
+          {
+            "name": "6",
+            "depth_m": "0.06",
+            "lv1": "0.06"
+          },
+          {
+            "name": "18",
+            "depth_m": "0.18",
+            "lv1": "0.18"
+          },
+          {
+            "name": "54",
+            "depth_m": "0.54",
+            "lv1": "0.54"
+          },
+          {
+            "name": "162",
+            "depth_m": "1.62",
+            "lv1": "1.62"
+          },
+          {
+            "name": "486",
+            "depth_m": "4.86",
+            "lv1": "4.86"
+          },
+          {
+            "name": "1458",
+            "depth_m": "14.58",
+            "lv1": "14.58"
+          }
+        ],
+        "soil_layers": [
+          {
+            "name": "0",
+            "top_m": "0",
+            "bottom_m": "0.01",
+            "lv1": "0.0"
+          },
+          {
+            "name": "1",
+            "top_m": "0.01",
+            "bottom_m": "0.03",
+            "lv1": "0.01"
+          },
+          {
+            "name": "3",
+            "top_m": "0.03",
+            "bottom_m": "0.09",
+            "lv1": "0.03"
+          },
+          {
+            "name": "9",
+            "top_m": "0.09",
+            "bottom_m": "0.27",
+            "lv1": "0.09"
+          },
+          {
+            "name": "27",
+            "top_m": "0.27",
+            "bottom_m": "0.81",
+            "lv1": "0.27"
+          },
+          {
+            "name": "81",
+            "top_m": "0.81",
+            "bottom_m": "2.43",
+            "lv1": "0.81"
+          },
+          {
+            "name": "243",
+            "top_m": "2.43",
+            "bottom_m": "7.29",
+            "lv1": "2.43"
+          },
+          {
+            "name": "729",
+            "top_m": "7.29",
+            "bottom_m": "21.87",
+            "lv1": "7.29"
+          }
+        ]
+      },
+      "remap": {
+        "about": "The native grid is GRIB2 template 101 (unstructured, 768,608 cells). gdt101_remap builds one plan from the cycle's own CLAT/CLON/FR_LAND records and remaps every declared record onto a fixed regular 0.0625-degree window inside the domain with the method its product names. The window is the engine's own (gpuwm source_adapters, the site's coverage): the largest lat-lon rectangle the cells fill, measured from the 25 Nov 2026 12Z v1 CLAT/CLON, less the normalization halo and one step.",
+        "tool": "gdt101_remap",
+        "mesh_cells": 768608,
+        "centre": 78,
+        "target": "-24.6875 25.5 0.0625 0.0625 1408 728",
+        "coordinates": {
+          "latitude": {
+            "product": "clat",
+            "selector": "0,191,1,1,0,255,0"
+          },
+          "longitude": {
+            "product": "clon",
+            "selector": "0,191,2,1,0,255,0"
+          },
+          "land_fraction": {
+            "product": "fr_land",
+            "selector": "2,0,0,1,0,255,0"
+          }
+        }
+      },
+      "products": [
+        {
+          "role": "coordinate",
+          "transport": "https",
+          "filename": "icon-eu_europe_icosahedral_time-invariant_{yyyymmdd}{hh}_CLAT.grib2",
+          "url": "https://opendata.dwd.de/weather/nwp/v1/m/icon-eu/p/CLAT/r/{yyyy}-{mm}-{dd}T{hh}:00/s/PT000H00M.grib2",
+          "id": "clat",
+          "streams": 1
+        },
+        {
+          "role": "coordinate",
+          "transport": "https",
+          "filename": "icon-eu_europe_icosahedral_time-invariant_{yyyymmdd}{hh}_CLON.grib2",
+          "url": "https://opendata.dwd.de/weather/nwp/v1/m/icon-eu/p/CLON/r/{yyyy}-{mm}-{dd}T{hh}:00/s/PT000H00M.grib2",
+          "id": "clon",
+          "streams": 1
+        },
+        {
+          "role": "primary",
+          "transport": "https",
+          "filename": "icon-eu_europe_icosahedral_time-invariant_{yyyymmdd}{hh}_FR_LAND.grib2",
+          "url": "https://opendata.dwd.de/weather/nwp/v1/m/icon-eu/p/FR_LAND/r/{yyyy}-{mm}-{dd}T{hh}:00/s/PT000H00M.grib2",
+          "id": "fr_land",
+          "remap": {
+            "selector": "2,0,0,1,0,255,0",
+            "method": "nearest"
+          },
+          "streams": 1
+        },
+        {
+          "role": "primary",
+          "transport": "https",
+          "filename": "icon-eu_europe_icosahedral_time-invariant_{yyyymmdd}{hh}_HSURF.grib2",
+          "url": "https://opendata.dwd.de/weather/nwp/v1/m/icon-eu/p/HSURF/r/{yyyy}-{mm}-{dd}T{hh}:00/s/PT000H00M.grib2",
+          "remap": {
+            "selector": "0,3,6,1,0,101,0",
+            "method": "surface-idw4"
+          },
+          "streams": 1
+        },
+        {
+          "role": "primary",
+          "transport": "https",
+          "filename": "icon-eu_europe_icosahedral_pressure-level_{yyyymmdd}{hh}_{lead:03d}_{hpa}_T.grib2",
+          "url": "https://opendata.dwd.de/weather/nwp/v1/m/icon-eu/p/T/lvt1/100/lv1/{pa}/r/{yyyy}-{mm}-{dd}T{hh}:00/s/PT{lead:03d}H00M.grib2",
+          "expand": "pressure_levels",
+          "remap": {
+            "selector": "0,0,0,100,{pa},255,0",
+            "method": "idw4",
+            "lead": "{lead}"
+          },
+          "streams": 1
+        },
+        {
+          "role": "primary",
+          "transport": "https",
+          "filename": "icon-eu_europe_icosahedral_pressure-level_{yyyymmdd}{hh}_{lead:03d}_{hpa}_U.grib2",
+          "url": "https://opendata.dwd.de/weather/nwp/v1/m/icon-eu/p/U/lvt1/100/lv1/{pa}/r/{yyyy}-{mm}-{dd}T{hh}:00/s/PT{lead:03d}H00M.grib2",
+          "expand": "pressure_levels",
+          "remap": {
+            "selector": "0,2,2,100,{pa},255,0",
+            "method": "idw4",
+            "lead": "{lead}"
+          },
+          "streams": 1
+        },
+        {
+          "role": "primary",
+          "transport": "https",
+          "filename": "icon-eu_europe_icosahedral_pressure-level_{yyyymmdd}{hh}_{lead:03d}_{hpa}_V.grib2",
+          "url": "https://opendata.dwd.de/weather/nwp/v1/m/icon-eu/p/V/lvt1/100/lv1/{pa}/r/{yyyy}-{mm}-{dd}T{hh}:00/s/PT{lead:03d}H00M.grib2",
+          "expand": "pressure_levels",
+          "remap": {
+            "selector": "0,2,3,100,{pa},255,0",
+            "method": "idw4",
+            "lead": "{lead}"
+          },
+          "streams": 1
+        },
+        {
+          "role": "primary",
+          "transport": "https",
+          "filename": "icon-eu_europe_icosahedral_pressure-level_{yyyymmdd}{hh}_{lead:03d}_{hpa}_RELHUM.grib2",
+          "url": "https://opendata.dwd.de/weather/nwp/v1/m/icon-eu/p/RELHUM/lvt1/100/lv1/{pa}/r/{yyyy}-{mm}-{dd}T{hh}:00/s/PT{lead:03d}H00M.grib2",
+          "expand": "pressure_levels",
+          "remap": {
+            "selector": "0,1,1,100,{pa},255,0",
+            "method": "idw4",
+            "lead": "{lead}"
+          },
+          "streams": 1
+        },
+        {
+          "role": "primary",
+          "transport": "https",
+          "filename": "icon-eu_europe_icosahedral_pressure-level_{yyyymmdd}{hh}_{lead:03d}_{hpa}_FI.grib2",
+          "url": "https://opendata.dwd.de/weather/nwp/v1/m/icon-eu/p/FI/lvt1/100/lv1/{pa}/r/{yyyy}-{mm}-{dd}T{hh}:00/s/PT{lead:03d}H00M.grib2",
+          "expand": "pressure_levels",
+          "remap": {
+            "selector": "0,3,4,100,{pa},255,0",
+            "method": "idw4",
+            "lead": "{lead}"
+          },
+          "streams": 1
+        },
+        {
+          "role": "primary",
+          "transport": "https",
+          "filename": "icon-eu_europe_icosahedral_single-level_{yyyymmdd}{hh}_{lead:03d}_T_2M.grib2",
+          "url": "https://opendata.dwd.de/weather/nwp/v1/m/icon-eu/p/T_2M/r/{yyyy}-{mm}-{dd}T{hh}:00/s/PT{lead:03d}H00M.grib2",
+          "remap": {
+            "selector": "0,0,0,103,2,255,0",
+            "method": "surface-idw4",
+            "lead": "{lead}"
+          },
+          "streams": 1
+        },
+        {
+          "role": "primary",
+          "transport": "https",
+          "filename": "icon-eu_europe_icosahedral_single-level_{yyyymmdd}{hh}_{lead:03d}_TD_2M.grib2",
+          "url": "https://opendata.dwd.de/weather/nwp/v1/m/icon-eu/p/TD_2M/r/{yyyy}-{mm}-{dd}T{hh}:00/s/PT{lead:03d}H00M.grib2",
+          "remap": {
+            "selector": "0,0,6,103,2,255,0",
+            "method": "surface-idw4",
+            "lead": "{lead}"
+          },
+          "streams": 1
+        },
+        {
+          "role": "primary",
+          "transport": "https",
+          "filename": "icon-eu_europe_icosahedral_single-level_{yyyymmdd}{hh}_{lead:03d}_U_10M.grib2",
+          "url": "https://opendata.dwd.de/weather/nwp/v1/m/icon-eu/p/U_10M/r/{yyyy}-{mm}-{dd}T{hh}:00/s/PT{lead:03d}H00M.grib2",
+          "remap": {
+            "selector": "0,2,2,103,10,255,0",
+            "method": "surface-idw4",
+            "lead": "{lead}"
+          },
+          "streams": 1
+        },
+        {
+          "role": "primary",
+          "transport": "https",
+          "filename": "icon-eu_europe_icosahedral_single-level_{yyyymmdd}{hh}_{lead:03d}_V_10M.grib2",
+          "url": "https://opendata.dwd.de/weather/nwp/v1/m/icon-eu/p/V_10M/r/{yyyy}-{mm}-{dd}T{hh}:00/s/PT{lead:03d}H00M.grib2",
+          "remap": {
+            "selector": "0,2,3,103,10,255,0",
+            "method": "surface-idw4",
+            "lead": "{lead}"
+          },
+          "streams": 1
+        },
+        {
+          "role": "primary",
+          "transport": "https",
+          "filename": "icon-eu_europe_icosahedral_single-level_{yyyymmdd}{hh}_{lead:03d}_PS.grib2",
+          "url": "https://opendata.dwd.de/weather/nwp/v1/m/icon-eu/p/PS/r/{yyyy}-{mm}-{dd}T{hh}:00/s/PT{lead:03d}H00M.grib2",
+          "remap": {
+            "selector": "0,3,0,1,0,255,0",
+            "method": "surface-idw4",
+            "lead": "{lead}"
+          },
+          "streams": 1
+        },
+        {
+          "role": "primary",
+          "transport": "https",
+          "filename": "icon-eu_europe_icosahedral_single-level_{yyyymmdd}{hh}_{lead:03d}_PMSL.grib2",
+          "url": "https://opendata.dwd.de/weather/nwp/v1/m/icon-eu/p/PMSL/r/{yyyy}-{mm}-{dd}T{hh}:00/s/PT{lead:03d}H00M.grib2",
+          "remap": {
+            "selector": "0,3,1,101,0,255,0",
+            "method": "idw4",
+            "lead": "{lead}"
+          },
+          "streams": 1
+        },
+        {
+          "role": "primary",
+          "transport": "https",
+          "filename": "icon-eu_europe_icosahedral_single-level_{yyyymmdd}{hh}_{lead:03d}_T_G.grib2",
+          "url": "https://opendata.dwd.de/weather/nwp/v1/m/icon-eu/p/T_G/r/{yyyy}-{mm}-{dd}T{hh}:00/s/PT{lead:03d}H00M.grib2",
+          "remap": {
+            "selector": "0,0,0,1,0,255,0",
+            "method": "surface-idw4",
+            "lead": "{lead}"
+          },
+          "streams": 1
+        },
+        {
+          "role": "primary",
+          "transport": "https",
+          "filename": "icon-eu_europe_icosahedral_single-level_{yyyymmdd}{hh}_{lead:03d}_W_SNOW.grib2",
+          "url": "https://opendata.dwd.de/weather/nwp/v1/m/icon-eu/p/W_SNOW/r/{yyyy}-{mm}-{dd}T{hh}:00/s/PT{lead:03d}H00M.grib2",
+          "remap": {
+            "selector": "0,1,60,1,0,255,0",
+            "method": "surface-idw4",
+            "lead": "{lead}"
+          },
+          "streams": 1
+        },
+        {
+          "role": "primary",
+          "transport": "https",
+          "filename": "icon-eu_europe_icosahedral_single-level_{yyyymmdd}{hh}_{lead:03d}_H_SNOW.grib2",
+          "url": "https://opendata.dwd.de/weather/nwp/v1/m/icon-eu/p/H_SNOW/r/{yyyy}-{mm}-{dd}T{hh}:00/s/PT{lead:03d}H00M.grib2",
+          "remap": {
+            "selector": "0,1,11,1,0,255,0",
+            "method": "surface-idw4",
+            "lead": "{lead}"
+          },
+          "streams": 1
+        },
+        {
+          "role": "primary",
+          "transport": "https",
+          "filename": "icon-eu_europe_icosahedral_soil-level_{yyyymmdd}{hh}_{lead:03d}_{name}_T_SO.grib2",
+          "url": "https://opendata.dwd.de/weather/nwp/v1/m/icon-eu/p/T_SO/lvt1/106/lv1/{lv1}/r/{yyyy}-{mm}-{dd}T{hh}:00/s/PT{lead:03d}H00M.grib2",
+          "expand": "soil_nodes",
+          "remap": {
+            "selector": "2,3,18,106,{depth_m},255,0",
+            "method": "soil-nearest",
+            "lead": "{lead}"
+          },
+          "streams": 1
+        },
+        {
+          "role": "primary",
+          "transport": "https",
+          "filename": "icon-eu_europe_icosahedral_soil-level_{yyyymmdd}{hh}_{lead:03d}_{name}_W_SO.grib2",
+          "url": "https://opendata.dwd.de/weather/nwp/v1/m/icon-eu/p/W_SO/lvt1/106/lv1/{lv1}/r/{yyyy}-{mm}-{dd}T{hh}:00/s/PT{lead:03d}H00M.grib2",
+          "expand": "soil_layers",
+          "remap": {
+            "selector": "2,3,20,106,{top_m},106,{bottom_m}",
+            "method": "soil-nearest",
+            "lead": "{lead}"
+          },
+          "streams": 1
+        }
+      ],
+      "decode": {
+        "vtable": "vtables/Vtable.ICON.rw",
+        "map_source": "dwd"
+      },
+      "vertical": {
+        "coordinate": "isobaric (20 levels, 50-1000 hPa)",
+        "humidity": "RELHUM over water",
+        "height": "FI geopotential -> HGT"
+      },
+      "first_guess": {
+        "nfglevels": 21,
+        "nfgsoillevels": 8,
+        "use_spechumd": "no"
+      },
+      "surface": {
+        "land_sea": "FR_LAND fraction, flagged at 0.5 by the dwd rule",
+        "terrain": "HSURF metres",
+        "soil": "TERRA: T_SO at 8 layer-midpoint nodes, W_SO kg m-2 per layer -> volumetric",
+        "snow": "W_SNOW kg m-2, H_SNOW m",
+        "sea_ice": "none published (ICON-EU has no FR_ICE); the init starts with no sea ice",
+        "two_metre_humidity": "TD_2M dewpoint; RH derived"
+      },
+      "limits": [
+        "the archive holds only about the last 24 hours of runs, so it can start recent dates only",
+        "remapped from the native mesh to a regular window before the init's own horizontal interpolation (two interpolation steps)",
+        "limited area: it starts and drives a hex region (woof hex regional) inside its domain, never a global mesh",
+        "no sea-ice fraction is published, so the start has no sea ice (Baltic and Arctic ice in winter)",
+        "the open-data pressure ladder tops at 50 hPa; GFS 0.25 deg supplies the column above it (the upper-air donor)"
+      ],
+      "posting": {
+        "cycle_hours": [
+          0,
+          3,
+          6,
+          9,
+          12,
+          15,
+          18,
+          21
+        ],
+        "lag_minutes": 216,
+        "basis": "v1 tree, content.log of 25 Nov 2026: 00/06/12/18 UTC runs post 2:41 to 3:36 after the run starts, 03/09/15/21 UTC runs 2:40 to 2:59"
+      },
+      "forecast": {
+        "interval_hours": 3,
+        "max_hours": 120,
+        "ladders": [
+          {
+            "cycle_hours": [
+              0,
+              6,
+              12,
+              18
+            ],
+            "steps": [
+              [
+                78,
+                1
+              ],
+              [
+                120,
+                3
+              ]
+            ]
+          },
+          {
+            "cycle_hours": null,
+            "steps": [
+              [
+                51,
+                1
+              ]
+            ]
+          }
+        ]
+      },
+      "upper_air_donor": {
+        "about": "DWD ICON-EU open data's open-data pressure ladder tops at 50 hPa, below the top of the grids hex starts on (the RRFS v2 L60 grid hrrrv5 starts on tops at 25.9 km). The column above comes from NCEP GFS 0.25 deg at the same valid time (gpuwm/ingest/upper_air_donor.py): its levels above the source's top are appended, and from 70 hPa up to 50 hPa the source's own levels move toward GFS linearly in log-pressure, reaching GFS at 50 hPa. Humidity above is GFS's RH as published.",
+        "source_id": "gfs",
+        "licence": "NCEP GFS, US government work, public domain",
+        "transport": {
+          "url": "https://noaa-gfs-bdp-pds.s3.amazonaws.com/gfs.{cycle:%Y%m%d}/{cycle:%H}/atmos/gfs.t{cycle:%H}z.pgrb2.0p25.f{lead:03d}",
+          "index_suffix": ".idx",
+          "valid_from": "2021-03-22T12:00:00Z"
+        },
+        "cycle_hours": 6,
+        "max_lead_hours": 384,
+        "levels_pa": [
+          3000,
+          2000,
+          1500,
+          1000,
+          700,
+          500,
+          300,
+          200,
+          100
+        ],
+        "fields": {
+          "TT": {
+            "index": "TMP",
+            "discipline": 0,
+            "category": 0,
+            "parameter": 0
+          },
+          "UU": {
+            "index": "UGRD",
+            "discipline": 0,
+            "category": 2,
+            "parameter": 2
+          },
+          "VV": {
+            "index": "VGRD",
+            "discipline": 0,
+            "category": 2,
+            "parameter": 3
+          },
+          "RH": {
+            "index": "RH",
+            "discipline": 0,
+            "category": 1,
+            "parameter": 1
+          },
+          "SPECHUMD": {
+            "index": "SPFH",
+            "discipline": 0,
+            "category": 1,
+            "parameter": 0
+          },
+          "GHT": {
+            "index": "HGT",
+            "discipline": 0,
+            "category": 3,
+            "parameter": 5
+          },
+          "HGT": {
+            "index": "HGT",
+            "discipline": 0,
+            "category": 3,
+            "parameter": 5
+          },
+          "GEOPT": {
+            "index": "HGT",
+            "discipline": 0,
+            "category": 3,
+            "parameter": 5,
+            "scale": 9.80665
+          },
+          "PRES": {
+            "level_pressure": true
+          }
+        },
+        "blend": {
+          "kind": "log_pressure_linear",
+          "bottom_pa": 7000
+        },
+        "horizontal": {
+          "kind": "bilinear"
+        }
+      },
+      "coverage": "limited_area",
+      "coverage_label": "ICON-EU's European domain (25.6-70.9 N, 24.6 W-63.2 E)",
+      "coverage_window": {
+        "family": "latitude_longitude",
+        "south": 25.5625,
+        "west": -24.625,
+        "north": 70.875,
+        "east": 63.1875,
+        "nx": 1406,
+        "ny": 726
+      }
+    },
+    {
+      "id": "icon-d2",
+      "aliases": [
+        "dwd-icon-d2"
+      ],
+      "engine_source_id": null,
+      "display_name": "DWD ICON-D2 open data (native R19B07, about 2.2 km, Germany and the Alps), any posted lead",
+      "role": "deterministic",
+      "license": "DWD open data (CC-BY-4.0)",
+      "grid": {
+        "family": "icosahedral_unstructured",
+        "resolution_deg": null,
+        "winds": "earth-relative, cell centres; remapped to a regular 0.02-degree window over the domain before decoding"
+      },
+      "archive": "DWD open data keeps about the last 24 hours of runs (8 runs, every 3 h); older dates are not obtainable from this source. DWD's v1 open-data tree (opendata.dwd.de/weather/nwp/v1/m/<model>/p/<PARAM>[/lvt1/<type>/lv1/<level>]/r/<run>/s/<step>.grib2): one plain GRIB2 message per object, CCSDS-packed, no bz2. The old tree (/weather/nwp/<model>/grib/...) ends after 30 Nov 2026 (DWD notices of 2 Sep, 3 Nov and 25 Nov 2026).",
+      "sets": {
+        "pressure_levels": [
+          {
+            "hpa": "200",
+            "pa": "20000"
+          },
+          {
+            "hpa": "250",
+            "pa": "25000"
+          },
+          {
+            "hpa": "300",
+            "pa": "30000"
+          },
+          {
+            "hpa": "400",
+            "pa": "40000"
+          },
+          {
+            "hpa": "500",
+            "pa": "50000"
+          },
+          {
+            "hpa": "600",
+            "pa": "60000"
+          },
+          {
+            "hpa": "700",
+            "pa": "70000"
+          },
+          {
+            "hpa": "850",
+            "pa": "85000"
+          },
+          {
+            "hpa": "950",
+            "pa": "95000"
+          },
+          {
+            "hpa": "975",
+            "pa": "97500"
+          },
+          {
+            "hpa": "1000",
+            "pa": "100000"
+          }
+        ],
+        "soil_nodes": [
+          {
+            "name": "5",
+            "depth_m": "0.005",
+            "lv1": "0.005"
+          },
+          {
+            "name": "2",
+            "depth_m": "0.02",
+            "lv1": "0.02"
+          },
+          {
+            "name": "6",
+            "depth_m": "0.06",
+            "lv1": "0.06"
+          },
+          {
+            "name": "18",
+            "depth_m": "0.18",
+            "lv1": "0.18"
+          },
+          {
+            "name": "54",
+            "depth_m": "0.54",
+            "lv1": "0.54"
+          },
+          {
+            "name": "162",
+            "depth_m": "1.62",
+            "lv1": "1.62"
+          },
+          {
+            "name": "486",
+            "depth_m": "4.86",
+            "lv1": "4.86"
+          },
+          {
+            "name": "1458",
+            "depth_m": "14.58",
+            "lv1": "14.58"
+          }
+        ],
+        "soil_layers": [
+          {
+            "name": "0",
+            "top_m": "0",
+            "bottom_m": "0.01",
+            "lv1": "0.0"
+          },
+          {
+            "name": "1",
+            "top_m": "0.01",
+            "bottom_m": "0.03",
+            "lv1": "0.01"
+          },
+          {
+            "name": "3",
+            "top_m": "0.03",
+            "bottom_m": "0.09",
+            "lv1": "0.03"
+          },
+          {
+            "name": "9",
+            "top_m": "0.09",
+            "bottom_m": "0.27",
+            "lv1": "0.09"
+          },
+          {
+            "name": "27",
+            "top_m": "0.27",
+            "bottom_m": "0.81",
+            "lv1": "0.27"
+          },
+          {
+            "name": "81",
+            "top_m": "0.81",
+            "bottom_m": "2.43",
+            "lv1": "0.81"
+          },
+          {
+            "name": "243",
+            "top_m": "2.43",
+            "bottom_m": "7.29",
+            "lv1": "2.43"
+          },
+          {
+            "name": "729",
+            "top_m": "7.29",
+            "bottom_m": "21.87",
+            "lv1": "7.29"
+          }
+        ]
+      },
+      "remap": {
+        "about": "The native grid is GRIB2 template 101 (unstructured, 542,040 cells). gdt101_remap builds one plan from the cycle's own CLAT/CLON/FR_LAND records and remaps every declared record onto a fixed regular 0.02-degree window inside the domain with the method its product names. The window is the engine's own (gpuwm source_adapters, the site's coverage): the largest lat-lon rectangle the cells fill, measured from the 25 Nov 2026 12Z v1 CLAT/CLON, less the normalization halo and one step.",
+        "tool": "gdt101_remap",
+        "mesh_cells": 542040,
+        "centre": 78,
+        "target": "0 44 0.02 0.02 866 666",
+        "coordinates": {
+          "latitude": {
+            "product": "clat",
+            "selector": "0,191,1,1,0,255,0"
+          },
+          "longitude": {
+            "product": "clon",
+            "selector": "0,191,2,1,0,255,0"
+          },
+          "land_fraction": {
+            "product": "fr_land",
+            "selector": "2,0,0,1,0,255,0"
+          }
+        }
+      },
+      "products": [
+        {
+          "role": "coordinate",
+          "transport": "https",
+          "filename": "icon-d2_germany_icosahedral_time-invariant_{yyyymmdd}{hh}_CLAT.grib2",
+          "url": "https://opendata.dwd.de/weather/nwp/v1/m/icon-d2/p/CLAT/r/{yyyy}-{mm}-{dd}T{hh}:00/s/PT000H00M.grib2",
+          "id": "clat",
+          "streams": 1
+        },
+        {
+          "role": "coordinate",
+          "transport": "https",
+          "filename": "icon-d2_germany_icosahedral_time-invariant_{yyyymmdd}{hh}_CLON.grib2",
+          "url": "https://opendata.dwd.de/weather/nwp/v1/m/icon-d2/p/CLON/r/{yyyy}-{mm}-{dd}T{hh}:00/s/PT000H00M.grib2",
+          "id": "clon",
+          "streams": 1
+        },
+        {
+          "role": "primary",
+          "transport": "https",
+          "filename": "icon-d2_germany_icosahedral_time-invariant_{yyyymmdd}{hh}_FR_LAND.grib2",
+          "url": "https://opendata.dwd.de/weather/nwp/v1/m/icon-d2/p/FR_LAND/r/{yyyy}-{mm}-{dd}T{hh}:00/s/PT000H00M.grib2",
+          "id": "fr_land",
+          "remap": {
+            "selector": "2,0,0,1,0,255,0",
+            "method": "nearest"
+          },
+          "streams": 1
+        },
+        {
+          "role": "primary",
+          "transport": "https",
+          "filename": "icon-d2_germany_icosahedral_time-invariant_{yyyymmdd}{hh}_HSURF.grib2",
+          "url": "https://opendata.dwd.de/weather/nwp/v1/m/icon-d2/p/HSURF/r/{yyyy}-{mm}-{dd}T{hh}:00/s/PT000H00M.grib2",
+          "remap": {
+            "selector": "0,3,6,1,0,101,0",
+            "method": "surface-idw4"
+          },
+          "streams": 1
+        },
+        {
+          "role": "primary",
+          "transport": "https",
+          "filename": "icon-d2_germany_icosahedral_pressure-level_{yyyymmdd}{hh}_{lead:03d}_{hpa}_T.grib2",
+          "url": "https://opendata.dwd.de/weather/nwp/v1/m/icon-d2/p/T/lvt1/100/lv1/{pa}/r/{yyyy}-{mm}-{dd}T{hh}:00/s/PT{lead:03d}H00M.grib2",
+          "expand": "pressure_levels",
+          "remap": {
+            "selector": "0,0,0,100,{pa},255,0",
+            "method": "idw4",
+            "lead": "{lead}"
+          },
+          "streams": 1
+        },
+        {
+          "role": "primary",
+          "transport": "https",
+          "filename": "icon-d2_germany_icosahedral_pressure-level_{yyyymmdd}{hh}_{lead:03d}_{hpa}_U.grib2",
+          "url": "https://opendata.dwd.de/weather/nwp/v1/m/icon-d2/p/U/lvt1/100/lv1/{pa}/r/{yyyy}-{mm}-{dd}T{hh}:00/s/PT{lead:03d}H00M.grib2",
+          "expand": "pressure_levels",
+          "remap": {
+            "selector": "0,2,2,100,{pa},255,0",
+            "method": "idw4",
+            "lead": "{lead}"
+          },
+          "streams": 1
+        },
+        {
+          "role": "primary",
+          "transport": "https",
+          "filename": "icon-d2_germany_icosahedral_pressure-level_{yyyymmdd}{hh}_{lead:03d}_{hpa}_V.grib2",
+          "url": "https://opendata.dwd.de/weather/nwp/v1/m/icon-d2/p/V/lvt1/100/lv1/{pa}/r/{yyyy}-{mm}-{dd}T{hh}:00/s/PT{lead:03d}H00M.grib2",
+          "expand": "pressure_levels",
+          "remap": {
+            "selector": "0,2,3,100,{pa},255,0",
+            "method": "idw4",
+            "lead": "{lead}"
+          },
+          "streams": 1
+        },
+        {
+          "role": "primary",
+          "transport": "https",
+          "filename": "icon-d2_germany_icosahedral_pressure-level_{yyyymmdd}{hh}_{lead:03d}_{hpa}_RELHUM.grib2",
+          "url": "https://opendata.dwd.de/weather/nwp/v1/m/icon-d2/p/RELHUM/lvt1/100/lv1/{pa}/r/{yyyy}-{mm}-{dd}T{hh}:00/s/PT{lead:03d}H00M.grib2",
+          "expand": "pressure_levels",
+          "remap": {
+            "selector": "0,1,1,100,{pa},255,0",
+            "method": "idw4",
+            "lead": "{lead}"
+          },
+          "streams": 1
+        },
+        {
+          "role": "primary",
+          "transport": "https",
+          "filename": "icon-d2_germany_icosahedral_pressure-level_{yyyymmdd}{hh}_{lead:03d}_{hpa}_FI.grib2",
+          "url": "https://opendata.dwd.de/weather/nwp/v1/m/icon-d2/p/FI/lvt1/100/lv1/{pa}/r/{yyyy}-{mm}-{dd}T{hh}:00/s/PT{lead:03d}H00M.grib2",
+          "expand": "pressure_levels",
+          "remap": {
+            "selector": "0,3,4,100,{pa},255,0",
+            "method": "idw4",
+            "lead": "{lead}"
+          },
+          "streams": 1
+        },
+        {
+          "role": "primary",
+          "transport": "https",
+          "filename": "icon-d2_germany_icosahedral_single-level_{yyyymmdd}{hh}_{lead:03d}_T_2M.grib2",
+          "url": "https://opendata.dwd.de/weather/nwp/v1/m/icon-d2/p/T_2M/r/{yyyy}-{mm}-{dd}T{hh}:00/s/PT{lead:03d}H00M.grib2",
+          "remap": {
+            "selector": "0,0,0,103,2,255,0",
+            "method": "surface-idw4",
+            "lead": "{lead}"
+          },
+          "streams": 1
+        },
+        {
+          "role": "primary",
+          "transport": "https",
+          "filename": "icon-d2_germany_icosahedral_single-level_{yyyymmdd}{hh}_{lead:03d}_TD_2M.grib2",
+          "url": "https://opendata.dwd.de/weather/nwp/v1/m/icon-d2/p/TD_2M/r/{yyyy}-{mm}-{dd}T{hh}:00/s/PT{lead:03d}H00M.grib2",
+          "remap": {
+            "selector": "0,0,6,103,2,255,0",
+            "method": "surface-idw4",
+            "lead": "{lead}"
+          },
+          "streams": 1
+        },
+        {
+          "role": "primary",
+          "transport": "https",
+          "filename": "icon-d2_germany_icosahedral_single-level_{yyyymmdd}{hh}_{lead:03d}_U_10M.grib2",
+          "url": "https://opendata.dwd.de/weather/nwp/v1/m/icon-d2/p/U_10M/r/{yyyy}-{mm}-{dd}T{hh}:00/s/PT{lead:03d}H00M.grib2",
+          "remap": {
+            "selector": "0,2,2,103,10,255,0",
+            "method": "surface-idw4",
+            "lead": "{lead}"
+          },
+          "streams": 1
+        },
+        {
+          "role": "primary",
+          "transport": "https",
+          "filename": "icon-d2_germany_icosahedral_single-level_{yyyymmdd}{hh}_{lead:03d}_V_10M.grib2",
+          "url": "https://opendata.dwd.de/weather/nwp/v1/m/icon-d2/p/V_10M/r/{yyyy}-{mm}-{dd}T{hh}:00/s/PT{lead:03d}H00M.grib2",
+          "remap": {
+            "selector": "0,2,3,103,10,255,0",
+            "method": "surface-idw4",
+            "lead": "{lead}"
+          },
+          "streams": 1
+        },
+        {
+          "role": "primary",
+          "transport": "https",
+          "filename": "icon-d2_germany_icosahedral_single-level_{yyyymmdd}{hh}_{lead:03d}_PS.grib2",
+          "url": "https://opendata.dwd.de/weather/nwp/v1/m/icon-d2/p/PS/r/{yyyy}-{mm}-{dd}T{hh}:00/s/PT{lead:03d}H00M.grib2",
+          "remap": {
+            "selector": "0,3,0,1,0,255,0",
+            "method": "surface-idw4",
+            "lead": "{lead}"
+          },
+          "streams": 1
+        },
+        {
+          "role": "primary",
+          "transport": "https",
+          "filename": "icon-d2_germany_icosahedral_single-level_{yyyymmdd}{hh}_{lead:03d}_PMSL.grib2",
+          "url": "https://opendata.dwd.de/weather/nwp/v1/m/icon-d2/p/PMSL/r/{yyyy}-{mm}-{dd}T{hh}:00/s/PT{lead:03d}H00M.grib2",
+          "remap": {
+            "selector": "0,3,1,101,0,255,0",
+            "method": "idw4",
+            "lead": "{lead}"
+          },
+          "streams": 1
+        },
+        {
+          "role": "primary",
+          "transport": "https",
+          "filename": "icon-d2_germany_icosahedral_single-level_{yyyymmdd}{hh}_{lead:03d}_T_G.grib2",
+          "url": "https://opendata.dwd.de/weather/nwp/v1/m/icon-d2/p/T_G/r/{yyyy}-{mm}-{dd}T{hh}:00/s/PT{lead:03d}H00M.grib2",
+          "remap": {
+            "selector": "0,0,0,1,0,255,0",
+            "method": "surface-idw4",
+            "lead": "{lead}"
+          },
+          "streams": 1
+        },
+        {
+          "role": "primary",
+          "transport": "https",
+          "filename": "icon-d2_germany_icosahedral_single-level_{yyyymmdd}{hh}_{lead:03d}_W_SNOW.grib2",
+          "url": "https://opendata.dwd.de/weather/nwp/v1/m/icon-d2/p/W_SNOW/r/{yyyy}-{mm}-{dd}T{hh}:00/s/PT{lead:03d}H00M.grib2",
+          "remap": {
+            "selector": "0,1,60,1,0,255,0",
+            "method": "surface-idw4",
+            "lead": "{lead}"
+          },
+          "streams": 1
+        },
+        {
+          "role": "primary",
+          "transport": "https",
+          "filename": "icon-d2_germany_icosahedral_single-level_{yyyymmdd}{hh}_{lead:03d}_H_SNOW.grib2",
+          "url": "https://opendata.dwd.de/weather/nwp/v1/m/icon-d2/p/H_SNOW/r/{yyyy}-{mm}-{dd}T{hh}:00/s/PT{lead:03d}H00M.grib2",
+          "remap": {
+            "selector": "0,1,11,1,0,255,0",
+            "method": "surface-idw4",
+            "lead": "{lead}"
+          },
+          "streams": 1
+        },
+        {
+          "role": "primary",
+          "transport": "https",
+          "filename": "icon-d2_germany_icosahedral_single-level_{yyyymmdd}{hh}_{lead:03d}_FR_ICE.grib2",
+          "url": "https://opendata.dwd.de/weather/nwp/v1/m/icon-d2/p/FR_ICE/r/{yyyy}-{mm}-{dd}T{hh}:00/s/PT{lead:03d}H00M.grib2",
+          "remap": {
+            "selector": "10,2,0,1,0,255,0",
+            "method": "seaice-nearest",
+            "lead": "{lead}"
+          },
+          "streams": 1
+        },
+        {
+          "role": "primary",
+          "transport": "https",
+          "filename": "icon-d2_germany_icosahedral_soil-level_{yyyymmdd}{hh}_{lead:03d}_{name}_T_SO.grib2",
+          "url": "https://opendata.dwd.de/weather/nwp/v1/m/icon-d2/p/T_SO/lvt1/106/lv1/{lv1}/r/{yyyy}-{mm}-{dd}T{hh}:00/s/PT{lead:03d}H00M.grib2",
+          "expand": "soil_nodes",
+          "remap": {
+            "selector": "2,3,18,106,{depth_m},255,0",
+            "method": "soil-nearest",
+            "lead": "{lead}"
+          },
+          "streams": 1
+        },
+        {
+          "role": "primary",
+          "transport": "https",
+          "filename": "icon-d2_germany_icosahedral_soil-level_{yyyymmdd}{hh}_{lead:03d}_{name}_W_SO.grib2",
+          "url": "https://opendata.dwd.de/weather/nwp/v1/m/icon-d2/p/W_SO/lvt1/106/lv1/{lv1}/r/{yyyy}-{mm}-{dd}T{hh}:00/s/PT{lead:03d}H00M.grib2",
+          "expand": "soil_layers",
+          "remap": {
+            "selector": "2,3,20,106,{top_m},106,{bottom_m}",
+            "method": "soil-nearest",
+            "lead": "{lead}"
+          },
+          "streams": 1
+        }
+      ],
+      "decode": {
+        "vtable": "vtables/Vtable.ICON.rw",
+        "map_source": "dwd"
+      },
+      "vertical": {
+        "coordinate": "isobaric (11 levels, 200-1000 hPa)",
+        "humidity": "RELHUM over water",
+        "height": "FI geopotential -> HGT"
+      },
+      "first_guess": {
+        "nfglevels": 12,
+        "nfgsoillevels": 8,
+        "use_spechumd": "no"
+      },
+      "surface": {
+        "land_sea": "FR_LAND fraction, flagged at 0.5 by the dwd rule",
+        "terrain": "HSURF metres",
+        "soil": "TERRA: T_SO at 8 layer-midpoint nodes, W_SO kg m-2 per layer -> volumetric",
+        "snow": "W_SNOW kg m-2, H_SNOW m",
+        "sea_ice": "FR_ICE fraction at the start (DWD posts it at step 0 only)",
+        "two_metre_humidity": "TD_2M dewpoint; RH derived"
+      },
+      "limits": [
+        "the archive holds only about the last 24 hours of runs, so it can start recent dates only",
+        "remapped from the native mesh to a regular window before the init's own horizontal interpolation (two interpolation steps)",
+        "limited area: it starts and drives a hex region (woof hex regional) inside its domain, never a global mesh",
+        "the open-data pressure ladder has 11 levels and tops at 200 hPa; GFS 0.25 deg supplies the column above it (the upper-air donor, blended from 300 hPa), so the stratosphere is GFS's",
+        "sea-ice fraction is published at step 0 only, so boundaries carry none (the init has it)"
+      ],
+      "posting": {
+        "cycle_hours": [
+          0,
+          3,
+          6,
+          9,
+          12,
+          15,
+          18,
+          21
+        ],
+        "lag_minutes": 76,
+        "basis": "v1 tree, content.log of 25 Nov 2026: every run posts 0:44 to 1:16 after it starts"
+      },
+      "forecast": {
+        "interval_hours": 3,
+        "max_hours": 48,
+        "ladders": [
+          {
+            "cycle_hours": null,
+            "steps": [
+              [
+                48,
+                1
+              ]
+            ]
+          }
+        ],
+        "products": [
+          {
+            "role": "coordinate",
+            "transport": "https",
+            "filename": "icon-d2_germany_icosahedral_time-invariant_{yyyymmdd}{hh}_CLAT.grib2",
+            "url": "https://opendata.dwd.de/weather/nwp/v1/m/icon-d2/p/CLAT/r/{yyyy}-{mm}-{dd}T{hh}:00/s/PT000H00M.grib2",
+            "id": "clat",
+            "streams": 1
+          },
+          {
+            "role": "coordinate",
+            "transport": "https",
+            "filename": "icon-d2_germany_icosahedral_time-invariant_{yyyymmdd}{hh}_CLON.grib2",
+            "url": "https://opendata.dwd.de/weather/nwp/v1/m/icon-d2/p/CLON/r/{yyyy}-{mm}-{dd}T{hh}:00/s/PT000H00M.grib2",
+            "id": "clon",
+            "streams": 1
+          },
+          {
+            "role": "primary",
+            "transport": "https",
+            "filename": "icon-d2_germany_icosahedral_time-invariant_{yyyymmdd}{hh}_FR_LAND.grib2",
+            "url": "https://opendata.dwd.de/weather/nwp/v1/m/icon-d2/p/FR_LAND/r/{yyyy}-{mm}-{dd}T{hh}:00/s/PT000H00M.grib2",
+            "id": "fr_land",
+            "remap": {
+              "selector": "2,0,0,1,0,255,0",
+              "method": "nearest"
+            },
+            "streams": 1
+          },
+          {
+            "role": "primary",
+            "transport": "https",
+            "filename": "icon-d2_germany_icosahedral_time-invariant_{yyyymmdd}{hh}_HSURF.grib2",
+            "url": "https://opendata.dwd.de/weather/nwp/v1/m/icon-d2/p/HSURF/r/{yyyy}-{mm}-{dd}T{hh}:00/s/PT000H00M.grib2",
+            "remap": {
+              "selector": "0,3,6,1,0,101,0",
+              "method": "surface-idw4"
+            },
+            "streams": 1
+          },
+          {
+            "role": "primary",
+            "transport": "https",
+            "filename": "icon-d2_germany_icosahedral_pressure-level_{yyyymmdd}{hh}_{lead:03d}_{hpa}_T.grib2",
+            "url": "https://opendata.dwd.de/weather/nwp/v1/m/icon-d2/p/T/lvt1/100/lv1/{pa}/r/{yyyy}-{mm}-{dd}T{hh}:00/s/PT{lead:03d}H00M.grib2",
+            "expand": "pressure_levels",
+            "remap": {
+              "selector": "0,0,0,100,{pa},255,0",
+              "method": "idw4",
+              "lead": "{lead}"
+            },
+            "streams": 1
+          },
+          {
+            "role": "primary",
+            "transport": "https",
+            "filename": "icon-d2_germany_icosahedral_pressure-level_{yyyymmdd}{hh}_{lead:03d}_{hpa}_U.grib2",
+            "url": "https://opendata.dwd.de/weather/nwp/v1/m/icon-d2/p/U/lvt1/100/lv1/{pa}/r/{yyyy}-{mm}-{dd}T{hh}:00/s/PT{lead:03d}H00M.grib2",
+            "expand": "pressure_levels",
+            "remap": {
+              "selector": "0,2,2,100,{pa},255,0",
+              "method": "idw4",
+              "lead": "{lead}"
+            },
+            "streams": 1
+          },
+          {
+            "role": "primary",
+            "transport": "https",
+            "filename": "icon-d2_germany_icosahedral_pressure-level_{yyyymmdd}{hh}_{lead:03d}_{hpa}_V.grib2",
+            "url": "https://opendata.dwd.de/weather/nwp/v1/m/icon-d2/p/V/lvt1/100/lv1/{pa}/r/{yyyy}-{mm}-{dd}T{hh}:00/s/PT{lead:03d}H00M.grib2",
+            "expand": "pressure_levels",
+            "remap": {
+              "selector": "0,2,3,100,{pa},255,0",
+              "method": "idw4",
+              "lead": "{lead}"
+            },
+            "streams": 1
+          },
+          {
+            "role": "primary",
+            "transport": "https",
+            "filename": "icon-d2_germany_icosahedral_pressure-level_{yyyymmdd}{hh}_{lead:03d}_{hpa}_RELHUM.grib2",
+            "url": "https://opendata.dwd.de/weather/nwp/v1/m/icon-d2/p/RELHUM/lvt1/100/lv1/{pa}/r/{yyyy}-{mm}-{dd}T{hh}:00/s/PT{lead:03d}H00M.grib2",
+            "expand": "pressure_levels",
+            "remap": {
+              "selector": "0,1,1,100,{pa},255,0",
+              "method": "idw4",
+              "lead": "{lead}"
+            },
+            "streams": 1
+          },
+          {
+            "role": "primary",
+            "transport": "https",
+            "filename": "icon-d2_germany_icosahedral_pressure-level_{yyyymmdd}{hh}_{lead:03d}_{hpa}_FI.grib2",
+            "url": "https://opendata.dwd.de/weather/nwp/v1/m/icon-d2/p/FI/lvt1/100/lv1/{pa}/r/{yyyy}-{mm}-{dd}T{hh}:00/s/PT{lead:03d}H00M.grib2",
+            "expand": "pressure_levels",
+            "remap": {
+              "selector": "0,3,4,100,{pa},255,0",
+              "method": "idw4",
+              "lead": "{lead}"
+            },
+            "streams": 1
+          },
+          {
+            "role": "primary",
+            "transport": "https",
+            "filename": "icon-d2_germany_icosahedral_single-level_{yyyymmdd}{hh}_{lead:03d}_T_2M.grib2",
+            "url": "https://opendata.dwd.de/weather/nwp/v1/m/icon-d2/p/T_2M/r/{yyyy}-{mm}-{dd}T{hh}:00/s/PT{lead:03d}H00M.grib2",
+            "remap": {
+              "selector": "0,0,0,103,2,255,0",
+              "method": "surface-idw4",
+              "lead": "{lead}"
+            },
+            "streams": 1
+          },
+          {
+            "role": "primary",
+            "transport": "https",
+            "filename": "icon-d2_germany_icosahedral_single-level_{yyyymmdd}{hh}_{lead:03d}_TD_2M.grib2",
+            "url": "https://opendata.dwd.de/weather/nwp/v1/m/icon-d2/p/TD_2M/r/{yyyy}-{mm}-{dd}T{hh}:00/s/PT{lead:03d}H00M.grib2",
+            "remap": {
+              "selector": "0,0,6,103,2,255,0",
+              "method": "surface-idw4",
+              "lead": "{lead}"
+            },
+            "streams": 1
+          },
+          {
+            "role": "primary",
+            "transport": "https",
+            "filename": "icon-d2_germany_icosahedral_single-level_{yyyymmdd}{hh}_{lead:03d}_U_10M.grib2",
+            "url": "https://opendata.dwd.de/weather/nwp/v1/m/icon-d2/p/U_10M/r/{yyyy}-{mm}-{dd}T{hh}:00/s/PT{lead:03d}H00M.grib2",
+            "remap": {
+              "selector": "0,2,2,103,10,255,0",
+              "method": "surface-idw4",
+              "lead": "{lead}"
+            },
+            "streams": 1
+          },
+          {
+            "role": "primary",
+            "transport": "https",
+            "filename": "icon-d2_germany_icosahedral_single-level_{yyyymmdd}{hh}_{lead:03d}_V_10M.grib2",
+            "url": "https://opendata.dwd.de/weather/nwp/v1/m/icon-d2/p/V_10M/r/{yyyy}-{mm}-{dd}T{hh}:00/s/PT{lead:03d}H00M.grib2",
+            "remap": {
+              "selector": "0,2,3,103,10,255,0",
+              "method": "surface-idw4",
+              "lead": "{lead}"
+            },
+            "streams": 1
+          },
+          {
+            "role": "primary",
+            "transport": "https",
+            "filename": "icon-d2_germany_icosahedral_single-level_{yyyymmdd}{hh}_{lead:03d}_PS.grib2",
+            "url": "https://opendata.dwd.de/weather/nwp/v1/m/icon-d2/p/PS/r/{yyyy}-{mm}-{dd}T{hh}:00/s/PT{lead:03d}H00M.grib2",
+            "remap": {
+              "selector": "0,3,0,1,0,255,0",
+              "method": "surface-idw4",
+              "lead": "{lead}"
+            },
+            "streams": 1
+          },
+          {
+            "role": "primary",
+            "transport": "https",
+            "filename": "icon-d2_germany_icosahedral_single-level_{yyyymmdd}{hh}_{lead:03d}_PMSL.grib2",
+            "url": "https://opendata.dwd.de/weather/nwp/v1/m/icon-d2/p/PMSL/r/{yyyy}-{mm}-{dd}T{hh}:00/s/PT{lead:03d}H00M.grib2",
+            "remap": {
+              "selector": "0,3,1,101,0,255,0",
+              "method": "idw4",
+              "lead": "{lead}"
+            },
+            "streams": 1
+          },
+          {
+            "role": "primary",
+            "transport": "https",
+            "filename": "icon-d2_germany_icosahedral_single-level_{yyyymmdd}{hh}_{lead:03d}_T_G.grib2",
+            "url": "https://opendata.dwd.de/weather/nwp/v1/m/icon-d2/p/T_G/r/{yyyy}-{mm}-{dd}T{hh}:00/s/PT{lead:03d}H00M.grib2",
+            "remap": {
+              "selector": "0,0,0,1,0,255,0",
+              "method": "surface-idw4",
+              "lead": "{lead}"
+            },
+            "streams": 1
+          },
+          {
+            "role": "primary",
+            "transport": "https",
+            "filename": "icon-d2_germany_icosahedral_single-level_{yyyymmdd}{hh}_{lead:03d}_W_SNOW.grib2",
+            "url": "https://opendata.dwd.de/weather/nwp/v1/m/icon-d2/p/W_SNOW/r/{yyyy}-{mm}-{dd}T{hh}:00/s/PT{lead:03d}H00M.grib2",
+            "remap": {
+              "selector": "0,1,60,1,0,255,0",
+              "method": "surface-idw4",
+              "lead": "{lead}"
+            },
+            "streams": 1
+          },
+          {
+            "role": "primary",
+            "transport": "https",
+            "filename": "icon-d2_germany_icosahedral_single-level_{yyyymmdd}{hh}_{lead:03d}_H_SNOW.grib2",
+            "url": "https://opendata.dwd.de/weather/nwp/v1/m/icon-d2/p/H_SNOW/r/{yyyy}-{mm}-{dd}T{hh}:00/s/PT{lead:03d}H00M.grib2",
+            "remap": {
+              "selector": "0,1,11,1,0,255,0",
+              "method": "surface-idw4",
+              "lead": "{lead}"
+            },
+            "streams": 1
+          },
+          {
+            "role": "primary",
+            "transport": "https",
+            "filename": "icon-d2_germany_icosahedral_soil-level_{yyyymmdd}{hh}_{lead:03d}_{name}_T_SO.grib2",
+            "url": "https://opendata.dwd.de/weather/nwp/v1/m/icon-d2/p/T_SO/lvt1/106/lv1/{lv1}/r/{yyyy}-{mm}-{dd}T{hh}:00/s/PT{lead:03d}H00M.grib2",
+            "expand": "soil_nodes",
+            "remap": {
+              "selector": "2,3,18,106,{depth_m},255,0",
+              "method": "soil-nearest",
+              "lead": "{lead}"
+            },
+            "streams": 1
+          },
+          {
+            "role": "primary",
+            "transport": "https",
+            "filename": "icon-d2_germany_icosahedral_soil-level_{yyyymmdd}{hh}_{lead:03d}_{name}_W_SO.grib2",
+            "url": "https://opendata.dwd.de/weather/nwp/v1/m/icon-d2/p/W_SO/lvt1/106/lv1/{lv1}/r/{yyyy}-{mm}-{dd}T{hh}:00/s/PT{lead:03d}H00M.grib2",
+            "expand": "soil_layers",
+            "remap": {
+              "selector": "2,3,20,106,{top_m},106,{bottom_m}",
+              "method": "soil-nearest",
+              "lead": "{lead}"
+            },
+            "streams": 1
+          }
+        ]
+      },
+      "upper_air_donor": {
+        "about": "DWD ICON-D2 open data's open-data pressure ladder tops at 200 hPa, below the top of the grids hex starts on (the RRFS v2 L60 grid hrrrv5 starts on tops at 25.9 km). The column above comes from NCEP GFS 0.25 deg at the same valid time (gpuwm/ingest/upper_air_donor.py): its levels above the source's top are appended, and from 300 hPa up to 200 hPa the source's own levels move toward GFS linearly in log-pressure, reaching GFS at 200 hPa. Humidity above is GFS's RH as published.",
+        "source_id": "gfs",
+        "licence": "NCEP GFS, US government work, public domain",
+        "transport": {
+          "url": "https://noaa-gfs-bdp-pds.s3.amazonaws.com/gfs.{cycle:%Y%m%d}/{cycle:%H}/atmos/gfs.t{cycle:%H}z.pgrb2.0p25.f{lead:03d}",
+          "index_suffix": ".idx",
+          "valid_from": "2021-03-22T12:00:00Z"
+        },
+        "cycle_hours": 6,
+        "max_lead_hours": 384,
+        "levels_pa": [
+          15000,
+          10000,
+          7000,
+          5000,
+          3000,
+          2000,
+          1500,
+          1000,
+          700,
+          500,
+          300,
+          200,
+          100
+        ],
+        "fields": {
+          "TT": {
+            "index": "TMP",
+            "discipline": 0,
+            "category": 0,
+            "parameter": 0
+          },
+          "UU": {
+            "index": "UGRD",
+            "discipline": 0,
+            "category": 2,
+            "parameter": 2
+          },
+          "VV": {
+            "index": "VGRD",
+            "discipline": 0,
+            "category": 2,
+            "parameter": 3
+          },
+          "RH": {
+            "index": "RH",
+            "discipline": 0,
+            "category": 1,
+            "parameter": 1
+          },
+          "SPECHUMD": {
+            "index": "SPFH",
+            "discipline": 0,
+            "category": 1,
+            "parameter": 0
+          },
+          "GHT": {
+            "index": "HGT",
+            "discipline": 0,
+            "category": 3,
+            "parameter": 5
+          },
+          "HGT": {
+            "index": "HGT",
+            "discipline": 0,
+            "category": 3,
+            "parameter": 5
+          },
+          "GEOPT": {
+            "index": "HGT",
+            "discipline": 0,
+            "category": 3,
+            "parameter": 5,
+            "scale": 9.80665
+          },
+          "PRES": {
+            "level_pressure": true
+          }
+        },
+        "blend": {
+          "kind": "log_pressure_linear",
+          "bottom_pa": 30000
+        },
+        "horizontal": {
+          "kind": "bilinear"
+        }
+      },
+      "coverage": "limited_area",
+      "coverage_label": "ICON-D2's domain (44.0-57.3 N, 0.0-17.3 E)",
+      "coverage_window": {
+        "family": "latitude_longitude",
+        "south": 44.0,
+        "west": 0.0,
+        "north": 57.3,
+        "east": 17.3,
+        "nx": 866,
+        "ny": 666
       }
     },
     {

@@ -15,7 +15,16 @@ from .host_parallel import MIN_PARALLEL_ELEMENTS, threads
 
 
 def write_variable(variable, payload):
-    """Write the same values and chunk sequence as ``variable[:] = payload``."""
+    """Write the same values and chunk sequence as ``variable[:] = payload``.
+
+    Inside an encoder session (:mod:`woof.hex.history_encode`, opened by ``history_deflate.frame``) the
+    session writes the variable: its chunks compressed on every core, the file the same bytes.
+    """
+    from . import history_encode
+
+    session = history_encode.active()
+    if session is not None and session.write(variable, payload):
+        return
     if payload.ndim != 3 or payload.size < MIN_PARALLEL_ELEMENTS:
         variable[:] = np.ascontiguousarray(payload)
         return

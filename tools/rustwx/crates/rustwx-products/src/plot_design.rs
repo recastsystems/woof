@@ -1,3 +1,4 @@
+use rayon::prelude::*;
 use rustwx_core::{CanonicalField, FieldSelector, VerticalSelector};
 use rustwx_models::{PlotRecipe, RenderStyle};
 use rustwx_render::{
@@ -243,6 +244,381 @@ fn wind_component_scale((max_kt, step_kt): (f64, f64)) -> DiscreteColorScale {
     }
 }
 
+/// A fill on one smooth ladder from a fixed start, the same for every frame, view and run (never fitted to a
+/// frame): every band is a colour of the ramp, none is clear, and the first is not white. The rows a whole globe
+/// draws (27 Nov 2026): at globe scale the older `mslp_10m_winds` and `NNNmb_height_winds` fills, clear below 10 or
+/// 20 kt with a white first band, read as a ragged mottle, and the absolute-vorticity table colours only the
+/// northern hemisphere's cyclonic sign.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct SmoothFillRow {
+    pub slug: &'static str,
+    /// What the fill draws.
+    pub fill: SmoothFill,
+    /// First edge, last edge and step, in the fill's display units (kt, 10^-5 s^-1).
+    pub ladder: (f64, f64, f64),
+    /// `(value, [r, g, b])` anchors, linear in RGB between them; each band takes the colour at its middle, and a
+    /// value past the last edge the top band's colour.
+    pub anchors: &'static [(f64, [u8; 3])],
+    /// The legend's tick step.
+    pub tick_step: f64,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SmoothFill {
+    /// The speed of the row's barb wind, kt (the row's filled field is the analysis it contours).
+    CompanionWindSpeed,
+    /// The filled field times the sign of the latitude, so cyclonic rotation is positive in both hemispheres
+    /// (absolute vorticity is negative where the southern hemisphere's cyclones are). On the equator itself the
+    /// field is drawn as it is.
+    CyclonicSigned,
+}
+
+/// Mid-tone throughout, so black contours and white barbs both read over it: calm slate, then steel blue, teal,
+/// green, yellow, orange, red, magenta, and a pale violet for the top.
+const SURFACE_WIND_ANCHORS_KT: &[(f64, [u8; 3])] = &[
+    (0.0, [92, 106, 124]),
+    (10.0, [76, 128, 166]),
+    (20.0, [58, 160, 166]),
+    (30.0, [100, 184, 96]),
+    (40.0, [226, 206, 70]),
+    (50.0, [240, 140, 44]),
+    (60.0, [212, 52, 46]),
+    (70.0, [166, 34, 128]),
+    (80.0, [212, 160, 230]),
+];
+/// 500 hPa: the same ramp over 0 to 160 kt; the jet core (over 90 kt) is red into magenta.
+const WIND_500_ANCHORS_KT: &[(f64, [u8; 3])] = &[
+    (0.0, [92, 106, 124]),
+    (15.0, [76, 128, 166]),
+    (30.0, [58, 160, 166]),
+    (45.0, [100, 184, 96]),
+    (60.0, [226, 206, 70]),
+    (75.0, [240, 140, 44]),
+    (90.0, [212, 52, 46]),
+    (115.0, [166, 34, 128]),
+    (160.0, [212, 160, 230]),
+];
+/// 300 and 250 hPa: the same ramp over 0 to 200 kt; the jet core (over 120 kt) is red into magenta.
+const JET_ANCHORS_KT: &[(f64, [u8; 3])] = &[
+    (0.0, [92, 106, 124]),
+    (20.0, [76, 128, 166]),
+    (40.0, [58, 160, 166]),
+    (60.0, [100, 184, 96]),
+    (80.0, [226, 206, 70]),
+    (100.0, [240, 140, 44]),
+    (120.0, [212, 52, 46]),
+    (150.0, [166, 34, 128]),
+    (200.0, [212, 160, 230]),
+];
+/// Cyclonic-positive absolute vorticity, 10^-5 s^-1. Below zero (anticyclonic beyond the planet's own spin) blue;
+/// 0 to 14, the planet's own spin from the equator to the pole and weak relative vorticity, a neutral slate that
+/// lightens poleward; from 16, net cyclonic spin anywhere on the globe (the pole's own is 14.6), the conventional
+/// yellow, orange, red, magenta, purple of a 500 hPa vorticity chart.
+const CYCLONIC_VORTICITY_ANCHORS: &[(f64, [u8; 3])] = &[
+    (-20.0, [36, 66, 146]),
+    (-8.0, [88, 128, 192]),
+    (0.0, [108, 116, 128]),
+    (8.0, [136, 140, 146]),
+    (14.0, [172, 170, 162]),
+    (17.0, [236, 212, 96]),
+    (24.0, [244, 156, 48]),
+    (32.0, [220, 66, 42]),
+    (42.0, [170, 32, 122]),
+    (52.0, [112, 42, 164]),
+    (60.0, [212, 180, 238]),
+];
+
+/// The smooth-fill rows: each names its recipe row (rustwx-models), what its fill draws and its ladder.
+pub const SMOOTH_FILL_ROWS: &[SmoothFillRow] = &[
+    SmoothFillRow {
+        slug: "mslp_10m_wind_speed",
+        fill: SmoothFill::CompanionWindSpeed,
+        ladder: (0.0, 80.0, 1.0),
+        anchors: SURFACE_WIND_ANCHORS_KT,
+        tick_step: 10.0,
+    },
+    SmoothFillRow {
+        slug: "500mb_height_wind_speed",
+        fill: SmoothFill::CompanionWindSpeed,
+        ladder: (0.0, 160.0, 2.0),
+        anchors: WIND_500_ANCHORS_KT,
+        tick_step: 20.0,
+    },
+    SmoothFillRow {
+        slug: "300mb_height_wind_speed",
+        fill: SmoothFill::CompanionWindSpeed,
+        ladder: (0.0, 200.0, 2.0),
+        anchors: JET_ANCHORS_KT,
+        tick_step: 20.0,
+    },
+    SmoothFillRow {
+        slug: "250mb_height_wind_speed",
+        fill: SmoothFill::CompanionWindSpeed,
+        ladder: (0.0, 200.0, 2.0),
+        anchors: JET_ANCHORS_KT,
+        tick_step: 20.0,
+    },
+    SmoothFillRow {
+        slug: "500mb_cyclonic_vorticity_height_winds",
+        fill: SmoothFill::CyclonicSigned,
+        ladder: (-20.0, 60.0, 1.0),
+        anchors: CYCLONIC_VORTICITY_ANCHORS,
+        tick_step: 10.0,
+    },
+];
+
+/// The smooth-fill row of a recipe, if it has one.
+pub fn smooth_fill_row(slug: &str) -> Option<&'static SmoothFillRow> {
+    SMOOTH_FILL_ROWS.iter().find(|row| row.slug == slug)
+}
+
+/// A smooth-fill row's colour at `value`: linear in RGB between its anchors, held at the ends.
+pub fn smooth_fill_color(row: &SmoothFillRow, value: f64) -> Color {
+    let anchors = row.anchors;
+    let (first, last) = (anchors[0], anchors[anchors.len() - 1]);
+    let rgb = if value <= first.0 {
+        first.1
+    } else if value >= last.0 {
+        last.1
+    } else {
+        let i = anchors.windows(2).position(|w| value >= w[0].0 && value <= w[1].0).unwrap_or(0);
+        let ((a, ca), (b, cb)) = (anchors[i], anchors[i + 1]);
+        let t = (value - a) / (b - a);
+        let mix = |x: u8, y: u8| (x as f64 + (y as f64 - x as f64) * t).round() as u8;
+        [mix(ca[0], cb[0]), mix(ca[1], cb[1]), mix(ca[2], cb[2])]
+    };
+    Color::rgba(rgb[0], rgb[1], rgb[2], 255)
+}
+
+/// A smooth-fill row's ladder: its fixed edges, a colour per band, nothing masked. A wind (from 0) extends past
+/// its top only; a signed fill both ways.
+pub fn smooth_fill_scale(row: &SmoothFillRow) -> DiscreteColorScale {
+    let (start, stop, step) = row.ladder;
+    let levels = range_step(start, stop, step);
+    let colors = levels.windows(2).map(|band| smooth_fill_color(row, 0.5 * (band[0] + band[1]))).collect();
+    DiscreteColorScale {
+        levels,
+        colors,
+        extend: match row.fill {
+            SmoothFill::CompanionWindSpeed => ExtendMode::Max,
+            SmoothFill::CyclonicSigned => ExtendMode::Both,
+        },
+        mask_below: None,
+    }
+}
+
+/// The rows drawn only when named: never by `all` (`--products all`, the store catalog's `all`, the hex table
+/// listing), always when asked for by slug on any run and any view. New capabilities ship opt-in; these rows are
+/// the globe chart rows of 27 Nov 2026 (the smooth fills above, and isobars over 2 m temperature).
+pub const NAMED_ONLY_ROWS: &[&str] = &[
+    "mslp_10m_wind_speed",
+    "500mb_height_wind_speed",
+    "300mb_height_wind_speed",
+    "250mb_height_wind_speed",
+    "500mb_cyclonic_vorticity_height_winds",
+    "2m_temperature_mslp_isobars",
+];
+
+/// Whether a row is drawn only when named ([`NAMED_ONLY_ROWS`]).
+pub fn row_is_named_only(slug: &str) -> bool {
+    NAMED_ONLY_ROWS.contains(&slug)
+}
+
+/// A row's own contour drawing, where it differs from the field's operational one
+/// ([`operational_contour_layer_for_values`], which keeps drawing every older row byte for byte): its levels, which
+/// of them are labelled, and how the field is prepared before it is contoured. The colour, width, labels and highs
+/// and lows stay the field's operational ones.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct RowContours {
+    pub slug: &'static str,
+    /// First level, last level and interval, in the contour's display units (hPa, dam); both ends drawn.
+    pub levels: (f64, f64, f64),
+    /// Every n-th level from the first is labelled (and drawn heavier); `None` labels every level.
+    pub major_every: Option<usize>,
+    /// The field is smoothed with a Gaussian of this standard deviation (km) before it is contoured. A hex mesh kept
+    /// cell by cell holds one value over each cell's grid points, and a contour of it steps along the cell edges:
+    /// a sawtooth wherever the grid is finer than the cells (poleward of about 50 degrees on a 0.125 degree view).
+    pub smooth_km: f64,
+    /// Sea-level pressure over high ground (`None`: the field is contoured everywhere it has a value).
+    pub high_ground: Option<HighGround>,
+}
+
+/// How a row's isobars treat high ground. Sea-level pressure there is the surface pressure carried down through
+/// ground that is not there; reduced cell by cell it is a field of small closed lows and highs that are not
+/// weather (the black scribble over the Rockies, Greenland, Tibet and Antarctica at globe scale). Between the ramp's
+/// two heights the smoothing grows to `smooth_km`; above `hide_above_m` no isobar is drawn (and no high or low is
+/// marked), as on the operational charts that leave the high plateaus blank. Heights are of the model terrain
+/// smoothed with a Gaussian of `terrain_smooth_km`, so the edge follows the plateau, not single peaks.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct HighGround {
+    pub ramp_m: (f64, f64),
+    pub smooth_km: f64,
+    pub hide_above_m: f64,
+    pub terrain_smooth_km: f64,
+}
+
+/// Isobars of the globe chart rows: 900 to 1084 hPa every 4 hPa, each labelled, as on a surface analysis (the
+/// operational set, 960-1044 hPa every 2, left the deepest lows of a whole globe hollow: 936 to 946 hPa storms with
+/// no isobar inside 960; and at 2 hPa a whole globe's isobars ran together).
+const GLOBE_ISOBARS: RowContours = RowContours {
+    slug: "",
+    levels: (900.0, 1084.0, 4.0),
+    major_every: None,
+    smooth_km: 15.0,
+    high_ground: Some(HighGround { ramp_m: (500.0, 1500.0), smooth_km: 60.0, hide_above_m: 2500.0, terrain_smooth_km: 60.0 }),
+};
+/// 500 hPa heights every 6 dam, the labelled lines on multiples of 12 dam (540, 552, 564, 576: the lines US charts
+/// label), 444 to 648 dam.
+const HEIGHTS_500: RowContours =
+    RowContours { slug: "", levels: (444.0, 648.0, 6.0), major_every: Some(2), smooth_km: 15.0, high_ground: None };
+
+/// The rows that draw their contours their own way: each names its recipe row.
+pub const ROW_CONTOURS: &[RowContours] = &[
+    RowContours { slug: "mslp_10m_wind_speed", ..GLOBE_ISOBARS },
+    RowContours { slug: "2m_temperature_mslp_isobars", ..GLOBE_ISOBARS },
+    RowContours { slug: "500mb_height_wind_speed", ..HEIGHTS_500 },
+    RowContours { slug: "500mb_cyclonic_vorticity_height_winds", ..HEIGHTS_500 },
+    // 300 and 250 hPa every 12 dam, every line labelled: at 6 dam the lines of a jet merge into a black band at
+    // globe scale.
+    RowContours { slug: "300mb_height_wind_speed", levels: (768.0, 1008.0, 12.0), major_every: None, smooth_km: 15.0, high_ground: None },
+    RowContours { slug: "250mb_height_wind_speed", levels: (852.0, 1128.0, 12.0), major_every: None, smooth_km: 15.0, high_ground: None },
+];
+
+/// A row's own contour drawing, if it has one.
+pub fn row_contours(slug: &str) -> Option<&'static RowContours> {
+    ROW_CONTOURS.iter().find(|row| row.slug == slug)
+}
+
+/// A row's contour layer for `values` (stored units) of `selector` on `grid`: the field's operational layer (colour,
+/// width, labels, highs and lows, display units) with the row's levels and labelled levels, drawn from the field
+/// prepared as the row says. `terrain` (m, the grid's) is read only by a row with a [`HighGround`]; without it the
+/// row draws as over low ground everywhere.
+pub fn row_contour_layer(
+    row: &RowContours,
+    selector: FieldSelector,
+    values: &[f32],
+    grid: &rustwx_core::LatLonGrid,
+    terrain: Option<&[f32]>,
+) -> Option<rustwx_render::ContourLayer> {
+    let mut layer = operational_contour_layer_for_values(selector, values)?;
+    let (nx, ny) = (grid.shape.nx, grid.shape.ny);
+    let (lat, lon) = (&grid.lat_deg, &grid.lon_deg);
+    layer.levels = range_step(row.levels.0, row.levels.1, row.levels.2);
+    layer.major_every = row.major_every;
+    if layer.data.len() != nx * ny || lat.len() != nx * ny || lon.len() != nx * ny {
+        return Some(layer);
+    }
+    let fine = smooth_on_grid_km(&layer.data, lat, lon, nx, ny, row.smooth_km);
+    layer.data = match (row.high_ground, terrain) {
+        (Some(high), Some(terrain)) if terrain.len() == nx * ny => {
+            let ground = smooth_on_grid_km(terrain, lat, lon, nx, ny, high.terrain_smooth_km);
+            let (z0, z1) = high.ramp_m;
+            let weight = |z: f32| (((z as f64) - z0) / (z1 - z0)).clamp(0.0, 1.0) as f32;
+            let coarse = ground
+                .iter()
+                .any(|z| weight(*z) > 0.0)
+                .then(|| smooth_on_grid_km(&layer.data, lat, lon, nx, ny, high.smooth_km));
+            fine.iter()
+                .enumerate()
+                .map(|(k, &v)| {
+                    let z = ground[k];
+                    if z.is_finite() && (z as f64) > high.hide_above_m {
+                        return f32::NAN;
+                    }
+                    match &coarse {
+                        Some(c) if z.is_finite() => {
+                            let w = weight(z);
+                            v * (1.0 - w) + c[k] * w
+                        }
+                        _ => v,
+                    }
+                })
+                .collect()
+        }
+        _ => fine,
+    };
+    Some(layer)
+}
+
+/// `values` on a structured grid (row-major, `nx` by `ny`, with each point's latitude and longitude) smoothed with
+/// a Gaussian of standard deviation `sigma_km` on the ground: one pass along the rows and one along the columns,
+/// each row's (column's) spacing in km taken from its points' own coordinates, so a latitude-longitude grid is
+/// smoothed by the same distance at every latitude. A point without a value stays without one, and points without
+/// a value take no part in their neighbours' averages. Each pass reaches at most 3 standard deviations (and 400
+/// points) each side, and stops at the grid's edge.
+pub fn smooth_on_grid_km(values: &[f32], lat: &[f32], lon: &[f32], nx: usize, ny: usize, sigma_km: f64) -> Vec<f32> {
+    if !(sigma_km > 0.0) || nx < 2 || ny < 2 || values.len() != nx * ny || lat.len() != nx * ny || lon.len() != nx * ny {
+        return values.to_vec();
+    }
+    let km = |a: usize, b: usize| -> f64 {
+        let (p1, p2) = ((lat[a] as f64).to_radians(), (lat[b] as f64).to_radians());
+        let dl = ((lon[b] as f64 - lon[a] as f64 + 540.0).rem_euclid(360.0) - 180.0).to_radians();
+        let h = ((p2 - p1) * 0.5).sin().powi(2) + p1.cos() * p2.cos() * (dl * 0.5).sin().powi(2);
+        2.0 * 6371.229 * h.sqrt().min(1.0).asin()
+    };
+    // One line's spacing: the median of its neighbour distances.
+    let median = |mut d: Vec<f64>| -> f64 {
+        d.retain(|x| x.is_finite() && *x > 0.0);
+        if d.is_empty() {
+            return f64::NAN;
+        }
+        d.sort_by(f64::total_cmp);
+        d[d.len() / 2]
+    };
+    let weights = |spacing: f64| -> Vec<f32> {
+        if !(spacing > 0.0) {
+            return vec![1.0];
+        }
+        let s = sigma_km / spacing;
+        let half = ((3.0 * s).ceil() as usize).min(400);
+        (0..=half).map(|k| (-0.5 * (k as f64 / s).powi(2)).exp() as f32).collect()
+    };
+    let pass = |src: &[f32], line_len: usize, lines: usize, at: &(dyn Fn(usize, usize) -> usize + Sync), w: &[Vec<f32>]| -> Vec<f32> {
+        let mut out = src.to_vec();
+        let rows: Vec<Vec<(usize, f32)>> = (0..lines)
+            .into_par_iter()
+            .map(|line| {
+                let w = &w[line];
+                (0..line_len)
+                    .map(|i| {
+                        let centre = src[at(line, i)];
+                        if !centre.is_finite() {
+                            return (at(line, i), centre);
+                        }
+                        let (mut sum, mut weight) = (0.0f64, 0.0f64);
+                        let half = w.len() - 1;
+                        let lo = i.saturating_sub(half);
+                        let hi = (i + half).min(line_len - 1);
+                        for j in lo..=hi {
+                            let v = src[at(line, j)];
+                            if v.is_finite() {
+                                let k = w[i.abs_diff(j)] as f64;
+                                sum += k * v as f64;
+                                weight += k;
+                            }
+                        }
+                        (at(line, i), (sum / weight) as f32)
+                    })
+                    .collect()
+            })
+            .collect();
+        for row in rows {
+            for (k, v) in row {
+                out[k] = v;
+            }
+        }
+        out
+    };
+    let along_rows: Vec<Vec<f32>> = (0..ny)
+        .map(|j| weights(median((0..nx - 1).map(|i| km(j * nx + i, j * nx + i + 1)).collect())))
+        .collect();
+    let along_cols: Vec<Vec<f32>> = (0..nx)
+        .map(|i| weights(median((0..ny - 1).map(|j| km(j * nx + i, (j + 1) * nx + i)).collect())))
+        .collect();
+    let x = pass(values, nx, ny, &|line, i| line * nx + i, &along_rows);
+    pass(&x, ny, nx, &|line, j| j * nx + line, &along_cols)
+}
+
 pub fn operational_fill_scale_for_recipe(
     recipe: &PlotRecipe,
     filled_selector: FieldSelector,
@@ -256,6 +632,10 @@ pub fn operational_fill_scale_for_recipe_in(
     filled_selector: FieldSelector,
     hemisphere: Hemisphere,
 ) -> ColorScale {
+    // A smooth-fill row's one ladder, whatever the hemisphere or frame.
+    if let Some(row) = smooth_fill_row(recipe.slug) {
+        return ColorScale::Discrete(smooth_fill_scale(row));
+    }
     let moisture_levels = match filled_selector.field {
         CanonicalField::IvtMagnitude | CanonicalField::FullColumnIvtMagnitude => Some(vec![0.,100.,250.,500.,750.,1000.,1250.,1500.,2000.]),
         CanonicalField::IvtEastward | CanonicalField::IvtNorthward | CanonicalField::FullColumnIvtEastward | CanonicalField::FullColumnIvtNorthward
@@ -503,6 +883,10 @@ pub fn operational_fill_scale_for_recipe_in(
             extend: ExtendMode::Both,
             mask_below: None,
         },
+        RenderStyle::WeatherOlr => olr_scale(),
+        // The model's own CAPE and CIN wear the tables the parcel CAPE and CIN charts wear.
+        RenderStyle::WeatherCape => rustwx_render::weather::WeatherPreset::Cape.scale(),
+        RenderStyle::WeatherCin => rustwx_render::weather::WeatherPreset::Cin.scale(),
         RenderStyle::WeatherWbgt => DiscreteColorScale {
             levels: range_step(10.0, 46.0, 1.0), colors: weather_palette(WeatherPalette::Temperature),
             extend: ExtendMode::Both, mask_below: None,
@@ -664,16 +1048,28 @@ pub fn apply_uh_track_style(request: &mut MapRenderRequest, values: &[f32]) {
     .collect();
 }
 
+/// The scale a contour layer's values are drawn at (times the stored units) and the units that gives: heights in
+/// decametres, sea-level pressure in hectopascals, anything else as stored. One place, so the contour levels and a
+/// second output's readout (the data tiles) cannot disagree.
+pub fn operational_contour_units(selector: FieldSelector) -> (f32, String) {
+    if selector.field == CanonicalField::GeopotentialHeight {
+        (0.1, "dam".to_string())
+    } else if selector.field == CanonicalField::PressureReducedToMeanSeaLevel {
+        (0.01, "hPa".to_string())
+    } else {
+        (1.0, selector.native_units().to_string())
+    }
+}
+
 pub fn operational_contour_layer_for_values(
     selector: FieldSelector,
     values: &[f32],
 ) -> Option<ContourLayer> {
-    let data = if selector.field == CanonicalField::GeopotentialHeight {
-        values.iter().map(|value| value * 0.1).collect()
-    } else if selector.field == CanonicalField::PressureReducedToMeanSeaLevel {
-        values.iter().map(|value| value * 0.01).collect()
-    } else {
+    let (scale, _) = operational_contour_units(selector);
+    let data = if scale == 1.0 {
         values.to_vec()
+    } else {
+        values.iter().map(|value| value * scale).collect()
     };
     let (levels, color, width, labels, major_every, major_width, show_extrema) = match selector {
         FieldSelector { field: CanonicalField::IvtMagnitude, .. } => (vec![250.0], Color::BLACK, 2, true, None, None, false),
@@ -821,7 +1217,7 @@ fn operational_pressure_contour_policy(
 /// The catalog fill scale for MSLP values in hPa (the `WeatherPressure`
 /// recipe arm, e.g. the HREF MSLP mean fill). NOTE: the production
 /// `mslp_10m_winds` plot fills the companion 10 m wind speed and only
-/// CONTOURS mslp at 2 hPa, no single-model production colorbar shows
+/// CONTOURS mslp at 2 hPa — no single-model production colorbar shows
 /// these pressure values, which is why the store viewer resolver keeps the
 /// generic ramp for the stored `mslp` plane instead of this scale.
 pub(crate) fn mslp_pressure_fill_scale() -> DiscreteColorScale {
@@ -1193,6 +1589,17 @@ const FITTED_SCALES_JSON: &str = include_str!("../data/fitted-scales.json");
 /// One row of the fitted-scale table: a filled field, and the fewest of its
 /// ladder's bands the field must span before the ladder is fitted to it
 /// (`min_bands` 0: fitted only when the field lies outside the ladder).
+///
+/// `small_grid_km`: a grid whose longer side is no more than this is drawn on
+/// its own narrow ladder at every frame, whatever its field spans, so the
+/// choice is made by the grid (fixed for the whole run) and never by one
+/// frame's field.  `full_bands`: on a larger grid the ladder widens smoothly
+/// from the narrow one at `min_bands` to the fixed one at `full_bands`, so a
+/// field whose spread wanders across `min_bands` from frame to frame never
+/// jumps between a narrow ladder and the whole fixed one.  Without either the
+/// row is the old per-frame switch at `min_bands`.  `range_snap`: the narrow
+/// range's ends are whole multiples of this (in the ladder's units), so the
+/// range holds still while the field drifts (narrow_window).
 #[derive(Debug, Clone, serde::Deserialize)]
 pub struct FittedScaleRow {
     pub field: String,
@@ -1203,6 +1610,17 @@ pub struct FittedScaleRow {
     pub min_bands: f64,
     #[serde(default)]
     pub min_step: Option<f64>,
+    #[serde(default)]
+    pub small_grid_km: Option<f64>,
+    #[serde(default)]
+    pub full_bands: Option<f64>,
+    #[serde(default)]
+    pub range_snap: Option<f64>,
+    /// On the globe's tiles ([`styles_fixed_for_the_run`]), where this row's fixed ladder starts at a pressure level,
+    /// keyed by the level in hPa: the same ladder (step, bands and colours) moved there, for every view and hour of
+    /// every run. A level without an entry keeps the fixed ladder as it is.
+    #[serde(default)]
+    pub tile_start: std::collections::BTreeMap<String, f64>,
 }
 
 #[derive(Debug, Clone, serde::Deserialize)]
@@ -1243,11 +1661,48 @@ pub fn fitted_scale_row(selector: FieldSelector) -> Option<&'static FittedScaleR
     fitted_scale_rows().iter().find(|row| row.names(selector))
 }
 
-/// A fixed ladder fitted to the field it colours, by its table row: a row
-/// with `min_bands` 0 is the isobaric rule (fit_isobaric_temperature_scale,
-/// unchanged); otherwise a field inside the ladder that spans fewer than
-/// `min_bands` bands is drawn on a finer ladder cut for it.
+/// The ladder a fitted fill is coded on for the globe's tiles: its fixed ladder, moved to the row's `tile_start` for
+/// the fill's pressure level where the table gives one (step, bands and colours unchanged). Fixed by the table, not by
+/// a frame, so every view and hour of a run share it.
+pub fn tile_ladder(scale: DiscreteColorScale, selector: FieldSelector, row: &FittedScaleRow) -> DiscreteColorScale {
+    let VerticalSelector::IsobaricHpa(level) = selector.vertical else {
+        return scale;
+    };
+    let (Some(start), Some(first)) = (row.tile_start.get(&level.to_string()).copied(), scale.levels.first().copied()) else {
+        return scale;
+    };
+    let shift = start - first;
+    DiscreteColorScale { levels: scale.levels.iter().map(|l| l + shift).collect(), ..scale }
+}
+
+/// A fixed ladder fitted to the field it colours, by its table row, on a grid
+/// of unknown size: [`fit_scale_to_field_on`] with no grid.
 pub fn fit_scale_to_field(scale: DiscreteColorScale, values: &[f32], row: &FittedScaleRow) -> DiscreteColorScale {
+    fit_scale_to_field_on(scale, values, row, None)
+}
+
+/// A fixed ladder fitted to the field it colours, by its table row, on a grid
+/// whose longer side is `grid_km` (None: unknown, drawn as a large grid).
+///
+/// - A row with `min_bands` 0 is the isobaric rule (fit_isobaric_temperature_scale, unchanged).
+/// - A grid no longer than the row's `small_grid_km` is drawn on the narrow ladder cut for its field at every frame
+///   (unless the field needs the whole fixed ladder anyway).  The narrow range is narrow_window's: with the row's
+///   `range_snap` its ends are whole multiples of it about the field's 2nd and 98th percentiles, so it holds still
+///   from frame to frame while the field drifts within them.
+/// - On a larger grid a field that spans fewer than `min_bands` bands gets the same narrow ladder; one that spans
+///   `full_bands` or more keeps the fixed ladder byte for byte; in between, each end of the ladder slides smoothly
+///   from the narrow ladder's to the fixed ladder's (a smoothstep in the spread), on the fixed ladder's step.
+///
+/// WHAT BREAKAGE THIS PREVENTS (WOOF 26 Nov 2026, canary regional-follow-sea-333m, run_205684e57086506f): the
+/// choice between the narrow and the fixed ladder was made frame by frame at `min_bands` (6 F of spread), and a 1 km
+/// moving grid whose spread wandered from 5.9 to 7.3 F drew 05:30 on a 64-77 F ladder and 05:15, 05:45 and 06:00 on
+/// the whole -60..120 F ladder, flat dark red, in production on both 2 m temperature maps.
+pub fn fit_scale_to_field_on(
+    scale: DiscreteColorScale,
+    values: &[f32],
+    row: &FittedScaleRow,
+    grid_km: Option<f64>,
+) -> DiscreteColorScale {
     if !(row.min_bands > 0.0) {
         return fit_isobaric_temperature_scale(scale, values);
     }
@@ -1266,26 +1721,143 @@ pub fn fit_scale_to_field(scale: DiscreteColorScale, values: &[f32], row: &Fitte
     };
     let (low, high) = (quantile(0.02), quantile(0.98));
     let step = levels[1] - levels[0];
-    if !(step > 0.0) || high - low >= row.min_bands * step {
+    if !(step > 0.0) {
+        return fit_isobaric_temperature_scale(scale, values);
+    }
+    let (first, last) = (levels[0], levels[levels.len() - 1]);
+    let spread = high - low;
+    let small_grid = match (grid_km, row.small_grid_km) {
+        (Some(km), Some(limit)) => km.is_finite() && km > 0.0 && km <= limit,
+        _ => false,
+    };
+    let (narrow_low, narrow_high, fine) = narrow_window(low, high, row, step);
+    if small_grid {
+        if narrow_high - narrow_low >= last - first {
+            // The field needs the whole fixed ladder (or more) anyway.
+            return fit_isobaric_temperature_scale(scale, values);
+        }
+        return cut_ladder(scale, steps_down(narrow_low, fine), steps_up(narrow_high, fine), fine);
+    }
+    let narrow_below = row.min_bands * step;
+    if spread < narrow_below {
+        return cut_ladder(scale, steps_down(narrow_low, fine), steps_up(narrow_high, fine), fine);
+    }
+    let fixed_from = row
+        .full_bands
+        .filter(|bands| *bands > row.min_bands)
+        .map_or(narrow_below, |bands| bands * step);
+    if spread >= fixed_from {
         // Wide enough for the fixed ladder: the isobaric rule (unchanged
         // inside the ladder, moved onto a field outside it).
         return fit_isobaric_temperature_scale(scale, values);
     }
+    // Between the two: each end slides from the narrow ladder's (as
+    // narrow_window cuts it at this spread) to the fixed ladder's, widened to
+    // the field if it pokes out.
+    let x = (spread - narrow_below) / (fixed_from - narrow_below);
+    let t = x * x * (3.0 - 2.0 * x);
+    let (to_low, to_high) = (first.min(low), last.max(high));
+    let lo = narrow_low + (to_low - narrow_low) * t;
+    let hi = narrow_high + (to_high - narrow_high) * t;
+    cut_ladder(scale, (lo / step).floor(), (hi / step).ceil(), step)
+}
+
+/// The narrow range of a field whose 2nd and 98th percentiles are `low` and
+/// `high`, as (bottom, top, band step).
+///
+/// With the row's `range_snap` (S): the bottom is the field's `low` rounded
+/// down, and the top its `high` rounded up, to whole multiples of S (at least
+/// S apart), cut in about 20 bands on a 1-2-5 step no finer than `min_step`
+/// and no coarser than the fixed ladder's.  The ends are fixed numbers, not
+/// the field's middle, so a field that drifts or breathes a few degrees from
+/// frame to frame keeps the same range until it crosses a whole multiple of S.
+/// WHAT BREAKAGE THIS PREVENTS (WOOF live gate7, 26 Nov 2026, canary
+/// regional-follow-sea-333m run_2bb0eb85f3228b27): the range was cut at 1.6
+/// times the spread about the field's middle every frame, so it re-centred
+/// every frame (d02 1 km among 66-79 F, d03 333 m from 71-74 to 68-72.5 to
+/// 69-70.8 F) and a 72 F patch was white in one frame and purple or teal in
+/// the next.  On that run's ten gate frames the snapped range changes once on
+/// d02 and once on d03.
+///
+/// Without `range_snap`: 1.6 times the spread about the middle, on a 1-2-5
+/// step so the field spans at least `min_bands` bands (the first narrow rule).
+fn narrow_window(low: f64, high: f64, row: &FittedScaleRow, step: f64) -> (f64, f64, f64) {
     let min_step = row.min_step.filter(|s| *s > 0.0).unwrap_or(step);
+    if let Some(snap) = row.range_snap.filter(|s| *s > 0.0 && s.is_finite()) {
+        let bottom = (low / snap).floor() * snap;
+        let top = ((high / snap).ceil() * snap).max(bottom + snap);
+        let fine = nice_step_at_most((top - bottom) / 20.0).max(min_step).min(step);
+        return (bottom, top, fine);
+    }
     let fine = nice_step_at_most((high - low) / row.min_bands).max(min_step).min(step);
     let fitted = ((high - low) * 1.6).max(row.min_bands * 1.6 * fine);
     let middle = (low + high) * 0.5;
-    let start = ((middle - fitted * 0.5) / fine).floor();
-    let stop = ((middle + fitted * 0.5) / fine).ceil();
+    (middle - fitted * 0.5, middle + fitted * 0.5, fine)
+}
+
+/// How many whole `step`s below `x` the ladder starts (a value a hair under a
+/// whole multiple from float division counts as that multiple).
+fn steps_down(x: f64, step: f64) -> f64 {
+    (x / step + 1e-9).floor()
+}
+
+/// How many whole `step`s above `x` the ladder stops (see steps_down).
+fn steps_up(x: f64, step: f64) -> f64 {
+    (x / step - 1e-9).ceil()
+}
+
+/// `scale`'s palette over a new ladder from `start * step` to `stop * step`
+/// (whole multiples of `step`, written without float dust), keeping the
+/// ladder's own colours-per-level relation.
+fn cut_ladder(scale: DiscreteColorScale, start: f64, stop: f64, step: f64) -> DiscreteColorScale {
     let count = (stop - start).max(1.0) as usize;
-    let decimals = (-fine.log10()).ceil().max(0.0) as i32;
+    let decimals = (-step.log10()).ceil().max(0.0) as i32;
     let unit = 10f64.powi(decimals);
     let new_levels: Vec<f64> = (0..=count)
-        .map(|i| ((start + i as f64) * fine * unit).round() / unit)
+        .map(|i| ((start + i as f64) * step * unit).round() / unit)
         .collect();
-    let count = (new_levels.len() + scale.colors.len()).saturating_sub(levels.len());
+    let count = (new_levels.len() + scale.colors.len()).saturating_sub(scale.levels.len());
     let colors = resampled_palette(&scale.colors, count);
     DiscreteColorScale { levels: new_levels, colors, ..scale }
+}
+
+/// The longer side, in km, of a grid given by its cell-centre latitudes and
+/// longitudes (row-major, `nx` by `ny`): the larger of the north-south and
+/// east-west spans of its finite cells (east-west measured at their middle
+/// latitude, across the date line when the grid straddles it).  Every
+/// finite cell counts, not only the corners: a moving grid's frame drawn on
+/// its previous position's view has cells without a position at its edges
+/// (WOOF run_205684e57086506f d02 05:45).  None for a grid without two cells
+/// a side or without two finite cells.
+pub fn grid_longer_side_km(lat_deg: &[f32], lon_deg: &[f32], nx: usize, ny: usize) -> Option<f64> {
+    if nx < 2 || ny < 2 || lat_deg.len() < nx * ny || lon_deg.len() < nx * ny {
+        return None;
+    }
+    let mut reference: Option<f64> = None;
+    let (mut lat_lo, mut lat_hi, mut east_lo, mut east_hi) = (f64::MAX, f64::MIN, f64::MAX, f64::MIN);
+    let mut count = 0usize;
+    for (lat, lon) in lat_deg[..nx * ny].iter().zip(&lon_deg[..nx * ny]) {
+        let (lat, lon) = (f64::from(*lat), f64::from(*lon));
+        if !lat.is_finite() || !lon.is_finite() {
+            continue;
+        }
+        let lon0 = *reference.get_or_insert(lon);
+        // Degrees east of the first finite cell, in -180..180.
+        let east = (lon - lon0 + 540.0).rem_euclid(360.0) - 180.0;
+        lat_lo = lat_lo.min(lat);
+        lat_hi = lat_hi.max(lat);
+        east_lo = east_lo.min(east);
+        east_hi = east_hi.max(east);
+        count += 1;
+    }
+    if count < 2 {
+        return None;
+    }
+    const KM_PER_DEGREE: f64 = 6371.0 * std::f64::consts::PI / 180.0;
+    let north_south = (lat_hi - lat_lo) * KM_PER_DEGREE;
+    let east_west = (east_hi - east_lo) * KM_PER_DEGREE * ((lat_lo + lat_hi) * 0.5).to_radians().cos().abs();
+    let side = north_south.max(east_west);
+    side.is_finite().then_some(side)
 }
 
 /// The largest 1, 2 or 5 times a power of ten that is no more than `x`.
@@ -1566,9 +2138,179 @@ mod fitted_scale_table_tests {
         let values = vec![55.0f32; 400];
         let fitted = fit_scale_to_field(fixed.clone(), &values, row_2m());
         let step = fitted.levels[1] - fitted.levels[0];
-        assert!((step - 0.1).abs() < 1e-9, "step {step}");
+        // The 5 F range from 55 F, in 20-odd bands of 0.2 F.
+        assert!((step - 0.2).abs() < 1e-9, "step {step}");
         assert!(fitted.levels[0] <= 55.0 && *fitted.levels.last().unwrap() >= 55.0);
-        assert!(fitted.levels.len() >= 7);
+        assert!(fitted.levels.len() >= 20);
+    }
+
+    /// 1001 values whose 2nd to 98th percentile spread is `spread`, about `middle`.
+    fn field(middle: f32, spread: f32) -> Vec<f32> {
+        let full = spread / 0.96;
+        (0..=1000).map(|i| middle - full * 0.5 + full * i as f32 / 1000.0).collect()
+    }
+
+    fn width(scale: &DiscreteColorScale) -> f64 {
+        scale.levels.last().unwrap() - scale.levels[0]
+    }
+
+    /// The canary's d02 (1 km moving grid, run_205684e57086506f) 05:00-06:00:
+    /// 2nd-98th percentile spreads of its 2 m temperature, F, about 72.7 F.
+    const D02_SPREADS: [f32; 5] = [6.51, 6.29, 5.94, 7.27, 7.17];
+
+    #[test]
+    fn consecutive_frames_either_side_of_six_f_never_jump_to_the_whole_ladder() {
+        // Before: 5.94 F drew on a 9.6 F ladder and 6.29 F on the whole 180 F one.
+        let fixed = ladder_2m();
+        let mut previous: Option<(f64, f64)> = None;
+        let mut spread = 4.0f32;
+        while spread <= 14.0 {
+            let values = field(72.7, spread);
+            let fitted = fit_scale_to_field(fixed.clone(), &values, row_2m());
+            let (lo, hi) = (fitted.levels[0], *fitted.levels.last().unwrap());
+            // (1e-3: the field's own percentiles are float32.)
+            assert!(lo <= f64::from(72.7 - spread * 0.5) + 1e-3 && hi >= f64::from(72.7 + spread * 0.5) - 1e-3,
+                "spread {spread}: ladder {lo}..{hi} misses the field");
+            assert_eq!(fitted.levels.len() - fitted.colors.len(), fixed.levels.len() - fixed.colors.len());
+            if spread < 11.0 {
+                // (Within a fraction of a degree of 12 F the sliding ends reach the fixed ladder's own.)
+                assert!(fitted.levels != fixed.levels, "spread {spread} F drew on the whole fixed ladder");
+            }
+            if let Some((before_lo, before_hi)) = previous {
+                // Each end moves by at most one 5 F snap (a whole number of F where the ends slide), never to the
+                // other side of the scale.
+                assert!((lo - before_lo).abs() <= 5.0 + 1e-6 && (hi - before_hi).abs() <= 5.0 + 1e-6,
+                    "spread {spread}: ladder {lo}..{hi} after {before_lo}..{before_hi}");
+            }
+            previous = Some((lo, hi));
+            spread += 0.05;
+        }
+        // From 12 F up the fixed ladder is kept byte for byte.
+        let wide = fit_scale_to_field(fixed.clone(), &field(72.7, 12.5), row_2m());
+        assert_eq!(wide.levels, fixed.levels);
+        assert_eq!(wide.colors, fixed.colors);
+    }
+
+    #[test]
+    fn a_small_grid_keeps_its_narrow_ladder_at_every_frame() {
+        let fixed = ladder_2m();
+        let row = row_2m();
+        for spread in D02_SPREADS.into_iter().chain([2.0, 9.0, 16.0, 30.0]) {
+            let values = field(72.7, spread);
+            let fitted = fit_scale_to_field_on(fixed.clone(), &values, row, Some(120.0));
+            let (lo, hi) = (fitted.levels[0], *fitted.levels.last().unwrap());
+            // (1e-3: the field's own percentiles are float32.)
+            assert!(lo <= f64::from(72.7 - spread * 0.5) + 1e-3 && hi >= f64::from(72.7 + spread * 0.5) - 1e-3,
+                "spread {spread}: ladder {lo}..{hi} misses the field");
+            // The narrow range: ends on whole 5 F, the field at least 30 % of it.
+            assert!(lo % 5.0 == 0.0 && hi % 5.0 == 0.0, "spread {spread}: ladder {lo}..{hi}");
+            assert!(f64::from(spread) / width(&fitted) >= 0.3, "spread {spread}: ladder {lo}..{hi} is too wide");
+        }
+        // A grid over the row's size, or of unknown size, is a large grid.
+        for spread in D02_SPREADS {
+            let values = field(72.7, spread);
+            let large = fit_scale_to_field_on(fixed.clone(), &values, row, Some(612.0));
+            let unknown = fit_scale_to_field(fixed.clone(), &values, row);
+            assert_eq!(large.levels, unknown.levels);
+            assert_eq!(large.colors, unknown.colors);
+        }
+    }
+
+    #[test]
+    fn a_narrow_field_under_six_f_is_cut_the_same_on_any_grid() {
+        // d03 (333 m, 1.6-2.1 F) and d02 at 05:30 (5.94 F) draw on the narrow range on a small grid and a large one alike.
+        let fixed = ladder_2m();
+        for spread in [1.62f32, 2.10, 5.94] {
+            let values = field(72.2, spread);
+            let large = fit_scale_to_field(fixed.clone(), &values, row_2m());
+            let small = fit_scale_to_field_on(fixed.clone(), &values, row_2m(), Some(32.0));
+            assert_eq!(large.levels, small.levels);
+            assert_eq!(large.colors, small.colors);
+            assert!(width(&large) <= 15.0);
+        }
+    }
+
+    #[test]
+    fn a_large_grids_ordinary_field_keeps_the_fixed_ladder_byte_for_byte() {
+        // The canary's 612 km 3 km parent spans 16.3-16.6 F; an ICON-EU 3 km box over Morocco 27.5 F.
+        let fixed = ladder_2m();
+        for (middle, spread) in [(70.5f32, 16.28f32), (55.7, 27.45)] {
+            let fitted = fit_scale_to_field_on(fixed.clone(), &field(middle, spread), row_2m(), Some(612.0));
+            assert_eq!(fitted.levels, fixed.levels);
+            assert_eq!(fitted.colors, fixed.colors);
+        }
+    }
+
+    #[test]
+    fn a_grids_longer_side_is_measured_on_the_sphere() {
+        // 120 x 120 cells 1 km apart near 28 N (the canary's d02), as lat/lon.
+        let (nx, ny) = (120usize, 120usize);
+        let mut lat = Vec::new();
+        let mut lon = Vec::new();
+        for j in 0..ny {
+            for i in 0..nx {
+                let y = 27.45 + j as f32 * (1.0 / 111.19);
+                lat.push(y);
+                lon.push(-81.36 + i as f32 * (1.0 / (111.19 * 28.0f32.to_radians().cos())));
+            }
+        }
+        let km = grid_longer_side_km(&lat, &lon, nx, ny).unwrap();
+        assert!((km - 119.0).abs() < 1.5, "{km}");
+        // The same grid with its edge cells unplaced (a frame drawn on its previous position's view) is still small.
+        let (mut lat_holed, mut lon_holed) = (lat.clone(), lon.clone());
+        for j in 0..ny {
+            for i in 0..nx {
+                if i < 3 || j < 3 || i + 3 >= nx || j + 3 >= ny {
+                    lat_holed[j * nx + i] = f32::NAN;
+                    lon_holed[j * nx + i] = f32::NAN;
+                }
+            }
+        }
+        let km = grid_longer_side_km(&lat_holed, &lon_holed, nx, ny).unwrap();
+        assert!(km > 100.0 && km < 119.0, "{km}");
+        // A grid across the date line is not 360 degrees wide.
+        let lat = vec![10.0f32, 10.0, 11.0, 11.0];
+        let lon = vec![179.5f32, -179.5, 179.5, -179.5];
+        let km = grid_longer_side_km(&lat, &lon, 2, 2).unwrap();
+        assert!(km < 120.0, "{km}");
+        assert_eq!(grid_longer_side_km(&[1.0], &[1.0], 1, 1), None);
+        assert_eq!(grid_longer_side_km(&[f32::NAN; 4], &[0.0; 4], 2, 2), None);
+    }
+
+    #[test]
+    fn the_2m_row_names_its_grid_size_and_full_band() {
+        let row = row_2m();
+        assert_eq!(row.small_grid_km, Some(250.0));
+        assert_eq!(row.full_bands, Some(12.0));
+        assert_eq!(row.range_snap, Some(5.0));
+    }
+
+    /// 2nd and 98th percentiles of 2 m temperature, F, of the ten frames (05:00-07:15 UTC) the live gate7 drew for the
+    /// canary regional-follow-sea-333m (run_2bb0eb85f3228b27: d02 1 km, d03 333 m) and regional-follow-low
+    /// (run_e2499875a1bb4480: its 1 km moving grid), read from each run's own stored frames.
+    const GATE7_SEA_D02: [(f32, f32); 10] = [(69.47, 75.98), (69.53, 75.82), (69.61, 75.55), (69.33, 76.60), (69.31, 76.49),
+        (69.02, 76.33), (68.90, 75.87), (68.53, 74.07), (68.41, 73.79), (68.32, 73.37)];
+    const GATE7_SEA_D03: [(f32, f32); 10] = [(71.71, 73.42), (71.37, 72.99), (71.24, 73.16), (71.05, 72.98), (71.51, 73.60),
+        (71.27, 73.17), (71.49, 73.24), (69.00, 71.74), (69.12, 72.11), (69.27, 70.40)];
+    const GATE7_LOW_1KM: [(f32, f32); 10] = [(28.04, 30.13), (28.64, 30.47), (29.19, 31.46), (29.09, 30.53), (28.61, 30.19),
+        (29.24, 30.99), (29.50, 30.89), (28.85, 30.61), (28.92, 31.13), (29.28, 31.43)];
+
+    #[test]
+    fn the_live_gates_moving_grids_keep_one_range_or_change_it_once() {
+        // Before (live c692a77d / f72b2cff): the range re-centred every frame, d02 among 66-79 F, d03 from 71-74 to
+        // 68-72.5 to 69-70.8 F, so one temperature took a different colour from frame to frame.
+        let fixed = ladder_2m();
+        for (name, km, frames) in [("sea d02", 137.0, GATE7_SEA_D02), ("sea d03", 36.5, GATE7_SEA_D03),
+                                   ("low 1 km", 122.1, GATE7_LOW_1KM)] {
+            let ranges: Vec<(f64, f64)> = frames.iter().map(|&(p2, p98)| {
+                let fitted = fit_scale_to_field_on(fixed.clone(), &field((p2 + p98) * 0.5, p98 - p2), row_2m(), Some(km));
+                let (lo, hi) = (fitted.levels[0], *fitted.levels.last().unwrap());
+                assert!(lo <= f64::from(p2) && hi >= f64::from(p98), "{name}: {lo}..{hi} misses {p2}..{p98}");
+                (lo, hi)
+            }).collect();
+            let changes = ranges.windows(2).filter(|w| w[0] != w[1]).count();
+            assert!(changes <= 1, "{name}: the range changed {changes} times over ten frames: {ranges:?}");
+        }
     }
 
     #[test]
@@ -1578,6 +2320,85 @@ mod fitted_scale_table_tests {
         assert_eq!(nice_step_at_most(1.0), 1.0);
         assert_eq!(nice_step_at_most(0.0), 0.0);
     }
+}
+
+/// Outgoing longwave radiation, W/m^2, 80 to 340 in 5s, in the simulated IR chart's colours: each band takes the
+/// colour that chart (`RenderStyle::WeatherSatellite`) gives the brightness temperature of a black body emitting the
+/// band's middle flux, T = (OLR / sigma)^(1/4). Deep cold cloud tops (under about 120 W/m^2, colder than 215 K) are
+/// bright, warm clear ground dark, as on the IR chart. Not a palette of its own: the IR chart's, read through the
+/// Stefan-Boltzmann law.
+/// Whether a cloud-cover plane is a yes/no mask, not a fraction: the import stored it in
+/// [`rustwx_models::CLOUD_YES_NO_UNITS`] (a frame with no cloud fraction of its own, rw-wrfbatch
+/// `cloud_cover_units`). Never by its values: a fraction run's analysis hour is 0 everywhere and a small view can be
+/// all clear or all overcast, so a value rule gives one hour or view of a run another style than the rest.
+pub fn cloud_plane_is_yes_no(stored_units: &str) -> bool {
+    stored_units == rustwx_models::CLOUD_YES_NO_UNITS
+}
+
+/// The one presentation rule of a cloud-cover map: a plane stored yes/no is drawn as one
+/// ([`present_cloud_yes_no`]); any other is drawn on the fixed cloud-cover table (0 to 100 %, the recipe's scale),
+/// whatever its values. So every hour and every view of a run take one style. True when it drew yes/no.
+pub fn present_cloud_plane(request: &mut MapRenderRequest, slug: &str, stored_units: &str) -> bool {
+    let yes_no = cloud_plane_is_yes_no(stored_units);
+    if yes_no {
+        present_cloud_yes_no(request, slug);
+    }
+    yes_no
+}
+
+/// Whether this process draws for the globe's data tiles (a tile sink is installed: `RW_OUTPUTS` names `tiles`).
+/// The tile folder serves one style per plane for every hour and every view of a run, so on this path no ladder is
+/// fitted to a frame's field: a fill the fitted-scale table names (data/fitted-scales.json) takes its table ladder
+/// ([`tile_ladder`]: the fixed ladder, moved where the table says for the whole globe, 300 hPa to -65..-24 C), and the
+/// surface wind keeps its fixed ladder. A ladder fixed by the run, not by a frame (an explicit `RUSTWX_WIND_MAX_KT`),
+/// still applies. A single PNG keeps the fitting.
+/// THE BREAKAGE THIS PREVENTS (store replay, variable mesh F003, 27 Nov 2026): the 300 hPa temperature fill was coded on
+/// four ladders across seven views (starting -65, -64, -63 and -70 C) and the page read every view on whichever style
+/// was written first, up to 7 C off.
+pub fn styles_fixed_for_the_run() -> bool {
+    rustwx_render::sink::installed()
+}
+
+/// Draw a yes/no cloud plane as what it is: two classes, clear (not drawn, as clear sky on the cloud-cover map) and
+/// cloud (the cloud-cover table's top colour), values 0 and 1 with no units, under the product's
+/// [`rustwx_models::cloud_yes_no_title`].
+/// THE BREAKAGE THIS PREVENTS (globe, fresh 6 h hex run, 26 Nov 2026): a mask was drawn as "Cloud Cover (%)" under a
+/// 10-100 % legend.
+pub fn present_cloud_yes_no(request: &mut MapRenderRequest, slug: &str) {
+    for v in request.field.values.iter_mut() {
+        if v.is_finite() {
+            *v = if *v >= 50.0 { 1.0 } else { 0.0 };
+        }
+    }
+    request.field.units = String::new();
+    let top = *cloud_cover_scale().colors.last().expect("the cloud table has colours");
+    request.scale = ColorScale::Discrete(DiscreteColorScale {
+        levels: vec![-0.5, 0.5, 1.5],
+        colors: vec![Color::rgba(255, 255, 255, 255), top],
+        extend: ExtendMode::Neither,
+        mask_below: Some(0.5),
+    });
+    request.legend.mode = LegendMode::Categories;
+    request.cbar_tick_step = None;
+    request.title = Some(crate::shared_context::static_title_with_suffix(rustwx_models::cloud_yes_no_title(slug)));
+}
+
+pub(crate) fn olr_scale() -> DiscreteColorScale {
+    const STEFAN_BOLTZMANN: f64 = 5.670_374_419e-8;
+    let ir_palette: Vec<rustwx_render::Rgba> =
+        weather_palette(WeatherPalette::SimIr).into_iter().map(rustwx_render::Rgba::from).collect();
+    let ir = rustwx_render::LeveledColormap::from_palette(
+        &ir_palette,
+        &range_step(170.0, 321.0, 2.0),
+        ExtendMode::Both.into(),
+        None,
+    );
+    let levels = range_step(80.0, 341.0, 5.0);
+    let colors = levels
+        .windows(2)
+        .map(|band| Color::from(ir.map((0.5 * (band[0] + band[1]) / STEFAN_BOLTZMANN).powf(0.25))))
+        .collect();
+    DiscreteColorScale { levels, colors, extend: ExtendMode::Both, mask_below: None }
 }
 
 fn range_step(start: f64, stop: f64, step: f64) -> Vec<f64> {
@@ -1605,6 +2426,127 @@ mod tests {
     use super::*;
     use rustwx_core::{CanonicalField, Field2D, FieldSelector, GridShape, LatLonGrid, ProductKey};
     use rustwx_render::{ColorScale, DiscreteColorScale, ExtendMode};
+
+    /// The demo rows' ladders have no hard edge: no band is clear, the first is not white, and neighbouring bands
+    /// differ by at most 24 in any channel (the older wind fill went from clear to white to blue). Fails before: no
+    /// such table.
+    #[test]
+    fn the_smooth_ladders_have_no_hard_edge_and_no_white_start() {
+        assert_eq!(SMOOTH_FILL_ROWS.len(), 5);
+        for row in SMOOTH_FILL_ROWS {
+            let scale = smooth_fill_scale(row);
+            assert_eq!(scale.colors.len() + 1, scale.levels.len(), "{}", row.slug);
+            let first = scale.colors[0];
+            assert!(first.r < 200 || first.g < 200 || first.b < 200, "{}: the first band is not white", row.slug);
+            for c in &scale.colors {
+                assert_eq!(c.a, 255, "{}: every band is drawn", row.slug);
+            }
+            for pair in scale.colors.windows(2) {
+                let d = |a: u8, b: u8| (a as i32 - b as i32).abs();
+                let step = d(pair[0].r, pair[1].r).max(d(pair[0].g, pair[1].g)).max(d(pair[0].b, pair[1].b));
+                assert!(step <= 24, "{}: a step of {step} between bands", row.slug);
+            }
+            for pair in row.anchors.windows(2) {
+                assert!(pair[0].0 < pair[1].0, "{}: anchors in order", row.slug);
+            }
+            let fill = rustwx_models::plot_recipe(row.slug).expect("a recipe row");
+            assert_eq!(fill.slug, row.slug);
+        }
+    }
+
+    /// The globe chart rows' contour levels: isobars 900-1084 hPa every 4 hPa, each labelled; 500 hPa every 6 dam with the
+    /// labelled lines on multiples of 12 dam (540, 552, 564, 576); 300 and 250 hPa every 12 dam, every line labelled.
+    /// The older rows keep the operational sets. Fails before: no row had its own levels.
+    #[test]
+    fn the_globe_chart_rows_contour_their_own_levels() {
+        let labelled = |slug: &str| {
+            let row = row_contours(slug).unwrap();
+            let levels = range_step(row.levels.0, row.levels.1, row.levels.2);
+            levels.iter().enumerate().filter(|(k, _)| row.major_every.is_none_or(|e| k % e == 0)).map(|(_, v)| *v).collect::<Vec<f64>>()
+        };
+        for slug in ["mslp_10m_wind_speed", "2m_temperature_mslp_isobars"] {
+            let l = labelled(slug);
+            assert_eq!((l[0], *l.last().unwrap()), (900.0, 1084.0), "{slug}");
+            assert!(l.iter().all(|v| v % 4.0 == 0.0) && l.contains(&936.0) && l.contains(&1052.0), "{slug}");
+            assert_eq!(row_contours(slug).unwrap().levels.2, 4.0, "{slug}: every 4 hPa");
+        }
+        for slug in ["500mb_height_wind_speed", "500mb_cyclonic_vorticity_height_winds"] {
+            let l = labelled(slug);
+            assert!(l.iter().all(|v| v % 12.0 == 0.0), "{slug}: {l:?}");
+            for v in [540.0, 552.0, 564.0, 576.0] {
+                assert!(l.contains(&v), "{slug}: {v}");
+            }
+            assert_eq!(row_contours(slug).unwrap().levels.2, 6.0);
+        }
+        for slug in ["300mb_height_wind_speed", "250mb_height_wind_speed"] {
+            let row = row_contours(slug).unwrap();
+            assert_eq!((row.levels.2, row.major_every), (12.0, None), "{slug}");
+            assert!(labelled(slug).iter().all(|v| v % 12.0 == 0.0));
+        }
+        for row in ROW_CONTOURS {
+            assert!(rustwx_models::plot_recipe(row.slug).is_some(), "{}", row.slug);
+            assert!(row_is_named_only(row.slug), "{}: a new row is drawn only when named", row.slug);
+        }
+        // The older rows: the operational sets, untouched.
+        let mslp = operational_contour_layer_for_values(FieldSelector::mean_sea_level(CanonicalField::PressureReducedToMeanSeaLevel), &[101_000.0]).unwrap();
+        assert_eq!((mslp.levels[0], *mslp.levels.last().unwrap()), (960.0, 1044.0));
+        let z500 = operational_contour_layer_for_values(FieldSelector::isobaric(CanonicalField::GeopotentialHeight, 500), &[5600.0]).unwrap();
+        assert_eq!((z500.levels[0], z500.major_every), (450.0, Some(2)));
+        assert!(row_contours("mslp_10m_winds").is_none() && row_contours("500mb_height_winds").is_none());
+    }
+
+    /// The smoother works in km on the ground: a field stepped in blocks of four points along a row of a 0.125 degree
+    /// grid at 65 N (a mesh's cells on a finer grid) comes out within a fraction of its step of the ramp it steps
+    /// along, at every latitude alike; a point without a value stays without one and lends nothing to its
+    /// neighbours. Fails before: no such smoother.
+    #[test]
+    fn the_smoother_takes_out_a_cell_staircase_by_distance_on_the_ground() {
+        for lat0 in [0.0f32, 65.0] {
+            let (nx, ny) = (64usize, 24usize);
+            let mut lat = Vec::new();
+            let mut lon = Vec::new();
+            let mut v = Vec::new();
+            for j in 0..ny {
+                for i in 0..nx {
+                    lat.push(lat0 + 0.125 * j as f32);
+                    lon.push(0.125 * i as f32);
+                    v.push(((i / 4) * 4) as f32);
+                }
+            }
+            v[10 * nx + 30] = f32::NAN;
+            let s = smooth_on_grid_km(&v, &lat, &lon, nx, ny, 15.0);
+            assert!(s[10 * nx + 30].is_nan());
+            assert!(s.iter().enumerate().all(|(k, x)| k == 10 * nx + 30 || x.is_finite()));
+            // Inside (away from the edges), the smoothed field follows the ramp i - 1.5 more closely than the steps do.
+            let worst = (12..ny - 12).flat_map(|j| (16..nx - 16).map(move |i| (i, j))).map(|(i, j)| (s[j * nx + i] - (i as f32 - 1.5)).abs()).fold(0.0f32, f32::max);
+            let steps = (16..nx - 16).map(|i| (v[i] - (i as f32 - 1.5)).abs()).fold(0.0f32, f32::max);
+            assert!(steps >= 1.5);
+            if lat0 == 65.0 {
+                assert!(worst < 0.25 * steps, "at {lat0} N: {worst} against the steps' {steps}");
+            }
+        }
+        // Nothing to smooth: as it was.
+        assert_eq!(smooth_on_grid_km(&[1.0, 2.0, 3.0, 4.0], &[0.0, 0.0, 1.0, 1.0], &[0.0, 1.0, 0.0, 1.0], 2, 2, 0.0), vec![1.0, 2.0, 3.0, 4.0]);
+    }
+
+    /// The vorticity ladder is centred where the chart reads it: 0 is the neutral slate, net cyclonic spin anywhere
+    /// on the globe (past the pole's own 14.6) is warm, anticyclonic beyond the planet's own spin is blue.
+    #[test]
+    fn the_cyclonic_vorticity_ladder_reads_cyclones_warm_in_both_hemispheres() {
+        let row = smooth_fill_row("500mb_cyclonic_vorticity_height_winds").unwrap();
+        assert_eq!(row.fill, SmoothFill::CyclonicSigned);
+        let at = |v: f64| smooth_fill_color(row, v);
+        let warm = |c: Color| c.r as i32 > c.b as i32 + 60;
+        let cool = |c: Color| (c.b as i32) > c.r as i32 + 40;
+        for v in [18.0, 25.0, 33.0, 40.0] {
+            assert!(warm(at(v)), "{v}: {:?}", at(v));
+        }
+        for v in [-20.0, -12.0] {
+            assert!(cool(at(v)), "{v}: {:?}", at(v));
+        }
+        let zero = at(0.0);
+        assert!(!warm(zero) && (zero.b as i32 - zero.r as i32) < 30, "0 is neutral: {zero:?}");
+    }
 
     #[test]
     fn surface_wind_scale_keeps_ordinary_fields_and_covers_extremes() {
@@ -2133,6 +3075,94 @@ mod tests {
                 worst.1,
                 worst.0
             );
+        }
+    }
+}
+
+#[cfg(test)]
+mod olr_scale_tests {
+    use super::*;
+
+    /// OLR has a table of its own reading (80 to 340 W/m^2, one colour a band), and its colours are the IR chart's at
+    /// the band's black-body temperature: deep cloud (100 W/m^2, about 205 K) is not the colour of warm ground
+    /// (300 W/m^2, about 270 K). Fails before: OLR had no named product and drew in the generic ramp's colours.
+    #[test]
+    fn olr_reads_the_ir_table_through_stefan_boltzmann() {
+        let scale = olr_scale();
+        assert_eq!(scale.levels.first().copied(), Some(80.0));
+        assert_eq!(scale.levels.last().copied(), Some(340.0));
+        assert_eq!(scale.colors.len(), scale.levels.len() - 1);
+        let band = |w: f64| scale.levels.windows(2).position(|b| b[0] <= w && w < b[1]).unwrap();
+        let ir_palette: Vec<rustwx_render::Rgba> =
+            weather_palette(WeatherPalette::SimIr).into_iter().map(rustwx_render::Rgba::from).collect();
+        let ir = rustwx_render::LeveledColormap::from_palette(
+            &ir_palette, &range_step(170.0, 321.0, 2.0), ExtendMode::Both.into(), None);
+        let t = |w: f64| (w / 5.670_374_419e-8_f64).powf(0.25);
+        assert_eq!(scale.colors[band(102.5)], Color::from(ir.map(t(102.5))));
+        assert_eq!(scale.colors[band(302.5)], Color::from(ir.map(t(302.5))));
+        assert_ne!(scale.colors[band(102.5)], scale.colors[band(302.5)]);
+        let recipe = rustwx_models::plot_recipe("olr").expect("olr is a named product");
+        assert_eq!(recipe.style, RenderStyle::WeatherOlr);
+    }
+
+    /// A cloud plane stored yes/no is drawn as one; a plane stored as a fraction keeps the cloud-cover table, whatever
+    /// its values (all 0, or only 0 and 100). Fails before: a mask was drawn as "Cloud Cover (%)" on the 10-100 % table.
+    #[test]
+    fn a_cloud_mask_is_drawn_yes_no_and_a_fraction_as_cover() {
+        assert!(cloud_plane_is_yes_no(rustwx_models::CLOUD_YES_NO_UNITS));
+        assert!(!cloud_plane_is_yes_no("%"));
+        assert!(!cloud_plane_is_yes_no(""));
+        let grid = rustwx_render::LatLonGrid::new(
+            rustwx_render::GridShape::new(2, 2).unwrap(),
+            vec![10.0, 10.0, 11.0, 11.0],
+            vec![20.0, 21.0, 20.0, 21.0],
+        )
+        .unwrap();
+        let field = rustwx_render::Field2D::new(rustwx_render::ProductKey::Named("cloud_cover".into()), "%", grid, vec![0.0, 100.0, 100.0, f32::NAN]).unwrap();
+        let mut request = MapRenderRequest::new(field, ColorScale::Discrete(cloud_cover_scale()));
+        present_cloud_yes_no(&mut request, "cloud_cover");
+        assert_eq!(request.field.values[..3], [0.0, 1.0, 1.0]);
+        assert!(request.field.values[3].is_nan());
+        assert_eq!(request.field.units, "");
+        assert!(request.title.as_deref().unwrap().starts_with(rustwx_models::CLOUD_YES_NO_TITLE));
+        // One name a layer.
+        let names: std::collections::HashSet<&str> = ["cloud_cover", "low_cloud_cover", "middle_cloud_cover", "high_cloud_cover"]
+            .into_iter()
+            .map(rustwx_models::cloud_yes_no_title)
+            .collect();
+        assert_eq!(names.len(), 4);
+        assert!(names.iter().all(|n| n.contains(rustwx_models::CLOUD_YES_NO_MARK)));
+        let ColorScale::Discrete(scale) = &request.scale else { panic!() };
+        assert_eq!(scale.levels, [-0.5, 0.5, 1.5]);
+        assert_eq!(scale.colors[1], *cloud_cover_scale().colors.last().unwrap());
+        assert_eq!(request.legend.mode, LegendMode::Categories);
+    }
+
+    /// `nc` is the model's own grid-scale snow since the run began, in mm on the snowfall table. Fails before: `nc` was
+    /// not in the renderer's catalog.
+    #[test]
+    fn nc_is_the_models_grid_scale_snow_on_the_snowfall_table() {
+        let recipe = rustwx_models::plot_recipe("nc").expect("nc is a named product");
+        let selector = recipe.filled.selector.expect("a selector");
+        assert_eq!(selector, FieldSelector::surface(CanonicalField::GridScaleSnowAccumulation));
+        assert_eq!(selector.key(), "grid_scale_snow_accumulation_surface");
+        assert_eq!(selector.native_units(), "mm");
+        assert_eq!(recipe.style, RenderStyle::WeatherSnowfall);
+        let ColorScale::Discrete(scale) = operational_fill_scale_for_recipe(recipe, selector) else { panic!("nc") };
+        assert_eq!(scale.levels, crate::qpf::snowfall_inches_scale().levels);
+    }
+
+    /// The model's own CAPE and CIN wear the parcel CAPE and CIN tables, not the default temperature ramp.
+    #[test]
+    fn the_models_cape_and_cin_wear_the_cape_and_cin_tables() {
+        for (slug, preset) in [
+            ("cape", rustwx_render::weather::WeatherPreset::Cape),
+            ("cin", rustwx_render::weather::WeatherPreset::Cin),
+        ] {
+            let recipe = rustwx_models::plot_recipe(slug).expect("a named product");
+            let selector = recipe.filled.selector.expect("a selector");
+            let ColorScale::Discrete(scale) = operational_fill_scale_for_recipe(recipe, selector) else { panic!("{slug}") };
+            assert_eq!(scale.levels, preset.scale().levels, "{slug}");
         }
     }
 }

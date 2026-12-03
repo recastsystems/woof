@@ -18,7 +18,7 @@ fn two_bin_scale() -> ColorScale {
     })
 }
 
-/// No fill/palette densification: the reference-discrete options the heavy
+/// No fill/palette densification — the reference-discrete options the heavy
 /// lane renders with, where interval colors equal the listed scale colors.
 fn reference_options() -> ColormapBuildOptions {
     ColormapBuildOptions {
@@ -35,7 +35,7 @@ fn build_colormap_maps_values_to_interval_colors_and_masks() {
     let cmap = build_colormap(&two_bin_scale(), reference_options());
     assert_eq!(cmap.map(5.0), Rgba::with_alpha(10, 20, 30, 255));
     assert_eq!(cmap.map(15.0), Rgba::with_alpha(200, 100, 50, 255));
-    // NaN and below-mask values are transparent: the viewer must honor that.
+    // NaN and below-mask values are transparent — the viewer must honor that.
     assert_eq!(cmap.map(f64::NAN), Rgba::TRANSPARENT);
     assert_eq!(cmap.map(-1.0), Rgba::TRANSPARENT);
     // Extend::Neither: below the first level (but >= mask) is transparent too.

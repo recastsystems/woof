@@ -34,13 +34,13 @@ from woof.render_layout import NESTED
 #: closing-note cells below still use them as that run's undrawn three.
 PRESET_DROPPED = ("10m_wind_gusts", "precipitation_type", "cloud_cover")
 
-#: What the real renderer's wrfout lane says today.  90ae5edc9 taught it to
-#: derive two of the three itself (rw-wrfbatch wrf_process.rs: the UPP
-#: CALGUST 10 m gust and the categorical precipitation type), so a local
-#: run draws them from hour 0; a total cloud fraction is still never on a
-#: wrfout.
-NEVER_ON_WRFOUT = ("cloud_cover",)
-DERIVED_ON_WRFOUT = ("10m_wind_gusts", "precipitation_type")
+#: What the real renderer's wrfout lane says today: it derives all three
+#: itself (rw-wrfbatch wrf_process.rs), so a local run draws them from hour
+#: 0.  90ae5edc9 taught it the UPP CALGUST 10 m gust and the categorical
+#: precipitation type; c93ba84ab3 and c40b75e861 (2026-11-26) the total
+#: cloud cover, by maximum-random overlap of the model's own layer cloud
+#: fractions.
+DERIVED_ON_WRFOUT = ("10m_wind_gusts", "precipitation_type", "cloud_cover")
 
 
 # ---------------------------------------------------------------------------
@@ -349,8 +349,6 @@ def _wrfout_rows() -> dict[str, tuple[str, str]]:
 @needs_renderer
 def test_every_preset_product_is_one_the_wrfout_lane_draws():
     rows = _wrfout_rows()
-    for slug in NEVER_ON_WRFOUT:
-        assert rows[slug][0] == "missing", (slug, rows[slug])
     for slug in DERIVED_ON_WRFOUT:
         assert rows[slug] == ("drawable", "0"), (slug, rows[slug])
     for preset in tui_products.presets()["presets"]:
@@ -372,9 +370,9 @@ def test_the_catalog_for_a_plan_offers_nothing_a_wrfout_lacks(
     local = document["local_run"]
     assert local["run_hours"] == hours
     offered = {row["name"]: row for row in local["products"]}
-    for slug in NEVER_ON_WRFOUT:
-        assert slug not in offered
-        assert "writes no" in local["unavailable"][slug], local["unavailable"][slug]
+    # Every product the lane cannot draw is out of the offer, with its reason.
+    for slug, reason in local["unavailable"].items():
+        assert slug not in offered and reason, (slug, reason)
     for slug in DERIVED_ON_WRFOUT:
         assert slug in offered and slug not in local["unavailable"]
     assert all(row["minimum_hour"] <= hours for row in offered.values())

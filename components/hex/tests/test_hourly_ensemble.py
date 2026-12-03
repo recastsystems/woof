@@ -89,6 +89,54 @@ def test_recenter_preserves_anomalies_and_mean(tmp_path):
             assert np.allclose(y[name][:]-x[name][:], 2)
 
 
+def test_recenter_relative_humidity_stays_positive_where_additive_refuses(tmp_path):
+    a, b = state(tmp_path / "a.nc"), state(tmp_path / "b.nc", 2)
+    base = state(tmp_path / "base.nc", 4)
+    with Dataset(a, "r+") as x, Dataset(b, "r+") as y, Dataset(base, "r+") as z:
+        x["qv"][:] = 0.010; y["qv"][:] = 0.002; z["qv"][:] = 0.001   # a dry analysis under a moist, wide spread
+    with pytest.raises(EnsembleRefusal, match="recenter-humidity relative"):
+        recenter([a, b], base, tmp_path / "additive")
+    result = recenter([a, b], base, tmp_path / "relative", humidity="relative")
+    with Dataset(result[0]) as x, Dataset(result[1]) as y, Dataset(base) as z:
+        assert np.all(x["qv"][:] > 0) and np.all(y["qv"][:] > 0)
+        assert np.allclose((x["qv"][:] + y["qv"][:]) / 2, z["qv"][:])      # centred on the analysis exactly
+        assert np.allclose(x["qv"][:] / y["qv"][:], 5.0)                    # the members' ratio is kept
+        assert np.allclose((x["theta"][:] + y["theta"][:]) / 2, z["theta"][:])  # other fields stay additive
+    for path, value in ((a, 8.0), (b, 2.0), (base, 1.0)):                   # snow where the members have much and
+        with Dataset(path, "r+") as ds:                                       # the analysis little: additive refuses,
+            ds.createVariable("snow", "f4", ("Time", "nCells"))[:] = value     # a ratio holds
+    with pytest.raises(EnsembleRefusal, match="nonphysical"):
+        recenter([a, b], base, tmp_path / "snow-additive")
+    result = recenter([a, b], base, tmp_path / "snow", humidity="relative")
+    with Dataset(result[0]) as x, Dataset(result[1]) as y:
+        assert np.allclose(x["snow"][:], 1.6) and np.allclose(y["snow"][:], 0.4)
+    with Dataset(a, "r+") as x, Dataset(base, "r+") as z:
+        x["qv"][:] = -0.001; z["qv"][:] = -0.0002                            # negative vapour as an init can write it
+    result = recenter([a, b], base, tmp_path / "negative", humidity="relative")
+    with Dataset(result[0]) as x, Dataset(result[1]) as y:
+        assert np.all(x["qv"][:] >= 0) and np.all(y["qv"][:] >= 0)
+    with Dataset(a, "r+") as x, Dataset(b, "r+") as y, Dataset(base, "r+") as z:
+        z["qv"][:] = 0.001
+        x["qv"][:] = 0.0; y["qv"][:] = 0.0                                   # every member dry: the analysis stays
+    result = recenter([a, b], base, tmp_path / "dry", humidity="relative")
+    with Dataset(result[0]) as x, Dataset(base) as z:
+        assert np.allclose(x["qv"][:], z["qv"][:])
+
+
+def test_recenter_humidity_door_is_off_by_default_and_needs_an_analysis(tmp_path):
+    from woof.hex.cli import build_parser
+    from woof.hex.ensemble import run_ensemble
+    common = ["ensemble", "--manifest", str(tmp_path / "case.json"), "--out", str(tmp_path / "out"),
+              "--members", "2", "--resolution-km", "3"]
+    assert build_parser().parse_args(common).recenter_humidity == "additive"
+    with pytest.raises(SystemExit):
+        build_parser().parse_args(common + ["--recenter-humidity", "log"])
+    args = build_parser().parse_args(common + ["--recenter-humidity", "relative"])
+    with pytest.raises(EnsembleRefusal, match="without --analysis nothing is recentred"):
+        run_ensemble(args)
+    assert not (tmp_path / "out").exists()
+
+
 def test_export_refuses_same_ids_with_different_geometry(tmp_path):
     template = state(tmp_path / "template.nc")
     history = state(tmp_path / "history.nc")

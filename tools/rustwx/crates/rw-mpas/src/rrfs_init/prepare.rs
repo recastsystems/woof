@@ -80,6 +80,48 @@ fn variable(name:&str,dims:&[&str],values:Vec<f32>)->Variable {
         attributes:BTreeMap::new(),values:Some(values),text:None,only_if_zero:false,only_if_absent:false}
 }
 
+/// The static mesh arrays the vertical construction reads.
+struct MeshArrays {
+    counts:Vec<usize>,coc:Vec<i64>,eoc:Vec<i64>,coe:Vec<i64>,
+    ter:Vec<f64>,dc:Vec<f64>,dv:Vec<f64>,area:Vec<f64>,deriv:Vec<f64>,
+    boundary:Option<(Vec<f32>,Vec<f32>,Vec<i32>)>,
+}
+
+/// Read every array of [`MeshArrays`] on its own rayon task with its own reader.
+fn read_mesh_arrays(path:&std::path::Path,boundary:bool)->Result<MeshArrays,String> {
+    let open=||netcrust::File::open(path).map_err(|e|e.to_string());
+    let widen=|name:&str|open().and_then(|f|real(&f,name)).map(|v|v.into_iter().map(f64::from).collect::<Vec<_>>());
+    let idx=|name:&str|open().and_then(|f|index(&f,name));
+    type R<T>=Result<T,String>;
+    let (mut counts,mut coc,mut eoc,mut coe):(R<Vec<usize>>,R<Vec<i64>>,R<Vec<i64>>,R<Vec<i64>>)=
+        (Err(String::new()),Err(String::new()),Err(String::new()),Err(String::new()));
+    let (mut lat,mut lon,mut mask):(R<Vec<f32>>,R<Vec<f32>>,R<Vec<i32>>)=(Ok(Vec::new()),Ok(Vec::new()),Ok(Vec::new()));
+    let (mut ter,mut dc,mut dv,mut area,mut deriv):(R<Vec<f64>>,R<Vec<f64>>,R<Vec<f64>>,R<Vec<f64>>,R<Vec<f64>>)=
+        (Err(String::new()),Err(String::new()),Err(String::new()),Err(String::new()),Err(String::new()));
+    rayon::scope(|s| {
+        s.spawn(|_|counts=open().and_then(|f|f.read_array::<i32>("nEdgesOnCell").map_err(|e|e.to_string()))
+            .map(|a|a.into_iter().map(|v|v as usize).collect()));
+        s.spawn(|_|coc=idx("cellsOnCell"));
+        s.spawn(|_|eoc=idx("edgesOnCell"));
+        s.spawn(|_|coe=idx("cellsOnEdge"));
+        if boundary {
+            s.spawn(|_|lat=open().and_then(|f|real(&f,"latCell")));
+            s.spawn(|_|lon=open().and_then(|f|real(&f,"lonCell")));
+            s.spawn(|_|mask=open().and_then(|f|f.read_array::<i32>("bdyMaskCell").map_err(|e|e.to_string()))
+                .map(|a|a.into_iter().collect()));
+        }
+        s.spawn(|_|ter=widen("ter"));
+        s.spawn(|_|dc=widen("dcEdge"));
+        s.spawn(|_|dv=widen("dvEdge"));
+        s.spawn(|_|area=widen("areaCell"));
+        s.spawn(|_|deriv=widen("deriv_two"));
+    });
+    // The order this stage always read them in names the first failure.
+    let (counts,coc,eoc,coe)=(counts?,coc?,eoc?,coe?);
+    let boundary=if boundary {Some((lat?,lon?,mask?))} else {None};
+    Ok(MeshArrays{counts,coc,eoc,coe,ter:ter?,dc:dc?,dv:dv?,area:area?,deriv:deriv?,boundary})
+}
+
 /// One whole artifact: native-order vertical construction, edge metrics,
 /// spherical vector geometry/reconstruction and Rust container emission.
 /// RRFSx/MPAS-Model src/core_init_atmosphere/mpas_init_atm_cases.F:4448-4905 at 1d6e370e.
@@ -95,8 +137,6 @@ pub fn run(mut r:Request)->Result<artifact::Receipt,String> {
     let cfg=r.vertical.as_object_mut().ok_or("vertical parameters must be an object")?;
     let n=cfg.get("levels").and_then(|v|v.as_u64()).ok_or("missing levels")? as usize;
     if r.soil_levels==0 {return Err("soil_levels must be supplied and positive".into());}
-    let counts:Vec<usize>=f.read_array::<i32>("nEdgesOnCell").map_err(|e|e.to_string())?.into_iter().map(|v|v as usize).collect();
-    let coc=index(&f,"cellsOnCell")?;let eoc=index(&f,"edgesOnCell")?;let coe=index(&f,"cellsOnEdge")?;
     // Deserialize configuration only. Weather arrays stay typed so unused
     // native NaN coefficient slots survive the file-to-file path unchanged.
     for name in ["terrain","dc","dv","area","counts","cells_on_cell",
@@ -116,24 +156,25 @@ pub fn run(mut r:Request)->Result<artifact::Receipt,String> {
     // intermediate path; orchestration need not decode weather coordinates.
     // RRFSx/MPAS-Model cases.F:4468-4483 at 1d6e370e obtains the same arrays
     // from the input mesh before blend_bdy_terrain.
-    if let Some(boundary) = vertical.boundary.as_mut() {
-        if boundary.lat.is_empty() && boundary.lon.is_empty() && boundary.mask.is_empty() {
-            boundary.lat = real(&f,"latCell")?;
-            boundary.lon = real(&f,"lonCell")?;
-            boundary.mask = f.read_array::<i32>("bdyMaskCell")
-                .map_err(|e|e.to_string())?.into_iter().collect();
-        }
+    let need_boundary=vertical.boundary.as_ref()
+        .is_some_and(|b|b.lat.is_empty() && b.lon.is_empty() && b.mask.is_empty());
+    // Every array is read side by side, each by its own reader. THE COST THIS REMOVES (30 Nov 2026): one thread read
+    // and decoded them one after another, 13.3 s at 1.2 cores on conus3km (2.34 M cells, 12 threads), about 76 s at
+    // the North America 3 km start's 13.4 M cells. The same words land in the same vectors; a failed read is
+    // reported by the first array, in the order this stage always read them, that failed.
+    let mesh=read_mesh_arrays(&r.static_path,need_boundary)?;
+    let MeshArrays{counts,coc,eoc,coe,ter,dc,dv,area,deriv,boundary:boundary_arrays}=mesh;
+    if let (Some(boundary),Some((lat,lon,mask)))=(vertical.boundary.as_mut(),boundary_arrays) {
+        boundary.lat=lat;boundary.lon=lon;boundary.mask=mask;
     }
-    let widen=|name:&str|real(&f,name).map(|v|v.into_iter().map(f64::from).collect::<Vec<_>>());
-    vertical.terrain=widen("ter")?;vertical.dc=widen("dcEdge")?;
-    vertical.dv=widen("dvEdge")?;vertical.area=widen("areaCell")?;
+    vertical.terrain=ter;vertical.dc=dc;
+    vertical.dv=dv;vertical.area=area;
     vertical.counts=counts.clone();
     // The per-cell and per-edge connectivity vectors (tens of millions of
     // small blocks on conus3km) are built on every core, in the same order.
     vertical.cells_on_cell=coc.par_chunks_exact(me).map(|v|v.to_vec()).collect();
     vertical.edges_on_cell=eoc.par_chunks_exact(me).map(|v|v.to_vec()).collect();
     vertical.cells_on_edge=coe.par_chunks_exact(2).map(|v|[v[0],v[1]]).collect();
-    let deriv=widen("deriv_two")?;
     vertical.deriv=deriv.par_chunks_exact(30).map(|v|v.chunks_exact(15).map(|s|s.to_vec()).collect()).collect();
     clock.mark("read static mesh");
     let mut raw=Vec::new();super::vertical::run_request(&mut vertical,&mut raw)?;

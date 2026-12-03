@@ -1,0 +1,17 @@
+{
+  "source": "hexcore/ad/external_tendency.py",
+  "source_sha256": "3655e76c294c8bc7bbf78712d53ec0bb2e763bf80ed31caa596e005eed49ba1d",
+  "scalar_type": "float",
+  "kernels": [
+    {
+      "name": "external_tendency_f32",
+      "tl_name": "external_tendency_f32_tl",
+      "ad_name": "external_tendency_f32_ad",
+      "args": [
+        {"name": "n", "type": "int", "role": "passive_scalar"},
+        {"name": "ext", "type": "float", "role": "in", "array_id": 0},
+        {"name": "tend", "type": "float", "role": "inout", "array_id": 1}
+      ]
+    }
+  ]
+}

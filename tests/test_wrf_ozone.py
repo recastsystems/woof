@@ -53,6 +53,61 @@ def _bits(arr) -> np.ndarray:
     return np.ascontiguousarray(np.asarray(arr, np.float32)).view(np.uint32)
 
 
+@pytest.mark.parametrize("mode", ["sorted", "permuted", "strided", "shallow", "nan"])
+def test_blocked_pressure_matches_all_reference_words(monkeypatch, mode):
+    rng = np.random.default_rng(217)
+    pin = np.array([30, 1000, 8000, 30000, 75000, 101000], dtype=np.float32)
+    mix = rng.uniform(1e-10, 1e-4, (1031, pin.size)).astype(np.float32)
+    p = rng.uniform(31, 120000, (1031, 17)).astype(np.float32)
+    p[:, :3] = pin[[1, 3, 5]]
+    if mode == "sorted":
+        p = np.sort(p, axis=1)[:, ::-1]
+    if mode == "strided":
+        mix, p = mix[::-1], p[::-1, ::2]
+    if mode == "shallow":
+        p[:, 9:12] = [pin[0], pin[0] - 1, pin[0]]
+    if mode == "nan":
+        p[513, 7] = np.nan
+    monkeypatch.delenv("WOOF_RRTMG_BLOCK_OZONE", raising=False)
+    expected = wo.ozn_p_int(p, pin, mix)
+    original = wo._interpolate_column_blocks
+    calls = []
+    def record(*args):
+        calls.append(True)
+        return original(*args)
+    monkeypatch.setattr(wo, "_interpolate_column_blocks", record)
+    monkeypatch.setenv("WOOF_RRTMG_BLOCK_OZONE", "1")
+    got = wo.ozn_p_int(p, pin, mix)
+    assert bool(calls) == (mode not in ("shallow", "nan"))
+    np.testing.assert_array_equal(_bits(got), _bits(expected))
+
+
+@pytest.mark.parametrize("value", [None, "", "0", "true"])
+def test_blocked_pressure_is_off_unless_switch_is_one(monkeypatch, value):
+    # Experimental and off by default: only WOOF_RRTMG_BLOCK_OZONE=1 takes it.
+    pin = np.array([30, 1000, 8000, 30000, 75000, 101000], dtype=np.float32)
+    mix = np.full((3, pin.size), 1e-6, dtype=np.float32)
+    p = np.array([[90000, 50000, 2000]] * 3, dtype=np.float32)
+    if value is None:
+        monkeypatch.delenv("WOOF_RRTMG_BLOCK_OZONE", raising=False)
+    else:
+        monkeypatch.setenv("WOOF_RRTMG_BLOCK_OZONE", value)
+    def refuse(*args):
+        raise AssertionError("block path taken with the switch off")
+    monkeypatch.setattr(wo, "_interpolate_column_blocks", refuse)
+    wo.ozn_p_int(p, pin, mix)
+
+
+def test_blocked_below_table_never_interpolates_extreme_values(monkeypatch):
+    pin = np.array([30, 9000, 100000], dtype=np.float32)
+    mix = np.array([[np.finfo(np.float32).max, np.nan, -0.0]], dtype=np.float32)
+    pm = np.array([[np.finfo(np.float32).max, np.inf]], dtype=np.float32)
+    monkeypatch.setenv("WOOF_RRTMG_BLOCK_OZONE", "1")
+    with np.errstate(all="raise"):
+        got = wo.ozn_p_int(pm, pin, mix)
+    np.testing.assert_array_equal(_bits(got), _bits([[-0.0, -0.0]]))
+
+
 # ---------------------------------------------------------------------------
 # Always-on structural tests
 # ---------------------------------------------------------------------------

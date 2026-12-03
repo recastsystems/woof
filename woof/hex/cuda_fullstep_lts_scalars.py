@@ -490,6 +490,9 @@ def tap_acoustic_momentum(driver: Any, *, before: Any, after: Any,
     child's interface flux 0 times" (hex 0.4.4, 2026-10-24).
     """
 
+    # The driver then keeps the divergence damping apart from the momentum update (cuda_driver, _fuse_damp_ru) and
+    # launches the tapped kernel on every sub-step (hex 0.7.0 speed fold: the fused kernels carry other arguments).
+    driver.lts_acoustic_tapped = True
     regional = getattr(driver, "regional_v841", None)
     if regional is None:
         from . import cuda_acoustic_v841 as acoustic_module

@@ -49,6 +49,7 @@ members = [
     "crates/rw-goes",
     "crates/rw-globe-pack",
     "crates/rw-grib2export",
+    "crates/rw-hexpath",
     "crates/rw-history-grib2",
     "crates/rw-store",
     "crates/rw-soundings",
@@ -57,8 +58,10 @@ members = [
     "crates/rw-tempo",
     "crates/rw-p3",
 
+    "crates/rw-columns",
     "crates/rw-cu99-launch",
     "crates/rw-wrfbatch",
+    "crates/rw-wxtiles",
     "crates/static-fields",
 ]
 ## `vendor/grib-core` is deliberately absent from both lists: the GRIB
@@ -124,7 +127,7 @@ codegen-units = 1
 # do not change.  Keeping .symtab after dropping the debug info cost
 # 5,084,832 B compressed across the 42 Linux bridges in the 2.8.7
 # manylinux wheel (74,526,220 -> 69,441,388 B, measured on
-# a development machine on 2026-10-07).  Nothing that proves an artifact reads
+# test host D on 2026-10-07).  Nothing that proves an artifact reads
 # .symtab: the
 # source-revision stamp (`GPUWM_BRIDGE_SOURCE_REV=`) and the contract
 # markers are string constants in .rodata, the executables' ABI probes

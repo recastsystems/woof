@@ -1,0 +1,22 @@
+{
+  "cycle": "2026-11-30T12",
+  "hours": 1.0,
+  "history_every_minutes": 60,
+  "suite": "gfs_v17",
+  "mesh": "x1.40962",
+  "physics_pool": "binary64",
+  "product": "North America freezing level, forecast hour 1",
+  "command": "gpuwm-hex global --row global-120km --cycle 2026-11-30T12 --hours 1 --history-every-minutes 60 --work-dir quickstart --forecast-arg=--physics-suite=gfs_v17 --skip score --skip export",
+  "card_peak_mib": 19169,
+  "source_sha256": {
+    "run.log": "1dadc6e218ad1b690906a0b637ea27c6eb859604fb396576eca7f5635bd67d45",
+    "global.log": "399a062ef4b709e9e1b49e6177d7dea393018b37ad77f6e913ed7d79b56b49cb",
+    "global-receipt.json": "daa2499611a18599d7247048ffe436add9a2bf557e970f24b305abc88f6294e9",
+    "forecast-receipt.json": "24944af61728c69e09b79b17bb0dcfd8d19db539bb02d4212201d01e80a7eb4c",
+    "hex121km_north-america_freezing_level_f001.png": "9324d311129c8bd0adf62c31b27686bd76c2ee66e9861018f30854db5be89513"
+  },
+  "cells": 40962,
+  "levels": 55,
+  "dt_s": 720,
+  "valid_time_utc": "2026-11-30T13:00:00Z"
+}

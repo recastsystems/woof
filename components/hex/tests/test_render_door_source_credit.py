@@ -143,3 +143,11 @@ def test_the_hosts_bars_ride_the_same_theme_beside_the_credit(tmp_path, monkeypa
     assert "text" not in json.loads(Path(source_credit_theme(tmp_path, "Hex forecast", 1400, 1000)).read_text())
     monkeypatch.setenv(render_door.THEME_LEVELS_ENV, "not json")
     assert source_credit_theme(tmp_path, "Hex forecast", 1400, 1000) is None
+
+
+@pytest.fixture(autouse=True)
+def _no_column_store(monkeypatch):
+    """These tests are about the pictures, drawn from stand-in frames with no column state. A door now ends failed,
+    naming the hours, when its column store lacks them (woof.hex.column_store), so the store is switched off by its
+    own name here; tests/test_column_store.py tests the store and the doors' exit on it."""
+    monkeypatch.setenv("WOOF_COLUMNS", "off")

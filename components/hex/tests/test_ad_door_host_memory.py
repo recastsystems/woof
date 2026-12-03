@@ -120,11 +120,11 @@ def test_a_door_s_own_host_need_wins_over_the_row_s(card_fits, tmp_path, monkeyp
 def test_the_120_km_host_need_goes_from_the_generator_to_the_table_and_the_made_row(tmp_path, monkeypatch):
     gen = _generator()
     spec120 = [c for c in gen.CLASSES if c["recipe"] == "120"][0]
-    assert spec120["need_host_mib"] == 81920
+    assert spec120["need_host_mib"] == 110592
     table = d.load_table()
     c120 = [c for c in table["suites"]["hrrrv5"]["window_classes"] if c.get("from_recipe") == "120"]
     assert len(c120) == 1                                       # the table is what the generator writes
-    assert (c120[0]["need_host_mib"], c120[0]["need_host_source"]) == (81920, spec120["need_host_source"])
+    assert (c120[0]["need_host_mib"], c120[0]["need_host_source"]) == (110592, spec120["need_host_source"])
 
     def recipe(bundle):
         return {"env": {"AD_SCHEMES": "{L}/bundle/" + bundle, "AD_TAPE_PACK": "1"},
@@ -135,7 +135,7 @@ def test_the_120_km_host_need_goes_from_the_generator_to_the_table_and_the_made_
     built = gen.build({"id": "T", "recipes": {"480": recipe("gen-A"), "480-best": recipe("gen-B9"),
                                               "120": recipe("gen-B9"), "60": None}}, table)["table"]
     small, c120 = (rows.window_class(built["suites"]["hrrrv5"], n) for n in (2562, 40962))
-    assert c120["need_host_mib"] == 81920 and "need_host_mib" not in small
+    assert c120["need_host_mib"] == 110592 and "need_host_mib" not in small
     # a row made for the 120 km mesh carries the class's need; the door then judges the host by it
     for name in ("x1.40962.grid.nc", "x1.40962.ugwp_oro_data.nc"):
         (tmp_path / name).write_bytes(b"")
@@ -144,7 +144,7 @@ def test_the_120_km_host_need_goes_from_the_generator_to_the_table_and_the_made_
     monkeypatch.setenv(rows.ROWS_ENV, str(tmp_path / "rows"))
     mesh = rows.find_mesh("x1.40962", tmp_path / "x1.40962.grid.nc", tmp_path / "x1.40962.ugwp_oro_data.nc")
     name, row = rows.make_row(table, "hrrrv5", mesh)
-    assert name == "hrrrv5-x1.40962" and row["need_host_mib"] == 81920
+    assert name == "hrrrv5-x1.40962" and row["need_host_mib"] == 110592
 
 
 def test_needs_line_before_the_runner_names_card_host_and_reference_minutes(card_fits, tmp_path, monkeypatch, capsys):

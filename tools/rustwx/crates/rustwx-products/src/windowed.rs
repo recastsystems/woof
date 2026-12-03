@@ -1532,9 +1532,9 @@ pub(crate) fn run_hrrr_windowed_batch_from_prepared(
     run_hrrr_windowed_batch_from_prepared_with_total_start(request, prepared, Instant::now())
 }
 
-/// One windowed product grid computed outside this module (by the rw-store
+/// One windowed product grid computed outside this module — by the rw-store
 /// windowed lane, which mirrors this lane's window semantics over stored
-/// per-hour fields) ready to render through the windowed lane's own render
+/// per-hour fields — ready to render through the windowed lane's own render
 /// path. `values` are full-grid row-major display values already in the
 /// product's display units (`units`); `hours_used`/`window_hours`/`strategy`
 /// feed the same metadata the GRIB kernels emit (the subtitle hour label and
@@ -1555,7 +1555,7 @@ pub struct StoreWindowedGrid {
 /// Render windowed product grids computed from the store through the EXACT
 /// render half of the GRIB windowed batch (`run_hrrr_windowed_batch_from_prepared`:
 /// same domain crop, projected map, per-product scales/titles/subtitles,
-/// place-label overlay, and PNG save). No fetch, no decode, no compute:
+/// place-label overlay, and PNG save). No fetch, no decode, no compute —
 /// the grids already exist; the prepared batch is assembled directly with
 /// zeroed fetch/decode timing.
 pub fn render_windowed_products_from_store_grids(

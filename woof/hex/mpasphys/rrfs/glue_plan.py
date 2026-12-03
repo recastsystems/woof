@@ -87,11 +87,27 @@ _THREADS = 256
 _MAX_BLOCKS_X = 1024
 
 
-def _kernel(cp, tiled=False):
-    device = (cp.cuda.Device().id, tiled)
+
+_DENSE_SNIPPET = """    if (n3 == count && op->dst_stride[3] == 1 && (mode || op->src_stride[3] == 1)) {
+        for (long long e = (long long)blockIdx.x * blockDim.x + threadIdx.x; e < count;
+             e += (long long)gridDim.x * blockDim.x) {
+            dst[e] = mode ? fill : src[e];
+        }
+        return;
+    }
+"""
+_DENSE_SOURCE = _SOURCE.replace('    for (long long e', _DENSE_SNIPPET + '    for (long long e', 1)
+_DENSE_TILED_SOURCE = _TILED_SOURCE.replace('    for (long long e', _DENSE_SNIPPET + '    for (long long e', 1)
+
+def _kernel(cp, tiled=False, dense=False):
+    device = (cp.cuda.Device().id, bool(tiled), bool(dense))
     kernel = _KERNELS.get(device)
     if kernel is None:
-        kernel = _KERNELS[device] = cp.RawModule(code=_TILED_SOURCE if tiled else _SOURCE, options=('--std=c++17',)).get_function(
+        if dense:
+            code = _DENSE_TILED_SOURCE if tiled else _DENSE_SOURCE
+        else:
+            code = _TILED_SOURCE if tiled else _SOURCE
+        kernel = _KERNELS[device] = cp.RawModule(code=code, options=('--std=c++17',)).get_function(
             'rrfs_glue_copy_plan')
     return kernel
 
@@ -173,6 +189,24 @@ class CopyPlan:
         if len(self._rows) > 65535:
             raise ValueError(f'{self.name}: {len(self._rows)} operations exceed one launch')
         table = np.stack(self._rows)
+        from ...turbo_controls import fwd_speed_enabled as _fwd_glue
+        self._dense = False
+        if _fwd_glue():
+            def _is_dense(shape, strides):
+                span = 1
+                for n, st in zip(reversed(shape), reversed(strides)):
+                    if int(n) > 1 and int(st) != span:
+                        return False
+                    span *= int(n)
+                return True
+            for _row in table:
+                _sh = _row['shape']
+                _fill = bool(_row['mode'])
+                if _is_dense(_sh, _row['dst_stride']) and (_fill or _is_dense(_sh, _row['src_stride'])):
+                    _row['shape'] = (1, 1, 1, int(_row['count']))
+                    _row['dst_stride'] = (0, 0, 0, 1)
+                    _row['src_stride'] = (0, 0, 0, 0 if _fill else 1)
+                    self._dense = True
         self._device = cp.asarray(table.view(np.uint8)).view(cp.uint8)
         # Small plans retain the original kernel and its launch cost. Only
         # large transposes amortize the tile setup and shared-memory barriers.
@@ -192,7 +226,7 @@ class CopyPlan:
             else:
                 return
         import cupy as cp
-        _kernel(cp, self._tiled)(self._grid, (_THREADS,), (self._device,))
+        _kernel(cp, self._tiled, getattr(self, '_dense', False))(self._grid, (_THREADS,), (self._device,))
 
     # ------------------------------------------------------------------ proof helper (not on the forecast path)
     def addresses(self):

@@ -1,0 +1,27 @@
+{
+  "source": "gpuwm/core/kernels/noah_ua_sfcdiags.cu",
+  "source_sha256": "25c896ed03a06aa7bec3d2f40cb943a0dac71f09de1d6624bcf35819e16cc5f0",
+  "scalar_type": "float",
+  "kernels": [
+    {
+      "name": "noah_ua_sfcdiags",
+      "tl_name": "noah_ua_sfcdiags_tl",
+      "ad_name": "noah_ua_sfcdiags_ad",
+      "args": [
+        {"name": "ps", "type": "float", "role": "in", "array_id": 0},
+        {"name": "ts", "type": "float", "role": "in", "array_id": 1},
+        {"name": "ch", "type": "float", "role": "in", "array_id": 2},
+        {"name": "ch2", "type": "float", "role": "in", "array_id": 3},
+        {"name": "cq2", "type": "float", "role": "in", "array_id": 4},
+        {"name": "qs", "type": "float", "role": "in", "array_id": 5},
+        {"name": "qv", "type": "float", "role": "in", "array_id": 6},
+        {"name": "t1", "type": "float", "role": "in", "array_id": 7},
+        {"name": "q2", "type": "float", "role": "out"},
+        {"name": "t2", "type": "float", "role": "out"},
+        {"name": "th2", "type": "float", "role": "out"},
+        {"name": "rcp", "type": "float", "role": "passive_scalar"},
+        {"name": "n", "type": "long", "role": "passive_scalar"}
+      ]
+    }
+  ]
+}

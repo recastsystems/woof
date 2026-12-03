@@ -36,7 +36,7 @@ class SequentialMemberWorkspace:
         self.domains = domains
         self.device = cp.cuda.runtime.getDevice()
         self.stream = cp.cuda.get_current_stream().ptr
-        self.scratch = build_shared_scratch_arena(domains)
+        self.scratch_arena = build_shared_scratch_arena(domains)
         self.rebuilt = build_shared_dycore_state_workspace(domains)
         from woof.core.preflight import shared_scratch_arena_aliases
         self.aliases = dict(shared_scratch_arena_aliases(domains))
@@ -77,7 +77,7 @@ class SequentialMemberWorkspace:
         if cfg not in self.configs:
             raise ValueError('resident workspace configuration mismatch')
         from woof.ingest.wrfinput import restore_domain_state
-        return restore_domain_state(restored, cfg, scratch_arena=self.scratch,
+        return restore_domain_state(restored, cfg, scratch_arena=self.scratch_arena,
                                     dycore_state_workspace=self.rebuilt)
 
     def admits(self, domain):
@@ -105,7 +105,7 @@ class SequentialMemberWorkspace:
                 'buffer; build the workspace with this member\'s configuration')
         for slot, shape in shared_scratch_arena_shapes((domain,)).items():
             try:
-                self.scratch.view(shape, slot)
+                self.scratch_arena.view(shape, slot)
             except (KeyError, ValueError) as error:
                 raise WorkspaceRefused(
                     f'scratch slot {slot!r} {tuple(shape)} does not fit the '
@@ -123,14 +123,14 @@ class SequentialMemberWorkspace:
 
     @property
     def nbytes(self):
-        return int(self.scratch.nbytes) + int(self.rebuilt.nbytes)
+        return int(self.scratch_arena.nbytes) + int(self.rebuilt.nbytes)
 
     def receipt(self):
         return dict(device=self.device, stream=self.stream,
-                    scratch_bytes=self.scratch.nbytes,
+                    scratch_bytes=self.scratch_arena.nbytes,
                     rebuilt_bytes=self.rebuilt.nbytes,
                     rebuilt_symbols=sorted(self.rebuilt.symbols),
-                    scratch_slots=sorted(self.scratch.slot_shapes),
+                    scratch_slots=sorted(self.scratch_arena.slot_shapes),
                     scratch_aliases=dict(sorted(self.aliases.items())),
                     configurations=len(self.configs),
                     turns=self.turns,

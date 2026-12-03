@@ -52,9 +52,37 @@ LAKE_BOUNDS = {"2x2": (1042, 1959, 4803, 35177),
                "1x4": (2071, 4038, 31730, 9004)}
 
 
-def _full_hrrr():
+def _full_hrrr(*, hailcast_opt=0):
+    """The case as the receipts measured it.
+
+    Every receipt here (A13's four 32 GB cards, the 96 GB card's h1) ran
+    before HAILCAST's automatic default (``hailcast_opt = -1``: on at
+    dx <= 4 km, f9695edc63), so the measured case is loaded with
+    ``hailcast_opt = 0``; :func:`test_the_hailcast_default_is_priced_on_this_case`
+    prices the default on the same grid.
+    """
     from woof.experiment import load_experiment
-    return load_experiment(str(FULL_HRRR_TOML))
+    exp = load_experiment(str(FULL_HRRR_TOML))
+    if hailcast_opt is None:
+        return exp
+    return replace(exp, domains=tuple(
+        replace(dc, run=replace(dc.run, hailcast_opt=hailcast_opt))
+        for dc in exp.domains))
+
+
+def test_the_hailcast_default_is_priced_on_this_case():
+    """The door's default on full HRRR at 3 km runs HAILCAST, and its arrays
+    and kernel frame are priced: the measured case above carries neither."""
+    default = _full_hrrr(hailcast_opt=None)
+    assert default.root.run.hailcast_opt == -1
+    names = {item.name for item in pf.estimate_domain(default.root).items}
+    assert {"hail_density", "hail_height", "hail_temperature", "hail_zero"} <= names
+    measured = {item.name for item in pf.estimate_domain(_full_hrrr().root).items}
+    assert not {name for name in measured if name.startswith("hail")}
+    on = pf.estimate_experiment(default, forcing_intervals=1, profile=RTX_5090)
+    off = pf.estimate_experiment(_full_hrrr(), forcing_intervals=1, profile=RTX_5090)
+    assert on.subtotal_bytes - off.subtotal_bytes >= 4 * 50 * 1057 * 1797 * 4
+    assert on.non_pool_device_bytes >= off.non_pool_device_bytes
 
 
 def _layout(exp, grid, lake_bounds):
@@ -407,20 +435,30 @@ def test_full_hrrr_is_admitted_resident_on_one_96gb_card(monkeypatch):
                        raising=False)
     assert mynn_pbl_scratch.resolve_mynn_column_chunk(
         int(exp.root.run.nz)) == mynn_pbl_scratch.MYNN_PBL_COLUMN_CHUNK_DEFAULT
-    card = SimpleNamespace(vram_bytes=FREE_96GB, device_profile=RTX_PRO_6000)
+    card96 = SimpleNamespace(vram_bytes=FREE_96GB, device_profile=RTX_PRO_6000)
     # At the width the run would walk: the bound, not the ratio (12.1 GiB
-    # of margin before), and still over the card by the wide workspace.
-    walked = pf.admission_estimate(exp, machine=card, source="rap-native")
+    # of margin before).  Since MYNN and the legacy RRTMG engines borrow one
+    # transient block (c1754fe13f) the walked width itself fits this card:
+    # 94.37 GiB against 94.47, read on this tree, where it was over the card
+    # by the wide workspace.
+    walked = pf.admission_estimate(exp, machine=card96, source="rap-native")
     assert walked.pool_residue_cap_active
     assert walked.alloc_estimate_bytes == (
         walked.subtotal_bytes + pf.RANK_POOL_RESIDUE_BOUND_BYTES)
-    assert walked.peak_envelope_bytes > FREE_96GB
-    # At the narrowest width, the need: it fits.
+    assert walked.peak_envelope_bytes <= FREE_96GB
+    record = admit_resident_road(exp, None, machine=card96, source="rap-native")
+    assert record is not None and "mynn_column_chunk" not in record
+    # At the narrowest width, the need (1.72 GiB under the walked price with
+    # the block borrowed, 4.9 GiB before it).
     need = pf.admission_estimate(
-        exp, machine=card, source="rap-native",
+        exp, machine=card96, source="rap-native",
         mynn_column_chunk=mynn_pbl_scratch.MYNN_PBL_COLUMN_CHUNK_MINIMUM)
-    assert need.peak_envelope_bytes <= FREE_96GB
-    assert walked.peak_envelope_bytes - need.peak_envelope_bytes > 4 * GIB
+    assert need.peak_envelope_bytes < walked.peak_envelope_bytes
+    # The A3c narrowing on a card between the two: admitted at the narrowest
+    # width, then widened to the widest width that fits.
+    card = SimpleNamespace(
+        vram_bytes=(need.peak_envelope_bytes + walked.peak_envelope_bytes) // 2,
+        device_profile=RTX_PRO_6000)
     try:
         record = admit_resident_road(exp, None, machine=card,
                                      source="rap-native")
@@ -429,11 +467,11 @@ def test_full_hrrr_is_admitted_resident_on_one_96gb_card(monkeypatch):
             mynn_pbl_scratch.MYNN_PBL_COLUMN_CHUNK_DEFAULT)
         assert pf.admission_estimate(
             exp, machine=card, source="rap-native",
-            mynn_column_chunk=width).peak_envelope_bytes <= FREE_96GB
+            mynn_column_chunk=width).peak_envelope_bytes <= card.vram_bytes
         assert pf.admission_estimate(
             exp, machine=card, source="rap-native",
             mynn_column_chunk=width + mynn_pbl_scratch.MYNN_PBL_CHUNK_VRAM_QUANTUM
-        ).peak_envelope_bytes > FREE_96GB
+        ).peak_envelope_bytes > card.vram_bytes
     finally:
         mynn_pbl_scratch.pin_mynn_column_chunk(None)
     # An 80 GB card does not hold even the need: still refused resident.
@@ -451,6 +489,51 @@ def test_full_hrrr_is_admitted_resident_on_one_96gb_card(monkeypatch):
                                    profile=RTX_PRO_6000)
     assert today.subtotal_bytes + pf.RANK_POOL_RESIDUE_BOUND_BYTES + (
         today.non_pool_device_bytes + pf.ENVELOPE_UNMODELLED_BYTES) >= row[6]
+
+
+def test_full_hrrr_with_hailcast_at_its_default_fits_resident_on_one_96gb_card(
+        monkeypatch):
+    """HAILCAST at its default (on at dx <= 4 km) costs the card its arrays and
+    workspace, not a backing store for every resident thread.
+
+    THE BREAKAGE: HAILCAST's seven column arrays were a 7,392 B per-thread
+    local frame, the widest the case launched, which the driver backs for the
+    card's whole resident-thread capacity (188 x 1,536 threads here): full
+    HRRR at the narrowest MYNN width priced 94.96 GiB against this card's
+    94.47 GiB and lost the resident road it runs at 1.70 s/step.  Since the
+    arrays live in the launcher's workspace the frame is not the widest, and
+    the default prices its arrays on top of the measured case's price.
+    """
+    from types import SimpleNamespace
+
+    from woof.core import hail, mynn_pbl_scratch
+    from woof.core.streaming import admit_resident_road
+
+    monkeypatch.setattr(mynn_pbl_scratch, "probe_mynn_card",
+                        lambda device=None: None)
+    monkeypatch.setattr(mynn_pbl_scratch, "_RESOLVED", {})
+    monkeypatch.delenv(mynn_pbl_scratch.MYNN_PBL_COLUMN_CHUNK_ENV,
+                       raising=False)
+    card96 = SimpleNamespace(vram_bytes=FREE_96GB, device_profile=RTX_PRO_6000)
+    default = replace(_full_hrrr(hailcast_opt=None), run_seconds=3 * 3600.0)
+    measured = replace(_full_hrrr(), run_seconds=3 * 3600.0)
+    assert "hail" in pf.kernel_local_frame_bytes(default)
+    assert pf.kernel_local_memory_bytes(default, profile=RTX_PRO_6000) == (
+        pf.kernel_local_memory_bytes(measured, profile=RTX_PRO_6000))
+    narrow = mynn_pbl_scratch.MYNN_PBL_COLUMN_CHUNK_MINIMUM
+    need = pf.admission_estimate(default, machine=card96, source="rap-native",
+                                 mynn_column_chunk=narrow)
+    off = pf.admission_estimate(measured, machine=card96, source="rap-native",
+                                mynn_column_chunk=narrow)
+    cfg = default.root.run
+    workspace = 4 * math.prod(hail.workspace_shape(cfg.nz, cfg.nx * cfg.ny))
+    assert need.peak_envelope_bytes - off.peak_envelope_bytes >= workspace
+    assert need.peak_envelope_bytes <= FREE_96GB
+    try:
+        assert admit_resident_road(default, None, machine=card96,
+                                   source="rap-native") is not None
+    finally:
+        mynn_pbl_scratch.pin_mynn_column_chunk(None)
 
 
 def test_the_go_gate_prices_one_forcing_slot_for_a_chained_18h_hrrr(

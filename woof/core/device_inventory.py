@@ -199,6 +199,33 @@ MEASURED_LOCAL_MEMORY_PROFILE = DeviceLocalMemoryProfile(
     default_stack_limit_bytes=1024,
 )
 
+#: The census an ABSENT card larger than 32 GiB is priced on: the RTX PRO
+#: 6000 Blackwell's (188 SMs x 1536 threads, read on the rented boxes'
+#: cards with ``cudaGetDeviceProperties``), the 96 GB card the hosted
+#: workers and the rented boxes run.  The 170-SM reference above is the
+#: largest census of a card of 32 GiB or less, and a declared 96 GB card
+#: priced on it was MORE optimistic than the present card's own census,
+#: the inequality the reference exists to keep: the HRRR suite at
+#: 316 x 306 x 49 priced 20.61 GiB on 170 SMs and 21.66 GiB on 188, and
+#: the forecast held 21.31 GiB on the RTX PRO 6000 (gpuwm 2.9.13,
+#: 26 Nov 2026).  The legacy RRTMG saturation width and every per-thread
+#: term (CUDA context, local-memory backing store) scale with the census.
+LARGE_CARD_LOCAL_MEMORY_PROFILE = DeviceLocalMemoryProfile(
+    name="NVIDIA RTX PRO 6000 Blackwell",
+    multiprocessor_count=188,
+    max_threads_per_multiprocessor=1536,
+    default_stack_limit_bytes=1024,
+)
+
+#: Declared capacity above which an absent card takes
+#: :data:`LARGE_CARD_LOCAL_MEMORY_PROFILE`: no card of 32 GiB or less has
+#: more than the 170-SM reference's census.
+LARGE_CARD_MIN_GIB = 32.0
+
+#: Every profile an absent card can be priced on, for the bases that say so.
+ABSENT_CARD_PROFILES = (MEASURED_LOCAL_MEMORY_PROFILE,
+                        LARGE_CARD_LOCAL_MEMORY_PROFILE)
+
 
 def state_array_shapes(cfg: RunConfig) -> dict[str, tuple[int, ...]]:
     """Exact ``DomainState`` allocation list (state.py:52-237 transcribed).
@@ -501,6 +528,11 @@ def state_array_shapes(cfg: RunConfig) -> dict[str, tuple[int, ...]]:
         for name in DYN_LIGHTNING_FIELDS_3D:
             shapes[name] = m
         shapes["dyn_lightning_theta"] = m
+    if getattr(cfg, "oz_phys_2015", False):
+        from woof.core.gfs_photochem import GFS_PHOTOCHEM_SCALARS
+        for name in GFS_PHOTOCHEM_SCALARS:
+            shapes[name] = m
+            shapes[name + "0"] = m
     if cfg.bl_pbl_physics == 5 and cfg.bl_mynn_tkeadvect:
         shapes["qke_adv"] = m
         shapes["qke_adv0"] = m
@@ -639,7 +671,8 @@ def lbc_interval_values(cfg: RunConfig, *, boundary_species=()) -> int:
 
 __all__ = [
     "CONTEXT_RUNTIME_GROWTH_BYTES", "DeviceLocalMemoryProfile",
-    "MEASURED_LOCAL_MEMORY_PROFILE",
+    "MEASURED_LOCAL_MEMORY_PROFILE", "LARGE_CARD_LOCAL_MEMORY_PROFILE",
+    "LARGE_CARD_MIN_GIB", "ABSENT_CARD_PROFILES",
     "MODELLED_BARE_CONTEXT_BYTES_PER_RESIDENT_THREAD",
     "chem_state_array_shapes", "lbc_interval_values", "state_array_shapes",
 ]

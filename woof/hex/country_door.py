@@ -414,15 +414,19 @@ def refuse_producer_geog_missing(args, value):
     if not command or getattr(args, "static", None):
         return
     from .mesh_point import resolve_geog
-    from .mpasphys.rrfs.cold_start_rrfs import producer_for_suite, refuse_missing_static_geog
+    from .mpasphys.rrfs.cold_start_rrfs import (producer_for_suite, refuse_missing_static_geog,
+                                                stage_missing_static_geog)
 
     def word(flag):
         return command[command.index(flag) + 1] if flag in command else None
     found = producer_for_suite(word("--physics-suite"), pin_set=word("--physics-pin-set"))
     if found is None:
         return
-    refuse_missing_static_geog(found[1], resolve_geog(args.geog).expanduser().absolute(),
-                               word("--deep-soil-temperature"))
+    root = resolve_geog(args.geog).expanduser().absolute()
+    # The datasets the fork static adds (MODIS 15 s land use) are fetched from their pinned public source first
+    # (render-anywhere item 2); only what cannot be fetched is refused.
+    stage_missing_static_geog(found[1], root, word("--deep-soil-temperature"))
+    refuse_missing_static_geog(found[1], root, word("--deep-soil-temperature"))
 
 
 def _prepare_region(args, value, status):

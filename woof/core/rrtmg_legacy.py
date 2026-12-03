@@ -141,6 +141,7 @@ from woof.core.mynn_radiation import (
 )
 
 from woof.core import rrtmg_legacy_prep as _prep
+from woof.core import transient_block as _transient
 from woof.core import rrtmg_legacy_device as _prep_device
 from woof.core import rrtmg_lw as _lw
 from woof.core import rrtmg_mcica as _mcica
@@ -929,6 +930,38 @@ WIDE_CHUNK_FACTORS = (4, 2)
 WIDE_CHUNK_MARGIN_BYTES = 1 << 30
 
 
+def legacy_borrowed_take_bytes(*, ncol, nz, p_top, resident_threads=None,
+                               longwave=True, shortwave=True):
+    """The most bytes one legacy engine window borrows from a transient
+    block (woof.core.transient_block) at the one-wave width a borrowing
+    call keeps: the window's McICA slabs plus the SW ``SWBatchScratch.take``
+    slots (the ``sw_batched_scratch_bytes`` slots less its three constant
+    slabs and the zero snow pair), or the McICA slabs plus the LW march
+    slots (``LW_SCRATCH_SLOTS``), whichever is larger."""
+    f = 4
+    nlay_lw = _prep.compute_lw_nlayers(nz + 1, p_top)
+    nlay_sw = nz + 1
+    take = 0
+    if longwave:
+        nc = min(int(ncol), _lw.batch_column_chunk(
+            _lw.NGPTLW, _lw.LW_BATCH_COLUMN_CHUNK_CEILING,
+            resident_threads=resident_threads))
+        g = nc * nlay_lw * _lw.NGPTLW
+        # The window's five McICA slabs carve the same lease first.
+        take = max(take, 5 * _r512(g * f)
+                   + 4 * _r512(g * f) + _r512(g) + 2 * _r512(nc * _lw.NGPTLW * f))
+    if shortwave:
+        nc = min(int(ncol), _sw.sw_batch_column_chunk(
+            nlay_sw, resident_threads=resident_threads))
+        s_nl = _r512(nc * nlay_sw * f)
+        s_gnl = _r512(nc * _sw.NGPTSW * nlay_sw * f)
+        s_bnl = _r512(nc * _sw.NBNDSW * nlay_sw * f)
+        # The window's eight McICA slabs carve the same lease first.
+        take = max(take, 8 * s_gnl + _sw.sw_batched_scratch_bytes(nc, nlay_sw)
+                   - s_gnl - s_nl - 3 * s_bnl)
+    return int(take)
+
+
 def legacy_saturation_chunk(resident_threads=None):
     """The one-wave engine width a wide chunk is a multiple of: the LW
     saturation width of the device (``rrtmg_lw.LW_BATCH_COLUMN_CHUNK`` on
@@ -1469,6 +1502,22 @@ def release_waiting_ozone_links(outgoing, waiting) -> None:
 # The adapter.
 # ---------------------------------------------------------------------------
 
+def _borrowing_transient_block(method):
+    """Run a legacy radiation call borrowing its domain's transient block
+    where MYNN borrows it too (woof.core.transient_block.radiation_borrows):
+    the engines' per-window slots then share MYNN's bytes."""
+    from functools import wraps
+
+    @wraps(method)
+    def call(self, *, atmosphere, fields, state, cfg):
+        from woof.core.transient_block import borrowing, radiation_borrows
+        with borrowing(state.transient_block()
+                       if radiation_borrows(state, cfg) else None):
+            return method(self, atmosphere=atmosphere, fields=fields,
+                          state=state, cfg=cfg)
+    return call
+
+
 def _with_deferred_device_checks(method):
     """Run ``method`` inside one :func:`woof.core.deferred_device_checks.deferred` scope."""
     from functools import wraps
@@ -1962,6 +2011,13 @@ class RRTMGLegacyRadiation:
         """
         if self.column_chunk is not None:
             return self.column_chunk
+        from woof.core.transient_block import current_block
+        if current_block() is not None:
+            # A call that borrows the domain's transient block (MYNN's
+            # workspace between its calls) keeps the one-wave width: a wide
+            # chunk would grow the block past MYNN's bytes for the whole run
+            # (woof.core.transient_block.radiation_borrows_config prices it).
+            return None
         import cupy as cp
         base = int(_lw.LW_BATCH_COLUMN_CHUNK)
         if base >= ncol:
@@ -2050,6 +2106,12 @@ class RRTMGLegacyRadiation:
             prepared[float(elapsed)] = record
         self._graph_times = prepared
 
+    # The forecast call itself reads its guards once at its end too: the
+    # scope above had come to wrap prepare_graph_times alone, so every
+    # radiation call read each chunk's guard flags at once (56 host waits a
+    # call at 40,000 columns).
+    @_with_deferred_device_checks
+    @_borrowing_transient_block
     def __call__(self, *, atmosphere, fields, state, cfg):
         import cupy as cp
 
@@ -2706,6 +2768,7 @@ class RRTMGLegacyRadiation:
                         else sel[w0:w1])
                 tauaer = (pl["tauaer"][rows] if chem_aerosols is None else
                           chem_aerosols.legacy(wsel, int(pl["nlay"]), "lw"))
+                engine_window = _transient.open_window("rrtmg_lw_window")
                 mc = window(w0, w1)
                 res = _lw.gpu_rrtmg_lw_batched_device(
                     nc, pl["nlay"], pl["icld"], pl["play"][rows],
@@ -2737,6 +2800,7 @@ class RRTMGLegacyRadiation:
                         ("dnb","dflx",0),("dnbc","dflxc",0)):
                     boundary_fluxes["lw"+suffix][wsel] = res[key][:,level]
                 del res
+                _transient.close_window(engine_window)
             del pl, window
 
         # ---- SW: driver-level zeroing (dossier section 3) + day gather
@@ -2862,6 +2926,7 @@ class RRTMGLegacyRadiation:
                 else:
                     aerosol_w = (None if aerosol is None
                                  else tuple(a[rows] for a in aerosol))
+                engine_window = _transient.open_window("rrtmg_sw_window")
                 mc = window(w0, w1)
                 # Built on the card: a host array here was one pinned-staged
                 # upload (and one CUDA event) per SW window (_window_tables).
@@ -2929,6 +2994,7 @@ class RRTMGLegacyRadiation:
                         ("dnb","swdflx",0),("dnbc","swdflxc",0)):
                     boundary_fluxes["sw"+suffix][selw] = res[key][:,level]
                 del res
+                _transient.close_window(engine_window)
             del ps, window, aerosol, diagnostic_cloud, diagnostic_aerosol
         if self.shortwave:
             # The engine's per-chunk workspace served every chunk of this

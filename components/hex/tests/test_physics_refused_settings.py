@@ -23,7 +23,19 @@ def test_the_off_value_passes(overrides):
     # (WOOF 1.1.7 round 4) an accepted selection is planned by the engine's column seam, which imports CuPy;
     # the sibling tests in test_physics_suites.py skip the same way on a CPU runner
     pytest.importorskip("woof.core.mpas_column_suite")
-    resolve_physics("arwen_mpas_column", overrides)
+    (key,) = overrides
+    row = load_table()["refused_settings"]["settings"][key]
+    try:
+        resolve_physics("arwen_mpas_column", overrides)
+    except PhysicsSelectionRefusal as error:
+        # An off value goes on as an engine setting, which the engine's generic column seam plans, and the plan
+        # imports the seam's GPU array module.  A process without it (the public CPU battery has no CuPy) stops
+        # there, after the setting's own row has passed the value.  THE BREAKAGE (public CI on 0.6.2, both
+        # Pythons): this test asserted the plan too, and was red wherever the seam cannot be imported.
+        if "could not be imported" not in str(error):
+            raise
+        assert row["reason"] not in str(error)
+        assert key not in [item.knob for item in error.refusals]
 
 
 def test_every_row_says_why_and_what_runs_instead():

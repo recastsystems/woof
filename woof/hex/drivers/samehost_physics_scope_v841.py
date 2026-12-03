@@ -41,6 +41,12 @@ _GROUPS = {
     # can observe a half-built pair, including after checkpoint recovery.
     "cumulus_clock": ("woof.core.cumulus_clock", ("_kernels",),
                       {"_ADVANCE": lambda: None, "_CLEAR": lambda: None}),
+    # TEMPO keeps one runtime per process, table set and level count (woof.core.tempo._runtime): the device
+    # table blob, the compiled module and the column work area, with no card or rank in the key. The breakage
+    # this prevents (tempo_edmf, 60 km, 2 cards, rank threads, 26 Nov 2026): the second card's rank launched
+    # TEMPO with the first card's blob and work area (cudaErrorIllegalAddress at step 2), and two thread ranks
+    # on one card shared one work area (hung after step 3). Rank processes never shared it.
+    "tempo": ("woof.core.tempo", ("_runtime",), {"_RUNTIME": dict}),
 }
 
 
@@ -50,6 +56,10 @@ _DEVICE_KEYED_FACTORIES = frozenset({
     ("kernels", "load_module"), ("kernels", "load_module_int_defines"),
     ("kernels", "get_kernel"), ("kernels", "get_kernel_int_defines"),
 })
+
+
+#: (group, entrypoint) pairs already reported as running uncached in rank copies (once per process).
+_UNCACHED_WARNED: set = set()
 
 
 class PhysicsResourceScopeError(RuntimeError):
@@ -199,8 +209,18 @@ class _PhysicsResourceScope:
                 clone = FunctionType(base.__code__, namespace, base.__name__, base.__defaults__, base.__closure__)
                 clone.__kwdefaults__ = base.__kwdefaults__
                 functools.update_wrapper(clone, base, updated=())
+                device_cache = getattr(original, "cuda_cache_parameters", None)
                 if hasattr(original, "cache_parameters"):
                     clone = functools.lru_cache(**original.cache_parameters())(clone)
+                elif device_cache is not None:
+                    # woof.core.device_cache.cuda_cache (gpuwm 3.0.8 publishes its settings): the clone gets the
+                    # same device-keyed cache, with the same upload-ready and per-stream rules. The breakage this
+                    # prevents: only functools' cache_parameters was recognised, so the rank copies of every
+                    # cuda_cache factory ran uncached. RRTMGP's McICA jump tables were rebuilt for every radiation
+                    # chunk (169 x 36 ms = 6.1 s a radiation call, 30 km L127 on two B200s, 27 Nov 2026), and the
+                    # reflectivity and MYJ surface tables were uploaded again on every call.
+                    from woof.core.device_cache import cuda_cache
+                    clone = cuda_cache(**device_cache)(clone)
                 elif (group, name) in _DEVICE_KEYED_FACTORIES:
                     # woof.core.device_cache.cuda_cache(maxsize=None) keys its
                     # lru on the current device; it carries cache_info but no
@@ -213,6 +233,12 @@ class _PhysicsResourceScope:
                     # rank scope has one device, so an lru on the arguments
                     # is the same key space.
                     clone = functools.lru_cache(maxsize=None)(clone)
+                elif hasattr(original, "cache_info") and (group, name) not in _UNCACHED_WARNED:
+                    # An engine from before gpuwm 3.0.8's cuda_cache_parameters: the copy runs uncached, as before.
+                    _UNCACHED_WARNED.add((group, name))
+                    print(f"woof hex: {definition['module'].__name__}.{name} is cached per device in this woof but "
+                          "does not publish how (cuda_cache_parameters, woof 3.0.8); same-host rank copies of it "
+                          "run uncached and slower", file=sys.stderr, flush=True)
                 functions[name] = clone
             # Calls between cache factories use the same private namespace.
             namespace.update(functions)

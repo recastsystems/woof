@@ -1,0 +1,64 @@
+{
+  "schema": "gpuwm-hex.kim-gwd-static-manifest/v1",
+  "recipe": "kim2026",
+  "file_suffix": ".gwd-kim2026.nc",
+  "fields": [
+    "var2d",
+    "con",
+    "oa1",
+    "oa2",
+    "oa3",
+    "oa4",
+    "ol1",
+    "ol2",
+    "ol3",
+    "ol4",
+    "elvmax"
+  ],
+  "env_vars": {
+    "cache_root": "GPUWM_HEX_CACHE_ROOT",
+    "static_dir": "GPUWM_HEX_KIM_GWD_DIR",
+    "url_base": "GPUWM_HEX_KIM_GWD_URL_BASE",
+    "builder_exe": "GPUWM_HEX_RW_MPAS_STATIC",
+    "url_base_note": "local/LAN staging option only (no public mirror)"
+  },
+  "builder_requirement": {
+    "binary": "rw_mpas_static",
+    "required_flag": "--gwd-recipe",
+    "bundled_hex_engine_bridges_sha256": "51ffc09d7774d96b568fb63d2bbe74f3195ab3d300d7bf214a6d20400894bbe2",
+    "bundled_hex_engine_bridges_note": "engine-bridges.json (tag engine-bridges-v0.4.12, gpuwm_source_rev 5bf7ed8ca24e) predates --gwd-recipe kim2026; rebuild or stage gpuwm >= 3.0.6 rw_mpas_static (sha256 73f2f3afe4f4a390fdf404eb64762f5a9fd47165ad0fff9a3fd0de4e90c2aea0 for v3.0.8) or pre-stage the mesh files below in GPUWM_HEX_KIM_GWD_DIR / ~/.cache/gpuwm-hex/kim-gwd/."
+  },
+  "meshes": [
+    {
+      "mesh_name": "x1.40962",
+      "nominal_km": 120,
+      "n_cells": 40962,
+      "mesh_sha256": "8f5de51d51e1b14be9b277b243c97faacdc121bd8c41483b11d84c845b9d61e1",
+      "grid_sha256": "9a9e1909a755dac209462ceb0bfffd77ac1b37503169568b7f296707ee612bb9",
+      "filename": "mesh-8f5de51d51e1b14be9b277b2.gwd-kim2026.nc",
+      "bytes": 1803092,
+      "output_sha256": "64d00218bed39890449d5081b7b9b6bcb6b6521b57cbcb9d33cb154f993961aa"
+    },
+    {
+      "mesh_name": "x1.163842",
+      "nominal_km": 60,
+      "n_cells": 163842,
+      "mesh_sha256": "076940b8c3565339af39b3d2b0212f02bf4d823bd06e99dc5dc3f0c04b686b8c",
+      "grid_sha256": "e90ac8fadbe1330f3e4ef26bccb3125e37cc7031c70affeb68c2b69860c69c0c",
+      "filename": "mesh-076940b8c3565339af39b3d2.gwd-kim2026.nc",
+      "bytes": 7209812,
+      "output_sha256": "88a4e2df24d4483adafef9f6222cc566cb71ebc0637443719d157bc07fa5bed6"
+    },
+    {
+      "mesh_name": "x1.2621442",
+      "nominal_km": 15,
+      "n_cells": 2621442,
+      "mesh_sha256": "a778a8a8d031421cc0bf5e15c47252f9831055ca3c8da4771dcd0ba7fda8b3f6",
+      "grid_sha256": "3d14d3eb280c0b7cbf1150004f7b3d819373c55ce2459851ede9e45188243f47",
+      "filename": "mesh-a778a8a8d031421cc0bf5e15.gwd-kim2026.nc",
+      "bytes": 115344212,
+      "output_sha256": "4912d95688d0340f4139dfdd94c8522af5ba05d874017d50e3893c9da7445adb"
+    }
+  ],
+  "distribution_policy": "No public download mirror exists or is named for kim2026 static files. When the hex wheel's bundled rw_mpas_static predates --gwd-recipe kim2026, the door builds the mesh's kim2026 static locally using the engine wheel's rw_mpas_static (gpuwm >= 3.0.6 carries --gwd-recipe kim2026). GPUWM_HEX_KIM_GWD_DIR and GPUWM_HEX_KIM_GWD_URL_BASE are strictly local/LAN staging options."
+}

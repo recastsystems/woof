@@ -7,10 +7,13 @@ Use the same cap and state directory for all engine processes on a box.
 from __future__ import annotations
 
 import contextlib
+import contextvars
 import os
 from pathlib import Path
 import tempfile
 import time
+
+from woof.shared_files import open_shared
 
 DEFAULT_MAX_CONNECTIONS = 30
 MAX_CONNECTIONS_ENV = "WOOF_FETCH_MAX_CONNECTIONS"
@@ -47,8 +50,12 @@ def _try_lock(handle) -> bool:
 
 
 def _open_slot(path):
-    """Open one box slot so every user of the machine can open it after us (mode 0666)."""
-    fd = os.open(path, os.O_RDWR | os.O_CREAT | os.O_APPEND, 0o666)
+    """Open one box slot so every user of the machine can open it after us (mode 0666).
+
+    A slot another account made is opened without O_CREAT (shared_files.open_shared): Linux refuses an
+    O_CREAT open of another account's file in the sticky slot folder, whatever its mode.
+    """
+    fd = open_shared(path, os.O_RDWR | os.O_CREAT | os.O_APPEND, 0o666)
     try:
         os.chmod(path, 0o666)
     except OSError:
@@ -71,8 +78,10 @@ def _usable_slot_directory(directory):
             os.chmod(directory, 0o1777)
         except OSError:
             pass
-        probe = directory / "slot-0"
-        _open_slot(probe).close()
+        # Every slot, not only the first: a fetch opens them all, and one another account left closed
+        # (an older install) must send this process to its own slots here, not end it in a traceback.
+        for index in range(max_connections()):
+            _open_slot(directory / f"slot-{index}").close()
         return directory
     except OSError:
         uid = os.getuid() if hasattr(os, "getuid") else os.getpid()
@@ -89,6 +98,13 @@ DEFAULT_SLOT_WAIT_S = 1800.0
 #: One process sizing its own pool leaves cap // RESERVE_FRACTION slots for the other woof processes on
 #: the box, so a newcomer finds slots even while this process's slowest transfer runs.
 RESERVE_FRACTION = 5
+#: The share of the box's slots a caller assigned to the fetch running in this context, or None (the
+#: default: the share is sized from the slots free now).  The ensemble door sets it in each member
+#: download's own thread (woof.ensemble.recipe_door._DownloadAdmission).  THE BREAKAGE IT PREVENTS (WOOF
+#: run_d69fe03b6b76beae, ICON-EU time-lagged x7, 26 Nov 2026): downloads started a few seconds apart sized
+#: their pools from the sockets free at their start, so five of seven members fetched 879 objects one at a
+#: time and the run spent 1,754 s fetching what one member fetches in 68-155 s.
+ASSIGNED_SHARE: contextvars.ContextVar = contextvars.ContextVar("gpuwm_fetch_assigned_share", default=None)
 
 
 def _slot_directory() -> Path:
@@ -137,6 +153,11 @@ def process_share() -> int:
     other woof process on the box waited.  At least 1.
     """
     cap = max_connections()
+    assigned = ASSIGNED_SHARE.get()
+    if assigned is not None:
+        # A share the caller assigned (the ensemble door's even split of the box budget): the pool is sized
+        # from it, not from a probe of the slots free this instant; every transfer still leases its slots.
+        return max(1, min(int(assigned), cap))
     return max(1, min(free_slots(), cap) - cap // RESERVE_FRACTION)
 
 

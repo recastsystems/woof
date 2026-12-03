@@ -496,7 +496,7 @@ pub fn ageostrophic_wind(
 // Curvature and shear vorticity
 // ─────────────────────────────────────────────
 
-/// Curvature vorticity: the component of vorticity arising from
+/// Curvature vorticity — the component of vorticity arising from
 /// curvature of the streamlines.
 ///
 /// For a 2D wind field (u, v):
@@ -543,7 +543,7 @@ pub fn curvature_vorticity(
     out
 }
 
-/// Shear vorticity: the component of vorticity arising from speed
+/// Shear vorticity — the component of vorticity arising from speed
 /// shear normal to the flow.
 ///
 /// ζ_s = ζ - ζ_c  (total relative vorticity minus curvature vorticity)

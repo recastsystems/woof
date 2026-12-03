@@ -63,7 +63,8 @@ class RangeReader(io.RawIOBase):
         return data
 
 
-def fetch_partial(pins, bundle, dest: Path, artifacts=None, *, progress=print, urlopen_fn=None):
+def fetch_partial(pins, bundle, dest: Path, artifacts=None, *, progress=print, urlopen_fn=None,
+                  source_archive=None):
     from . import bridge_assets as assets
     opener = urlopen_fn or assets._default_urlopen
     wanted = set(artifacts or [pin.artifact for pin in bundle.binaries])
@@ -78,11 +79,20 @@ def fetch_partial(pins, bundle, dest: Path, artifacts=None, *, progress=print, u
     missing = [pin for pin in selected if not assets.matches_pin(dest / pin.filename, pin)]
     if not missing:
         return []
-    reader = RangeReader(assets.bundle_url(pins, bundle), bundle.bytes, opener)
+    # A bundle on this machine (WOOF_BRIDGE_ASSET_URL_BASE naming a folder,
+    # or fetch-bridges --from) is read in place: an offline site, or one
+    # ahead of the release's published assets, has no server to range-read.
+    local = (Path(source_archive) if source_archive is not None
+             else assets.verified_local_archive(bundle))
+    if local is not None and source_archive is not None:
+        assets.verify_pinned_file(local, expected_bytes=bundle.bytes,
+                                  expected_sha256=bundle.sha256, label=str(local))
+    reader = (local.open("rb") if local is not None
+              else RangeReader(assets.bundle_url(pins, bundle), bundle.bytes, opener))
     installed = []
     dest.mkdir(parents=True, exist_ok=True)
     try:
-        with tempfile.TemporaryDirectory(prefix=".partial-", dir=dest) as work, zipfile.ZipFile(reader) as archive:
+        with reader, tempfile.TemporaryDirectory(prefix=".partial-", dir=dest) as work, zipfile.ZipFile(reader) as archive:
             names = archive.namelist()
             for pin in missing:
                 if names.count(pin.filename) != 1:
@@ -98,13 +108,18 @@ def fetch_partial(pins, bundle, dest: Path, artifacts=None, *, progress=print, u
                 final = dest / pin.filename
                 assets._install(temp, final, pin)
                 installed.append(final)
-                progress(f"woof fetch-bridges: staged {pin.filename} by partial download")
+                progress(f"woof fetch-bridges: staged {pin.filename} "
+                         + ("from the local bundle" if local is not None else "by partial download"))
     except (OSError, ValueError, zipfile.BadZipFile, RuntimeError) as error:
-        if reader.network_error is not None:
+        network_error = getattr(reader, "network_error", None)
+        if network_error is not None:
             raise assets.BridgeAssetError(
                 f"partial fetch failed: the release bundle could not be read "
                 f"from {assets.bundle_url(pins, bundle)}: "
-                f"{reader.network_error}") from error
+                f"{network_error}") from error
         raise assets.BridgeAssetError(f"partial fetch failed: {error}") from error
-    progress(f"woof fetch-bridges: fetched {reader.transferred} of {bundle.bytes} bundle bytes")
+    if local is not None:
+        progress(f"woof fetch-bridges: read {len(installed)} member(s) from {local}")
+    else:
+        progress(f"woof fetch-bridges: fetched {reader.transferred} of {bundle.bytes} bundle bytes")
     return installed

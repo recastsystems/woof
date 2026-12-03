@@ -205,6 +205,60 @@ def default_source_label() -> str:
     return f"{DEFAULT_SOURCE_LABEL} {version}"
 
 
+#: The global attribute in which a history file names the model that made
+#: it (the renderer's ``MODEL_LABEL_ATTRIBUTE``; ArWen Global's export
+#: tapes and ``rw_mpas_convert --model-label`` write it).
+MODEL_LABEL_ATTRIBUTE = "GPUWM_MODEL_LABEL"
+#: Optional beside it: that model's release, appended to the label.
+MODEL_VERSION_ATTRIBUTE = "GPUWM_MODEL_VERSION"
+#: The renderer prints at most this many characters of a model label.
+_MODEL_LABEL_MAX_CHARS = 32
+
+
+def _file_model_label(path) -> str | None:
+    """The producing model a file names, as a map's source line, or None.
+
+    ``GPUWM_MODEL_LABEL``, plus ``GPUWM_MODEL_VERSION`` when the file
+    carries one.  A label the metadata row could not print (blank, longer
+    than 32 characters, holding a control character or ``|``) counts as
+    none.
+    """
+
+    try:
+        with _netcdf_read(path) as ds:
+            names = ds.ncattrs()
+            label = (str(ds.getncattr(MODEL_LABEL_ATTRIBUTE))
+                     if MODEL_LABEL_ATTRIBUTE in names else "")
+            version = (str(ds.getncattr(MODEL_VERSION_ATTRIBUTE))
+                       if MODEL_VERSION_ATTRIBUTE in names else "")
+    except Exception:                                   # noqa: BLE001
+        return None
+    label = " ".join(label.split())
+    if (not label or len(label) > _MODEL_LABEL_MAX_CHARS
+            or any(ch == "|" or not ch.isprintable() for ch in label)):
+        return None
+    version = " ".join(version.split())
+    if version and "|" not in version and version.isprintable():
+        return f"{label} {version}"
+    return label
+
+
+def source_label_for(path) -> str:
+    """The source line of the maps drawn from ``path``.
+
+    The model the file names when it names one (:func:`_file_model_label`),
+    otherwise :func:`default_source_label`.  The breakage it prevents:
+    ``woof render`` on an ArWen Global tape labelled every map "source:
+    WOOF 3.0.5", the renderer's brand and version, while the tape says
+    ArWen Global made it (gpuwm 3.0.5; ``woof global render`` passed its
+    own label and was right).  A file that names no model (the engine's
+    own regional output, stock WRF) keeps exactly the label it had.
+    """
+
+    named = _file_model_label(path) if path is not None else None
+    return named if named is not None else default_source_label()
+
+
 def _import_wrf():
     try:
         import wrf
@@ -750,11 +804,11 @@ def render_wrfouts(paths, *, products: tuple[str, ...],
     Nothing is silent either way: both lists come back for the CLI to
     print.
     """
-    # Resolved here rather than in the signature: a default argument is
-    # evaluated at import, and this one resolves provenance (a git
-    # subprocess).  `woof --help` must not pay for it.
-    if source_label is None:
-        source_label = default_source_label()
+    # Resolved per file below rather than in the signature: a default
+    # argument is evaluated at import, and this one resolves provenance (a
+    # git subprocess).  `woof --help` must not pay for it.  A label the
+    # caller gave wins; otherwise each file's own model names its maps.
+    explicit_label = source_label
     wrf = _import_wrf()
     plt = _pyplot()
     written: list[Path] = []
@@ -770,6 +824,8 @@ def render_wrfouts(paths, *, products: tuple[str, ...],
             failures.append(f"{path}: unreadable wrfout ({exc})")
             continue
         present = _file_variables(path)
+        source_label = (explicit_label if explicit_label is not None
+                        else source_label_for(path))
         domain = _domain_tag(path)
         spacing_m = _grid_spacing_m(path)
         token = domain_token(domain, spacing_m)
@@ -1213,6 +1269,7 @@ def render_series_rust(paths, *, products: str, timeidx: int | None,
                        section_top_km: float | None = None,
                        fills: list | None = None,
                        context_paths=(),
+                       bounds: str | None = None,
                        ) -> tuple[list[Path], list[str],
                                   list[tuple[str, str]]]:
     """One store over a whole wrfout SERIES; ``(written, failures, skipped)``.
@@ -1243,10 +1300,11 @@ def render_series_rust(paths, *, products: str, timeidx: int | None,
     if not series:
         raise ValueError("a render series needs at least one wrfout file")
     renderer = require_renderer()
-    if source_label is None:
-        source_label = default_source_label()
-    outdir.mkdir(parents=True, exist_ok=True)
     subject = series[-1]
+    if source_label is None:
+        # One store, one label: the model the frame the panels show names.
+        source_label = source_label_for(subject)
+    outdir.mkdir(parents=True, exist_ok=True)
     token = domain_token(_domain_tag(subject), _grid_spacing_m(subject))
     episode = history_episode(subject)
     width, height = size if size is not None else (None, None)
@@ -1285,7 +1343,8 @@ def render_series_rust(paths, *, products: str, timeidx: int | None,
                 section_across_km=section_across_km,
                 section_size=section_size,
                 section_top_km=section_top_km, fills=fills,
-                from_import=imported if imported.is_file() else None)
+                from_import=imported if imported.is_file() else None,
+                bounds=bounds)
             written.extend(batch[0])
             failures.extend(batch[1])
             skipped.extend(batch[2])
@@ -1805,6 +1864,7 @@ def render_wrfouts_rust(paths, *, products: str, timeidx: int | None,
                         section_top_km: float | None = None,
                         fills: list | None = None,
                         series: bool = False, context_paths=(),
+                        bounds: str | None = None,
                         ) -> tuple[list[Path], list[str],
                                    list[tuple[str, str]]]:
     """Rusty Weather engine; ``(written, failures, skipped)``.
@@ -1860,7 +1920,8 @@ def render_wrfouts_rust(paths, *, products: str, timeidx: int | None,
                            streamlines=streamlines, theme=theme, section=section,
                            isotherms=isotherms, section_across_km=section_across_km,
                            section_size=section_size,
-                           section_top_km=section_top_km, fills=fills)
+                           section_top_km=section_top_km, fills=fills,
+                           bounds=bounds)
             if len(group) == 1:
                 batch = render_wrfouts_rust(group, **options)
             else:
@@ -1873,8 +1934,9 @@ def render_wrfouts_rust(paths, *, products: str, timeidx: int | None,
             skipped.extend(batch[2])
         return written, failures, skipped
     renderer = require_renderer()
-    if source_label is None:
-        source_label = default_source_label()
+    # A label the caller gave wins; otherwise each file's own model names
+    # its maps (source_label_for).
+    explicit_label = source_label
     outdir.mkdir(parents=True, exist_ok=True)
     frames = "all" if timeidx is None else str(timeidx)
     width, height = size if size is not None else (None, None)
@@ -1895,6 +1957,8 @@ def render_wrfouts_rust(paths, *, products: str, timeidx: int | None,
         # identically, so without this the second delivery replaces the
         # first.
         episode = history_episode(path)
+        source_label = (explicit_label if explicit_label is not None
+                        else source_label_for(path))
         prior_georef = render_georef.read(
             outdir / render_georef.GEOREF_FILENAME)
         with scratch_store(outdir) as store:
@@ -1918,7 +1982,8 @@ def render_wrfouts_rust(paths, *, products: str, timeidx: int | None,
                 streamlines=streamlines, theme=theme, section=section,
                 isotherms=isotherms, section_across_km=section_across_km,
                 section_size=section_size, section_top_km=section_top_km,
-                fills=fills, from_import=imported if imported.is_file() else None)
+                fills=fills, from_import=imported if imported.is_file() else None,
+                bounds=bounds)
         # Filed and recorded in one hold of the manifest's lock: the
         # engine keyed this launch's pictures by the flat names they are
         # about to leave, and the next launch drops any entry whose file
@@ -1958,6 +2023,10 @@ def _rebrand_engine_output(png: Path) -> Path:
     and the pair-compose lead marker (which reads both spellings) are
     untouched.
 
+    The same rename writes the cycle hour in two digits
+    (:func:`woof.render_layout.padded_cycle_hour`): the engine's plain
+    ``{}`` made a 03Z map ``..._3z_f003`` beside a 12Z ``..._12z_...``.
+
     A name the engine did not brand passes through unchanged, and so
     does one whose rename fails -- a drawn image under yesterday's name
     beats a failure over branding.
@@ -1965,8 +2034,8 @@ def _rebrand_engine_output(png: Path) -> Path:
 
     if not png.name.startswith(_ENGINE_FILENAME_PREFIX):
         return png
-    target = png.with_name(
-        OUTPUT_FILENAME_PREFIX + png.name[len(_ENGINE_FILENAME_PREFIX):])
+    target = png.with_name(render_layout.padded_cycle_hour(
+        OUTPUT_FILENAME_PREFIX + png.name[len(_ENGINE_FILENAME_PREFIX):]))
     try:
         os.replace(png, target)
     except OSError:
@@ -3295,7 +3364,8 @@ def _diff_main(args: argparse.Namespace) -> int:
                         overlays=args.overlays, annotate=args.annotate,
                         streamlines=args.streamlines,
                         width=size[0] if size else None,
-                        height=size[1] if size else None))
+                        height=size[1] if size else None,
+                        bounds=args.cf_bounds))
             drawn = render_georef.file_pictures(
                 args.out, drawn,
                 lambda png, token=token: _place_engine_output(
@@ -3654,6 +3724,11 @@ def render_main(args: argparse.Namespace) -> int:
             products = parse_products(args.products)
         if getattr(args, "series", False) and engine != "rust":
             raise ValueError("--series uses the native Rust timeline renderer")
+        if getattr(args, "cf_bounds", None) and engine != "rust":
+            # Breakage it prevents: the zoom would be dropped and the whole
+            # domain drawn under a request for a close-up.
+            raise ValueError("--bounds (a zoomed map) is drawn by the Rust renderer; "
+                             "use --engine rust")
         if getattr(args, "context_wrfout", ()) and not getattr(args, "series", False):
             raise ValueError("context history needs --series")
     except (ValueError, RuntimeError, FileNotFoundError) as exc:
@@ -3815,7 +3890,8 @@ def render_main(args: argparse.Namespace) -> int:
                     section_size=args.section_size,
                     section_top_km=args.section_top_km,
                     series=getattr(args, "series", False),
-                    context_paths=getattr(args, "context_wrfout", ()))
+                    context_paths=getattr(args, "context_wrfout", ()),
+                    bounds=args.cf_bounds)
             except (RuntimeError, ValueError) as exc:
                 print("render: " + explain.render(
                     str(exc), explain=explain.explain_enabled(args),
@@ -3950,7 +4026,9 @@ def register_cli(subparsers) -> None:
     parser.add_argument("--valid", dest="cf_valid", metavar="UTC",
                         help="CF valid time in ISO UTC (default: first record)")
     parser.add_argument("--bounds", dest="cf_bounds", metavar="W,E,S,N",
-                        help="CF geographic extent in degrees, e.g. --bounds=-125,-66,24,50")
+                        help="zoom: draw the map over this geographic extent in degrees, e.g. "
+                             "--bounds=-94.6,-92.8,45.45,46.55; the engine lays out the title and "
+                             "colour bar for the zoomed frame (wrfout, --diff and --cf renders)")
     parser.add_argument("--cf-table", type=Path, metavar="FILE.json",
                         help="CF variable product table (default: packaged production rows)")
     parser.add_argument("--contours", dest="cf_contours", metavar="NAME[,NAME]",
@@ -4032,7 +4110,8 @@ def register_cli(subparsers) -> None:
         # is executing.  Computing it here would put a git subprocess in
         # `woof --help`.
         "--source-label", default=None, metavar="TEXT",
-        help="model/provenance label stamped on every plot (default "
+        help="model/provenance label stamped on every plot (default: the "
+             "model a file names in its GPUWM_MODEL_LABEL attribute, else "
              f"'{DEFAULT_SOURCE_LABEL} <the executing version>'); set it "
              "when rendering wrfout files this model did not produce, so "
              "the sheet does not claim them")
@@ -4172,7 +4251,7 @@ def register_cli(subparsers) -> None:
 
 
 __all__ = ["DEFAULT_SOURCE_LABEL", "PRODUCTS", "RUST_PRODUCT_ALIASES",
-           "WRF_PACKAGE_REQUIREMENT", "default_source_label",
+           "WRF_PACKAGE_REQUIREMENT", "default_source_label", "source_label_for",
            "domain_token", "list_products_main",
            "matplotlib_workaround_notice",
            "parse_products", "parse_products_rust", "parse_size",

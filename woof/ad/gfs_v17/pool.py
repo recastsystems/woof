@@ -1,0 +1,106 @@
+# SPDX-License-Identifier: Apache-2.0
+"""The derivative pool of the gfs_v17 step: one binary64 array per active CCPP standard name.
+
+A derivative pool ``d`` holds BASE names only; a slice name (``specific_humidity`` = row 0 of
+``tracer_concentration``, ``surface_air_pressure`` = row 0 of ``air_pressure_at_interface``, ...) is a view of its
+base, exactly as :func:`woof.core.gfs_v17_bind.get` resolves it in the forward pool, so a write through one name
+is seen through the other in the derivative as in the forward.  Missing entries are zeros of the forward's shape
+(``shapes``, read from the forward pool when the trajectory is recorded).
+"""
+from __future__ import annotations
+
+from woof.core import gfs_v17_bind as B
+
+
+def base_of(std: str):
+    """(base name, row or tracer index or None) of a standard name in the GFS pool."""
+    if std in B._SLICES:
+        return B._SLICES[std]
+    if std in B._TRACER_SLICES:
+        return B._TRACER_SLICES[std]
+    return std, None
+
+
+class DerivPool(dict):
+    """A derivative pool: ``dp(std)`` returns the (created on first use) derivative array of ``std``."""
+
+    def __init__(self, shapes: dict, *args, **kw):
+        super().__init__(*args, **kw)
+        self.shapes = dict(shapes)
+        self.own = frozenset(self.shapes.pop(OWN, ()))
+
+    def __call__(self, std: str):
+        import cupy as cp
+        base, row = (std, None) if std in self.own else base_of(std)
+        if base not in self:
+            if base not in self.shapes:
+                raise KeyError(f"the derivative pool has no shape for {base} (not in the recorded forward pool)")
+            self[base] = cp.zeros(self.shapes[base], dtype=cp.float64)
+        a = self[base]
+        return a if row is None else a[row]
+
+    def _layout(self) -> dict:
+        return {**self.shapes, OWN: self.own}
+
+    def zeros_like(self) -> "DerivPool":
+        return DerivPool(self._layout())
+
+    def copy(self) -> "DerivPool":
+        return DerivPool(self._layout(), {k: v.copy() for k, v in self.items()})
+
+
+#: Key of a layout (pool_shapes) holding the slice names that are arrays of their own in the forward pool.
+OWN = "__own__"
+
+
+def pool_shapes(f: dict) -> dict:
+    """The derivative's layout from a forward pool: the shape of every array, and under :data:`OWN` the slice names
+    the pool holds as arrays of their OWN (a host that stores surface_air_pressure apart from the interface pressures:
+    gfs_v17_bind.get then reads that array, so the derivative must too).  A slice name the pool holds as a view of its
+    base (the SAMF binding stores specific_humidity as tracer_concentration[0]) stays a view in the derivative."""
+    out = {}
+    own = set()
+    for k, v in f.items():
+        if hasattr(v, "shape") and getattr(v, "ndim", 0) > 0:
+            out[k] = tuple(v.shape)
+            if k in B._SLICES or k in B._TRACER_SLICES:
+                base, row = base_of(k)
+                b = f.get(base)
+                if b is None or not hasattr(b, "data") or b[row].data.ptr != v.data.ptr:
+                    own.add(k)
+    out[OWN] = frozenset(own)
+    return out
+
+
+def snapshot(f: dict, names) -> dict:
+    """A recorded copy of ``names`` from forward pool ``f`` (slice names resolved), plus every host scalar."""
+    import cupy as cp
+    snap = {k: v for k, v in f.items() if not hasattr(v, "shape") or getattr(v, "ndim", 1) == 0}
+    for n in names:
+        a = B.get(f, n)
+        if a is not None:
+            snap[n] = cp.array(a, copy=True)
+    return snap
+
+
+def forward_record(twin, binding) -> dict:
+    """What the slot's forward fixed for itself when it ran, for a twin that differentiates it: the twin's
+    ``capture(binding)`` (taken after the forward call, which builds the scheme on its first call), or nothing for a
+    twin that reads all it needs from the pool.  Every place that records a slot for its twin merges this into the
+    snapshot, so the twin differentiates the forward that ran (its effective settings, statistics and geometry), never
+    one it rebuilt from the pool and defaults.  THE BREAKAGE THIS PREVENTS: the drag twin rebuilt its settings from
+    the pool's own cell area and the defaults; with drag physics switched off by an override the twin still
+    differentiated it, and with the whole mesh's cell areas registered the forward ran the C768 row and the twin C192."""
+    cap = getattr(twin, "capture", None)
+    return {} if cap is None else dict(cap(binding))
+
+
+def dot(a: DerivPool, b: DerivPool, names=None) -> float:
+    """Sum over the shared (or named) base arrays of a * b, binary64."""
+    import cupy as cp
+    keys = names if names is not None else sorted(set(a) & set(b))
+    s = 0.0
+    for k in keys:
+        if k in a and k in b:
+            s += float(cp.sum(a[k].astype(cp.float64) * b[k].astype(cp.float64)))
+    return s

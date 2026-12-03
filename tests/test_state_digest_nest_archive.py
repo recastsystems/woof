@@ -8,12 +8,21 @@ from woof.core.physics_continuation import STRIP_ACCUMULATORS
 
 
 def test_all_carried_nest_archives_pass_the_digest_census():
+    # Every archive slot is serialized restart scratch (cad3e965f5), so the
+    # census admits it through restart._scratch_manifest and the lazy extra
+    # manifest does not count it twice (6b03902cc2).
+    from woof.io import restart as restart_io
     scratch={PREFIX+slot:np.ones((4,5),dtype=np.float32) for slot in STRIP_ACCUMULATORS}
     scratch[META]=np.array([1,0,0,0],dtype=np.int64)
-    manifest=state_digest._canonical_extra_manifest(SimpleNamespace(_scratch=scratch))
+    state=SimpleNamespace(_scratch=scratch)
+    manifest=restart_io._scratch_manifest(state)
     assert set(manifest)=={'scratch/'+slot for slot in scratch}
     for slot,value in scratch.items():
+        assert restart_io.classify_scratch_slot(slot)=='serialize'
+        assert state_digest.lazy_inventory_member_class('scratch/'+slot)==(
+            'nest precipitation placement archive')
         assert manifest['scratch/'+slot] is value
+    assert state_digest._canonical_extra_manifest(state)=={}
 
 
 def test_unknown_archive_fields_still_fail_the_census():

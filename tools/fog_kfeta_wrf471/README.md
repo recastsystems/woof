@@ -4,8 +4,8 @@ ports-final 017c04cea. The numerical authority is public-domain WRF 4.7.1,
 commit f52c197ed39d12e087d02c50f412d90d418f6186.
 
 The kept real cases are at
-`~/weather/data/datasets/paper/wrf-ports/port-fog-kfeta/grav1-kf2/` and
-`~/weather/data/datasets/paper/wrf-ports/port-fog-kfeta/grav2-kf3/`.
+`datasets/paper/wrf-ports/port-fog-kfeta/grav1-kf2/` and
+`datasets/paper/wrf-ports/port-fog-kfeta/grav2-kf3/`.
 Each MANIFEST.md records the captured bytes, native executable hash, build,
 run command and replay command. Captures are permanent reference inputs and
 outputs. Do not delete them when cleaning regenerated forecast output.

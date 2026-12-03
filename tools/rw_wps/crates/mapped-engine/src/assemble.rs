@@ -62,7 +62,7 @@ pub struct DecodedCollection {
 /// `mapped_source._HYBRID_LITERAL_ABS_TOL` / `_REL_TOL`: pv rides IEEE
 /// f32 and literals are authored from the provider's published table of
 /// the same numbers, so print rounding separates them by well under
-/// 1e-3 Pa in A and 1e-6 in B, while a wrong-model ladder moves
+/// 1e-3 Pa in A and 1e-6 in B — while a wrong-model ladder moves
 /// adjacent coefficients by tens of Pa.
 const HYBRID_LITERAL_ABS_TOL: f64 = 1e-3;
 const HYBRID_LITERAL_REL_TOL: f64 = 1e-6;

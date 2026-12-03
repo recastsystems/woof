@@ -1,0 +1,157 @@
+diff --git a/tools/rustwx/crates/rw-soundings/src/analysis.rs b/tools/rustwx/crates/rw-soundings/src/analysis.rs
+index e8979dd5..d2197b02 100644
+--- a/tools/rustwx/crates/rw-soundings/src/analysis.rs
++++ b/tools/rustwx/crates/rw-soundings/src/analysis.rs
+@@ -95,9 +95,39 @@ pub struct Analysis {
+     pub notes: Vec<String>,
+     /// Some(label) when the storm motion is not the default Bunkers right.
+     pub sm_label: Option<String>,
++    /// The storm-relative numbers are taken against the Bunkers left mover (`StormMotion::Blm`).
++    pub sm_left: bool,
+     pub user_parcel: bool,
+ }
+ 
++impl Analysis {
++    /// The board row that names the storm motion when it is not the default: the left mover's own row when it is the
++    /// left mover (both movers keep their true values), else the right row, which then holds the chosen motion. None
++    /// for the default.
++    pub fn motion_row(&self) -> Option<&'static str> {
++        match (&self.sm_label, self.sm_left) {
++            (None, _) => None,
++            (Some(_), true) => Some("kin.bunkers_left"),
++            (Some(_), false) => Some("kin.bunkers_right"),
++        }
++    }
++
++    /// That row's label: the left mover's own, marked as the storm motion (SM), short enough for the board.
++    pub fn motion_label(&self) -> Option<String> {
++        let l = self.sm_label.clone()?;
++        Some(if self.sm_left { format!("{l} (SM)") } else { l })
++    }
++
++    /// The (u, v) kt the row named by `motion_row` shows.
++    pub fn motion_uv(&self) -> (f64, f64) {
++        if self.sm_left {
++            (self.prof.srwind.2, self.prof.srwind.3)
++        } else {
++            self.prof.storm_motion()
++        }
++    }
++}
++
+ /// Build the bridge column from a raw column. Same convention as rw-ui
+ /// `skewt::build_sounding_column` (production `wxprofile_sounding_render`):
+ /// start at the model surface (psfc / orography / 2 m T,Td / 10 m wind),
+@@ -310,13 +340,14 @@ pub fn analyze(column: SoundingColumn, opts: &AnalysisOpts) -> Res<Analysis> {
+         }
+         sm_label = Some(opts.storm_motion.label());
+         notes.push(format!(
+-            "storm motion {} drives SRH/SR winds and is drawn in the Bunkers-right slot",
++            "storm motion {} drives SRH/SR winds; the board's two Bunkers rows stay the true movers",
+             opts.storm_motion.label()
+         ));
+     }
+     if sm_label.is_none() && prof.latitude() < 0.0 {
+         notes.push("south of the equator: storm motion Bunkers left, helicity cyclonic positive".into());
+     }
++    let sm_left = matches!(opts.storm_motion, StormMotion::Blm);
+     // Never ECAPE: the family is neither shown nor computed.
+     let derived = sharppyrs::DerivedParams::compute_without_ecape(&prof);
+     Ok(Analysis {
+@@ -325,6 +356,7 @@ pub fn analyze(column: SoundingColumn, opts: &AnalysisOpts) -> Res<Analysis> {
+         derived,
+         notes,
+         sm_label,
++        sm_left,
+         user_parcel,
+     })
+ }
+@@ -516,4 +548,37 @@ mod tests {
+         assert!(sharppyrs::derived::ECAPE_EVALUATIONS.load(Ordering::SeqCst) > before);
+         let _ = full;
+     }
++
++    /// With the left mover as the storm motion, the right mover is still the right mover: the board's two Bunkers
++    /// rows and the JSON keep both true movers, and the left row names itself as the storm motion. Before, the chosen
++    /// motion was written over the right row: a sounding taken against the left mover printed the left mover in both
++    /// Bunkers rows, and the tables JSON labelled the true right mover "Bunkers Left".
++    #[test]
++    fn the_left_mover_as_storm_motion_keeps_the_right_mover() {
++        let raw = native_column();
++        let right = analyze(to_column(&raw, SoundingMetadata::default()).unwrap(), &AnalysisOpts::default()).unwrap();
++        let opts = AnalysisOpts { storm_motion: StormMotion::Blm, ..AnalysisOpts::default() };
++        let left = analyze(to_column(&raw, SoundingMetadata::default()).unwrap(), &opts).unwrap();
++        let (r, l) = (right.prof.srwind, left.prof.srwind);
++        assert!((r.0 - r.2).hypot(r.1 - r.3) > 1.0, "the column's two movers differ: {r:?}");
++        assert_eq!(l, r, "the true movers do not depend on the chosen motion");
++        assert_eq!(left.prof.storm_motion(), (r.2, r.3), "the numbers are taken against the left mover");
++        let j = analysis_json(&left);
++        assert_eq!(j["storm_motion"]["right"], analysis_json(&right)["storm_motion"]["right"]);
++        assert_ne!(j["storm_motion"]["right"], j["storm_motion"]["left"]);
++        let rows = crate::tables::tables_json(&left, &[]);
++        let row = |id: &str| rows.as_array().unwrap().iter().flat_map(|p| p["rows"].as_array().unwrap().iter()).find(|x| x["id"] == id).cloned().unwrap();
++        let rrows = crate::tables::tables_json(&right, &[]);
++        let rrow = |id: &str| rrows.as_array().unwrap().iter().flat_map(|p| p["rows"].as_array().unwrap().iter()).find(|x| x["id"] == id).cloned().unwrap();
++        assert_eq!(row("kin.bunkers_right")["value"], rrow("kin.bunkers_right")["value"]);
++        assert_eq!(row("kin.bunkers_right")["label"], rrow("kin.bunkers_right")["label"], "the right row keeps its own label");
++        assert_eq!(row("kin.bunkers_left")["value"], rrow("kin.bunkers_left")["value"]);
++        assert_eq!(row("kin.bunkers_left")["label"], "Bunkers Left (SM)");
++        assert_ne!(row("kin.bunkers_right")["value"], row("kin.bunkers_left")["value"]);
++        // The drawn board's patch replaces the left row, not the right one, with the left mover's value.
++        let d = crate::options::parse_display(&crate::options::Q::new()).unwrap();
++        let board = format!("{:?}", crate::api::patches(&d, &left));
++        assert!(board.contains("kin.bunkers_left") && board.contains("Bunkers Left (SM)"), "{board}");
++        assert!(!board.contains("\"kin.bunkers_right\""), "the right row is left as the true right mover: {board}");
++    }
+ }
+diff --git a/tools/rustwx/crates/rw-soundings/src/api.rs b/tools/rustwx/crates/rw-soundings/src/api.rs
+index 2abaa72d..c1a3e045 100644
+--- a/tools/rustwx/crates/rw-soundings/src/api.rs
++++ b/tools/rustwx/crates/rw-soundings/src/api.rs
+@@ -9,16 +9,15 @@ pub(crate) fn patches(d: &DisplayOpts, a: &Analysis) -> sharppyrs::NativeDiagnos
+     for (k, id) in &d.blank {
+         p.push(sharppyrs::NativeDiagnosticPatch::blank(*k, id.clone()));
+     }
+-    if let Some(label) = &a.sm_label {
+-        let (u, v) = a.prof.storm_motion();
++    // The storm motion's row: the left mover's own row when it is the left mover (the right row keeps the true right
++    // mover), else the right row holding the chosen motion (tables.rs `cell` and the JSON say the same).
++    if let (Some(row), Some(label)) = (a.motion_row(), a.motion_label()) {
++        let (u, v) = a.motion_uv();
+         let dir = (-u).atan2(-v).to_degrees().rem_euclid(360.0);
+         p.push(sharppyrs::NativeDiagnosticPatch::replace(
+             sharppyrs::DiagnosticTablePanelKind::Kinematics,
+-            "kin.bunkers_right",
+-            sharppyrs::DiagnosticTableRow::new(
+-                label.clone(),
+-                format!("{:.0}/{:.0} kt", dir, u.hypot(v)),
+-            ),
++            row,
++            sharppyrs::DiagnosticTableRow::new(label, format!("{:.0}/{:.0} kt", dir, u.hypot(v))),
+         ));
+     }
+     sharppyrs::NativeDiagnosticPatchBoard { patches: p }
+diff --git a/tools/rustwx/crates/rw-soundings/src/tables.rs b/tools/rustwx/crates/rw-soundings/src/tables.rs
+index 5ba17a25..6535e3b6 100644
+--- a/tools/rustwx/crates/rw-soundings/src/tables.rs
++++ b/tools/rustwx/crates/rw-soundings/src/tables.rs
+@@ -243,6 +243,10 @@ fn cell(a: &Analysis, id: &str) -> (String, &'static str, Option<f64>) {
+             ("composite", "dcp") => num(d.dcp, 1, ""),
+             ("kin", "brn_shear") => num(d.brnshear, 0, "m2/s2"),
+             ("kin", "srw_4_6km") => vec_ds(d.srw_4_5km.0, d.srw_4_5km.1),
++            // The right row holds the storm motion when one other than the two Bunkers movers was chosen (its label
++            // says which); otherwise both rows are the true movers (`prof.srwind`), the left mover's row naming itself
++            // as the storm motion when it is the one chosen.
++            ("kin", "bunkers_right") if a.motion_row() == Some("kin.bunkers_right") => comp(a.motion_uv()),
+             ("kin", "bunkers_right") => comp((p.srwind.0, p.srwind.1)),
+             ("kin", "bunkers_left") => comp((p.srwind.2, p.srwind.3)),
+             ("kin", "corfidi_down") => comp(d.corfidi_dn),
+@@ -281,7 +285,7 @@ pub fn tables_json(a: &Analysis, blank: &[String]) -> Value {
+             .filter(|id| !BLOCKED.contains(id) && !blank.iter().any(|b| b == *id))
+             .map(|id| {
+                 let (value, units, n) = cell(a, id);
+-                let lab = if *id == "kin.bunkers_right" { a.sm_label.clone().unwrap_or_else(|| label(id)) } else { label(id) };
++                let lab = if a.motion_row() == Some(*id) { a.motion_label().unwrap_or_else(|| label(id)) } else { label(id) };
+                 json!({"id": id, "label": lab, "value": value, "units": units, "num": n.map(|x| r(x, 3)).unwrap_or(Value::Null)})
+             })
+             .collect();

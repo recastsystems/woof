@@ -238,14 +238,16 @@ def host_key(url: str | None) -> str:
 
 
 def host_worker_cap(host: str, workers: int) -> int:
-    """How many of ``workers`` may target ``host`` at once."""
+    """How many of ``workers`` may target ``host`` at once: the table's own answer
+    (:func:`woof.fetch_endpoints.host_worker_cap`).
 
-    if fetch_endpoints.aws_fetch_policy() and host.lower() == "nomads.ncep.noaa.gov":
-        return min(1, workers)
-    cap = HOST_FILE_WORKER_CAPS.get(host.lower())
-    if cap is None:
-        return workers
-    return min(cap, workers)
+    Breakage it prevents: the pool used to read its caps from :data:`HOST_FILE_WORKER_CAPS`, a copy
+    taken at import, while every other reader asks the table.  A host the table gained after the
+    import (the kept-alive fetch's local DWD stand-in) was capped by the endpoints and not by the pool,
+    so its 24 workers ran uncapped and opened up to 23 connections where the row allows ten.
+    """
+
+    return fetch_endpoints.host_worker_cap(host, workers)
 
 
 def resolve_file_workers(requested: int | None) -> int:

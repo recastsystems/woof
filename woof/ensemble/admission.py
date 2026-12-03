@@ -259,6 +259,11 @@ def ordinary_memory_model_from_estimate(estimate, *, inventory_id="ordinary-pref
                   + domain.category_bytes("nest") for domain in domains)
     state -= int(estimate.dycore_state_saved_bytes)
     scratch -= int(estimate.scratch_arena_saved_bytes)
+    # One transient block shared by MYNN and the legacy RRTMG engines
+    # (preflight.transient_block_credit_bytes): the credit is what the
+    # registry over-counts on MYNN's borrowed and constant-zero scratch
+    # slots, so it nets against scratch as the arena saving does.
+    scratch -= int(getattr(estimate, "transient_block_credit_bytes", 0))
     totals = {"state": state, "scratch_boundary_nest": scratch}
     categories = {item.category for domain in domains for item in domain.items} | {"physics", "diagnostic"}
     for category in sorted(categories - {"state", "scratch", "lbc", "nest", "transient", "sase"}):
@@ -275,7 +280,12 @@ def ordinary_memory_model_from_estimate(estimate, *, inventory_id="ordinary-pref
                   # hydro-covered ensemble was refused as "unclassified" (2.9.4 rolling
                   # test, WoFS from HRRR over Oklahoma, fold fe99a1680d).
                   hydro_resident=int((getattr(estimate, "hydro_memory", None) or {})
-                                     .get("resident_bytes", 0)))
+                                     .get("resident_bytes", 0)),
+                  # One history frame frozen on the device while the next
+                  # steps run, priced where the block credit applies
+                  # (preflight.borrowed_history_snapshot_bytes, fitted to the
+                  # card); preflight adds it to resident_bytes.
+                  history_snapshot=int(getattr(estimate, "history_snapshot_bytes", 0)))
     subtotal = sum(totals.values())
     if subtotal != int(estimate.subtotal_bytes):
         raise ValueError("ordinary preflight inventory has an unclassified memory category")

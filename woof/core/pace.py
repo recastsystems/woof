@@ -182,7 +182,7 @@ _RESIDENT_MYNN_BASIS = (
     _RESIDENT_FULL_BASIS + ".  Scaled by the MEASURED 1.86x MYNN + "
     "Noah-MP premium: the d04 reference step is 0.699 s amortized and "
     "the MYNN 5/5 step is 1.30 s on the same domain "
-    "(docs/lead-handoff-2026-07-26.md), which is a measurement of the "
+    "(measured 2026-07-26), which is a measurement of the "
     "RUNG and not of this grid")
 
 _RESIDENT_DRY_BASIS = (
@@ -219,7 +219,7 @@ _STREAMED_FULL_BASIS = (
 
 _STREAMED_MYNN_BASIS = (
     _STREAMED_FULL_BASIS + ".  Scaled by the MEASURED 1.86x MYNN + "
-    "Noah-MP premium (docs/lead-handoff-2026-07-26.md)")
+    "Noah-MP premium (measured 2026-07-26 on the d04 domain)")
 
 _STREAMED_TAX_BASIS = (
     "unmeasured-bound at this rung: no streamed forecast has been timed "

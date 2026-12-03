@@ -966,6 +966,7 @@ impl MapRenderRequest {
         request.cbar_tick_step = product.default_tick_step();
         request.semantics = Some(product.semantics());
         request.visual_mode = product.default_visual_mode();
+        request.empty_note = product.empty_note().map(str::to_string);
         request.product_metadata = Some(
             core::ProductKeyMetadata::new(product.display_title())
                 .with_native_units(request.field.units.clone()),

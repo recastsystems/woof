@@ -16,7 +16,7 @@ impl MrmsConfig {
     /// - `level`: vertical level string (e.g., `"00.50"` for 0.5km, `"00.00"` for surface)
     /// - `datetime`: format `"YYYYMMDD-HHmmss"` (e.g., `"20260310-180000"`)
     ///
-    /// Returns a `.grib2.gz` URL, must decompress before parsing.
+    /// Returns a `.grib2.gz` URL — must decompress before parsing.
     pub fn aws_url(product: &str, level: &str, datetime: &str) -> String {
         format!(
             "https://mrms-cp-pds.s3.amazonaws.com/MRMS_{}_{}_{}00.grib2.gz",
@@ -46,7 +46,7 @@ impl MrmsConfig {
         Self::aws_url("PrecipFlag", "00.00", datetime)
     }
 
-    /// MRMS does not use .idx files, each file contains a single product.
+    /// MRMS does not use .idx files — each file contains a single product.
     /// Returns `None`.
     pub fn idx_url(_product: &str, _level: &str, _datetime: &str) -> Option<String> {
         None

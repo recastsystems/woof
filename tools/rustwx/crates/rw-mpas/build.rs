@@ -58,9 +58,28 @@ fn git(args: &[&str]) -> Option<String> {
 }
 
 fn head_of_clean_checkout() -> Option<String> {
+    // Re-run when any source of the workspace changes, not only when HEAD
+    // moves.  THE BREAKAGE THIS PREVENTS: a build from a clean tree stamps
+    // HEAD; the sources are then edited and built again, and with only HEAD
+    // watched this script did not run again, so the binary of the edited
+    // tree kept the clean commit's stamp (rw_mpas_levels of 27 Nov named
+    // 8ec7a07f9b, a commit with no level code).  Watching the workspace's
+    // own entries (not `target/` or dot entries) makes an edit re-run it,
+    // and the dirty tree is then stamped `unknown`.
+    if let Some(dir) = workspace_dir() {
+        if let Ok(entries) = std::fs::read_dir(&dir) {
+            for entry in entries.flatten() {
+                let name = entry.file_name().to_string_lossy().into_owned();
+                if name == "target" || name.starts_with('.') {
+                    continue;
+                }
+                println!("cargo:rerun-if-changed={}", entry.path().display());
+            }
+        }
+    }
     // Re-run when HEAD moves so an incremental target directory cannot
     // hold yesterday's stamp.  `--git-path` resolves worktrees too.
-    for tracked in ["HEAD", "packed-refs"] {
+    for tracked in ["HEAD", "packed-refs", "index"] {
         if let Some(path) = git(&[
             "rev-parse",
             "--path-format=absolute",

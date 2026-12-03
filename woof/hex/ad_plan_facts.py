@@ -12,7 +12,8 @@ files alone.
 
 What is kept, per plan, under the door's cache (``plan-facts/``; override ``WOOF_HEX_AD_PLAN_FACTS``): the sha256 of
 plan.json, the card family of its recorded images, its timestep, its allocation table (as plan.json holds it), the
-padded copies the field map found, and the wind fold's reading of the plan. The key is the plan folder, the name,
+padded copies the field map found, the steps whose taped TEMPO launch runs the PBL subgrid radii, and the wind fold's
+reading of the plan. The key is the plan folder, the name,
 size, inode and change times of every file in it (``ad_doors._plan_files_sum``: a write moves the change time, which
 no user call can set back), and the door programs that make the facts (their sha256) with the package version. Any
 change of key makes the facts again from the files: a kept fact is never taken for another plan, another file or
@@ -39,6 +40,51 @@ _CODE_FILES = ("ad_doors.py", "ad_plan_facts.py", "ad/rows.py", "wind_pool_fold.
 _MEMO: dict[str, "PlanFacts"] = {}
 _CODE_SUM: list[str] = []
 _SUMS: dict[str, Any] = {}
+
+
+def _arg_u32(arg: Any) -> int:
+    """A recorded scalar launch argument as an unsigned 32-bit word (0 for anything that is not a scalar)."""
+    if not isinstance(arg, dict) or arg.get("kind") != "bytes":
+        return 0
+    try:
+        return int.from_bytes(bytes.fromhex(str(arg.get("bytes_hex") or ""))[:4], "little")
+    except ValueError:
+        return 0
+
+
+def _arg_present(arg: Any) -> bool:
+    """Whether a recorded pointer argument names memory: a device address, or scalar bytes that are not all zero."""
+    if not isinstance(arg, dict):
+        return False
+    if arg.get("kind") != "bytes":
+        return True
+    try:
+        return any(bytes.fromhex(str(arg.get("bytes_hex") or "")))
+    except ValueError:
+        return False
+
+
+def tempo_pbl_radii_steps(doc: dict) -> list:
+    """The steps of a plan whose taped TEMPO launch (``tempo_warp_steps``) runs the PBL subgrid-radii path: ml_bl set
+    (argument 11, NOAA's hrrrv5 deck: config_tempo_ml_for_bl_nc), bl present (argument 5 names memory) and a radii
+    launch (argument 20). The window runner's own test, word for word (tempo_adw.rs: ``blp != 0 && flags[2] != 0 &&
+    flags[6] != 0``); a taped TEMPO image without the path (no g_tempo_bl) stops a window at the first such step."""
+    steps = set()
+    blocks = doc.get("blocks") if isinstance(doc, dict) else None
+    if not isinstance(blocks, dict):
+        return []
+    for name, events in blocks.items():
+        if not (isinstance(name, str) and name.startswith("step_") and name[5:].isdigit() and isinstance(events, list)):
+            continue
+        for event in events:
+            if not (isinstance(event, dict) and event.get("kind") == "kernel"
+                    and event.get("function") == "tempo_warp_steps"):
+                continue
+            args = event.get("arguments") or []
+            if len(args) > 20 and _arg_present(args[5]) and _arg_u32(args[11]) and _arg_u32(args[20]):
+                steps.add(int(name[5:]))
+                break
+    return sorted(steps)
 
 
 def facts_dir() -> Path:
@@ -136,7 +182,7 @@ class PlanFacts:
         """Every fact plan.json alone gives, from ONE read of it; the parsed document is dropped at once (it holds
         about 8 GB of host memory at the 3 km box)."""
         facts = self._load()
-        if "allocations" in facts and "state_xtime" in facts:
+        if "allocations" in facts and "state_xtime" in facts and "tempo_pbl_radii_steps" in facts:
             return
         from .ad import rows as _rows
         shared = getattr(_rows, "plan_doc", None)   # the command's one parse, where this build shares it
@@ -146,6 +192,7 @@ class PlanFacts:
         facts["state_xtime"] = (doc.get("physics") or {}).get("state_xtime")   # "" when the plan names none
         if facts["state_xtime"] is None:
             facts["state_xtime"] = ""
+        facts["tempo_pbl_radii_steps"] = tempo_pbl_radii_steps(doc)
         try:   # the wind fold's reading where this build has hexcore.wind_pool_fold; a plan it cannot read keeps none
             from . import wind_pool_fold
             info = dict(wind_pool_fold.plan_info(self.plan, plan_doc=doc))
@@ -190,6 +237,12 @@ class PlanFacts:
         self._from_doc()
         value = self._facts.get("state_xtime")
         return str(value) if value else None
+
+    def tempo_pbl_radii_steps(self) -> list:
+        """The steps whose taped TEMPO launch runs the PBL subgrid-radii path (``tempo_pbl_radii_steps`` of plan.json),
+        read with the plan's one parse."""
+        self._from_doc()
+        return [int(s) for s in (self._facts.get("tempo_pbl_radii_steps") or [])]
 
     def arch(self) -> str | None:
         """The card family the plan's recorded forward images were built for (woof.hex.ad.rows.plan_arch)."""

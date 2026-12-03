@@ -1,0 +1,42 @@
+[package]
+name = "rw-columns"
+version = "0.1.0"
+build = "build.rs"
+edition.workspace = true
+license = "Apache-2.0"
+publish.workspace = true
+description = "Native model-level columns of a hex run (WCX1 column companion): writer, reader, section and sounding columns, and the page's wasm side"
+
+[lib]
+crate-type = ["rlib", "cdylib"]
+
+[features]
+# The writer, the reader of a run folder, the presets, the styles and the look: everything that touches files,
+# the level table or the renderer. The page's wasm module is built without it (`--no-default-features`).
+default = ["native"]
+native = ["dep:rayon", "dep:rw-mpas", "dep:rw-wxtiles", "dep:image", "dep:rustwx-cross-section", "dep:sha2", "dep:egui"]
+
+[dependencies]
+# The column derivations and the sounding numbers, in both builds: sharppyrs is the sounding renderer's own
+# analysis (rw-soundings analysis.rs), on the sharprs SHARPpy port.
+sharppyrs = { path = "../../vendor/sharppyrs" }
+sharprs = { path = "../../vendor/sharprs" }
+serde_json = { workspace = true }
+flate2 = { version = "1", default-features = false, features = ["rust_backend"] }
+rayon = { workspace = true, optional = true }
+rw-mpas = { path = "../rw-mpas", optional = true }
+rw-wxtiles = { path = "../rw-wxtiles", optional = true }
+image = { version = "0.25", default-features = false, features = ["png"], optional = true }
+rustwx-cross-section = { path = "../rustwx-cross-section", optional = true }
+sha2 = { version = "0.10", optional = true }
+# The sounding style reads the renderer's colours (egui Color32), native only.
+egui = { version = "0.34.3", optional = true }
+
+# A claim's worker is alive (write.rs pid_alive): the process table on Windows; Linux reads /proc.
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61.2", features = ["Win32_Foundation", "Win32_System_Threading"] }
+
+[[bin]]
+name = "rw_mpas_columns"
+path = "src/bin/rw_mpas_columns.rs"
+required-features = ["native"]

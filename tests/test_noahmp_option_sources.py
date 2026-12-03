@@ -10,14 +10,16 @@ from woof.core.noahmp_kernel_sources import runtime_unit
     ("noahmp_bareflux", {"noahmp_bare_flux_stc3", "noahmp_bare_flux_masked", "noahmp_bare_flux_stc2", "noahmp_bare_flux_masked_stc2", "noahmp_bare_flux_sfc2", "noahmp_bare_flux_masked_sfc2"}),
     ("noahmp_glacier", {"noahmp_glacier_column_gla2",
                          "noahmp_glacier_column_gla2_bats", "noahmp_glacier_column_masked",
-                         "noahmp_glacier_driver_resident", "noahmp_glacier_column_options"}),
+                         "noahmp_glacier_driver_resident", "noahmp_glacier_column_options",
+                         "noahmp_thermoprop_tksno"}),
     ("noahmp_radiation", {"noahmp_radiation_batch_bats",
                            "noahmp_rad_snowalb_bats", "noahmp_radiation_batch_dense", "noahmp_radiation_batch_crown", "noahmp_radiation_batch_snow_papers"}),
     ("noahmp_vegeflux", {"k_vegeflux_masked_stc3", "k_vegeflux_stc2", "k_vegeflux_masked_stc2", "k_vegeflux_crs2", "k_vegeflux_masked_crs2", "k_vegeflux_sfc2", "k_vegeflux_masked_sfc2"}),
     ("noahmp_leaves", {"noahmp_leaf_atm_selected", "noahmp_pedotransfer_sr2006", "noahmp_depth_soil_parameters", "noahmp_carbon_flux", "noahmp_crop_flux"}),
     ("noahmp_vegprecip", {"noahmp_phenology_input_lai", "noahmp_phenology_crop"}),
     ("noahmp_water", {"k_water_selected", "k_irrigation_prefix", "k_groundwater_heads", "k_groundwater_lateral", "k_groundwater_update", "k_groundwater_cold_adjust", "k_groundwater_cold_river", "k_groundwater_cold_soil", "k_water_wetland"}),
-    ("noahmp_thermal", {"noahmp_thermal_phasechange_frz2", "noahmp_thermal_tsnosoi_selected", "noahmp_energy_stc2_snow", "noahmp_tsnosoi_snow_papers"}),
+    ("noahmp_thermal", {"noahmp_thermal_phasechange_frz2", "noahmp_thermal_tsnosoi_selected", "noahmp_energy_stc2_snow", "noahmp_tsnosoi_snow_papers",
+                        "noahmp_thermoprop_tksno"}),
 ])
 def test_selected_images_reuse_and_seal_the_default_and_extension(name, added):
     default = runtime_unit(name)
@@ -32,6 +34,11 @@ def test_selected_images_reuse_and_seal_the_default_and_extension(name, added):
     elif name == "noahmp_water":
         assert selected.parts[:-2] == default.parts
         assert selected.parts[-1][0] == "noahmp_groundwater_options.cuh"
+    elif name in ("noahmp_thermal", "noahmp_glacier"):
+        # opt_tksno (17c28e5ac4): the snow conductivity choices precede the
+        # unit's own options in selected images only.
+        assert selected.parts[:-2] == default.parts
+        assert selected.parts[-2][0] == "noahmp_tksno_options.cuh"
     else:
         assert selected.parts[:-1] == default.parts
     assert selected.parts[-2 if name == "noahmp_water" else -1][0] == name + "_options.cuh"
@@ -93,13 +100,25 @@ def test_selected_parameter_trajectories_have_distinct_restart_seals():
             selected.land_options["opt_btr"] = 1
 
 
-@pytest.mark.parametrize("selection", [dict(opt_crop=2)])
+# opt_crop=2 (GECROS) was the last unqualified selector here; it is admitted
+# opt-in since 937d22d030, saying it is not bitwise to WRF.
+@pytest.mark.parametrize("selection", [dict(opt_crop=3)])
 def test_native_block_checks_do_not_admit_unqualified_forecast_selectors(selection):
     from woof.config import ConfigurationRefused, RunConfig, validate_run_config
 
     with pytest.raises(ConfigurationRefused, match=next(iter(selection))):
         validate_run_config(RunConfig(nx=8, ny=8, nz=10, dx=1000., dy=1000.,
                                       ztop=10000., dt=1., run_seconds=60., **selection))
+
+
+def test_gecros_is_admitted_opt_in_and_says_it_is_not_bitwise(capsys):
+    from woof.config import RunConfig, validate_run_config
+
+    cfg = RunConfig(nx=8, ny=8, nz=10, dx=1000., dy=1000., ztop=10000., dt=1.,
+                    run_seconds=60., opt_crop=2)
+    assert validate_run_config(cfg).opt_crop == 2
+    assert RunConfig.__dataclass_fields__["opt_crop"].default == 0
+    assert "not bitwise to WRF" in capsys.readouterr().err
 
 
 def test_native_log10_profile_seals_only_the_thermal_override():

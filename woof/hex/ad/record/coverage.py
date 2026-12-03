@@ -6,7 +6,8 @@ made by tools/derivative_kinds.py from the pinned example plans), when the windo
 (rust/hexad/src/runner/wrules.rs, Ctx::kernel_rule and its helpers), when it writes no float word (a validator, or a
 CuPy kernel whose result type is bool or an integer, as the window decides by its name), when the window holds it by
 scheme, or when a door row holds it by name (``derivative_holds`` in data/ad-doors.v1.json: the window lists such kinds
-in its refuse list). Any other kind refuses the recording: the window would have no derivative for it, or would keep it
+in its refuse list), or, on a rank-thread recording, when the rank window's owner-reduced row covers it (RANK_RULES).
+Any other kind refuses the recording: the window would have no derivative for it, or would keep it
 as identity over the words it writes.
 THE BREAKAGE THIS PREVENTS: a 12 km plan recorded with 0.6.0 sealed and replayed exactly, and the release's own check
 then failed on it (whole-state dot 0.228 over 15 minutes; the gradient promised 0.71 to 0.77 of the real change)
@@ -26,6 +27,7 @@ from __future__ import annotations
 
 import collections
 import json
+import os
 import re
 from functools import lru_cache
 from pathlib import Path
@@ -46,7 +48,10 @@ WINDOW_RULES = frozenset((
     "regional_reset_speczone_values_v841", "zero_speczone_lagged_diabatic_theta_v842_f32",
     "solve_region_scrub_columns_v841", "tempo_warp_sizes", "cupy_fill", "cupy_maximum__float_float32_float32",
     "cupy_copy_where__float32_bool_float32", "cupy_true_divide__float32_float_float32",
-    "cupy_multiply__float32_float_float32", "fct_scale", "fct_minmax_source", "upper_cam_f32", "upper_rayleigh_f32",
+    "cupy_multiply__float32_float_float32", "cupy_copy__float64_float32",
+    "cupy_absolute__float32_float32", "cupy_copysign__float_float32_float32",
+    "cupy_where__bool_float32_float32_float32",
+    "fct_scale", "fct_minmax_source", "upper_cam_f32", "upper_rayleigh_f32",
     # INACTIVE (bool or integer words, validators, diagnostics, column-order permutations)
     "cupy_less__float32_float32_bool", "cupy_not_equal__int32_int_bool", "cupy_cub_any_pass1", "cupy_cub_any_pass2",
     "hex_transport_species_words", "hex_transport_species_levels", "validate_density_v841",
@@ -65,6 +70,44 @@ WINDOW_RULES = frozenset((
     # (R::Axpy, c = 1). Launched only when a caller gives an external tendency.
     "external_tendency_f32",
 ))
+#: The opt-in hrrrv5 window rules (experimental, off by default; wrules.rs HRRRV5_RULES_ENV / HRRRV5_INACTIVE): the
+#: forecast route's paired tendency add and the six HAILCAST diagnostic kinds. They cover a kind only when
+#: AD_HRRRV5_RULES=1 (the adjoint doors' --hrrrv5-rules experimental sets it for the recorder and the window), so a
+#: recording made without the switch is sealed exactly as before. THE BREAKAGE THIS PREVENTS: coverage that counted a
+#: rule the window has switched off would seal a plan whose window then stops at that kind.
+HRRRV5_RULES_ENV = "AD_HRRRV5_RULES"
+HRRRV5_RULES = frozenset((
+    "add_pair_inplace_f32",
+    "ozone_time_pair", "mynn_pre_rp1", "mynn_post_rp1",
+    "hex_hail_mask", "hex_hail_duration", "hex_hail_gather", "hex_hail_psd_fold", "hailcast_columns_wrf39", "hail_psd",
+))
+
+
+def hrrrv5_rules_on() -> bool:
+    """Whether the opt-in hrrrv5 window rules are on in this process (AD_HRRRV5_RULES=1)."""
+    return os.environ.get(HRRRV5_RULES_ENV, "") == "1"
+
+
+#: The rank kinds: a recording made as rank threads (WOOF_HEX_RECORD_RANKS=N, N >= 2: ``record --ranks N``, the
+#: doors' ``--record-ranks N``) runs divergence damping as two selected passes on every rank (interior edges while the
+#: halo copy runs, boundary edges after it; partition_overlap_v841.py), and the window that replays its rank plans
+#: runs them with the owner-reduced selected-damping row the split door adds to the row's kernel set
+#: (woof.hex.ad.ownerreduce, rank_splits.<row>.ownerreduce in data/ad-doors.v1.json). A window whose kernel set lacks
+#: that row stops at load, by name, before it takes its arena or replays a step (wrules.rs require_damping_row). A one-card
+#: recording never launches these kinds, and on it they stay uncovered.
+#: THE BREAKAGE THIS PREVENTS: every rank-thread recording ran both forecasts and the sealer, then was refused at
+#: sealing for "divergence_damping_selected_f32 (N launches)" with nothing sealed, so the release recorder could make
+#: no rank plan at all.
+RANKS_ENV = "WOOF_HEX_RECORD_RANKS"
+RANK_RULES = frozenset(("divergence_damping_selected_f32",))
+
+
+def rank_recording() -> bool:
+    """Whether this process records the forecast as rank threads (WOOF_HEX_RECORD_RANKS=N, N >= 2)."""
+    value = os.environ.get(RANKS_ENV, "").strip()
+    return value.isdigit() and int(value) >= 2
+
+
 #: kind prefixes and kinds the window holds by scheme (wrules.rs: the held:<scheme> fallback)
 HELD_PREFIXES = ("tempo_", "mynnsfc_", "ugwp_oro_", "oracle_")
 HELD_KINDS = frozenset(("rrfs_mynnedmf_run_l16", "rrfs_mynnedmf_run_l4"))
@@ -111,6 +154,10 @@ def why_covered(kind: str) -> str | None:
         return "checked"
     if kind in WINDOW_RULES:
         return "rule"
+    if kind in HRRRV5_RULES and hrrrv5_rules_on():
+        return "rule"
+    if kind in RANK_RULES and rank_recording():
+        return "rank-row"
     if _no_float_word(kind):
         return "no-float-word"
     if kind in HELD_KINDS or kind.startswith(HELD_PREFIXES):
@@ -126,7 +173,19 @@ def why_covered(kind: str) -> str | None:
 #: recorder, whose coverage counts these kinds as rules, and their windows ran the 0.6.1 runner of the venv they were
 #: overlaid on, which has neither rule: every window stopped at its first damping launch with "no derivative row and no
 #: rule", which reads as a missing row, and the plans were taken for uncheckable until the runner was read.
-RUNNER_RULE_KERNELS = {"upper_cam_f32": b"win_upper_cam", "upper_rayleigh_f32": b"win_upper_rayleigh"}
+RUNNER_RULE_KERNELS = {
+    "upper_cam_f32": b"win_upper_cam",
+    "upper_rayleigh_f32": b"win_upper_rayleigh",
+    "cupy_absolute__float32_float32": b"p8_abs_tl_float",
+    # Not the kind's own name: 0.6.2's runner already holds that string in its argument table without the rule.
+    "cupy_copysign__float_float32_float32": b"copysign host-scalar magnitude",
+    "cupy_where__bool_float32_float32_float32": b"p8_select_tl_float",
+    # the opt-in hrrrv5 rules: a runner that has them carries their switch and kernel names
+    **{kind: b"AD_HRRRV5_RULES" for kind in HRRRV5_RULES},
+    "ozone_time_pair": b"win_ozone_time_pair_tl",
+    "mynn_pre_rp1": b"win_mynn_pre_rp1_tl",
+    "mynn_post_rp1": b"win_mynn_post_rp1_tl",
+}
 
 
 def runner_lacks(kinds, runner: Path | None) -> list[str]:

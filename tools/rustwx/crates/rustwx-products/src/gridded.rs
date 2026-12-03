@@ -1303,7 +1303,7 @@ fn decode_pressure_cropped_with_shape(
     drop(file);
 
     let expected = crop.width() * crop.height();
-    // Consuming flatten: identical values, per-variable collection drop
+    // Consuming flatten — identical values, per-variable collection drop
     // (see decode_pressure_with_shape_opts).
     let flatten = |records: Vec<(f64, Vec<f64>)>| -> Result<Vec<f64>, Box<dyn std::error::Error>> {
         let mut out = Vec::with_capacity(levels.len() * expected);
@@ -1844,7 +1844,7 @@ fn collect_optional_levels_any_cropped(
 // Direct-write decode of the five required pressure volumes.
 //
 // The collect-then-flatten lane materialized every variable's per-level
-// collection AND its flattened volume: a full extra copy of the ~2.9 GB of
+// collection AND its flattened volume — a full extra copy of the ~2.9 GB of
 // f64 inputs, the measured global peak of a store ingest, with an allocator
 // churn profile (~200 15 MB frees racing five 580 MB commits) that kept the
 // working set inflated well past the live set. This lane unpacks each
@@ -1854,7 +1854,7 @@ fn collect_optional_levels_any_cropped(
 // * level records filter + stable sort descending == collect_levels;
 // * the common level set is computed from the level keys with the same
 //   0.25-tolerance first-match (values never affected which levels were
-//   common, only unpack FAILURES could, see below);
+//   common — only unpack FAILURES could, see below);
 // * EVERY filtered message of a chosen branch is unpacked (results outside
 //   the common set are discarded), so an unpack failure anywhere in a
 //   variable fails that variable exactly as collect_levels did: a hard
@@ -1943,7 +1943,7 @@ fn strip_unneeded_required_var_raws(messages: &mut [Grib2Message]) {
     }
 }
 
-/// Total-field grid-definition equality (f64 by bit pattern): the gate
+/// Total-field grid-definition equality (f64 by bit pattern) — the gate
 /// for reusing one precomputed set of longitude row wraps across messages.
 fn grid_definitions_identical(a: &GridDefinition, b: &GridDefinition) -> bool {
     a.template == b.template
@@ -1993,7 +1993,7 @@ fn row_wraps_for_grid(grid: &GridDefinition) -> Result<Vec<usize>, String> {
 /// One precomputed row-wrap set, valid for every message whose grid
 /// definition is bit-identical to the primed one (true for every message
 /// of a single-grid file like HRRR prs). Messages with a different grid
-/// fall back to the per-message derivation, never a wrong wrap.
+/// fall back to the per-message derivation — never a wrong wrap.
 #[derive(Default)]
 struct RowWrapCache {
     def: Option<GridDefinition>,
@@ -2056,7 +2056,7 @@ fn rotate_value_rows_left(values: &mut [f64], nx: usize, wraps: &[usize]) {
 }
 
 /// Per-element conversion applied while a record's values are written into
-/// its volume slot, each is the exact formula the collect lane applied
+/// its volume slot — each is the exact formula the collect lane applied
 /// per level (temperature stays K here; the K -> C map runs on the whole
 /// volume afterwards, as the flatten lane did).
 enum RequiredConvert<'a> {
@@ -2079,7 +2079,7 @@ fn decode_required_volumes(
     let expected = nx * ny;
     // Branch-failure flags: an unpack failure inside a fallback-capable
     // variable marks its branch failed and restarts the decode with the
-    // next branch, the exact outcome of collect_levels' Err falling
+    // next branch — the exact outcome of collect_levels' Err falling
     // through to the next `if let Ok(..)` arm.
     let mut gh_height_failed = false;
     let mut q_failed = false;
@@ -2154,7 +2154,7 @@ fn decode_required_volumes(
             }
         };
         // RH branch: every moisture record's level must have a temperature
-        // record, the collect lane's conversion loop errored on the first
+        // record — the collect lane's conversion loop errored on the first
         // missing one, before the common-level computation.
         if moisture_branch == MoistureBranch::Rh {
             for &(level, _) in &moisture_records {
@@ -2166,7 +2166,7 @@ fn decode_required_volumes(
 
         // Common levels from the level keys: the same base order (the
         // temperature records), the same first-match 0.25 tolerance, and
-        // duplicates preserved, `common_isobaric_levels` over metadata.
+        // duplicates preserved — `common_isobaric_levels` over metadata.
         let common: Vec<f64> = temperature
             .iter()
             .map(|&(level, _)| level)
@@ -2356,7 +2356,7 @@ fn build_required_volume(
     Ok(volume)
 }
 
-/// Apply one record's conversion into its slot, each arm is the exact
+/// Apply one record's conversion into its slot — each arm is the exact
 /// per-element formula the collect lane applied to that record's plane.
 #[allow(clippy::too_many_arguments)]
 fn convert_into_slot(
@@ -2514,7 +2514,7 @@ fn normalized_longitude_row_wraps_from_messages(
 /// carry (HRRR `sfc` does), decoded with the exact message matching and
 /// scan/longitude normalization the surface decode lane uses for
 /// [`SurfaceFields::native_sbcape_jkg`] and friends. Planes the file does
-/// not carry come back `None`: same optionality as the decode lane.
+/// not carry come back `None` — same optionality as the decode lane.
 ///
 /// This exists for the store-ingest path: `rw_ingest` extracts its 2D
 /// fields through rustwx-io (which applies the same scan-mode flip and
@@ -2533,7 +2533,7 @@ pub struct NativeCapePlanes {
 /// message matching, the same moisture preference (2 m and isobaric
 /// specific humidity first, then dewpoint, then RH), the same f64
 /// precision, and the same level alignment. The optional pressure volumes
-/// (omega, absolute vorticity, cloud species) are skipped: no
+/// (omega, absolute vorticity, cloud species) are skipped — no
 /// store-computed recipe consumes them and the required arrays are
 /// unaffected by their presence (level alignment uses only the required
 /// five). The store ingest computes its derived and heavy grids from this
@@ -2550,9 +2550,9 @@ pub fn decode_store_thermo_pair(
 }
 
 /// [`decode_store_thermo_pair`] taking ownership of both raw GRIB buffers
-/// so each is freed at its true last use (the surface bytes right after
+/// so each is freed at its true last use — the surface bytes right after
 /// the surface decode, the pressure bytes as soon as the pressure parser
-/// holds its own copy of the messages) instead of staying resident
+/// holds its own copy of the messages — instead of staying resident
 /// through the whole thermo decode. Identical decode, identical output.
 pub fn decode_store_thermo_pair_owned(
     surface_bytes: Vec<u8>,
@@ -2723,7 +2723,7 @@ fn q_to_mixing_ratio(values: &[f64]) -> Vec<f64> {
 /// Water-vapor mixing ratio (kg/kg) from dewpoint via Bolton (1980)
 /// saturation vapor pressure. Public so store-ingest derived precompute
 /// (`rw_ingest`) derives moisture with exactly the formula this crate's
-/// GRIB decode lane uses: do not duplicate it.
+/// GRIB decode lane uses — do not duplicate it.
 pub fn mixing_ratio_from_dewpoint_k(pressure_hpa: f64, dewpoint_k: f64) -> f64 {
     let td_c = dewpoint_k - 273.15;
     let vapor_pressure_hpa = 6.112 * ((17.67 * td_c) / (td_c + 243.5)).exp();

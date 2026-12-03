@@ -135,6 +135,7 @@ class _Boundary:
         self.ptrs = cp.asarray(pointers, dtype=cp.uint64)
         module = ruc._module(cp.cuda.Device().id, False)
         self.preflight = module.get_function('ruc_land_tile_preflight') if entry == _LAND else None
+        self._preflight_done = False
         self.kernel = module.get_function('oracle_' + entry)
 
     def _check(self, workspace, n):
@@ -153,7 +154,10 @@ class _Boundary:
         else:
             workspace = self.workspace
         if self.preflight is not None:
-            self.preflight((1,), (1,), (self.ptrs, self.tile_stop, np.int32(n)))
+            from ...turbo_controls import defer_ruc_sync_enabled as _defer_ruc_sync
+            if not (self._preflight_done and _defer_ruc_sync()):
+                self.preflight((1,), (1,), (self.ptrs, self.tile_stop, np.int32(n)))
+                self._preflight_done = True
         # One warp per block: the land/ice kernels hold 254-255 registers per thread and one independent column per
         # thread (no shared memory, barriers or warp intrinsics, so the block size cannot change a word). In 64-thread
         # blocks the x1.2562 tile (2,562 cells) sat on 41 of the RTX 5090's 170 SMs, two warps each; one warp per

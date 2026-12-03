@@ -13,6 +13,7 @@ Array layout is ``(nz, ny, nx)`` with x fastest.  Staggering (WRF-ARW):
 """
 
 from __future__ import annotations
+from woof.core.ad_seams import seam as _ad_seam
 
 from woof.core.column_schemes import COLUMN_SCHEMES
 
@@ -977,16 +978,26 @@ class DomainState:
                 # background; surface
                 # emission fields are cross-step constants like mp=28's.
                 named = _named_scheme(cfg.mp_physics)
-                for name in (named.ice_mass_species + named.moment_species
-                             + named.aerosol_species + ("effc", "effi", "effs")):
+                moment, aerosol, surface = (named.moment_species, named.aerosol_species,
+                                            named.surface_fields)
+                if named.name == "tempo":
+                    # RunConfig tempo_profile = "gfs_v17" (woof.core.tempo_profile): GFS v17 carries
+                    # TEMPO's eight scalars only; nc, nwfa, nifa, ng, volg and nwfa2d are not allocated,
+                    # so nothing transports, writes or restarts them.
+                    from woof.core.tempo_profile import GFS_V17_ABSENT, is_gfs_v17
+                    if is_gfs_v17(cfg):
+                        moment = tuple(n for n in moment if n not in GFS_V17_ABSENT)
+                        aerosol, surface = (), ()
+                for name in (named.ice_mass_species + moment
+                             + aerosol + ("effc", "effi", "effs")):
                     setattr(self, name, zeros(nz, ny, nx))
                 self.effc[...] = DTYPE(2.49)
                 self.effi[...] = DTYPE(4.99)
                 self.effs[...] = DTYPE(9.99)
-                for name in (named.ice_mass_species + named.moment_species
-                             + named.aerosol_species):
+                for name in (named.ice_mass_species + moment
+                             + aerosol):
                     setattr(self, name + "0", rebuilt(name + "0", nz, ny, nx))
-                for name in named.surface_fields:
+                for name in surface:
                     setattr(self, name, zeros(ny, nx))
                 for name in named.diagnostic_species:
                     setattr(self, name, zeros(nz, ny, nx))
@@ -1019,6 +1030,15 @@ class DomainState:
                 setattr(self, name, zeros(nz, ny, nx))
                 setattr(self, name + "0", rebuilt(name + "0", nz, ny, nx))
             allocate(self, cfg, zeros)
+
+        if getattr(cfg, "oz_phys_2015", False):
+            # GFS v17 prognostic ozone (woof.core.gfs_photochem): one advected
+            # mixing-ratio scalar outside the water loading.  Zero here; the
+            # caller starts it from the analysis.
+            from woof.core.gfs_photochem import GFS_PHOTOCHEM_SCALARS
+            for name in GFS_PHOTOCHEM_SCALARS:
+                setattr(self, name, zeros(nz, ny, nx))
+                setattr(self, name + "0", rebuilt(name + "0", nz, ny, nx))
 
         from woof.core.physics_inventory import PBL_ADVECTED_SCALARS
         for name, floor in PBL_ADVECTED_SCALARS.get(cfg.bl_pbl_physics, ()):
@@ -1448,6 +1468,18 @@ class DomainState:
         self.rotational = bool(self.has_msf or (self.f != 0.0).any()
                                or (self.e != 0.0).any())
 
+    def transient_block(self):
+        """The device bytes scheme-local workspaces of disjoint lifetimes
+        borrow in turn (:mod:`woof.core.transient_block`): MYNN's declared
+        workspace and the legacy RRTMG engines' per-call workspace."""
+        block = getattr(self, "_transient_block", None)
+        if block is None:
+            from woof.core.transient_block import TransientBlock
+            block = TransientBlock(_state_array_module(self))
+            self._transient_block = block
+        return block
+
+    @_ad_seam('state.DomainState.scratch')
     def scratch(self, shape, slot: str, dtype=None) -> cp.ndarray:
         """Persistent named scratch buffer; the only sanctioned extra device
         allocation.  A slot keeps the shape it was first requested with.
@@ -1493,6 +1525,7 @@ class DomainState:
         thb = self.thb
         return (thb if thb.ndim == 3 else thb[:, None, None]) + self.thp
 
+    @_ad_seam('state.DomainState.total_theta')
     def total_theta(self) -> cp.ndarray:
         """Dry potential temperature for physics and weather diagnostics."""
         theta = self.prognostic_theta()
@@ -1500,6 +1533,7 @@ class DomainState:
             theta = theta / (np.float32(1.0) + np.float32(c.RVOVRD) * self.qv)
         return theta
 
+    @_ad_seam('state.DomainState.total_mu')
     def total_mu(self) -> cp.ndarray:
         """Total dry column mass mub + mu' as a ``(ny, nx)`` device array
         (``mub2d`` is the scalar broadcast for flat terrain)."""

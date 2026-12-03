@@ -24,7 +24,7 @@ use crate::render::canvas::{Canvas, FONT_H};
 const COL_BG: [u8; 4] = [0, 0, 0, 255];
 const COL_PANEL_BG: [u8; 4] = [0, 0, 0, 255];
 const COL_PANEL_BORDER: [u8; 4] = [215, 215, 215, 255];
-const COL_RING: [u8; 4] = [40, 40, 52, 255]; // subtle gray rings, don't compete with data
+const COL_RING: [u8; 4] = [40, 40, 52, 255]; // subtle gray rings — don't compete with data
 const COL_AXIS: [u8; 4] = [70, 70, 70, 255];
 const COL_RING_LABEL: [u8; 4] = [130, 130, 155, 255];
 const COL_TEXT: [u8; 4] = [240, 240, 240, 255];
@@ -35,7 +35,7 @@ const COL_LABEL_BG: [u8; 4] = [0, 0, 0, 180]; // semi-transparent dark box behin
 const COL_DOT_BG: [u8; 4] = [255, 255, 255, 255]; // white dot background for height markers
 const COL_DOT_FG: [u8; 4] = [10, 10, 22, 255]; // dark text inside height dots
 
-// Height-band trace colours, BRIGHT and saturated
+// Height-band trace colours — BRIGHT and saturated
 const COL_0_1KM: [u8; 4] = [255, 30, 30, 255]; // Bright red
 const COL_1_3KM: [u8; 4] = [255, 165, 0, 255]; // Bright orange
 const COL_3_6KM: [u8; 4] = [255, 255, 0, 255]; // Bright yellow
@@ -44,11 +44,11 @@ const COL_9_12KM: [u8; 4] = [50, 130, 255, 255]; // Bright blue
 const COL_12_PLUS: [u8; 4] = [200, 80, 255, 255]; // Bright purple
 
 // Marker colours
-const COL_RM: [u8; 4] = [255, 50, 50, 255]; // Bunkers RM, bright red
-const COL_LM: [u8; 4] = [60, 130, 255, 255]; // Bunkers LM, blue
-const COL_MEAN: [u8; 4] = [210, 210, 210, 255]; // Mean wind, white/grey
-const COL_CORFIDI_UP: [u8; 4] = [255, 180, 60, 255]; // Corfidi upshear, orange
-const COL_CORFIDI_DN: [u8; 4] = [60, 220, 255, 255]; // Corfidi downshear, cyan
+const COL_RM: [u8; 4] = [255, 50, 50, 255]; // Bunkers RM — bright red
+const COL_LM: [u8; 4] = [60, 130, 255, 255]; // Bunkers LM — blue
+const COL_MEAN: [u8; 4] = [210, 210, 210, 255]; // Mean wind — white/grey
+const COL_CORFIDI_UP: [u8; 4] = [255, 180, 60, 255]; // Corfidi upshear — orange
+const COL_CORFIDI_DN: [u8; 4] = [60, 220, 255, 255]; // Corfidi downshear — cyan
 const COL_SR_WIND: [u8; 4] = [180, 255, 180, 200]; // Storm-relative wind
 
 // Speed rings (knots)
@@ -301,10 +301,10 @@ fn draw_text_2x_with_bg_clamped(
 ///
 /// # Arguments
 ///
-/// * `c`: Target canvas.
-/// * `data`: Pre-computed hodograph data (wind levels, storm motion, etc.).
-/// * `rx`, `ry`: Top-left corner of the panel in canvas coordinates.
-/// * `rw`, `rh`: Panel width and height in pixels.
+/// * `c` — Target canvas.
+/// * `data` — Pre-computed hodograph data (wind levels, storm motion, etc.).
+/// * `rx`, `ry` — Top-left corner of the panel in canvas coordinates.
+/// * `rw`, `rh` — Panel width and height in pixels.
 pub fn draw_hodograph(c: &mut Canvas, data: &HodographData, rx: i32, ry: i32, rw: i32, rh: i32) {
     // ── Panel background ──────────────────────────────────────────
     c.fill_rect(rx, ry, rw, rh, COL_PANEL_BG);
@@ -346,7 +346,7 @@ pub fn draw_hodograph(c: &mut Canvas, data: &HodographData, rx: i32, ry: i32, rw
     for &kt in SPEED_RINGS {
         let r = (kt * scale) as i32;
         c.draw_circle(cx, cy, r, COL_RING);
-        // Label on the right side of each ring: 2x scale for readability
+        // Label on the right side of each ring — 2x scale for readability
         let label = format!("{:.0}", kt);
         let lx = cx + r + 4;
         let ly = cy - FONT_H; // vertically centred on ring
@@ -596,7 +596,7 @@ pub fn render_hodograph(data: &HodographData, width: u32, height: u32) -> Canvas
 }
 
 // =========================================================================
-// Construction helpers: build HodographData from a Profile
+// Construction helpers — build HodographData from a Profile
 // =========================================================================
 
 /// Build [`HodographData`] directly from a sharprs [`Profile`].

@@ -17,6 +17,7 @@ from woof.hex import assets
 
 ROOT = Path(__file__).resolve().parents[1]
 README = ROOT / "README.md"
+HRRRV5 = ROOT / "docs/differentiable/hrrrv5-reference.md"
 FRONT = ROOT.parent / "README.md"
 # (Recast WOOF) these facts are gpuwm-hex's own PyPI page and declaration; woof.hex ships inside recast-woof,
 # whose README and pyproject say its own release and engine, so this tree carries no components/hex/pyproject.toml
@@ -41,8 +42,8 @@ def test_the_long_description_names_this_version_and_engine_range():
     assert f"(`{ENGINE}`)" in text
 
 
-def test_the_long_description_names_every_pinned_pack_and_release():
-    text = " ".join(README.read_text(encoding="utf-8").split())
+def test_the_kernel_reference_names_every_pinned_pack_and_release():
+    text = " ".join((ROOT / "docs/kernel-packs.md").read_text(encoding="utf-8").split())
     section = text[text.index("### Kernel packs"):text.index("### The import namespace")]
     for version, tag, _ in _packs():
         assert ".".join(map(str, version)) in section, version
@@ -85,8 +86,8 @@ def test_the_repository_front_page_states_this_version():
     if not FRONT.is_file():
         pytest.skip("the repository front page is not part of an installed or sdist tree")
     text = FRONT.read_text(encoding="utf-8")
-    assert f"woof hex {VERSION} ports the whole model" in text
-    assert f"## What {VERSION} claims" in text
+    assert f"woof hex {VERSION} requires woof" in text
+    assert f"**New in {VERSION}:**" in text and "tree/docs/gfs-v17.md" in text
     assert f"(`{ENGINE}`)" in text
     assert not re.search(r"woof hex 0\.\d+\.\d+ ports", text.replace(f"woof hex {VERSION} ports", ""))
 
@@ -112,7 +113,7 @@ def test_the_fast_against_exact_figures_are_the_ones_the_command_prints():
 
     from woof.hex import ad_doors
 
-    text = README.read_text(encoding="utf-8")
+    text = HRRRV5.read_text(encoding="utf-8")
     row_name = re.search(r"woof hex sensitivity --row (\S+) --steps (\d+) ", text)
     assert row_name, "the README's 3 km example command"
     row = ad_doors.load_table()["rows"][row_name.group(1)]
@@ -138,7 +139,7 @@ def test_the_pages_name_every_test_direction_adjoint_test_runs():
     directions = (ad_doors.load_table()["doors"]["adjoint-test"].get("directions") or {}).get("order")
     if not directions:
         pytest.skip("the table of this tree names no test directions: its adjoint-test runs the bump alone")
-    for page in (README, ROOT / "docs" / "differentiable" / "README.md"):
+    for page in (HRRRV5, ROOT / "docs" / "differentiable" / "README.md"):
         text = page.read_text(encoding="utf-8")
         missing = [name for name in directions if f"`{name}`" not in text]
         assert not missing, (page.name, missing)

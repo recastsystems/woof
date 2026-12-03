@@ -8,7 +8,7 @@
 //! where the two disagreed the resolution is fail-closed and recorded below,
 //! keyed by the marker each conflict site carries.
 //!
-//! **C1: unknown grid-definition template.**  `grib2::grid_latlon` REFUSES,
+//! **C1 — unknown grid-definition template.**  `grib2::grid_latlon` REFUSES,
 //! naming the template.  The donor returned empty coordinate vectors, which
 //! let an unsupported input decode "successfully" to nothing and reach
 //! sha-bound artifacts as a good decode.  The donor's
@@ -18,7 +18,7 @@
 //! non-decode probes.  A reduced grid with no `pl` array is refused the same
 //! way.
 //!
-//! **C2: IEEE (DRT 5.4) payload length.**  The Section-5 point count is the
+//! **C2 — IEEE (DRT 5.4) payload length.**  The Section-5 point count is the
 //! authority.  Trailing Section-7 bytes beyond `count * width` are TOLERATED
 //! (donor semantics) and dropped by `unpack_message`, which is where the
 //! tolerance is recorded; a payload SHORT of the declared count is REFUSED
@@ -26,13 +26,13 @@
 //! field.  The struct keeps `section5_num_data_points`, so the declared
 //! count stays auditable after the trim.
 //!
-//! **C3: parameter-table lookups.**  Unknown cited or local tables refuse
+//! **C3 — parameter-table lookups.**  Unknown cited or local tables refuse
 //! (gpuwm semantics; `grib1::parameter_entry` returns `Err` naming version,
 //! center and parameter).  Donor rows that resolve through WMO 4.2/4.5 plus
-//! the NCEP extensions merge additively: no row was dropped in either
+//! the NCEP extensions merge additively — no row was dropped in either
 //! direction.
 //!
-//! **C4: mode 1/2 missing values with `bits_per_value == 0`.**  The refusal
+//! **C4 — mode 1/2 missing values with `bits_per_value == 0`.**  The refusal
 //! is retained but SCOPED to where the ambiguity exists: a zero-width
 //! (constant) group, whose reference is simultaneously the only representable
 //! value and the all-ones marker.  It used to refuse every such field,
@@ -41,13 +41,13 @@
 //! complex+spatial missing-value tests exercise them.  See
 //! `grib2::unpack::refuse_ambiguous_constant_group`.
 //!
-//! **C5: longitude spacing on Templates 3.0 and 3.40.**  The other side
+//! **C5 — longitude spacing on Templates 3.0 and 3.40.**  The other side
 //! preferred the DECLARED i-direction increment whenever one was present, to
 //! fix cyclic grids whose first and last longitudes are equal.  Adopted
 //! whole, that regressed real operational placement: a 3072-point Gaussian
 //! row states `Di = 0.117188` for a true `0.1171875` spacing, and taking the
 //! rounded octet at face value walks the last column ~170 m east.  The rule
-//! kept here is the narrow one: endpoints place the row wherever they
+//! kept here is the narrow one — endpoints place the row wherever they
 //! describe a span; the declared increment supplies the spacing only where
 //! they do not (equal endpoints) and the sign on a -i scan.  Both halves are
 //! pinned by tests in `grib2::grid`.

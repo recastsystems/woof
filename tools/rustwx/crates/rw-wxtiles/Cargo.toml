@@ -1,0 +1,27 @@
+# Data tiles for the WOOF globe, written beside the PNG by the same save path.
+[package]
+name = "rw-wxtiles"
+version = "0.1.0"
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+rust-version.workspace = true
+
+[lib]
+name = "rw_wxtiles"
+path = "src/lib.rs"
+
+[[bin]]
+name = "rw_wxtiles"
+path = "src/bin/rw_wxtiles.rs"
+
+[dependencies]
+rayon.workspace = true
+serde_json = { workspace = true }
+flate2 = { version = "1", default-features = false, features = ["rust_backend"] }
+rustwx-render = { path = "../rustwx-render" }
+rustwx-models = { path = "../rustwx-models" }
+rustwx-products = { path = "../rustwx-products" }
+rw-mpas = { path = "../rw-mpas" }
+sha2 = "0.10"
+image = { version = "0.25", default-features = false, features = ["png"] }

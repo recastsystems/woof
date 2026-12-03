@@ -1,0 +1,390 @@
+diff --git a/tools/rustwx/crates/rustwx-products/src/direct.rs b/tools/rustwx/crates/rustwx-products/src/direct.rs
+index c326517d..585f9a6c 100644
+--- a/tools/rustwx/crates/rustwx-products/src/direct.rs
++++ b/tools/rustwx/crates/rustwx-products/src/direct.rs
+@@ -105,6 +105,13 @@ mod cf_units_tests {
+     }
+ }
+ pub use types::AccumulationWindow;
++
++/// The component slugs of a product drawn as a composed canvas of several panels (`cloud_cover_levels`,
++/// `precipitation_type`), or `None` for a product drawn as one field. A composed canvas has no one field to draw as a
++/// bare frame; each of its panels is a product of its own that does.
++pub fn composed_panel_components(slug: &str) -> Option<&'static [&'static str]> {
++    composite::composite_panel_spec(slug).map(|spec| spec.component_slugs)
++}
+ pub(crate) use batch::{
+     prepare_direct_batch_from_loaded, run_direct_batch_from_loaded, run_direct_batch_from_prepared,
+ };
+diff --git a/tools/rustwx/crates/rustwx-products/src/direct/projection.rs b/tools/rustwx/crates/rustwx-products/src/direct/projection.rs
+index 76417cc4..0c20f6e9 100644
+--- a/tools/rustwx/crates/rustwx-products/src/direct/projection.rs
++++ b/tools/rustwx/crates/rustwx-products/src/direct/projection.rs
+@@ -41,11 +41,49 @@ pub fn build_projected_map_with_projection(
+     let mut projected =
+         rustwx_render::build_projected_map_with_options(lat_deg, lon_deg, &options)?;
+     projected.inverse_raster_projection =
+-        inverse_raster_projection_for_latlon_mesh(projection, frame_bounds, lat_deg, lon_deg);
++        presentation_inverse_raster(projection, bounds, frame_bounds, lat_deg, lon_deg);
+     drop_layers_the_frame_is_too_large_for(&mut projected, bounds);
+     Ok(projected)
+ }
+ 
++/// The regular-grid inverse raster of a presentation map: the family the map itself is drawn in.
++///
++/// The map's projection is chosen from the requested bounds; a geographic map's frame is then widened to the canvas
++/// aspect (`frame_bounds`). Choosing the inverse again from the widened frame can name another family: a 95 by 45
++/// degree box over North America is a broad continent (geographic), and its frame widened to 95 by 71 degrees is a
++/// North America Lambert candidate. The fill was then sampled through a Lambert inverse onto a frame laid out in
++/// degrees, so every pixel read one edge column of the grid.
++///
++/// THE BREAKAGE THIS PREVENTS (store-is-the-record proof, 24 Nov 2026): all 603 maps of the 23 Nov 18Z kept store's
++/// 9.3 km tier (-144.5 to -49.5 E, 16.4 to 61.1 N) came out one flat colour or empty and were reported drawn, while
++/// the bare frames of the same store were right. Where both choices agree (every other view) the inverse is exactly
++/// what it was.
++fn presentation_inverse_raster(
++    projection: Option<&GridProjection>,
++    bounds: (f64, f64, f64, f64),
++    frame_bounds: (f64, f64, f64, f64),
++    lat_deg: &[f32],
++    lon_deg: &[f32],
++) -> Option<InverseRasterProjection> {
++    let inverse = inverse_raster_projection_for_latlon_mesh(projection, frame_bounds, lat_deg, lon_deg)?;
++    let drawn = presentation_projection_for_bounds(projection, bounds, projection_presentation_variant());
++    match drawn {
++        Some(drawn) if std::mem::discriminant(&drawn) != std::mem::discriminant(&inverse.projection) => {
++            let mut aligned = inverse_raster_projection_for_latlon_mesh(projection, bounds, lat_deg, lon_deg)?;
++            if std::mem::discriminant(&aligned.projection) != std::mem::discriminant(&drawn) {
++                return None; // no regular-grid inverse of the drawn family: the forward raster draws it
++            }
++            // The frame drawn is the widened one: clip and centre on it, as the inverse did before.
++            aligned.clip_bounds = inverse_raster_clip_bounds(frame_bounds, &aligned.projection);
++            if matches!(aligned.projection, rustwx_render::ProjectionSpec::Geographic) {
++                aligned.reference_longitude_deg = Some(center_longitude_for_bounds(frame_bounds));
++            }
++            Some(aligned)
++        }
++        _ => Some(inverse),
++    }
++}
++
+ /// The short side of a frame, in km, from its geographic bounds.
+ pub fn frame_short_side_km(bounds: (f64, f64, f64, f64)) -> f64 {
+     const KM_PER_DEG: f64 = 111.32;
+@@ -295,7 +333,7 @@ pub fn build_requested_projected_map_with_projection(
+     let mut projected =
+         rustwx_render::build_projected_map_with_options(lat_deg, lon_deg, &options)?;
+     projected.inverse_raster_projection =
+-        inverse_raster_projection_for_latlon_mesh(projection, frame_bounds, lat_deg, lon_deg);
++        presentation_inverse_raster(projection, bounds, frame_bounds, lat_deg, lon_deg);
+     Ok(projected)
+ }
+ 
+@@ -1153,3 +1191,36 @@ mod tests {
+         );
+     }
+ }
++
++#[cfg(test)]
++mod drawn_family_tests {
++    use super::*;
++    use rustwx_core::{GridShape, LatLonGrid};
++
++    /// The 23 Nov 18Z kept store's 9.3 km tier: a broad-continent box drawn geographic, whose frame widened to the
++    /// canvas aspect is a North America Lambert candidate. The inverse raster must be the drawn family.
++    #[test]
++    fn inverse_raster_follows_the_drawn_family_when_the_widened_frame_would_choose_another() {
++        let bounds = (-144.5162, -49.5004, 16.4389, 61.0673);
++        let (nx, ny) = (5usize, 4usize);
++        let mut lat = Vec::new();
++        let mut lon = Vec::new();
++        for j in 0..ny {
++            for i in 0..nx {
++                lat.push((bounds.2 + (bounds.3 - bounds.2) * j as f64 / (ny - 1) as f64) as f32);
++                lon.push((bounds.0 + (bounds.1 - bounds.0) * i as f64 / (nx - 1) as f64) as f32);
++            }
++        }
++        let grid = LatLonGrid::new(GridShape::new(nx, ny).unwrap(), lat, lon).unwrap();
++        let variant = ProjectionPresentationVariant::Adaptive;
++        let drawn = presentation_projection_for_bounds(Some(&GridProjection::Geographic), bounds, variant).unwrap();
++        assert!(matches!(drawn, rustwx_render::ProjectionSpec::Geographic));
++        let frame = presentation_frame_bounds_for_grid(Some(&GridProjection::Geographic), bounds, variant, 1287.0 / 918.0);
++        let widened = presentation_projection_for_bounds(Some(&GridProjection::Geographic), frame, variant).unwrap();
++        assert!(!matches!(widened, rustwx_render::ProjectionSpec::Geographic), "the case needs the widened frame to differ");
++        let inverse = presentation_inverse_raster(Some(&GridProjection::Geographic), bounds, frame, &grid.lat_deg, &grid.lon_deg)
++            .expect("a regular grid keeps its inverse raster");
++        assert!(matches!(inverse.projection, rustwx_render::ProjectionSpec::Geographic));
++        assert_eq!(inverse.reference_longitude_deg, Some(center_longitude_for_bounds(frame)));
++    }
++}
+diff --git a/tools/rustwx/crates/rw-wrfbatch/src/main.rs b/tools/rustwx/crates/rw-wrfbatch/src/main.rs
+index 939fda67..6f4ca0b6 100644
+--- a/tools/rustwx/crates/rw-wrfbatch/src/main.rs
++++ b/tools/rustwx/crates/rw-wrfbatch/src/main.rs
+@@ -2884,13 +2884,27 @@ fn list_products(
+                 code,
+             ));
+         } else {
++            // The plane the recipe draws is the import's own diagnostic stored under the recipe's slug; the refusal
++            // names it, and whether the import writes it at all. THE BREAKAGE THIS PREVENTS (store-is-the-record proof,
++            // 24 Nov 2026): 290 refusals of a kept 18Z store said only "not realized by the wrfout import lane",
++            // naming no plane, so a reader could not tell a store that lost a plane from a recipe no store can draw.
++            let detail = match wrf_process::wrf_core_diagnostic_for_store_name(entry.slug) {
++                Some(diagnostic) => format!(
++                    "not stored: {} (the wrfout import computes it as wrf-core '{diagnostic}' from the frame's 3-D \
++                     state; no stored hour holds it)",
++                    entry.slug
++                ),
++                None => format!(
++                    "not realized by the wrfout import lane: it writes no '{}' plane (wrf-core has no diagnostic \
++                     of that name), so no store it writes can draw this recipe",
++                    entry.slug
++                ),
++            };
+             rows.push((
+                 entry.slug.to_string(),
+                 kind,
+                 "excluded",
+-                "not realized by the wrfout import lane (no matching \
+-                 wrf-core diagnostic is stored under this recipe slug)"
+-                    .to_string(),
++                detail,
+                 "not-realized-by-import",
+             ));
+         }
+@@ -3021,6 +3035,27 @@ fn list_products(
+         }
+     }
+ 
++    // Asked with --bare-frame, a product drawn as a composed canvas of several panels has no one field to lay on the
++    // box: it is listed as excluded, naming its panels (each a product of its own that does draw as a frame), so
++    // `all` leaves it out and a caller refuses it before anything is drawn. THE BREAKAGE THIS PREVENTS
++    // (store-is-the-record proof, 24 Nov 2026): `redraw --products all --bare-frame` planned cloud_cover_levels and
++    // precipitation_type, which then failed mid-draw on every view (49 FAILED lines, the redraw exit 1).
++    if rustwx_render::bare_frame::installed().is_some() {
++        for (slug, _kind, status, detail, code) in rows.iter_mut() {
++            if let Some(components) = rustwx_products::direct::composed_panel_components(slug) {
++                if *status == "renderable" {
++                    *status = "excluded";
++                    *detail = format!(
++                        "a composed canvas of {} panels, not one field, so it has no bare frame; its panels draw as \
++                         frames by their own slugs: {}",
++                        components.len(),
++                        components.join(", ")
++                    );
++                    *code = "composed-no-bare-frame";
++                }
++            }
++        }
++    }
+     let mut counts = std::collections::BTreeMap::<&str, usize>::new();
+     for (slug, kind, status, detail, code) in &rows {
+         *counts.entry(status).or_default() += 1;
+diff --git a/tools/rustwx/crates/rw-wrfbatch/src/wrf_process.rs b/tools/rustwx/crates/rw-wrfbatch/src/wrf_process.rs
+index 34b80ce3..ea39e439 100644
+--- a/tools/rustwx/crates/rw-wrfbatch/src/wrf_process.rs
++++ b/tools/rustwx/crates/rw-wrfbatch/src/wrf_process.rs
+@@ -3149,6 +3149,8 @@ fn read_wrf_products(
+         }
+     }
+ 
++    push_model_own_planes(&mut fields, file, timeidx, &grid, projection.clone(), options);
++
+     derived_diagnostics::compute(&mut fields, file, timeidx, &grid, projection.clone(), options);
+ 
+     // Release wrf-core's per-timestep intermediate cache before the caller
+@@ -3184,6 +3186,177 @@ fn read_wrf_products(
+     Ok(fields)
+ }
+ 
++/// The model's own 2-D fields standing in for the planes this import computes from 3-D state, when a frame carries
++/// no 3-D state to compute them and does carry the model's own (a hex frame converted from MPAS diag files alone,
++/// whose record planes are `MPAS_<NAME>`, rw-mpas record field set).
++///
++/// Each row is used only when the import wrote no plane of that name, so a frame with its 3-D state imports exactly
++/// as before. Each plane taken this way is named in the hour's notes with the field it came from.
++///
++/// THE BREAKAGE THIS PREVENTS (store-is-the-record proof, 24 Nov 2026): the 23 Nov 18Z live cycle was kept from its
++/// diag files (its history files never left the rented machine). Its store held the model's own sea-level pressure,
++/// precipitable water, 1 km reflectivity and 50 to 925 hPa height, temperature, dewpoint, humidity and winds, yet
++/// about 25 styled maps (MSLP and winds, the 250 to 925 mb charts, precipitable water, 2 m dewpoint and humidity,
++/// 1 km reflectivity) were refused "not stored", drawable only as generic `var:` maps.
++fn push_model_own_planes(
++    fields: &mut WrfHourFields,
++    file: &WrfFile,
++    timeidx: usize,
++    grid: &LatLonGrid,
++    projection: Option<GridProjection>,
++    options: &WrfProcessOptions,
++) {
++    let cells = grid.lat_deg.len();
++    let have = |fields: &WrfHourFields, name: &str| fields.canonical.iter().any(|(stored, _)| stored == name);
++    let read = |source: &str| -> Option<Vec<f32>> {
++        compute_var(file, source, timeidx, None)
++            .ok()
++            .and_then(|output| single_plane(output, cells).ok())
++            .map(|(values, _units)| values)
++    };
++    let mut taken: Vec<String> = Vec::new();
++    let mut take = |fields: &mut WrfHourFields, store: &str, selector: FieldSelector, units: &str, sources: &[String],
++                    adjust: &dyn Fn(Vec<f32>) -> Vec<f32>| {
++        if have(fields, store) || !options.should_process(store, Some(store), WrfProductGroup::Core) {
++            return;
++        }
++        for source in sources {
++            if let Some(values) = read(source) {
++                push_canonical_values(fields, grid, projection.clone(), store, selector, units, adjust(values));
++                taken.push(format!("{store} <- {source}"));
++                return;
++            }
++        }
++    };
++    let same = |values: Vec<f32>| values;
++    let terrain: Option<Vec<f32>> = file
++        .terrain(timeidx)
++        .ok()
++        .filter(|z| z.len() == cells)
++        .map(|z| z.iter().map(|&v| v as f32).collect());
++    // Sea-level pressure, smoothed over high ground exactly as the computed one is (crate::mslp_smoothing).
++    let smoothed = |mut values: Vec<f32>| {
++        if let Some(terrain) = &terrain {
++            crate::mslp_smoothing::display_mslp(
++                &mut values,
++                terrain,
++                &grid.lat_deg,
++                &grid.lon_deg,
++                grid.shape.nx,
++                grid.shape.ny,
++            );
++        }
++        values
++    };
++    take(fields, "mslp", core_field_selector("mslp"), "Pa", &["MPAS_MSLP".to_string()], &smoothed);
++    take(fields, "pwat", core_field_selector("pwat"), "mm", &["MPAS_PRECIPW".to_string()], &same);
++    take(
++        fields,
++        REFLECTIVITY_1KM_STORE,
++        reflectivity_1km_selector(),
++        "dBZ",
++        &["MPAS_REFL10CM_1KM".to_string()],
++        &same,
++    );
++    // The chart levels, from the model's own isobaric diagnostics (and its z/t_isobaric levels for height and
++    // temperature where the named levels stop). Absolute vorticity is the relative vorticity the model writes on its
++    // vertices (the record set's cell mean of each cell's corners) plus the Coriolis parameter.
++    let coriolis: Vec<f32> = grid
++        .lat_deg
++        .iter()
++        .map(|&lat| (2.0 * 7.292_115e-5 * (lat as f64).to_radians().sin()) as f32)
++        .collect();
++    let plus_f = |values: Vec<f32>| values.iter().zip(&coriolis).map(|(v, f)| v + f).collect::<Vec<f32>>();
++    for level in ISOBARIC_RECIPE_LEVELS_HPA {
++        let rows: [(CanonicalField, &str, Vec<String>); 7] = [
++            (
++                CanonicalField::GeopotentialHeight,
++                "gpm",
++                vec![format!("MPAS_HEIGHT_{level}HPA"), format!("MPAS_Z_ISOBARIC_{level}HPA")],
++            ),
++            (
++                CanonicalField::Temperature,
++                "K",
++                vec![format!("MPAS_TEMPERATURE_{level}HPA"), format!("MPAS_T_ISOBARIC_{level}HPA")],
++            ),
++            (CanonicalField::Dewpoint, "K", vec![format!("MPAS_DEWPOINT_{level}HPA")]),
++            (CanonicalField::UWind, "m/s", vec![format!("MPAS_UZONAL_{level}HPA")]),
++            (CanonicalField::VWind, "m/s", vec![format!("MPAS_UMERIDIONAL_{level}HPA")]),
++            (CanonicalField::RelativeHumidity, "%", vec![format!("MPAS_RELHUM_{level}HPA")]),
++            (CanonicalField::AbsoluteVorticity, "s-1", vec![format!("MPAS_VORTICITY_{level}HPA")]),
++        ];
++        for (field, units, sources) in rows {
++            let selector = FieldSelector::isobaric(field, level);
++            let store = selector.key();
++            if field == CanonicalField::AbsoluteVorticity {
++                take(fields, &store, selector, units, &sources, &plus_f);
++            } else {
++                take(fields, &store, selector, units, &sources, &same);
++            }
++        }
++    }
++    // 2 m dewpoint and humidity from the frame's own Q2 and T2, as wrf-core computes them (dp2m, rh2m), with the
++    // surface pressure the frame lacks from the hypsometric equation, down from the lowest of the model's own isobaric
++    // levels at least 250 m clear of the ground (its height and temperature; the layer's mean virtual temperature from
++    // that level and T2). A level below the ground is the model's extrapolation and is not used: interpolating through
++    // them read the surface pressure 15 % high at 1.5 to 2.5 km and 39 % high above (California run, F006, against the
++    // model's own surface pressure); this way the error is 0.21 % at the 99th percentile and the dewpoint's 0.03 K
++    // (0.14 K at worst). The surface pressure itself is not stored: the soundings read that plane as the model's.
++    if !have(fields, "dewpoint_2m") || !have(fields, "relative_humidity_2m") {
++        let q2 = read("Q2");
++        let t2 = read("T2");
++        let mut levels: Vec<(f64, Vec<f32>, Vec<f32>)> = Vec::new();
++        for level in [1000u16, 925, 850, 700, 500, 250, 200, 100, 50] {
++            if let (Some(height), Some(temperature)) =
++                (read(&format!("MPAS_HEIGHT_{level}HPA")), read(&format!("MPAS_TEMPERATURE_{level}HPA")))
++            {
++                levels.push((f64::from(level) * 100.0, height, temperature));
++            }
++        }
++        if let (Some(q2), Some(t2), Some(terrain)) = (q2, t2, terrain.as_ref()) {
++            if !levels.is_empty() {
++                let mut dew = vec![f32::NAN; cells];
++                let mut rh = vec![f32::NAN; cells];
++                for c in 0..cells {
++                    let ground = terrain[c] as f64;
++                    let q = q2[c] as f64;
++                    let t_k = t2[c] as f64;
++                    if !ground.is_finite() || !q.is_finite() || !t_k.is_finite() {
++                        continue;
++                    }
++                    let Some(p_pa) = levels.iter().find_map(|(p, z, t)| {
++                        let (z, t) = (z[c] as f64, t[c] as f64);
++                        (z.is_finite() && t.is_finite() && z - ground >= 250.0).then(|| {
++                            let virtual_mean = 0.5 * (t_k + t) * (1.0 + 0.61 * q);
++                            p * (9.80665 * (z - ground) / (287.04 * virtual_mean)).exp()
++                        })
++                    }) else {
++                        continue;
++                    };
++                    dew[c] = (wrf_core::diag::moisture::dewpoint_2m_c(q, p_pa) + 273.15) as f32;
++                    let t_c = t_k - 273.15;
++                    let e = q * (p_pa / 100.0) / (0.622 + q);
++                    let es = 6.112 * (17.67 * t_c / (t_c + 243.5)).exp();
++                    rh[c] = (e / es * 100.0).clamp(0.0, 100.0) as f32;
++                }
++                let source = "Q2, T2 and a hypsometric surface pressure (MPAS isobaric level 250 m clear of the ground)";
++                for (store, units, values) in [("dewpoint_2m", "K", dew), ("relative_humidity_2m", "%", rh)] {
++                    if !have(fields, store) && options.should_process(store, Some(store), WrfProductGroup::Core) {
++                        push_canonical_values(fields, grid, projection.clone(), store, core_field_selector(store), units, values);
++                        taken.push(format!("{store} <- {source}"));
++                    }
++                }
++            }
++        }
++    }
++    if !taken.is_empty() {
++        fields.notes.push(format!(
++            "model's own fields stand in for planes the frame has no 3-D state to compute: {}",
++            taken.join("; ")
++        ));
++    }
++}
++
+ /// Add every heavy (ECAPE-class) recipe grid the shared lane realizes and
+ /// this hour does not already carry under that slug, so wrf-core's own
+ /// authoritative diagnostics keep their names and only the gaps are filled.
+@@ -4396,6 +4569,16 @@ fn derived_name(wrf_name: &str, split_index: Option<usize>) -> String {
+         .unwrap_or_else(|| format!("wrf_{base}"))
+ }
+ 
++/// The wrf-core diagnostic whose 2-D result the wrfout import stores under the plane `store_name` (a derived recipe's
++/// slug: `sbcape` is wrf-core `sbcape`), or `None` when the import writes no such plane at all. The product list
++/// names the plane a derived recipe lacks with it.
++pub fn wrf_core_diagnostic_for_store_name(store_name: &str) -> Option<&'static str> {
++    VARS.iter()
++        .filter(|def| def.dim == VarDim::TwoD)
++        .find(|def| derived_name(def.name, None) == store_name)
++        .map(|def| def.name)
++}
++
+ /// Canonical store names for authoritative raw-wrfout diagnostics. The
+ /// post-processed approximation tests strip their mandatory `approx_` prefix
+ /// and verify the remaining diagnostic family against this map.

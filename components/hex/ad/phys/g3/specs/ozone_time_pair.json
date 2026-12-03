@@ -1,0 +1,56 @@
+{
+  "kernel": "ozone_time_pair",
+  "engine": "hex",
+  "file": "tree/src/hexcore/mpasphys/radshared_v842.py",
+  "line": 462,
+  "route": "hand",
+  "mode": "exact",
+  "launch": {
+    "grid": "capture",
+    "block": "capture",
+    "shared_bytes": 0
+  },
+  "args": [
+    {"name": "n", "field_id": 0, "role": "scalar", "dtype": "i32", "shape": "scalar", "active": false, "inactive_reason": "launch scalar (nlev * nc)"},
+    {"name": "nc", "field_id": 1, "role": "scalar", "dtype": "i32", "shape": "scalar", "active": false, "inactive_reason": "launch scalar (nCellsSolve)"},
+    {"name": "julian", "field_id": 2, "role": "scalar", "dtype": "f32", "shape": "scalar", "active": false, "inactive_reason": "launch scalar (calendar day)"},
+    {"name": "monthly", "field_id": 3, "role": "in", "dtype": "f32", "shape": [2, "n"], "active": true},
+    {"name": "out", "field_id": 4, "role": "out", "dtype": "f32", "shape": ["n"], "active": true, "overwrite": "full"}
+  ],
+  "saved": [],
+  "branches": [],
+  "tables": [],
+  "refusal": {"nonfinite": false, "named": ["ozone_time_pair: out aliases monthly or nc <= 0"]},
+  "tape_bytes": 0,
+  "precision": "derivative weights and accumulations in binary64 from binary32 calendar julian, rounded once on store (+0.0)",
+  "launch_abi": {
+    "schema": "ad.entry/v1",
+    "launch_order": {"tl": ["tl"], "ad": ["ad"]},
+    "entries": {
+      "tl": {
+        "function": "ozone_time_pair__tl",
+        "geometry": "forward",
+        "args": [
+          {"bind": "scalar", "arg": "n"},
+          {"bind": "scalar", "arg": "nc"},
+          {"bind": "scalar", "arg": "julian"},
+          {"bind": "tangent", "arg": "monthly", "field_id": 3, "io": "in"},
+          {"bind": "tangent", "arg": "out", "field_id": 4, "io": "out"},
+          {"bind": "failure", "slots": 1, "source_ids": ["ozone_time_pair: out aliases monthly or nc <= 0"]}
+        ]
+      },
+      "ad": {
+        "function": "ozone_time_pair__ad",
+        "geometry": "forward",
+        "args": [
+          {"bind": "scalar", "arg": "n"},
+          {"bind": "scalar", "arg": "nc"},
+          {"bind": "scalar", "arg": "julian"},
+          {"bind": "adjoint", "arg": "monthly", "field_id": 3, "io": "accumulate"},
+          {"bind": "adjoint", "arg": "out", "field_id": 4, "io": "inout"},
+          {"bind": "failure", "slots": 1, "source_ids": ["ozone_time_pair: out aliases monthly or nc <= 0"]}
+        ]
+      }
+    }
+  }
+}

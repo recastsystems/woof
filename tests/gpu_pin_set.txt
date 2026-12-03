@@ -202,3 +202,41 @@ tests/test_gfs_pbl_wrf461_gpu.py::test_the_kernel_reproduces_every_oracle_word_s
 tests/test_gfs_pbl_wrf461_gpu.py::test_a_one_bit_change_in_one_kernel_constant_is_caught
 tests/test_gfs_pbl_wrf461_gpu.py::test_a_chunked_launch_equals_a_single_one
 tests/test_gfs_pbl_wrf461_gpu.py::test_gfs_restart_continuation_preserves_every_word
+# woof.ad (3.0.7): the four derivative gates on woof's own coriolis_curvature
+# and add_diff2 kernels at the release-cut size: states captured now from a
+# 48 x 48 x 40 forecast through the launch observer; G1 primal within 1e-4
+# relative of the engine kernel, G2 dot test 2e-5 (float32) and 1e-12
+# (float64), G3 a Taylor or first-order pass over 15 sizes against the engine
+# kernel for one call and a 6-call window, G4 zero bytes differing and zero
+# in zero out, the checkpointed window gradient equal byte for byte at 1, 3
+# and 6 slots with the optimal forward-step count, and the racing scatter mode
+# and an overflowing tape refused.
+tests/test_ad_selftest_gpu.py::test_selftest_release_size
+# woof.ad.regional (3.0.7): the regional adjoint's gates on storm32 (32 x 32 x 35,
+# 3 km, 15 s, window after 40 engine steps) through `woof adjoint-test`: G1 the
+# recorded forward byte-identical to the engine with nothing attached (and to the
+# released wheel when WOOF_AD_REFERENCE_PYTHON names its interpreter), G2 per
+# kernel, G3 over 9 sizes and 4 decades for six direction sets at 1 and 6 steps
+# (no 'fail'), G4, and the checkpointed 6-step gradient byte-equal at 3 and 6
+# slots; then radiation every step and the filter off at 6 steps.
+tests/test_ad_regional_gpu.py::test_regional_gates_release_size
+tests/test_ad_regional_gpu.py::test_regional_gates_real_domain_one_step
+tests/test_ad_regional_gpu.py::test_regional_gates_radiation_every_step_and_filter_off
+# The map-factor acoustic kernels (advance_mu_th_msf, advance_w_phi_msf), which every
+# real projected domain runs and no map-factor-1 case launches: the gates on storm32-msf
+# (storm32 with map factors 1.01 to 1.05), and per kernel tests 1 to 4 (the engine's
+# kernel rerun byte for byte, Taylor against a double build of acoustic.cu, dot test in
+# double and single, repeat and zero) through tools/ad/regional/msf_kernel_check.py.
+tests/test_ad_regional_gpu.py::test_regional_gates_map_factors
+tests/test_ad_regional_msf_gpu.py
+# A real (projected, HRRR-started) domain's needs: the float64 shortwave input entry, the stop by
+# name on a kernel with no handler, and G2 giving every written output a cotangent; the checkpointed
+# gradient byte-equal to the recorded one when radiation is called mid-window (the held radiation
+# tendencies share one buffer); and a window that calls radiation then holds it refused by name.
+tests/test_ad_regional_realdomain_gpu.py
+tests/test_ad_regional_gpu.py::test_regional_checkpoint_radiation_after_step0
+tests/test_ad_regional_gpu.py::test_a_window_holding_radiation_is_refused_by_name
+# The tape that fits a 400 x 400 x 49 radiation window on one card (copies spilled to host, dropped
+# temporaries swept, slots in host memory): storm32, 6 steps over a radiation call, recorded and at 2
+# slots, all of it on against all of it off, 0 bytes differing.
+tests/test_ad_regional_gpu.py::test_spilled_tape_swept_temporaries_and_host_slots_give_the_same_bytes

@@ -199,7 +199,7 @@ def test_rap_extends_to_f51_on_the_off_synoptic_cycles(cycle_hour, last_lead):
 
 @pytest.mark.parametrize("cycle_hour,count,last_lead", [
     (0, 93, 120),    # hourly to 78, then three-hourly to 120
-    (3, 34, 48),     # hourly to 30, then six-hourly to 48
+    (3, 52, 51),     # v1 tree (content.log, 2026-11-25): hourly to 51
 ])
 def test_icon_eu_ladders_match_the_measured_dwd_listing(
         cycle_hour, count, last_lead):
@@ -473,26 +473,64 @@ def test_only_producers_with_step0_statics_declare_them():
     assert step0_rows == ["gem-gdps", "gem-hrdps", "gem-rdps", "hrrr-native", "hrrr-prs"]
 
 
-def test_icon_eu_expands_125_field_objects_a_lead_plus_two_invariants():
+def test_icon_eu_expands_125_field_objects_a_lead_plus_four_invariants():
     plan = fetch_routes.resolve_request(
         "icon-eu", cycle=datetime(2026, 8, 17, 0), hours=6)
-    # The exact census the 6 h battery downloaded by hand: 125 x 7 + 2.
-    assert len(plan.objects) == 877
-    urls = {obj.url for obj in plan.objects}
-    base = "https://opendata.dwd.de/weather/nwp/icon-eu/grib/00"
-    assert (f"{base}/t/icon-eu_europe_regular-lat-lon_pressure-level_"
-            "2026081700_000_850_T.grib2.bz2") in urls
-    assert (f"{base}/t_2m/icon-eu_europe_regular-lat-lon_single-level_"
-            "2026081700_003_T_2M.grib2.bz2") in urls
-    assert (f"{base}/w_so/icon-eu_europe_regular-lat-lon_soil-level_"
-            "2026081700_006_243_W_SO.grib2.bz2") in urls
-    assert (f"{base}/hsurf/icon-eu_europe_regular-lat-lon_time-invariant_"
-            "2026081700_HSURF.grib2.bz2") in urls
+    # 125 field objects at each of 7 leads, FR_LAND and HSURF, and the
+    # native grid's CLAT and CLON: 125 x 7 + 4.
+    assert len(plan.objects) == 879
+    by_url = {obj.url: obj.relpath for obj in plan.objects}
+    base = "https://opendata.dwd.de/weather/nwp/v1/m/icon-eu/p"
+    run = "r/2026-08-17T00:00/s"
+    # DWD's v1 keys, every one written under its retired object name less
+    # .bz2: pressure in Pa remotely and hPa locally, soil as a layer top in
+    # metres remotely and the old integer locally.
+    assert by_url[f"{base}/T/lvt1/100/lv1/85000/{run}/PT000H00M.grib2"] == (
+        "icon-eu_europe_icosahedral_pressure-level_2026081700_000_850_T.grib2")
+    assert by_url[f"{base}/T_2M/{run}/PT003H00M.grib2"] == (
+        "icon-eu_europe_icosahedral_single-level_2026081700_003_T_2M.grib2")
+    assert by_url[f"{base}/W_SO/lvt1/106/lv1/2.43/{run}/PT006H00M.grib2"] == (
+        "icon-eu_europe_icosahedral_soil-level_2026081700_006_243_W_SO.grib2")
+    assert by_url[f"{base}/T_SO/lvt1/106/lv1/0.005/{run}/PT006H00M.grib2"] == (
+        "icon-eu_europe_icosahedral_soil-level_2026081700_006_5_T_SO.grib2")
+    for field in ("HSURF", "FR_LAND", "CLAT", "CLON"):
+        assert by_url[f"{base}/{field}/{run}/PT000H00M.grib2"] == (
+            f"icon-eu_europe_icosahedral_time-invariant_2026081700_{field}.grib2")
+    assert len(set(by_url.values())) == len(by_url)
     # HSURF is the terrain supplement; FR_LAND rides in with the state.
     assert [path.name for path in plan.supplement_files] == [
-        "icon-eu_europe_regular-lat-lon_time-invariant_2026081700_"
-        "HSURF.grib2.bz2"]
+        "icon-eu_europe_icosahedral_time-invariant_2026081700_HSURF.grib2"]
     assert plan.supplement_role == "icon_eu_invariant_surface"
+
+
+def test_a_local_template_naming_two_objects_alike_is_refused(monkeypatch):
+    """Every v1 key ends in PT{FFF}H00M.grib2, so a local template that
+    dropped the field would write a lead's objects over one another."""
+
+    from dataclasses import replace
+    route = fetch_routes.route_for("icon-eu")
+    row = replace(route.files[0], local="icon-eu_{YYYYMMDDHH}_{FFF}.grib2")
+    from types import MappingProxyType
+    monkeypatch.setattr(fetch_routes, "_ROUTES", MappingProxyType(
+        {**fetch_routes._ROUTES,
+         "icon-eu": replace(route, files=(row,) + route.files[1:])}))
+    with pytest.raises(ValueError, match="both render the local name"):
+        fetch_routes.resolve_request("icon-eu", cycle=datetime(2026, 8, 17, 0), hours=1)
+
+
+@pytest.mark.parametrize("group,why", [
+    ({"names": ["T"], "levels": [850, 500], "remote_level_type": 100,
+      "remote_levels": ["85000"]}, "one spelling per level"),
+    ({"names": ["T"], "levels": [850], "remote_levels": ["85000"]},
+     "one spelling per level"),
+    ({"names": ["T"], "levels": [850], "remote_level_type": 100,
+      "remote_levels": ["85000/../x"]}, "plain decimal number"),
+    ({"names": ["T"], "levels": None, "remote_level_type": 100}, "no levels"),
+    ({"names": ["T"], "levels": [1], "remote_level_type": 300}, "0..255"),
+])
+def test_a_remote_level_spelling_the_planner_cannot_render_is_refused_at_load(group, why):
+    with pytest.raises(ValueError, match=why):
+        fetch_routes._check_remote_levels("icon-eu", "field", group)
 
 
 def test_icon_d2_expands_model_levels_and_all_height_interfaces():
@@ -502,26 +540,31 @@ def test_icon_d2_expands_model_levels_and_all_height_interfaces():
     # per lead, then 66 height interfaces and five other invariants.
     assert plan.leads == (0, 1, 2, 3)
     assert len(plan.objects) == 675 * 4 + 71
-    urls = {obj.url for obj in plan.objects}
-    base = "https://opendata.dwd.de/weather/nwp/icon-d2/grib/12"
-    # The names DWD publishes, lower-case, with "2d" for single-level
-    # objects and "000_0" for the time-invariant ones.
-    assert (f"{base}/t/icon-d2_germany_icosahedral_model-level_"
-            "2026092712_000_1_t.grib2.bz2") in urls
-    assert (f"{base}/t_2m/icon-d2_germany_icosahedral_single-level_"
-            "2026092712_003_2d_t_2m.grib2.bz2") in urls
-    assert (f"{base}/t_so/icon-d2_germany_icosahedral_soil-level_"
-            "2026092712_002_5_t_so.grib2.bz2") in urls
-    assert (f"{base}/w_so/icon-d2_germany_icosahedral_soil-level_"
-            "2026092712_001_729_w_so.grib2.bz2") in urls
+    by_url = {obj.url: obj.relpath for obj in plan.objects}
+    urls = set(by_url)
+    base = "https://opendata.dwd.de/weather/nwp/v1/m/icon-d2/p"
+    run = "r/2026-09-27T12:00/s"
+    # DWD's v1 keys (upper-case parameters, model levels as lvt1/150),
+    # written under the retired tree's lower-case names less .bz2, with
+    # "2d" for single-level objects and "000_0" for the time-invariant ones.
+    assert by_url[f"{base}/T/lvt1/150/lv1/1/{run}/PT000H00M.grib2"] == (
+        "icon-d2_germany_icosahedral_model-level_2026092712_000_1_t.grib2")
+    assert by_url[f"{base}/T_2M/{run}/PT003H00M.grib2"] == (
+        "icon-d2_germany_icosahedral_single-level_2026092712_003_2d_t_2m.grib2")
+    assert by_url[f"{base}/T_SO/lvt1/106/lv1/0.005/{run}/PT002H00M.grib2"] == (
+        "icon-d2_germany_icosahedral_soil-level_2026092712_002_5_t_so.grib2")
+    assert by_url[f"{base}/W_SO/lvt1/106/lv1/7.29/{run}/PT001H00M.grib2"] == (
+        "icon-d2_germany_icosahedral_soil-level_2026092712_001_729_w_so.grib2")
+    assert by_url[f"{base}/HHL/lvt1/150/lv1/66/{run}/PT000H00M.grib2"] == (
+        "icon-d2_germany_icosahedral_time-invariant_2026092712_000_66_hhl.grib2")
     for field in ("hsurf", "fr_land", "fr_ice", "clat", "clon"):
-        assert (f"{base}/{field}/icon-d2_germany_icosahedral_time-invariant_"
-                f"2026092712_000_0_{field}.grib2.bz2") in urls
+        assert by_url[f"{base}/{field.upper()}/{run}/PT000H00M.grib2"] == (
+            f"icon-d2_germany_icosahedral_time-invariant_2026092712_000_0_{field}.grib2")
     assert not any("regular-lat-lon" in url for url in urls)
-    assert not any("_150_" in url or "_100_" in url for url in urls)
+    assert not any("lvt1/100" in url for url in urls)
     assert [path.name for path in plan.supplement_files] == [
         "icon-d2_germany_icosahedral_time-invariant_2026092712_000_0_"
-        "hsurf.grib2.bz2"]
+        "hsurf.grib2"]
     assert plan.supplement_role == "icon_d2_invariant_surface"
 
 

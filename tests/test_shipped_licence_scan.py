@@ -173,8 +173,12 @@ _EXPLAINED: dict[str, tuple[frozenset[str], str]] = {
     # (WOOF 1.1.7) the hex model's copy of the same CCCL text, byte for byte
     # (libcu++ cuda::barrier in the RRFS smoke workers; hex NOTICE section 16)
     "licenses/LICENSE.libcudacxx": (frozenset({"gpl-id"}), _WHY_CCCL),
+    # (WOOF 1.2.0) hex 0.7.0's store, sounding and column helpers link self_cell (Apache-2.0 OR GPL-2.0-only,
+    # Apache-2.0 taken), whose source carries the GPL-2.0 text the inventory reproduces; its section 3(c) is the
+    # "noncommercial distribution" the non-commercial marker reads.
     "licenses/THIRD-PARTY-LICENSES-helper-binaries.txt": (
-        frozenset({"gpl-id"}), _WHY_HEX_HELPERS),
+        frozenset({"gpl-id", "gpl-title", "non-commercial"}),
+        _WHY_HEX_HELPERS + "; " + _WHY_GPL_TEXT),
     "woof/hex/data/mpasphys-native/mpas-source-rrfs-44c0849.json": (
         frozenset({"gpl-id"}), _WHY_RRFS_SKIP),
     "woof/hex/mpasphys/resources_build.py": (

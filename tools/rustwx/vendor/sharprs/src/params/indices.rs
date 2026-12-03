@@ -21,7 +21,7 @@ use crate::constants::{ROCP, ZEROCNK};
 use crate::profile::{self, Profile};
 
 // ═══════════════════════════════════════════════════════════════════════════
-// Private helpers: thin wrappers so index code reads cleanly
+// Private helpers — thin wrappers so index code reads cleanly
 // ═══════════════════════════════════════════════════════════════════════════
 
 /// Celsius to Kelvin.
@@ -398,7 +398,7 @@ pub fn mean_relh(prof: &Profile, pbot: Option<f64>, ptop: Option<f64>) -> Option
 /// Environmental lapse rate (°C km⁻¹) between two levels.
 ///
 /// When `pres_coords` is `true`, `lower` and `upper` are pressure levels
-/// (hPa): `lower` is the higher pressure (lower altitude).
+/// (hPa) — `lower` is the higher pressure (lower altitude).
 /// When `false`, they are heights in metres AGL.
 ///
 /// Uses virtual temperature.  Positive values indicate temperature
@@ -562,12 +562,12 @@ pub fn inversion(prof: &Profile) -> Option<Inversion> {
 ///
 /// 1. Compute the mean mixing ratio in the lowest 100 hPa.
 /// 2. Follow the saturation mixing-ratio line upward to where it intersects
-///    the environmental temperature profile: this is the CCL.
+///    the environmental temperature profile — this is the CCL.
 /// 3. Descend dry-adiabatically from the CCL back to the surface to obtain
 ///    the convective temperature.
 ///
 /// The full SHARPpy version (`convective_temp`) iteratively lifts parcels
-/// with increasing surface temperature until CINH is eliminated: that
+/// with increasing surface temperature until CINH is eliminated — that
 /// requires a complete CAPE routine.  This CCL-based estimate gives
 /// equivalent results for most soundings and is self-contained.
 pub fn conv_t(prof: &Profile) -> Option<f64> {
@@ -687,22 +687,22 @@ pub fn thetae_diff(prof: &Profile) -> Option<f64> {
 // Large Hail Parameter (LHP)
 // ═══════════════════════════════════════════════════════════════════════════
 
-/// Large Hail Parameter (LHP): Johnson and Sugden (2014), EJSSM.
+/// Large Hail Parameter (LHP) — Johnson and Sugden (2014), EJSSM.
 ///
 /// Requires pre-computed kinematic and parcel parameters since the full
 /// calculation depends on storm motion, effective-inflow layer, and CAPE.
 ///
 /// ## Inputs
 ///
-/// - `mucape`, Most-Unstable CAPE (J kg⁻¹)
-/// - `mag06_shr`, 0–6 km bulk shear magnitude (m s⁻¹)
-/// - `lr75`, 700–500 hPa lapse rate (°C km⁻¹)
-/// - `hgz_thickness`, Thickness of the Hail Growth Zone (−10 °C to −30 °C)
+/// - `mucape` — Most-Unstable CAPE (J kg⁻¹)
+/// - `mag06_shr` — 0–6 km bulk shear magnitude (m s⁻¹)
+/// - `lr75` — 700–500 hPa lapse rate (°C km⁻¹)
+/// - `hgz_thickness` — Thickness of the Hail Growth Zone (−10 °C to −30 °C)
 ///   in metres
-/// - `shear_el`, Shear magnitude from surface to EL (m s⁻¹)
-/// - `grw_alpha_el`, Angle between EL wind direction and 3–6 km mean wind
+/// - `shear_el` — Shear magnitude from surface to EL (m s⁻¹)
+/// - `grw_alpha_el` — Angle between EL wind direction and 3–6 km mean wind
 ///   direction (degrees)
-/// - `srw_alpha_mid`, Angle between 3–6 km and 0–1 km storm-relative wind
+/// - `srw_alpha_mid` — Angle between 3–6 km and 0–1 km storm-relative wind
 ///   directions (degrees)
 ///
 /// Returns 0 when MUCAPE < 400 J kg⁻¹ or 0–6 km shear < 14 m s⁻¹.
@@ -746,7 +746,7 @@ pub fn lhp(
 
 /// Dendritic Growth Zone pressures `(pbot, ptop)` in hPa.
 ///
-/// The DGZ spans the −12 °C to −17 °C temperature layer: the regime where
+/// The DGZ spans the −12 °C to −17 °C temperature layer — the regime where
 /// dendritic (snowflake) ice crystal growth is most efficient.
 ///
 /// If either temperature level cannot be found, the surface pressure is
@@ -834,7 +834,7 @@ pub fn temp_lvl(prof: &Profile, target_temp: f64, use_wetbulb: bool) -> Option<f
 // Wet-Bulb Zero Height
 // ═══════════════════════════════════════════════════════════════════════════
 
-/// Height (m AGL) of the wet-bulb zero level, where the wet-bulb
+/// Height (m AGL) of the wet-bulb zero level — where the wet-bulb
 /// temperature first reaches 0 °C.
 ///
 /// Important for hail-size estimation and precipitation-type
@@ -850,7 +850,7 @@ pub fn wet_bulb_zero(prof: &Profile) -> Option<f64> {
 // Coniglio MCS Maintenance Parameter (MMP)
 // ═══════════════════════════════════════════════════════════════════════════
 
-/// MCS Maintenance Probability (MMP): Coniglio et al. (2006).
+/// MCS Maintenance Probability (MMP) — Coniglio et al. (2006).
 ///
 /// Logistic regression:
 ///
@@ -860,7 +860,7 @@ pub fn wet_bulb_zero(prof: &Profile) -> Option<f64> {
 ///
 /// | Coefficient | Value | Units |
 /// |---|---|---|
-/// | a₀ | 13.0 | - |
+/// | a₀ | 13.0 | — |
 /// | a₁ | −4.59 × 10⁻² | m⁻¹ s |
 /// | a₂ | −1.16 | K⁻¹ km |
 /// | a₃ | −6.17 × 10⁻⁴ | J⁻¹ kg |

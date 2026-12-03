@@ -155,9 +155,9 @@ pub const RENDERER_ENV: &str = "GPUWM_SOUNDINGS_RENDERER";
 
 /// `auto` draws a batch of at most this many pictures per CPU render thread
 /// on the CPU rasteriser without creating a GPU device at all (32 pictures
-/// with the default 4 threads). Breakage this prevents: on some server
-/// boxes (2026-10-28, on two
-/// production runs) creating the Vulkan device
+/// with the default 4 threads). Breakage this prevents: on rented 8-card
+/// servers (96 GB workstation-class cards, 2026-10-28, two forecast
+/// runs) creating the Vulkan device
 /// took 69 s and about 220 s, then 6 pictures drew in 0.3 s; every
 /// `gpuwm soundings` call paid it. On a warm, idle card (2026-10-28)
 /// the device costs about 0.8 s (create and exit) and then draws about 19 ms
@@ -515,25 +515,26 @@ fn draw_sounding(ui: &mut egui::Ui, s: &SoundingScene) {
             }
         })
         .inner;
-    if let Some(ov) = &s.overlay {
-        let rect = resp.rect;
-        let (skew, hodo) = match s.view {
-            ViewKind::Window { .. } => {
-                let top = s.layout.top_height_fraction.clamp(0.40, 0.85);
-                let sw = s.layout.skew_width_fraction.clamp(0.30, 0.70);
-                (
-                    Rect::from_min_max(
-                        rect.min,
-                        Pos2::new(
-                            rect.min.x + rect.width() * sw,
-                            rect.min.y + rect.height() * top,
-                        ),
+    let rect = resp.rect;
+    let (skew, hodo) = match s.view {
+        ViewKind::Window { .. } => {
+            let top = s.layout.top_height_fraction.clamp(0.40, 0.85);
+            let sw = s.layout.skew_width_fraction.clamp(0.30, 0.70);
+            (
+                Rect::from_min_max(
+                    rect.min,
+                    Pos2::new(
+                        rect.min.x + rect.width() * sw,
+                        rect.min.y + rect.height() * top,
                     ),
-                    hodo_rect(&s.layout, rect),
-                )
-            }
-            ViewKind::SkewT { .. } => (rect, None),
-        };
+                ),
+                hodo_rect(&s.layout, rect),
+            )
+        }
+        ViewKind::SkewT { .. } => (rect, None),
+    };
+    draw_cin_legend(ui, skew, &s.style);
+    if let Some(ov) = &s.overlay {
         draw_overlay(ui, skew, ov, &s.style);
         if let Some(h) = hodo {
             draw_hodo_overlay(ui, h, s.layout.hodo_zoom_kts, ov);
@@ -800,6 +801,22 @@ fn draw_overlay(ui: &mut egui::Ui, skew: Rect, ov: &Overlay, st: &SkewTStyle) {
             st.fg_color,
         );
     }
+}
+
+/// The legend line naming how the parcel table's CIN is taken (with CAPE, LFC and EL, the dominant buoyant layer's;
+/// not SHARPpy's sum of every negative layer below 500 hPa).
+pub const CIN_LEGEND: &str = "CIN: below LFC of main buoyant layer";
+
+/// The CIN legend in the skew-T's top-right corner, on every sounding.
+fn draw_cin_legend(ui: &mut egui::Ui, skew: Rect, st: &SkewTStyle) {
+    let c = Geom::new(skew).clip();
+    ui.painter().text(
+        Pos2::new(c.max.x - 6.0, c.min.y + 4.0),
+        Align2::RIGHT_TOP,
+        CIN_LEGEND,
+        st.regular_font(11.0),
+        st.fg_color,
+    );
 }
 
 /// Rasterises egui's tessellated meshes on the CPU the way egui-wgpu draws

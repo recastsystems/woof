@@ -168,7 +168,7 @@ struct __align__(16) RRTMGPFlavorWeights {
       + fm[1][0] * kminor[k2_index(jt, je[0] + 1, kk, neta, nk)]            \
       + fm[0][1] * kminor[k2_index(jt + 1, je[1], kk, neta, nk)]            \
       + fm[1][1] * kminor[k2_index(jt + 1, je[1] + 1, kk, neta, nk)];       \
-    tau_abs = tau_abs + s_scaling[m] * tau_minor;                           \
+    tau_abs = tau_abs + RRTMGP_MINOR_SCALE_AT(m) * tau_minor;                           \
   }                                                                         \
   const int out = cell * ngpt + gpt;                                        \
   if (is_sw) {                                                              \
@@ -247,11 +247,17 @@ struct __align__(16) RRTMGPFlavorWeights {
 // slice once into shared memory, then strides the g-points.  Every output
 // element is a pure function of its (cell, g-point) and is evaluated by
 // the same statements as the frozen reference below.
+#ifndef GPUWM_AD_MODE
+#define RRTMGP_MINOR_SCALE_AT(m) s_scaling[(m)]
+#else
+#define RRTMGP_MINOR_SCALE_AT(m) rrtmgp_minor_scaling(v, col_dry, p, t, idx_h2o, idx_minor[(m)], density[(m)], idx_scaling[(m)], complement[(m)])
+#endif
 extern "C" __global__ void rrtmgp_gas_optics(RRTMGP_GAS_ARGS) {
   const int cell_id = blockIdx.x * 4 + threadIdx.x / 32;
   if (cell_id >= ncol * nlay) return;
   const int col = cell_id / nlay;
   const int lay = cell_id - col * nlay;
+#ifndef GPUWM_AD_MODE
   const int minor_slots = (max(nminor_lower, nminor_upper) + 3) & ~3;
   extern __shared__ float s_storage[];
   float* s_scaling = s_storage + (threadIdx.x / 32)
@@ -287,6 +293,23 @@ extern "C" __global__ void rrtmgp_gas_optics(RRTMGP_GAS_ARGS) {
       cmix[itemp] = w.cmix; je[itemp] = w.je;
       fm[0][itemp] = w.fm0; fm[1][itemp] = w.fm1;)
   }
+#else
+  RRTMGP_GAS_CELL_PREAMBLE
+  for (int gpt = threadIdx.x % 32; gpt < ngpt; gpt += 32) {
+    const int iflav = gpoint_flavor[iatm * ngpt + gpt];
+    const int gas1 = flavor[iflav * 2];
+    const int gas2 = flavor[iflav * 2 + 1];
+    const float col1 = gas1 == 0 ? col_dry : v[gas1] * col_dry;
+    const float col2 = gas2 == 0 ? col_dry : v[gas2] * col_dry;
+    RRTMGP_GAS_GPOINT_BODY(
+      const float ratio =
+          vmr_ref[(iatm * (ngas + 1) + gas1) * ntemp + jtr]
+          / vmr_ref[(iatm * (ngas + 1) + gas2) * ntemp + jtr];
+      rrtmgp_eta_weights(col1, col2, ratio, ftemp, itemp, neta,
+                         &cmix[itemp], &je[itemp], &fm[0][itemp],
+                         &fm[1][itemp]);)
+  }
+#endif
 }
 
 // Frozen reference for exact-output tests: one block per cell, threads
@@ -298,6 +321,7 @@ extern "C" __global__ void rrtmgp_gas_optics_reference(RRTMGP_GAS_ARGS) {
   if (cell_id >= ncol * nlay) return;
   const int col = cell_id / nlay;
   const int lay = cell_id - col * nlay;
+#ifndef GPUWM_AD_MODE
   extern __shared__ float s_scaling[];
   RRTMGP_GAS_CELL_PREAMBLE
   for (int mm = threadIdx.x; mm < nminor; mm += blockDim.x) {
@@ -306,6 +330,9 @@ extern "C" __global__ void rrtmgp_gas_optics_reference(RRTMGP_GAS_ARGS) {
         idx_scaling[mm], complement[mm]);
   }
   __syncthreads();
+#else
+  RRTMGP_GAS_CELL_PREAMBLE
+#endif
   for (int gpt = threadIdx.x; gpt < ngpt; gpt += blockDim.x) {
     const int iflav = gpoint_flavor[iatm * ngpt + gpt];
     const int gas1 = flavor[iflav * 2];

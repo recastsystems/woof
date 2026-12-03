@@ -459,7 +459,8 @@ pub fn compute_sbcin(
     surface: SurfaceInputs<'_>,
     top_m: Option<f64>,
 ) -> Result<Vec<f64>, CalcError> {
-    Ok(compute_sbcape_cin(grid, volume, surface, top_m)?.cin_jkg)
+    let out = compute_sbcape_cin(grid, volume, surface, top_m)?;
+    Ok(crate::severe::cin_plane(&out.cin_jkg, &out.lfc_m))
 }
 
 pub fn compute_sblcl(
@@ -486,7 +487,8 @@ pub fn compute_mlcin(
     surface: SurfaceInputs<'_>,
     top_m: Option<f64>,
 ) -> Result<Vec<f64>, CalcError> {
-    Ok(compute_mlcape_cin(grid, volume, surface, top_m)?.cin_jkg)
+    let out = compute_mlcape_cin(grid, volume, surface, top_m)?;
+    Ok(crate::severe::cin_plane(&out.cin_jkg, &out.lfc_m))
 }
 
 pub fn compute_mucape(
@@ -504,7 +506,8 @@ pub fn compute_mucin(
     surface: SurfaceInputs<'_>,
     top_m: Option<f64>,
 ) -> Result<Vec<f64>, CalcError> {
-    Ok(compute_mucape_cin(grid, volume, surface, top_m)?.cin_jkg)
+    let out = compute_mucape_cin(grid, volume, surface, top_m)?;
+    Ok(crate::severe::cin_plane(&out.cin_jkg, &out.lfc_m))
 }
 
 fn validate_surface_inputs(grid: GridShape, surface: SurfaceInputs<'_>) -> Result<(), CalcError> {

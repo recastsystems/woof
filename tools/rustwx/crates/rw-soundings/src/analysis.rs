@@ -3,9 +3,9 @@
 //! motion). All numerics are sharprs/sharppyrs; this module only selects
 //! which of their functions run.
 //!
-//! ECAPE / NCAPE: never offered. `DerivedParams::compute` fills them
-//! internally; they are overwritten with NaN here, never serialised, and the
-//! two table cells are always blanked by the renderer.
+//! ECAPE / NCAPE: never offered and never computed
+//! (`DerivedParams::compute_without_ecape`); never serialised, and the two
+//! table cells are always blanked by the renderer.
 
 use rustwx_sounding::{SoundingColumn, SoundingMetadata};
 use serde_json::{Value, json};
@@ -146,9 +146,18 @@ pub fn to_column(raw: &RawColumn, meta: SoundingMetadata) -> Res<SoundingColumn>
             "surface anchor (psfc / orography / 2 m / 10 m) is missing at this point".into(),
         );
     }
+    // A level that is the surface anchor itself (a native column whose lowest level is its anchor) carries the
+    // anchor's own omega.
+    let mut anchor_omega = f64::NAN;
     for k in 0..raw.levels() {
         if raw.p[k] >= s.psfc_hpa - PRESSURE_EPSILON_HPA || raw.z[k] <= s.orog_m + HEIGHT_EPSILON_M
         {
+            if anchor_omega.is_nan()
+                && (raw.p[k] - s.psfc_hpa).abs() <= PRESSURE_EPSILON_HPA
+                && (raw.z[k] - s.orog_m).abs() <= HEIGHT_EPSILON_M
+            {
+                anchor_omega = raw.omega.get(k).copied().unwrap_or(f64::NAN);
+            }
             continue;
         }
         push(
@@ -162,10 +171,11 @@ pub fn to_column(raw: &RawColumn, meta: SoundingMetadata) -> Res<SoundingColumn>
             raw.omega.get(k).copied().unwrap_or(f64::NAN),
         );
     }
-    // omega meter: the surface row has no omega; give it the first level's
-    // value so the column stays rectangular, and only when the levels have it.
+    // omega meter: the surface row carries the anchor level's own omega when the
+    // anchor is a model level, else the first level's value, so the column stays
+    // rectangular; only when the levels have it.
     if omega.iter().skip(1).all(|x| x.is_finite()) && omega.len() > 1 {
-        omega[0] = 0.0;
+        omega[0] = if anchor_omega.is_finite() { anchor_omega } else { omega[1] };
         c.omega_pa_s = omega;
     }
     if c.len() < 2 {
@@ -293,10 +303,8 @@ pub fn analyze(column: SoundingColumn, opts: &AnalysisOpts) -> Res<Analysis> {
             opts.storm_motion.label()
         ));
     }
-    let mut derived = sharppyrs::DerivedParams::compute(&prof);
-    // Never ECAPE.
-    derived.ecape = f64::NAN;
-    derived.ncape = f64::NAN;
+    // Never ECAPE: the family is neither shown nor computed.
+    let derived = sharppyrs::DerivedParams::compute_without_ecape(&prof);
     Ok(Analysis {
         column,
         prof,
@@ -433,4 +441,63 @@ pub fn summary_json(a: &Analysis) -> Value {
         "ebwd_kt": f(d.ebwd.0.hypot(d.ebwd.1)), "stp_cin": f(d.stp_cin), "stp_fixed": f(d.stp_fixed), "scp": f(d.right_scp),
         "ship": f(d.ship), "pwat_in": f(d.pwat), "dcape": f(d.dcape), "lapse_700_500": f(d.lapserate_700_500),
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::store::Sfc;
+
+    /// A native column (the 20 km globe's, whose lowest model level is its own surface anchor): 40 levels of a warm,
+    /// moist, conditionally unstable column with omega on every level.
+    fn native_column() -> RawColumn {
+        let n = 40;
+        let p: Vec<f64> = (0..n).map(|k| 1000.0 * (-(k as f64) * 400.0 / 8400.0).exp()).collect();
+        let z: Vec<f64> = (0..n).map(|k| 14.0 + k as f64 * 400.0).collect();
+        let t: Vec<f64> = (0..n).map(|k| 28.0 - 6.5 * (z[k] - 14.0) / 1000.0).map(|x: f64| x.max(-60.0)).collect();
+        let td: Vec<f64> = (0..n).map(|k| t[k] - 2.0 - k as f64 * 0.8).collect();
+        let u: Vec<f64> = (0..n).map(|k| 2.0 + k as f64 * 0.6).collect();
+        let v: Vec<f64> = (0..n).map(|k| 3.0 - k as f64 * 0.1).collect();
+        let omega: Vec<f64> = (0..n).map(|k| -0.19 + k as f64 * 0.01).collect();
+        let sfc = Sfc { psfc_hpa: p[0], orog_m: z[0], t2_c: t[0], td2_c: td[0], u10: u[0], v10: v[0] };
+        RawColumn { p, z, t, td, u, v, omega, sfc }
+    }
+
+    /// The surface row of a column whose lowest level is its anchor keeps that level's own omega (it was written 0).
+    #[test]
+    fn anchor_level_keeps_its_omega() {
+        let raw = native_column();
+        let c = to_column(&raw, SoundingMetadata::default()).unwrap();
+        assert_eq!(c.omega_pa_s.len(), c.pressure_hpa.len());
+        assert_eq!(c.omega_pa_s[0], -0.19);
+        assert_eq!(c.omega_pa_s[1], raw.omega[1]);
+    }
+
+    /// A store column whose anchor (psfc, 2 m, 10 m) sits under its first level gives the surface row the first
+    /// level's omega, as the meter's comment always said.
+    #[test]
+    fn anchor_under_the_levels_takes_the_first_level_omega() {
+        let mut raw = native_column();
+        raw.sfc.psfc_hpa = 1012.0;
+        raw.sfc.orog_m = -90.0;
+        let c = to_column(&raw, SoundingMetadata::default()).unwrap();
+        assert_eq!(c.omega_pa_s[0], raw.omega[0]);
+        assert_eq!(c.omega_pa_s[1], raw.omega[0]);
+    }
+
+    /// The window's analysis never evaluates the ECAPE family (it used to compute it and throw it away).
+    #[test]
+    fn analysis_never_computes_ecape() {
+        use std::sync::atomic::Ordering;
+        let raw = native_column();
+        let c = to_column(&raw, SoundingMetadata::default()).unwrap();
+        let before = sharppyrs::derived::ECAPE_EVALUATIONS.load(Ordering::SeqCst);
+        let a = analyze(c, &AnalysisOpts::default()).unwrap();
+        assert!(a.prof.mupcl.bplus > 0.0, "the column has CAPE, so ECAPE would have been evaluated");
+        assert_eq!(sharppyrs::derived::ECAPE_EVALUATIONS.load(Ordering::SeqCst), before);
+        assert!(a.derived.ecape.is_nan() && a.derived.ncape.is_nan());
+        let full = sharppyrs::DerivedParams::compute(&a.prof);
+        assert!(sharppyrs::derived::ECAPE_EVALUATIONS.load(Ordering::SeqCst) > before);
+        let _ = full;
+    }
 }

@@ -10,6 +10,13 @@
       "cadence_hours": 3,
       "statistic": "Ensemble Mean",
       "resolution_degrees": 1.0,
+      "courtesy": {
+        "service": "NOAA PSL's THREDDS subset service (psl.noaa.gov)",
+        "max_concurrent": 1,
+        "backoff_seconds": [120, 300, 600],
+        "wait_budget_seconds": 1200,
+        "why": "PSL answered HTTP 429 to every request for hours on 26 Nov 2026 after release checks asked it for hundreds of starts at once; one request at a time per machine, minutes between asks after a refusal"
+      },
       "eras": [
         {
           "through_year": 1980,

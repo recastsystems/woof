@@ -48,7 +48,12 @@ def prepare_upper_wind_limiter(state, cfg, dtau):
             np.int32(_mass_w_boundary_zone(cfg)), np.int32(cfg.nz),
             np.int32(cfg.ny), np.int32(cfg.nx))
     grid = ((cfg.ny * cfg.nx + _THREADS - 1) // _THREADS,)
-    return lambda: kernel(grid, (_THREADS,), args)
+
+    def launch() -> None:
+        kernel(grid, (_THREADS,), args)
+
+    launch.graph_operands = (kernel, grid, (_THREADS,), *args)
+    return launch
 
 
 #: Strict mode: WRF's grid%muts through one acoustic loop (see
@@ -667,6 +672,16 @@ def prepare_acoustic_substep_launch(state: DomainState, cfg: RunConfig,
             nz_arg, ny_arg, nx_arg,
         ) + ((wrf_acoustic_muts(state),) if WRF_EXACT else ())
 
+    frame_launch = None
+    if frame_kernel is not None:
+        frame_launch = _frame_ring_launch(state, cfg, dtau_arg, c2a, nz, ny, nx)
+        if frame_launch is None:
+            def frame_launch() -> None:
+                frame_kernel(column_grid, block, frame_args)
+
+            frame_launch.graph_operands = (frame_kernel, column_grid, block,
+                                           *frame_args)
+
     radiative_x = cfg.open_x and not _boundary_forced(cfg)
     radiative_y = cfg.open_y and not _boundary_forced(cfg)
     sx = (state.scratch((nz, ny, 2), "openbc_upp_faces")
@@ -724,7 +739,7 @@ def prepare_acoustic_substep_launch(state: DomainState, cfg: RunConfig,
             joined_column[0](column_grid, block,
                              joined_column[1] if first else joined_column[2])
             if frame_after_column:
-                frame_kernel(column_grid, block, frame_args)
+                frame_launch()
             return
         mu_kernel(column_grid, block, mu_args)
         if exact_frame_kernel is not None:
@@ -732,14 +747,74 @@ def prepare_acoustic_substep_launch(state: DomainState, cfg: RunConfig,
         w_kernel(w_grid, w_block, w_args)
         if upper_wind_limiter is not None:
             upper_wind_limiter()
-        if frame_kernel is not None:
-            frame_kernel(column_grid, block, frame_args)
+        if frame_launch is not None:
+            frame_launch()
 
     launch.absorbs = frozenset(
         (("emdiv",) if joined_uv is not None else ())
         + (("sumflux",) if joined_written.get("ru_m") is not None else ()))
     launch.joined = (joined_uv is not None, joined_column is not None)
     launch.joined_written = joined_written
+    # Everything this substep hands a kernel (WOOF_ACOUSTIC_GRAPH, opt-in:
+    # woof.core.dycore._replay_acoustic_graph keys its captured graph on
+    # these and recaptures when any of them changes).  None where the
+    # substep also runs CuPy array statements, whose temporaries a captured
+    # graph would keep pointing at: the radiative open-boundary faces.
+    if radiative_x or radiative_y:
+        launch.graph_operands = None
+    else:
+        operands = [block, uv_grid, column_grid, w_grid, w_block]
+        if joined_uv is not None:
+            operands += [joined_uv[0], *joined_uv[1], *joined_uv[2]]
+        else:
+            operands += [uv_kernel, *uv_first_args, *uv_later_args]
+        if joined_column is not None:
+            operands += [joined_column[0], *joined_column[1], *joined_column[2]]
+            if frame_after_column:
+                operands += [*frame_launch.graph_operands]
+        else:
+            operands += [mu_kernel, *mu_args, w_kernel, *w_args]
+            if exact_frame_kernel is not None:
+                operands += [exact_frame_kernel, *exact_frame_args]
+            if upper_wind_limiter is not None:
+                operands += [*upper_wind_limiter.graph_operands]
+            if frame_launch is not None:
+                operands += [*frame_launch.graph_operands]
+        launch.graph_operands = tuple(operands)
+    return launch
+
+
+#: advance_frame_phi_w_ring's block: ring columns x level lanes (the
+#: kernel's FRAME_RING_LANES).
+_FRAME_RING_BLOCK = (32, 8, 1)
+
+
+def _frame_ring_launch(state, cfg, dtau_arg, c2a, nz, ny, nx):
+    """The specified/nested frame update over the ring's columns only, with
+    level lanes (advance_frame_phi_w_ring): the same statements per level as
+    advance_specified_phi_w / advance_nested_phi_w, which launch one thread
+    per column of the whole domain.  None where those must run: the
+    WRF-exact build, and a ring as wide as half the domain."""
+    zone = int(cfg.spec_zone)
+    if WRF_EXACT or not 0 < 2 * zone < min(ny, nx):
+        return None
+    count = 2 * zone * nx + (ny - 2 * zone) * 2 * zone
+    kernel = get_kernel("acoustic", "advance_frame_phi_w_ring", (nz, ny, nx))
+    grid = ((count + _FRAME_RING_BLOCK[0] - 1) // _FRAME_RING_BLOCK[0],)
+    args = (
+        state.ph_pp, state.w_pp, state.p_pp, state.al_pp, state.rph_t,
+        state.rw_t, state.th_pp, state.mup, state.mu_pp, state.mub2d,
+        state.rmu_t, state.php, state.thp, state.thb, state.alt, c2a,
+        state.rdnw, state.c1h, state.c2h, state.c1f, state.c2f,
+        dtau_arg, np.int32(zone), _base3d(state),
+        np.int32(_frame_takes_table_w(cfg)),
+        np.int32(nz), np.int32(ny), np.int32(nx),
+    )
+
+    def launch() -> None:
+        kernel(grid, _FRAME_RING_BLOCK, args)
+
+    launch.graph_operands = (kernel, grid, _FRAME_RING_BLOCK, *args)
     return launch
 
 

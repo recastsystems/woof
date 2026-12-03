@@ -1,0 +1,39 @@
+{
+  "source": "gpuwm/core/kernels/tmn_update.cu",
+  "source_sha256": "6ff30b000ae8edf89c373b9160e0a4484cbe3fe06690989550ccf7a3ba3dc0a3",
+  "scalar_type": "float",
+  "kernels": [
+    {
+      "name": "tmn_columns",
+      "tl_name": "tmn_columns_tl",
+      "ad_name": "tmn_columns_ad",
+      "args": [
+        {"name": "tsk", "type": "float", "role": "in", "array_id": 0},
+        {"name": "tmn", "type": "float", "role": "out"},
+        {"name": "tlag", "type": "float", "role": "inout", "array_id": 1},
+        {"name": "tyr", "type": "float", "role": "inout", "array_id": 2},
+        {"name": "tyra", "type": "float", "role": "inout", "array_id": 3},
+        {"name": "tdly", "type": "float", "role": "inout", "array_id": 4},
+        {"name": "nday", "type": "float", "role": "in", "array_id": 5},
+        {"name": "nyear", "type": "int", "role": "passive_ptr"},
+        {"name": "ncol", "type": "int", "role": "passive_scalar"},
+        {"name": "lagday", "type": "int", "role": "passive_scalar"},
+        {"name": "julian", "type": "float", "role": "passive_scalar"},
+        {"name": "dt", "type": "float", "role": "passive_scalar"},
+        {"name": "year", "type": "int", "role": "passive_scalar"}
+      ]
+    },
+    {
+      "name": "tmn_counters",
+      "tl_name": "tmn_counters_tl",
+      "ad_name": "tmn_counters_ad",
+      "args": [
+        {"name": "nday", "type": "float", "role": "inout", "array_id": 0},
+        {"name": "nyear", "type": "int", "role": "passive_ptr"},
+        {"name": "julian", "type": "float", "role": "passive_scalar"},
+        {"name": "dt", "type": "float", "role": "passive_scalar"},
+        {"name": "year", "type": "int", "role": "passive_scalar"}
+      ]
+    }
+  ]
+}

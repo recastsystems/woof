@@ -273,6 +273,21 @@ pub fn wind_streamline_request() -> Option<bool> {
     WIND_STREAMLINE_REQUEST.read().ok().and_then(|slot| *slot)
 }
 
+/// Set when the caller asked for a zoomed map (`rw_wrfbatch --bounds`): every
+/// map frame is the requested W,E,S,N box, and an auto-layout canvas is
+/// planned from that box's projected shape, not from the whole grid's.
+static ZOOM_FRAME_REQUEST: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Ask for (or stop asking for) the requested-bounds frame on every map.
+pub fn set_zoom_frame_request(zoom: bool) {
+    ZOOM_FRAME_REQUEST.store(zoom, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// Whether the maps are drawn over a requested zoom box.
+pub fn zoom_frame_requested() -> bool {
+    ZOOM_FRAME_REQUEST.load(std::sync::atomic::Ordering::Relaxed)
+}
+
 /// The environment variable that names a run's frame interval in minutes.
 ///
 /// A caller drawing the frames of a sub-hourly run one call at a time (a

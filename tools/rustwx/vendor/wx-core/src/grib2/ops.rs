@@ -1,4 +1,4 @@
-//! GRIB2 file manipulation operations: merge, subset, filter, split,
+//! GRIB2 file manipulation operations — merge, subset, filter, split,
 //! field math, smoothing, wind rotation, and unit conversion.
 //!
 //! Mirrors common wgrib2 file operations in a composable Rust API.
@@ -429,14 +429,14 @@ pub fn smooth_gaussian(values: &[f64], nx: usize, ny: usize, sigma: f64) -> Vec<
         result
     } else {
         // Fast path: no NaN values.
-        // Horizontal pass: row-major, cache-friendly
+        // Horizontal pass — row-major, cache-friendly
         for j in 0..ny {
             let row = &values[j * nx..(j + 1) * nx];
             let dst = &mut temp[j * nx..(j + 1) * nx];
             convolve_1d_interior(row, dst, &kernel, radius);
         }
 
-        // Vertical pass: gather column into contiguous buffer, convolve, scatter back.
+        // Vertical pass — gather column into contiguous buffer, convolve, scatter back.
         // Column buffer stays in L1 cache (ny * 8 bytes, typically < 8KB).
         let mut result = vec![0.0; nx * ny];
         let mut col_in = vec![0.0; ny];

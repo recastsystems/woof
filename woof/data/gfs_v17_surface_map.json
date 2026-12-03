@@ -1,0 +1,2363 @@
+{
+ "source": "tools/gfs_surface_ref/gs_ref_driver.F90 calls x ccpp-physics 8b1a0085 .meta",
+ "schemes": {
+  "GFS_surface_generic_pre": {
+   "vfrac": {
+    "arg": "vfrac",
+    "standard_name": "vegetation_area_fraction",
+    "intent": "in",
+    "type": "real"
+   },
+   "islmsk": {
+    "arg": "islmsk",
+    "standard_name": "sea_land_ice_mask",
+    "intent": "in",
+    "type": "integer"
+   },
+   "prsik1": {
+    "arg": "prsik_1",
+    "standard_name": "surface_dimensionless_exner_function",
+    "intent": "in",
+    "type": "real"
+   },
+   "prslk1": {
+    "arg": "prslk_1",
+    "standard_name": "dimensionless_exner_function_at_surface_adjacent_layer",
+    "intent": "in",
+    "type": "real"
+   },
+   "tsfc": {
+    "arg": "tsfc",
+    "standard_name": "surface_skin_temperature",
+    "intent": "inout",
+    "type": "real"
+   },
+   "sigmaf": {
+    "arg": "sigmaf",
+    "standard_name": "bounded_vegetation_area_fraction",
+    "intent": "inout",
+    "type": "real"
+   },
+   "work3": {
+    "arg": "work3",
+    "standard_name": "ratio_of_exner_function_between_midlayer_and_interface_at_lowest_model_layer",
+    "intent": "inout",
+    "type": "real"
+   },
+   "zlvl": {
+    "arg": "zlvl",
+    "standard_name": "height_above_ground_at_lowest_model_layer",
+    "intent": "inout",
+    "type": "real"
+   },
+   "flag_cice": {
+    "arg": "flag_cice",
+    "standard_name": "flag_for_cice",
+    "intent": "inout",
+    "type": "logical"
+   },
+   "islmsk_cice": {
+    "arg": "islmsk_cice",
+    "standard_name": "sea_land_ice_mask_cice",
+    "intent": "out",
+    "type": "integer"
+   },
+   "wind": {
+    "arg": "wind",
+    "standard_name": "wind_speed_at_lowest_model_layer",
+    "intent": "out",
+    "type": "real"
+   },
+   "u1": {
+    "arg": "u1",
+    "standard_name": "physics_timestep_initial_x_wind_at_surface_adjacent_layer",
+    "intent": "in",
+    "type": "real"
+   },
+   "v1": {
+    "arg": "v1",
+    "standard_name": "physics_timestep_initial_y_wind_at_surface_adjacent_layer",
+    "intent": "in",
+    "type": "real"
+   },
+   "cnvwind": {
+    "arg": "cnvwind",
+    "standard_name": "enhancement_to_wind_speed_at_surface_adjacent_layer_due_to_convection",
+    "intent": "inout",
+    "type": "real"
+   }
+  },
+  "GFS_surface_composites_pre": {
+   "flag_cice": {
+    "arg": "flag_cice",
+    "standard_name": "flag_for_cice",
+    "intent": "inout",
+    "type": "logical"
+   },
+   "landfrac": {
+    "arg": "landfrac",
+    "standard_name": "land_area_fraction",
+    "intent": "in",
+    "type": "real"
+   },
+   "lakefrac": {
+    "arg": "lakefrac",
+    "standard_name": "lake_area_fraction",
+    "intent": "in",
+    "type": "real"
+   },
+   "oceanfrac": {
+    "arg": "oceanfrac",
+    "standard_name": "sea_area_fraction",
+    "intent": "in",
+    "type": "real"
+   },
+   "frland": {
+    "arg": "frland",
+    "standard_name": "land_area_fraction_for_microphysics",
+    "intent": "out",
+    "type": "real"
+   },
+   "dry": {
+    "arg": "dry",
+    "standard_name": "flag_nonzero_land_surface_fraction",
+    "intent": "inout",
+    "type": "logical"
+   },
+   "icy": {
+    "arg": "icy",
+    "standard_name": "flag_nonzero_sea_ice_surface_fraction",
+    "intent": "inout",
+    "type": "logical"
+   },
+   "wet": {
+    "arg": "wet",
+    "standard_name": "flag_nonzero_wet_surface_fraction",
+    "intent": "inout",
+    "type": "logical"
+   },
+   "hice": {
+    "arg": "hice",
+    "standard_name": "sea_ice_thickness",
+    "intent": "inout",
+    "type": "real"
+   },
+   "cice": {
+    "arg": "cice",
+    "standard_name": "sea_ice_area_fraction_of_sea_area_fraction",
+    "intent": "inout",
+    "type": "real"
+   },
+   "zorlo": {
+    "arg": "zorlo",
+    "standard_name": "surface_roughness_length_over_water",
+    "intent": "inout",
+    "type": "real"
+   },
+   "zorll": {
+    "arg": "zorll",
+    "standard_name": "surface_roughness_length_over_land",
+    "intent": "inout",
+    "type": "real"
+   },
+   "zorli": {
+    "arg": "zorli",
+    "standard_name": "surface_roughness_length_over_ice",
+    "intent": "inout",
+    "type": "real"
+   },
+   "snowd": {
+    "arg": "snowd",
+    "standard_name": "lwe_surface_snow",
+    "intent": "in",
+    "type": "real"
+   },
+   "snowd_lnd": {
+    "arg": "snowd_lnd",
+    "standard_name": "surface_snow_thickness_water_equivalent_over_land",
+    "intent": "inout",
+    "type": "real"
+   },
+   "snowd_ice": {
+    "arg": "snowd_ice",
+    "standard_name": "surface_snow_thickness_water_equivalent_over_ice",
+    "intent": "inout",
+    "type": "real"
+   },
+   "tprcp": {
+    "arg": "tprcp",
+    "standard_name": "nonnegative_lwe_thickness_of_precipitation_amount_on_dynamics_timestep",
+    "intent": "in",
+    "type": "real"
+   },
+   "tprcp_wat": {
+    "arg": "tprcp_wat",
+    "standard_name": "nonnegative_lwe_thickness_of_precipitation_amount_on_dynamics_timestep_over_water",
+    "intent": "inout",
+    "type": "real"
+   },
+   "tgrs1": {
+    "arg": "tgrs1",
+    "standard_name": "physics_timestep_initial_air_temperature_at_surface_adjacent_layer",
+    "intent": "inout",
+    "type": "real"
+   },
+   "tprcp_lnd": {
+    "arg": "tprcp_lnd",
+    "standard_name": "nonnegative_lwe_thickness_of_precipitation_amount_on_dynamics_timestep_over_land",
+    "intent": "inout",
+    "type": "real"
+   },
+   "tprcp_ice": {
+    "arg": "tprcp_ice",
+    "standard_name": "nonnegative_lwe_thickness_of_precipitation_amount_on_dynamics_timestep_over_ice",
+    "intent": "inout",
+    "type": "real"
+   },
+   "uustar": {
+    "arg": "uustar",
+    "standard_name": "surface_friction_velocity",
+    "intent": "in",
+    "type": "real"
+   },
+   "uustar_wat": {
+    "arg": "uustar_wat",
+    "standard_name": "surface_friction_velocity_over_water",
+    "intent": "inout",
+    "type": "real"
+   },
+   "uustar_lnd": {
+    "arg": "uustar_lnd",
+    "standard_name": "surface_friction_velocity_over_land",
+    "intent": "inout",
+    "type": "real"
+   },
+   "uustar_ice": {
+    "arg": "uustar_ice",
+    "standard_name": "surface_friction_velocity_over_ice",
+    "intent": "inout",
+    "type": "real"
+   },
+   "weasd": {
+    "arg": "weasd",
+    "standard_name": "lwe_thickness_of_surface_snow_amount",
+    "intent": "in",
+    "type": "real"
+   },
+   "weasd_lnd": {
+    "arg": "weasd_lnd",
+    "standard_name": "water_equivalent_accumulated_snow_depth_over_land",
+    "intent": "inout",
+    "type": "real"
+   },
+   "weasd_ice": {
+    "arg": "weasd_ice",
+    "standard_name": "water_equivalent_accumulated_snow_depth_over_ice",
+    "intent": "inout",
+    "type": "real"
+   },
+   "ep1d_ice": {
+    "arg": "ep1d_ice",
+    "standard_name": "surface_upward_potential_latent_heat_flux_over_ice",
+    "intent": "inout",
+    "type": "real"
+   },
+   "tsfc": {
+    "arg": "tsfc",
+    "standard_name": "surface_skin_temperature",
+    "intent": "inout",
+    "type": "real"
+   },
+   "tsfco": {
+    "arg": "tsfco",
+    "standard_name": "sea_surface_temperature",
+    "intent": "inout",
+    "type": "real"
+   },
+   "tsfcl": {
+    "arg": "tsfcl",
+    "standard_name": "surface_skin_temperature_over_land",
+    "intent": "inout",
+    "type": "real"
+   },
+   "tsfc_wat": {
+    "arg": "tsfc_wat",
+    "standard_name": "surface_skin_temperature_over_water",
+    "intent": "inout",
+    "type": "real"
+   },
+   "tisfc": {
+    "arg": "tisfc",
+    "standard_name": "surface_skin_temperature_over_ice",
+    "intent": "inout",
+    "type": "real"
+   },
+   "tsurf_wat": {
+    "arg": "tsurf_wat",
+    "standard_name": "surface_skin_temperature_after_iteration_over_water",
+    "intent": "inout",
+    "type": "real"
+   },
+   "tsurf_lnd": {
+    "arg": "tsurf_lnd",
+    "standard_name": "surface_skin_temperature_after_iteration_over_land",
+    "intent": "inout",
+    "type": "real"
+   },
+   "tsurf_ice": {
+    "arg": "tsurf_ice",
+    "standard_name": "surface_skin_temperature_after_iteration_over_ice",
+    "intent": "inout",
+    "type": "real"
+   },
+   "gflx_ice": {
+    "arg": "gflx_ice",
+    "standard_name": "upward_heat_flux_in_soil_over_ice",
+    "intent": "inout",
+    "type": "real"
+   },
+   "islmsk": {
+    "arg": "islmsk",
+    "standard_name": "sea_land_ice_mask",
+    "intent": "inout",
+    "type": "integer"
+   },
+   "islmsk_cice": {
+    "arg": "islmsk_cice",
+    "standard_name": "sea_land_ice_mask_cice",
+    "intent": "inout",
+    "type": "integer"
+   },
+   "slmsk": {
+    "arg": "slmsk",
+    "standard_name": "area_type",
+    "intent": "inout",
+    "type": "real"
+   },
+   "qss": {
+    "arg": "qss",
+    "standard_name": "surface_specific_humidity",
+    "intent": "in",
+    "type": "real"
+   },
+   "qss_wat": {
+    "arg": "qss_wat",
+    "standard_name": "surface_specific_humidity_over_water",
+    "intent": "inout",
+    "type": "real"
+   },
+   "qss_lnd": {
+    "arg": "qss_lnd",
+    "standard_name": "surface_specific_humidity_over_land",
+    "intent": "inout",
+    "type": "real"
+   },
+   "qss_ice": {
+    "arg": "qss_ice",
+    "standard_name": "surface_specific_humidity_over_ice",
+    "intent": "inout",
+    "type": "real"
+   }
+  },
+  "GFS_surface_composites_inter": {
+   "dry": {
+    "arg": "dry",
+    "standard_name": "flag_nonzero_land_surface_fraction",
+    "intent": "in",
+    "type": "logical"
+   },
+   "icy": {
+    "arg": "icy",
+    "standard_name": "flag_nonzero_sea_ice_surface_fraction",
+    "intent": "in",
+    "type": "logical"
+   },
+   "wet": {
+    "arg": "wet",
+    "standard_name": "flag_nonzero_wet_surface_fraction",
+    "intent": "inout",
+    "type": "logical"
+   },
+   "semis_wat": {
+    "arg": "semis_wat",
+    "standard_name": "surface_longwave_emissivity_over_water",
+    "intent": "in",
+    "type": "real"
+   },
+   "semis_lnd": {
+    "arg": "semis_lnd",
+    "standard_name": "surface_longwave_emissivity_over_land",
+    "intent": "in",
+    "type": "real"
+   },
+   "semis_ice": {
+    "arg": "semis_ice",
+    "standard_name": "surface_longwave_emissivity_over_ice",
+    "intent": "in",
+    "type": "real"
+   },
+   "adjsfcdlw": {
+    "arg": "adjsfcdlw",
+    "standard_name": "surface_downwelling_longwave_flux",
+    "intent": "in",
+    "type": "real"
+   },
+   "gabsbdlw_lnd": {
+    "arg": "gabsbdlw_lnd",
+    "standard_name": "surface_downwelling_longwave_flux_absorbed_by_ground_over_land",
+    "intent": "inout",
+    "type": "real"
+   },
+   "gabsbdlw_ice": {
+    "arg": "gabsbdlw_ice",
+    "standard_name": "surface_downwelling_longwave_flux_absorbed_by_ground_over_ice",
+    "intent": "inout",
+    "type": "real"
+   },
+   "gabsbdlw_wat": {
+    "arg": "gabsbdlw_wat",
+    "standard_name": "surface_downwelling_longwave_flux_absorbed_by_ground_over_water",
+    "intent": "inout",
+    "type": "real"
+   },
+   "adjsfcusw": {
+    "arg": "adjsfcusw",
+    "standard_name": "surface_upwelling_shortwave_flux",
+    "intent": "out",
+    "type": "real"
+   },
+   "adjsfcdsw": {
+    "arg": "adjsfcdsw",
+    "standard_name": "surface_downwelling_shortwave_flux",
+    "intent": "in",
+    "type": "real"
+   },
+   "adjsfcnsw": {
+    "arg": "adjsfcnsw",
+    "standard_name": "surface_net_downwelling_shortwave_flux",
+    "intent": "in",
+    "type": "real"
+   }
+  },
+  "sfc_diff": {
+   "ps": {
+    "arg": "ps",
+    "standard_name": "surface_air_pressure",
+    "intent": "in",
+    "type": "real"
+   },
+   "t1": {
+    "arg": "t1",
+    "standard_name": "physics_timestep_initial_air_temperature_at_surface_adjacent_layer",
+    "intent": "in",
+    "type": "real"
+   },
+   "q1": {
+    "arg": "q1",
+    "standard_name": "physics_timestep_initial_specific_humidity_at_surface_adjacent_layer",
+    "intent": "in",
+    "type": "real"
+   },
+   "z1": {
+    "arg": "z1",
+    "standard_name": "height_above_ground_at_lowest_model_layer",
+    "intent": "in",
+    "type": "real"
+   },
+   "garea": {
+    "arg": "garea",
+    "standard_name": "cell_area",
+    "intent": "in",
+    "type": "real"
+   },
+   "wind": {
+    "arg": "wind",
+    "standard_name": "wind_speed_at_lowest_model_layer",
+    "intent": "in",
+    "type": "real"
+   },
+   "prsl1": {
+    "arg": "prsl1",
+    "standard_name": "air_pressure_at_surface_adjacent_layer",
+    "intent": "in",
+    "type": "real"
+   },
+   "prslki": {
+    "arg": "prslki",
+    "standard_name": "ratio_of_exner_function_between_midlayer_and_interface_at_lowest_model_layer",
+    "intent": "in",
+    "type": "real"
+   },
+   "prsik1": {
+    "arg": "prsik1",
+    "standard_name": "surface_dimensionless_exner_function",
+    "intent": "in",
+    "type": "real"
+   },
+   "prslk1": {
+    "arg": "prslk1",
+    "standard_name": "dimensionless_exner_function_at_surface_adjacent_layer",
+    "intent": "in",
+    "type": "real"
+   },
+   "sigmaf": {
+    "arg": "sigmaf",
+    "standard_name": "bounded_vegetation_area_fraction",
+    "intent": "in",
+    "type": "real"
+   },
+   "shdmax": {
+    "arg": "shdmax",
+    "standard_name": "max_vegetation_area_fraction",
+    "intent": "in",
+    "type": "real"
+   },
+   "z0pert": {
+    "arg": "z0pert",
+    "standard_name": "perturbation_of_momentum_roughness_length",
+    "intent": "in",
+    "type": "real"
+   },
+   "ztpert": {
+    "arg": "ztpert",
+    "standard_name": "perturbation_of_heat_to_momentum_roughness_length_ratio",
+    "intent": "in",
+    "type": "real"
+   },
+   "flag_iter": {
+    "arg": "flag_iter",
+    "standard_name": "flag_for_iteration",
+    "intent": "in",
+    "type": "logical"
+   },
+   "flag_lakefreeze": {
+    "arg": "flag_lakefreeze",
+    "standard_name": "flag_for_lake_water_freeze",
+    "intent": "in",
+    "type": "logical"
+   },
+   "lakefrac": {
+    "arg": "lakefrac",
+    "standard_name": "lake_area_fraction",
+    "intent": "in",
+    "type": "real"
+   },
+   "cice": {
+    "arg": "fice",
+    "standard_name": "sea_ice_area_fraction_of_sea_area_fraction",
+    "intent": "in",
+    "type": "real"
+   },
+   "u10m": {
+    "arg": "u10m",
+    "standard_name": "x_wind_at_10m",
+    "intent": "in",
+    "type": "real"
+   },
+   "v10m": {
+    "arg": "v10m",
+    "standard_name": "y_wind_at_10m",
+    "intent": "in",
+    "type": "real"
+   },
+   "u1": {
+    "arg": "u1",
+    "standard_name": "physics_timestep_initial_x_wind_at_surface_adjacent_layer",
+    "intent": "in",
+    "type": "real"
+   },
+   "v1": {
+    "arg": "v1",
+    "standard_name": "physics_timestep_initial_y_wind_at_surface_adjacent_layer",
+    "intent": "in",
+    "type": "real"
+   },
+   "usfco": {
+    "arg": "usfco",
+    "standard_name": "x_ocean_current",
+    "intent": "in",
+    "type": "real"
+   },
+   "vsfco": {
+    "arg": "vsfco",
+    "standard_name": "y_ocean_current",
+    "intent": "in",
+    "type": "real"
+   },
+   "wet": {
+    "arg": "wet",
+    "standard_name": "flag_nonzero_wet_surface_fraction",
+    "intent": "inout",
+    "type": "logical"
+   },
+   "dry": {
+    "arg": "dry",
+    "standard_name": "flag_nonzero_land_surface_fraction",
+    "intent": "in",
+    "type": "logical"
+   },
+   "icy": {
+    "arg": "icy",
+    "standard_name": "flag_nonzero_sea_ice_surface_fraction",
+    "intent": "in",
+    "type": "logical"
+   },
+   "tsfc_wat": {
+    "arg": "tskin_wat",
+    "standard_name": "surface_skin_temperature_over_water",
+    "intent": "in",
+    "type": "real"
+   },
+   "tsfcl": {
+    "arg": "tskin_lnd",
+    "standard_name": "surface_skin_temperature_over_land",
+    "intent": "in",
+    "type": "real"
+   },
+   "tisfc": {
+    "arg": "tskin_ice",
+    "standard_name": "surface_skin_temperature_over_ice",
+    "intent": "in",
+    "type": "real"
+   },
+   "tsurf_wat": {
+    "arg": "tsurf_wat",
+    "standard_name": "surface_skin_temperature_after_iteration_over_water",
+    "intent": "in",
+    "type": "real"
+   },
+   "tsurf_lnd": {
+    "arg": "tsurf_lnd",
+    "standard_name": "surface_skin_temperature_after_iteration_over_land",
+    "intent": "in",
+    "type": "real"
+   },
+   "tsurf_ice": {
+    "arg": "tsurf_ice",
+    "standard_name": "surface_skin_temperature_after_iteration_over_ice",
+    "intent": "in",
+    "type": "real"
+   },
+   "zorlo": {
+    "arg": "z0rl_wat",
+    "standard_name": "surface_roughness_length_over_water",
+    "intent": "inout",
+    "type": "real"
+   },
+   "zorll": {
+    "arg": "z0rl_lnd",
+    "standard_name": "surface_roughness_length_over_land",
+    "intent": "inout",
+    "type": "real"
+   },
+   "zorli": {
+    "arg": "z0rl_ice",
+    "standard_name": "surface_roughness_length_over_ice",
+    "intent": "inout",
+    "type": "real"
+   },
+   "z0rl_wav": {
+    "arg": "z0rl_wav",
+    "standard_name": "surface_roughness_length_from_wave_model",
+    "intent": "in",
+    "type": "real"
+   },
+   "uustar_wat": {
+    "arg": "ustar_wat",
+    "standard_name": "surface_friction_velocity_over_water",
+    "intent": "inout",
+    "type": "real"
+   },
+   "uustar_lnd": {
+    "arg": "ustar_lnd",
+    "standard_name": "surface_friction_velocity_over_land",
+    "intent": "inout",
+    "type": "real"
+   },
+   "uustar_ice": {
+    "arg": "ustar_ice",
+    "standard_name": "surface_friction_velocity_over_ice",
+    "intent": "inout",
+    "type": "real"
+   },
+   "cm_wat": {
+    "arg": "cm_wat",
+    "standard_name": "surface_drag_coefficient_for_momentum_in_air_over_water",
+    "intent": "inout",
+    "type": "real"
+   },
+   "cm_lnd": {
+    "arg": "cm_lnd",
+    "standard_name": "surface_drag_coefficient_for_momentum_in_air_over_land",
+    "intent": "inout",
+    "type": "real"
+   },
+   "cm_ice": {
+    "arg": "cm_ice",
+    "standard_name": "surface_drag_coefficient_for_momentum_in_air_over_ice",
+    "intent": "inout",
+    "type": "real"
+   },
+   "ch_wat": {
+    "arg": "ch_wat",
+    "standard_name": "surface_drag_coefficient_for_heat_and_moisture_in_air_over_water",
+    "intent": "inout",
+    "type": "real"
+   },
+   "ch_lnd": {
+    "arg": "ch_lnd",
+    "standard_name": "surface_drag_coefficient_for_heat_and_moisture_in_air_over_land",
+    "intent": "inout",
+    "type": "real"
+   },
+   "ch_ice": {
+    "arg": "ch_ice",
+    "standard_name": "surface_drag_coefficient_for_heat_and_moisture_in_air_over_ice",
+    "intent": "inout",
+    "type": "real"
+   },
+   "rb_wat": {
+    "arg": "rb_wat",
+    "standard_name": "bulk_richardson_number_at_lowest_model_level_over_water",
+    "intent": "inout",
+    "type": "real"
+   },
+   "rb_lnd": {
+    "arg": "rb_lnd",
+    "standard_name": "bulk_richardson_number_at_lowest_model_level_over_land",
+    "intent": "inout",
+    "type": "real"
+   },
+   "rb_ice": {
+    "arg": "rb_ice",
+    "standard_name": "bulk_richardson_number_at_lowest_model_level_over_ice",
+    "intent": "inout",
+    "type": "real"
+   },
+   "stress_wat": {
+    "arg": "stress_wat",
+    "standard_name": "surface_wind_stress_over_water",
+    "intent": "inout",
+    "type": "real"
+   },
+   "stress_lnd": {
+    "arg": "stress_lnd",
+    "standard_name": "surface_wind_stress_over_land",
+    "intent": "inout",
+    "type": "real"
+   },
+   "stress_ice": {
+    "arg": "stress_ice",
+    "standard_name": "surface_wind_stress_over_ice",
+    "intent": "inout",
+    "type": "real"
+   },
+   "fm_wat": {
+    "arg": "fm_wat",
+    "standard_name": "Monin_Obukhov_similarity_function_for_momentum_over_water",
+    "intent": "inout",
+    "type": "real"
+   },
+   "fm_lnd": {
+    "arg": "fm_lnd",
+    "standard_name": "Monin_Obukhov_similarity_function_for_momentum_over_land",
+    "intent": "inout",
+    "type": "real"
+   },
+   "fm_ice": {
+    "arg": "fm_ice",
+    "standard_name": "Monin_Obukhov_similarity_function_for_momentum_over_ice",
+    "intent": "inout",
+    "type": "real"
+   },
+   "fh_wat": {
+    "arg": "fh_wat",
+    "standard_name": "Monin_Obukhov_similarity_function_for_heat_over_water",
+    "intent": "inout",
+    "type": "real"
+   },
+   "fh_lnd": {
+    "arg": "fh_lnd",
+    "standard_name": "Monin_Obukhov_similarity_function_for_heat_over_land",
+    "intent": "inout",
+    "type": "real"
+   },
+   "fh_ice": {
+    "arg": "fh_ice",
+    "standard_name": "Monin_Obukhov_similarity_function_for_heat_over_ice",
+    "intent": "inout",
+    "type": "real"
+   },
+   "fm10_wat": {
+    "arg": "fm10_wat",
+    "standard_name": "Monin_Obukhov_similarity_function_for_momentum_at_10m_over_water",
+    "intent": "inout",
+    "type": "real"
+   },
+   "fm10_lnd": {
+    "arg": "fm10_lnd",
+    "standard_name": "Monin_Obukhov_similarity_function_for_momentum_at_10m_over_land",
+    "intent": "inout",
+    "type": "real"
+   },
+   "fm10_ice": {
+    "arg": "fm10_ice",
+    "standard_name": "Monin_Obukhov_similarity_function_for_momentum_at_10m_over_ice",
+    "intent": "inout",
+    "type": "real"
+   },
+   "fh2_wat": {
+    "arg": "fh2_wat",
+    "standard_name": "Monin_Obukhov_similarity_function_for_heat_at_2m_over_water",
+    "intent": "inout",
+    "type": "real"
+   },
+   "fh2_lnd": {
+    "arg": "fh2_lnd",
+    "standard_name": "Monin_Obukhov_similarity_function_for_heat_at_2m_over_land",
+    "intent": "inout",
+    "type": "real"
+   },
+   "fh2_ice": {
+    "arg": "fh2_ice",
+    "standard_name": "Monin_Obukhov_similarity_function_for_heat_at_2m_over_ice",
+    "intent": "inout",
+    "type": "real"
+   },
+   "ztmax_wat": {
+    "arg": "ztmax_wat",
+    "standard_name": "bounded_surface_roughness_length_for_heat_over_water",
+    "intent": "inout",
+    "type": "real"
+   },
+   "ztmax_lnd": {
+    "arg": "ztmax_lnd",
+    "standard_name": "bounded_surface_roughness_length_for_heat_over_land",
+    "intent": "inout",
+    "type": "real"
+   },
+   "ztmax_ice": {
+    "arg": "ztmax_ice",
+    "standard_name": "bounded_surface_roughness_length_for_heat_over_ice",
+    "intent": "inout",
+    "type": "real"
+   },
+   "zvfun": {
+    "arg": "zvfun",
+    "standard_name": "function_of_surface_roughness_length_and_green_vegetation_fraction",
+    "intent": "out",
+    "type": "real"
+   }
+  },
+  "GFS_surface_loop_control_part1": {
+   "wind": {
+    "arg": "wind",
+    "standard_name": "wind_speed_at_lowest_model_layer",
+    "intent": "in",
+    "type": "real"
+   },
+   "flag_guess": {
+    "arg": "flag_guess",
+    "standard_name": "flag_for_guess_run",
+    "intent": "inout",
+    "type": "logical"
+   }
+  },
+  "sfc_ocean": {
+   "ps": {
+    "arg": "ps",
+    "standard_name": "surface_air_pressure",
+    "intent": "in",
+    "type": "real"
+   },
+   "u1": {
+    "arg": "u1",
+    "standard_name": "physics_timestep_initial_x_wind_at_surface_adjacent_layer",
+    "intent": "in",
+    "type": "real"
+   },
+   "v1": {
+    "arg": "v1",
+    "standard_name": "physics_timestep_initial_y_wind_at_surface_adjacent_layer",
+    "intent": "in",
+    "type": "real"
+   },
+   "t1": {
+    "arg": "t1",
+    "standard_name": "physics_timestep_initial_air_temperature_at_surface_adjacent_layer",
+    "intent": "in",
+    "type": "real"
+   },
+   "q1": {
+    "arg": "q1",
+    "standard_name": "physics_timestep_initial_specific_humidity_at_surface_adjacent_layer",
+    "intent": "in",
+    "type": "real"
+   },
+   "tsfc_wat": {
+    "arg": "tskin",
+    "standard_name": "surface_skin_temperature_over_water",
+    "intent": "in",
+    "type": "real"
+   },
+   "cm_wat": {
+    "arg": "cm",
+    "standard_name": "surface_drag_coefficient_for_momentum_in_air_over_water",
+    "intent": "in",
+    "type": "real"
+   },
+   "ch_wat": {
+    "arg": "ch",
+    "standard_name": "surface_drag_coefficient_for_heat_and_moisture_in_air_over_water",
+    "intent": "in",
+    "type": "real"
+   },
+   "fm_wat": {
+    "arg": "fm",
+    "standard_name": "Monin_Obukhov_similarity_function_for_momentum_over_water",
+    "intent": "in",
+    "type": "real"
+   },
+   "fm10_wat": {
+    "arg": "fm10",
+    "standard_name": "Monin_Obukhov_similarity_function_for_momentum_at_10m_over_water",
+    "intent": "in",
+    "type": "real"
+   },
+   "usfco": {
+    "arg": "usfco",
+    "standard_name": "x_ocean_current",
+    "intent": "in",
+    "type": "real"
+   },
+   "vsfco": {
+    "arg": "vsfco",
+    "standard_name": "y_ocean_current",
+    "intent": "in",
+    "type": "real"
+   },
+   "prsl1": {
+    "arg": "prsl1",
+    "standard_name": "air_pressure_at_surface_adjacent_layer",
+    "intent": "in",
+    "type": "real"
+   },
+   "prslki": {
+    "arg": "prslki",
+    "standard_name": "ratio_of_exner_function_between_midlayer_and_interface_at_lowest_model_layer",
+    "intent": "in",
+    "type": "real"
+   },
+   "wet": {
+    "arg": "wet",
+    "standard_name": "flag_nonzero_wet_surface_fraction",
+    "intent": "in",
+    "type": "logical"
+   },
+   "wind": {
+    "arg": "wind",
+    "standard_name": "wind_speed_at_lowest_model_layer",
+    "intent": "in",
+    "type": "real"
+   },
+   "flag_iter": {
+    "arg": "flag_iter",
+    "standard_name": "flag_for_iteration",
+    "intent": "in",
+    "type": "logical"
+   },
+   "qss_wat": {
+    "arg": "qsurf",
+    "standard_name": "surface_specific_humidity_over_water",
+    "intent": "inout",
+    "type": "real"
+   },
+   "cmm_wat": {
+    "arg": "cmm",
+    "standard_name": "surface_drag_wind_speed_for_momentum_in_air_over_water",
+    "intent": "inout",
+    "type": "real"
+   },
+   "chh_wat": {
+    "arg": "chh",
+    "standard_name": "surface_drag_mass_flux_for_heat_and_moisture_in_air_over_water",
+    "intent": "inout",
+    "type": "real"
+   },
+   "gflx_wat": {
+    "arg": "gflux",
+    "standard_name": "upward_heat_flux_in_soil_over_water",
+    "intent": "inout",
+    "type": "real"
+   },
+   "evap_wat": {
+    "arg": "evap",
+    "standard_name": "kinematic_surface_upward_latent_heat_flux_over_water",
+    "intent": "inout",
+    "type": "real"
+   },
+   "hflx_wat": {
+    "arg": "hflx",
+    "standard_name": "kinematic_surface_upward_sensible_heat_flux_over_water",
+    "intent": "inout",
+    "type": "real"
+   },
+   "ep1d_wat": {
+    "arg": "ep",
+    "standard_name": "surface_upward_potential_latent_heat_flux_over_water",
+    "intent": "inout",
+    "type": "real"
+   }
+  },
+  "sfc_sice": {
+   "ps": {
+    "arg": "ps",
+    "standard_name": "surface_air_pressure",
+    "intent": "in",
+    "type": "real"
+   },
+   "t1": {
+    "arg": "t1",
+    "standard_name": "physics_timestep_initial_air_temperature_at_surface_adjacent_layer",
+    "intent": "in",
+    "type": "real"
+   },
+   "q1": {
+    "arg": "q1",
+    "standard_name": "physics_timestep_initial_specific_humidity_at_surface_adjacent_layer",
+    "intent": "in",
+    "type": "real"
+   },
+   "semis_ice": {
+    "arg": "sfcemis",
+    "standard_name": "surface_longwave_emissivity_over_ice",
+    "intent": "in",
+    "type": "real"
+   },
+   "gabsbdlw_ice": {
+    "arg": "dlwflx",
+    "standard_name": "surface_downwelling_longwave_flux_absorbed_by_ground_over_ice",
+    "intent": "in",
+    "type": "real"
+   },
+   "adjsfcnsw": {
+    "arg": "sfcnsw",
+    "standard_name": "surface_net_downwelling_shortwave_flux",
+    "intent": "in",
+    "type": "real"
+   },
+   "adjsfcdsw": {
+    "arg": "sfcdsw",
+    "standard_name": "surface_downwelling_shortwave_flux",
+    "intent": "in",
+    "type": "real"
+   },
+   "srflag": {
+    "arg": "srflag",
+    "standard_name": "precipitation_type",
+    "intent": "in",
+    "type": "real"
+   },
+   "cm_ice": {
+    "arg": "cm",
+    "standard_name": "surface_drag_coefficient_for_momentum_in_air_over_ice",
+    "intent": "in",
+    "type": "real"
+   },
+   "ch_ice": {
+    "arg": "ch",
+    "standard_name": "surface_drag_coefficient_for_heat_and_moisture_in_air_over_ice",
+    "intent": "in",
+    "type": "real"
+   },
+   "prsl1": {
+    "arg": "prsl1",
+    "standard_name": "air_pressure_at_surface_adjacent_layer",
+    "intent": "in",
+    "type": "real"
+   },
+   "prslki": {
+    "arg": "prslki",
+    "standard_name": "ratio_of_exner_function_between_midlayer_and_interface_at_lowest_model_layer",
+    "intent": "in",
+    "type": "real"
+   },
+   "prsik1": {
+    "arg": "prsik1",
+    "standard_name": "surface_dimensionless_exner_function",
+    "intent": "in",
+    "type": "real"
+   },
+   "prslk1": {
+    "arg": "prslk1",
+    "standard_name": "dimensionless_exner_function_at_surface_adjacent_layer",
+    "intent": "in",
+    "type": "real"
+   },
+   "wind": {
+    "arg": "wind",
+    "standard_name": "wind_speed_at_lowest_model_layer",
+    "intent": "in",
+    "type": "real"
+   },
+   "flag_iter": {
+    "arg": "flag_iter",
+    "standard_name": "flag_for_iteration",
+    "intent": "in",
+    "type": "logical"
+   },
+   "hice": {
+    "arg": "hice",
+    "standard_name": "sea_ice_thickness",
+    "intent": "inout",
+    "type": "real"
+   },
+   "cice": {
+    "arg": "fice",
+    "standard_name": "sea_ice_area_fraction_of_sea_area_fraction",
+    "intent": "inout",
+    "type": "real"
+   },
+   "tisfc": {
+    "arg": "tice",
+    "standard_name": "surface_skin_temperature_over_ice",
+    "intent": "inout",
+    "type": "real"
+   },
+   "weasd_ice": {
+    "arg": "weasd",
+    "standard_name": "water_equivalent_accumulated_snow_depth_over_ice",
+    "intent": "inout",
+    "type": "real"
+   },
+   "tsfc_wat": {
+    "arg": "tsfc_wat",
+    "standard_name": "surface_skin_temperature_over_water",
+    "intent": "inout",
+    "type": "real"
+   },
+   "tprcp_ice": {
+    "arg": "tprcp",
+    "standard_name": "nonnegative_lwe_thickness_of_precipitation_amount_on_dynamics_timestep_over_ice",
+    "intent": "inout",
+    "type": "real"
+   },
+   "ep1d_ice": {
+    "arg": "ep",
+    "standard_name": "surface_upward_potential_latent_heat_flux_over_ice",
+    "intent": "inout",
+    "type": "real"
+   },
+   "snowd_ice": {
+    "arg": "snwdph",
+    "standard_name": "surface_snow_thickness_water_equivalent_over_ice",
+    "intent": "inout",
+    "type": "real"
+   },
+   "qss_ice": {
+    "arg": "qss_i",
+    "standard_name": "surface_specific_humidity_over_ice",
+    "intent": "inout",
+    "type": "real"
+   },
+   "qss_wat": {
+    "arg": "qss_w",
+    "standard_name": "surface_specific_humidity_over_water",
+    "intent": "inout",
+    "type": "real"
+   },
+   "snowmt": {
+    "arg": "snowmt",
+    "standard_name": "surface_snow_melt",
+    "intent": "inout",
+    "type": "real"
+   },
+   "gflx_ice": {
+    "arg": "gflux",
+    "standard_name": "upward_heat_flux_in_soil_over_ice",
+    "intent": "inout",
+    "type": "real"
+   },
+   "cmm_ice": {
+    "arg": "cmm",
+    "standard_name": "surface_drag_wind_speed_for_momentum_in_air_over_ice",
+    "intent": "inout",
+    "type": "real"
+   },
+   "chh_ice": {
+    "arg": "chh",
+    "standard_name": "surface_drag_mass_flux_for_heat_and_moisture_in_air_over_ice",
+    "intent": "inout",
+    "type": "real"
+   },
+   "evap_ice": {
+    "arg": "evapi",
+    "standard_name": "kinematic_surface_upward_latent_heat_flux_over_ice",
+    "intent": "inout",
+    "type": "real"
+   },
+   "evap_wat": {
+    "arg": "evapw",
+    "standard_name": "kinematic_surface_upward_latent_heat_flux_over_water",
+    "intent": "inout",
+    "type": "real"
+   },
+   "hflx_ice": {
+    "arg": "hflxi",
+    "standard_name": "kinematic_surface_upward_sensible_heat_flux_over_ice",
+    "intent": "inout",
+    "type": "real"
+   },
+   "hflx_wat": {
+    "arg": "hflxw",
+    "standard_name": "kinematic_surface_upward_sensible_heat_flux_over_water",
+    "intent": "inout",
+    "type": "real"
+   },
+   "islmsk_cice": {
+    "arg": "islmsk",
+    "standard_name": "sea_land_ice_mask_cice",
+    "intent": "in",
+    "type": "integer"
+   }
+  },
+  "GFS_surface_loop_control_part2": {
+   "wind": {
+    "arg": "wind",
+    "standard_name": "wind_speed_at_lowest_model_layer",
+    "intent": "in",
+    "type": "real"
+   },
+   "flag_guess": {
+    "arg": "flag_guess",
+    "standard_name": "flag_for_guess_run",
+    "intent": "inout",
+    "type": "logical"
+   },
+   "flag_iter": {
+    "arg": "flag_iter",
+    "standard_name": "flag_for_iteration",
+    "intent": "inout",
+    "type": "logical"
+   },
+   "dry": {
+    "arg": "dry",
+    "standard_name": "flag_nonzero_land_surface_fraction",
+    "intent": "in",
+    "type": "logical"
+   },
+   "wet": {
+    "arg": "wet",
+    "standard_name": "flag_nonzero_wet_surface_fraction",
+    "intent": "in",
+    "type": "logical"
+   },
+   "icy": {
+    "arg": "icy",
+    "standard_name": "flag_nonzero_sea_ice_surface_fraction",
+    "intent": "in",
+    "type": "logical"
+   }
+  },
+  "GFS_surface_composites_post": {
+   "flag_cice": {
+    "arg": "flag_cice",
+    "standard_name": "flag_for_cice",
+    "intent": "in",
+    "type": "logical"
+   },
+   "islmsk": {
+    "arg": "islmsk",
+    "standard_name": "sea_land_ice_mask",
+    "intent": "in",
+    "type": "integer"
+   },
+   "dry": {
+    "arg": "dry",
+    "standard_name": "flag_nonzero_land_surface_fraction",
+    "intent": "in",
+    "type": "logical"
+   },
+   "wet": {
+    "arg": "wet",
+    "standard_name": "flag_nonzero_wet_surface_fraction",
+    "intent": "in",
+    "type": "logical"
+   },
+   "icy": {
+    "arg": "icy",
+    "standard_name": "flag_nonzero_sea_ice_surface_fraction",
+    "intent": "in",
+    "type": "logical"
+   },
+   "wind": {
+    "arg": "wind",
+    "standard_name": "wind_speed_at_lowest_model_layer",
+    "intent": "in",
+    "type": "real"
+   },
+   "t1": {
+    "arg": "t1",
+    "standard_name": "physics_timestep_initial_air_temperature_at_surface_adjacent_layer",
+    "intent": "in",
+    "type": "real"
+   },
+   "q1": {
+    "arg": "q1",
+    "standard_name": "physics_timestep_initial_specific_humidity_at_surface_adjacent_layer",
+    "intent": "in",
+    "type": "real"
+   },
+   "prsl1": {
+    "arg": "prsl1",
+    "standard_name": "air_pressure_at_surface_adjacent_layer",
+    "intent": "in",
+    "type": "real"
+   },
+   "landfrac": {
+    "arg": "landfrac",
+    "standard_name": "land_area_fraction",
+    "intent": "in",
+    "type": "real"
+   },
+   "lakefrac": {
+    "arg": "lakefrac",
+    "standard_name": "lake_area_fraction",
+    "intent": "in",
+    "type": "real"
+   },
+   "oceanfrac": {
+    "arg": "oceanfrac",
+    "standard_name": "sea_area_fraction",
+    "intent": "in",
+    "type": "real"
+   },
+   "zorl": {
+    "arg": "zorl",
+    "standard_name": "surface_roughness_length",
+    "intent": "inout",
+    "type": "real"
+   },
+   "zorlo": {
+    "arg": "zorlo",
+    "standard_name": "surface_roughness_length_over_water",
+    "intent": "in",
+    "type": "real"
+   },
+   "zorll": {
+    "arg": "zorll",
+    "standard_name": "surface_roughness_length_over_land",
+    "intent": "in",
+    "type": "real"
+   },
+   "zorli": {
+    "arg": "zorli",
+    "standard_name": "surface_roughness_length_over_ice",
+    "intent": "in",
+    "type": "real"
+   },
+   "garea": {
+    "arg": "garea",
+    "standard_name": "cell_area",
+    "intent": "in",
+    "type": "real"
+   },
+   "cd": {
+    "arg": "cd",
+    "standard_name": "surface_drag_coefficient_for_momentum_in_air",
+    "intent": "inout",
+    "type": "real"
+   },
+   "cm_wat": {
+    "arg": "cd_wat",
+    "standard_name": "surface_drag_coefficient_for_momentum_in_air_over_water",
+    "intent": "in",
+    "type": "real"
+   },
+   "cm_lnd": {
+    "arg": "cd_lnd",
+    "standard_name": "surface_drag_coefficient_for_momentum_in_air_over_land",
+    "intent": "in",
+    "type": "real"
+   },
+   "cm_ice": {
+    "arg": "cd_ice",
+    "standard_name": "surface_drag_coefficient_for_momentum_in_air_over_ice",
+    "intent": "in",
+    "type": "real"
+   },
+   "cdq": {
+    "arg": "cdq",
+    "standard_name": "surface_drag_coefficient_for_heat_and_moisture_in_air",
+    "intent": "inout",
+    "type": "real"
+   },
+   "ch_wat": {
+    "arg": "cdq_wat",
+    "standard_name": "surface_drag_coefficient_for_heat_and_moisture_in_air_over_water",
+    "intent": "in",
+    "type": "real"
+   },
+   "ch_lnd": {
+    "arg": "cdq_lnd",
+    "standard_name": "surface_drag_coefficient_for_heat_and_moisture_in_air_over_land",
+    "intent": "in",
+    "type": "real"
+   },
+   "ch_ice": {
+    "arg": "cdq_ice",
+    "standard_name": "surface_drag_coefficient_for_heat_and_moisture_in_air_over_ice",
+    "intent": "in",
+    "type": "real"
+   },
+   "rb": {
+    "arg": "rb",
+    "standard_name": "bulk_richardson_number_at_lowest_model_level",
+    "intent": "inout",
+    "type": "real"
+   },
+   "rb_wat": {
+    "arg": "rb_wat",
+    "standard_name": "bulk_richardson_number_at_lowest_model_level_over_water",
+    "intent": "in",
+    "type": "real"
+   },
+   "rb_lnd": {
+    "arg": "rb_lnd",
+    "standard_name": "bulk_richardson_number_at_lowest_model_level_over_land",
+    "intent": "in",
+    "type": "real"
+   },
+   "rb_ice": {
+    "arg": "rb_ice",
+    "standard_name": "bulk_richardson_number_at_lowest_model_level_over_ice",
+    "intent": "in",
+    "type": "real"
+   },
+   "stress": {
+    "arg": "stress",
+    "standard_name": "surface_wind_stress",
+    "intent": "inout",
+    "type": "real"
+   },
+   "stress_wat": {
+    "arg": "stress_wat",
+    "standard_name": "surface_wind_stress_over_water",
+    "intent": "in",
+    "type": "real"
+   },
+   "stress_lnd": {
+    "arg": "stress_lnd",
+    "standard_name": "surface_wind_stress_over_land",
+    "intent": "in",
+    "type": "real"
+   },
+   "stress_ice": {
+    "arg": "stress_ice",
+    "standard_name": "surface_wind_stress_over_ice",
+    "intent": "in",
+    "type": "real"
+   },
+   "ffmm": {
+    "arg": "ffmm",
+    "standard_name": "Monin_Obukhov_similarity_function_for_momentum",
+    "intent": "inout",
+    "type": "real"
+   },
+   "fm_wat": {
+    "arg": "ffmm_wat",
+    "standard_name": "Monin_Obukhov_similarity_function_for_momentum_over_water",
+    "intent": "in",
+    "type": "real"
+   },
+   "fm_lnd": {
+    "arg": "ffmm_lnd",
+    "standard_name": "Monin_Obukhov_similarity_function_for_momentum_over_land",
+    "intent": "in",
+    "type": "real"
+   },
+   "fm_ice": {
+    "arg": "ffmm_ice",
+    "standard_name": "Monin_Obukhov_similarity_function_for_momentum_over_ice",
+    "intent": "in",
+    "type": "real"
+   },
+   "ffhh": {
+    "arg": "ffhh",
+    "standard_name": "Monin_Obukhov_similarity_function_for_heat",
+    "intent": "inout",
+    "type": "real"
+   },
+   "fh_wat": {
+    "arg": "ffhh_wat",
+    "standard_name": "Monin_Obukhov_similarity_function_for_heat_over_water",
+    "intent": "in",
+    "type": "real"
+   },
+   "fh_lnd": {
+    "arg": "ffhh_lnd",
+    "standard_name": "Monin_Obukhov_similarity_function_for_heat_over_land",
+    "intent": "in",
+    "type": "real"
+   },
+   "fh_ice": {
+    "arg": "ffhh_ice",
+    "standard_name": "Monin_Obukhov_similarity_function_for_heat_over_ice",
+    "intent": "in",
+    "type": "real"
+   },
+   "uustar": {
+    "arg": "uustar",
+    "standard_name": "surface_friction_velocity",
+    "intent": "inout",
+    "type": "real"
+   },
+   "uustar_wat": {
+    "arg": "uustar_wat",
+    "standard_name": "surface_friction_velocity_over_water",
+    "intent": "in",
+    "type": "real"
+   },
+   "uustar_lnd": {
+    "arg": "uustar_lnd",
+    "standard_name": "surface_friction_velocity_over_land",
+    "intent": "in",
+    "type": "real"
+   },
+   "uustar_ice": {
+    "arg": "uustar_ice",
+    "standard_name": "surface_friction_velocity_over_ice",
+    "intent": "in",
+    "type": "real"
+   },
+   "fm10": {
+    "arg": "fm10",
+    "standard_name": "Monin_Obukhov_similarity_function_for_momentum_at_10m",
+    "intent": "inout",
+    "type": "real"
+   },
+   "fm10_wat": {
+    "arg": "fm10_wat",
+    "standard_name": "Monin_Obukhov_similarity_function_for_momentum_at_10m_over_water",
+    "intent": "in",
+    "type": "real"
+   },
+   "fm10_lnd": {
+    "arg": "fm10_lnd",
+    "standard_name": "Monin_Obukhov_similarity_function_for_momentum_at_10m_over_land",
+    "intent": "in",
+    "type": "real"
+   },
+   "fm10_ice": {
+    "arg": "fm10_ice",
+    "standard_name": "Monin_Obukhov_similarity_function_for_momentum_at_10m_over_ice",
+    "intent": "in",
+    "type": "real"
+   },
+   "fh2": {
+    "arg": "fh2",
+    "standard_name": "Monin_Obukhov_similarity_function_for_heat_at_2m",
+    "intent": "inout",
+    "type": "real"
+   },
+   "fh2_wat": {
+    "arg": "fh2_wat",
+    "standard_name": "Monin_Obukhov_similarity_function_for_heat_at_2m_over_water",
+    "intent": "in",
+    "type": "real"
+   },
+   "fh2_lnd": {
+    "arg": "fh2_lnd",
+    "standard_name": "Monin_Obukhov_similarity_function_for_heat_at_2m_over_land",
+    "intent": "in",
+    "type": "real"
+   },
+   "fh2_ice": {
+    "arg": "fh2_ice",
+    "standard_name": "Monin_Obukhov_similarity_function_for_heat_at_2m_over_ice",
+    "intent": "in",
+    "type": "real"
+   },
+   "tsurf_wat": {
+    "arg": "tsurf_wat",
+    "standard_name": "surface_skin_temperature_after_iteration_over_water",
+    "intent": "in",
+    "type": "real"
+   },
+   "tsurf_lnd": {
+    "arg": "tsurf_lnd",
+    "standard_name": "surface_skin_temperature_after_iteration_over_land",
+    "intent": "in",
+    "type": "real"
+   },
+   "tsurf_ice": {
+    "arg": "tsurf_ice",
+    "standard_name": "surface_skin_temperature_after_iteration_over_ice",
+    "intent": "in",
+    "type": "real"
+   },
+   "cmm": {
+    "arg": "cmm",
+    "standard_name": "surface_drag_wind_speed_for_momentum_in_air",
+    "intent": "inout",
+    "type": "real"
+   },
+   "cmm_wat": {
+    "arg": "cmm_wat",
+    "standard_name": "surface_drag_wind_speed_for_momentum_in_air_over_water",
+    "intent": "in",
+    "type": "real"
+   },
+   "cmm_lnd": {
+    "arg": "cmm_lnd",
+    "standard_name": "surface_drag_wind_speed_for_momentum_in_air_over_land",
+    "intent": "in",
+    "type": "real"
+   },
+   "cmm_ice": {
+    "arg": "cmm_ice",
+    "standard_name": "surface_drag_wind_speed_for_momentum_in_air_over_ice",
+    "intent": "in",
+    "type": "real"
+   },
+   "chh": {
+    "arg": "chh",
+    "standard_name": "surface_drag_mass_flux_for_heat_and_moisture_in_air",
+    "intent": "inout",
+    "type": "real"
+   },
+   "chh_wat": {
+    "arg": "chh_wat",
+    "standard_name": "surface_drag_mass_flux_for_heat_and_moisture_in_air_over_water",
+    "intent": "in",
+    "type": "real"
+   },
+   "chh_lnd": {
+    "arg": "chh_lnd",
+    "standard_name": "surface_drag_mass_flux_for_heat_and_moisture_in_air_over_land",
+    "intent": "in",
+    "type": "real"
+   },
+   "chh_ice": {
+    "arg": "chh_ice",
+    "standard_name": "surface_drag_mass_flux_for_heat_and_moisture_in_air_over_ice",
+    "intent": "in",
+    "type": "real"
+   },
+   "gflx": {
+    "arg": "gflx",
+    "standard_name": "upward_heat_flux_in_soil",
+    "intent": "inout",
+    "type": "real"
+   },
+   "gflx_wat": {
+    "arg": "gflx_wat",
+    "standard_name": "upward_heat_flux_in_soil_over_water",
+    "intent": "in",
+    "type": "real"
+   },
+   "gflx_lnd": {
+    "arg": "gflx_lnd",
+    "standard_name": "upward_heat_flux_in_soil_over_land",
+    "intent": "in",
+    "type": "real"
+   },
+   "gflx_ice": {
+    "arg": "gflx_ice",
+    "standard_name": "upward_heat_flux_in_soil_over_ice",
+    "intent": "in",
+    "type": "real"
+   },
+   "ep1d": {
+    "arg": "ep1d",
+    "standard_name": "surface_upward_potential_latent_heat_flux",
+    "intent": "inout",
+    "type": "real"
+   },
+   "ep1d_wat": {
+    "arg": "ep1d_wat",
+    "standard_name": "surface_upward_potential_latent_heat_flux_over_water",
+    "intent": "in",
+    "type": "real"
+   },
+   "ep1d_lnd": {
+    "arg": "ep1d_lnd",
+    "standard_name": "surface_upward_potential_latent_heat_flux_over_land",
+    "intent": "in",
+    "type": "real"
+   },
+   "ep1d_ice": {
+    "arg": "ep1d_ice",
+    "standard_name": "surface_upward_potential_latent_heat_flux_over_ice",
+    "intent": "in",
+    "type": "real"
+   },
+   "weasd": {
+    "arg": "weasd",
+    "standard_name": "lwe_thickness_of_surface_snow_amount",
+    "intent": "inout",
+    "type": "real"
+   },
+   "weasd_lnd": {
+    "arg": "weasd_lnd",
+    "standard_name": "water_equivalent_accumulated_snow_depth_over_land",
+    "intent": "in",
+    "type": "real"
+   },
+   "weasd_ice": {
+    "arg": "weasd_ice",
+    "standard_name": "water_equivalent_accumulated_snow_depth_over_ice",
+    "intent": "in",
+    "type": "real"
+   },
+   "snowd": {
+    "arg": "snowd",
+    "standard_name": "lwe_surface_snow",
+    "intent": "inout",
+    "type": "real"
+   },
+   "snowd_lnd": {
+    "arg": "snowd_lnd",
+    "standard_name": "surface_snow_thickness_water_equivalent_over_land",
+    "intent": "in",
+    "type": "real"
+   },
+   "snowd_ice": {
+    "arg": "snowd_ice",
+    "standard_name": "surface_snow_thickness_water_equivalent_over_ice",
+    "intent": "in",
+    "type": "real"
+   },
+   "tprcp": {
+    "arg": "tprcp",
+    "standard_name": "nonnegative_lwe_thickness_of_precipitation_amount_on_dynamics_timestep",
+    "intent": "inout",
+    "type": "real"
+   },
+   "tprcp_wat": {
+    "arg": "tprcp_wat",
+    "standard_name": "nonnegative_lwe_thickness_of_precipitation_amount_on_dynamics_timestep_over_water",
+    "intent": "in",
+    "type": "real"
+   },
+   "tprcp_lnd": {
+    "arg": "tprcp_lnd",
+    "standard_name": "nonnegative_lwe_thickness_of_precipitation_amount_on_dynamics_timestep_over_land",
+    "intent": "in",
+    "type": "real"
+   },
+   "tprcp_ice": {
+    "arg": "tprcp_ice",
+    "standard_name": "nonnegative_lwe_thickness_of_precipitation_amount_on_dynamics_timestep_over_ice",
+    "intent": "in",
+    "type": "real"
+   },
+   "evap": {
+    "arg": "evap",
+    "standard_name": "surface_upward_specific_humidity_flux",
+    "intent": "inout",
+    "type": "real"
+   },
+   "evap_wat": {
+    "arg": "evap_wat",
+    "standard_name": "kinematic_surface_upward_latent_heat_flux_over_water",
+    "intent": "in",
+    "type": "real"
+   },
+   "evap_lnd": {
+    "arg": "evap_lnd",
+    "standard_name": "kinematic_surface_upward_latent_heat_flux_over_land",
+    "intent": "in",
+    "type": "real"
+   },
+   "evap_ice": {
+    "arg": "evap_ice",
+    "standard_name": "kinematic_surface_upward_latent_heat_flux_over_ice",
+    "intent": "in",
+    "type": "real"
+   },
+   "hflx": {
+    "arg": "hflx",
+    "standard_name": "surface_upward_temperature_flux",
+    "intent": "inout",
+    "type": "real"
+   },
+   "hflx_wat": {
+    "arg": "hflx_wat",
+    "standard_name": "kinematic_surface_upward_sensible_heat_flux_over_water",
+    "intent": "in",
+    "type": "real"
+   },
+   "hflx_lnd": {
+    "arg": "hflx_lnd",
+    "standard_name": "kinematic_surface_upward_sensible_heat_flux_over_land",
+    "intent": "in",
+    "type": "real"
+   },
+   "hflx_ice": {
+    "arg": "hflx_ice",
+    "standard_name": "kinematic_surface_upward_sensible_heat_flux_over_ice",
+    "intent": "in",
+    "type": "real"
+   },
+   "qss": {
+    "arg": "qss",
+    "standard_name": "surface_specific_humidity",
+    "intent": "inout",
+    "type": "real"
+   },
+   "qss_wat": {
+    "arg": "qss_wat",
+    "standard_name": "surface_specific_humidity_over_water",
+    "intent": "in",
+    "type": "real"
+   },
+   "qss_lnd": {
+    "arg": "qss_lnd",
+    "standard_name": "surface_specific_humidity_over_land",
+    "intent": "in",
+    "type": "real"
+   },
+   "qss_ice": {
+    "arg": "qss_ice",
+    "standard_name": "surface_specific_humidity_over_ice",
+    "intent": "in",
+    "type": "real"
+   },
+   "tsfc": {
+    "arg": "tsfc",
+    "standard_name": "surface_skin_temperature",
+    "intent": "inout",
+    "type": "real"
+   },
+   "tsfco": {
+    "arg": "tsfco",
+    "standard_name": "sea_surface_temperature",
+    "intent": "inout",
+    "type": "real"
+   },
+   "tsfcl": {
+    "arg": "tsfcl",
+    "standard_name": "surface_skin_temperature_over_land",
+    "intent": "inout",
+    "type": "real"
+   },
+   "tsfc_wat": {
+    "arg": "tsfc_wat",
+    "standard_name": "surface_skin_temperature_over_water",
+    "intent": "in",
+    "type": "real"
+   },
+   "tisfc": {
+    "arg": "tisfc",
+    "standard_name": "surface_skin_temperature_over_ice",
+    "intent": "inout",
+    "type": "real"
+   },
+   "hice": {
+    "arg": "hice",
+    "standard_name": "sea_ice_thickness",
+    "intent": "inout",
+    "type": "real"
+   },
+   "cice": {
+    "arg": "cice",
+    "standard_name": "sea_ice_area_fraction_of_sea_area_fraction",
+    "intent": "inout",
+    "type": "real"
+   },
+   "sigmaf": {
+    "arg": "sigmaf",
+    "standard_name": "bounded_vegetation_area_fraction",
+    "intent": "inout",
+    "type": "real"
+   },
+   "zvfun": {
+    "arg": "zvfun",
+    "standard_name": "function_of_surface_roughness_length_and_green_vegetation_fraction",
+    "intent": "inout",
+    "type": "real"
+   },
+   "hflxq": {
+    "arg": "hflxq",
+    "standard_name": "kinematic_surface_upward_sensible_heat_flux_reduced_by_surface_roughness_and_vegetation",
+    "intent": "inout",
+    "type": "real"
+   },
+   "hffac": {
+    "arg": "hffac",
+    "standard_name": "surface_upward_sensible_heat_flux_reduction_factor",
+    "intent": "inout",
+    "type": "real"
+   },
+   "prsik1": {
+    "arg": "prsik1",
+    "standard_name": "surface_dimensionless_exner_function",
+    "intent": "in",
+    "type": "real"
+   },
+   "prslk1": {
+    "arg": "prslk1",
+    "standard_name": "dimensionless_exner_function_at_surface_adjacent_layer",
+    "intent": "in",
+    "type": "real"
+   },
+   "prslki": {
+    "arg": "prslki",
+    "standard_name": "ratio_of_exner_function_between_midlayer_and_interface_at_lowest_model_layer",
+    "intent": "in",
+    "type": "real"
+   },
+   "z1": {
+    "arg": "z1",
+    "standard_name": "height_above_ground_at_lowest_model_layer",
+    "intent": "in",
+    "type": "real"
+   },
+   "ztmax_wat": {
+    "arg": "ztmax_wat",
+    "standard_name": "bounded_surface_roughness_length_for_heat_over_water",
+    "intent": "in",
+    "type": "real"
+   },
+   "ztmax_lnd": {
+    "arg": "ztmax_lnd",
+    "standard_name": "bounded_surface_roughness_length_for_heat_over_land",
+    "intent": "in",
+    "type": "real"
+   },
+   "ztmax_ice": {
+    "arg": "ztmax_ice",
+    "standard_name": "bounded_surface_roughness_length_for_heat_over_ice",
+    "intent": "in",
+    "type": "real"
+   }
+  },
+  "sfc_diag": {
+   "hflx": {
+    "arg": "shflx",
+    "standard_name": "surface_upward_temperature_flux",
+    "intent": "in",
+    "type": "real"
+   },
+   "cdq": {
+    "arg": "cdq",
+    "standard_name": "surface_drag_coefficient_for_heat_and_moisture_in_air",
+    "intent": "in",
+    "type": "real"
+   },
+   "wind": {
+    "arg": "wind",
+    "standard_name": "wind_speed_at_lowest_model_layer",
+    "intent": "in",
+    "type": "real"
+   },
+   "usfco": {
+    "arg": "usfco",
+    "standard_name": "x_ocean_current",
+    "intent": "in",
+    "type": "real"
+   },
+   "vsfco": {
+    "arg": "vsfco",
+    "standard_name": "y_ocean_current",
+    "intent": "in",
+    "type": "real"
+   },
+   "z1": {
+    "arg": "zf",
+    "standard_name": "height_above_ground_at_lowest_model_layer",
+    "intent": "in",
+    "type": "real"
+   },
+   "ps": {
+    "arg": "ps",
+    "standard_name": "surface_air_pressure",
+    "intent": "in",
+    "type": "real"
+   },
+   "u1": {
+    "arg": "u1",
+    "standard_name": "x_wind_at_surface_adjacent_layer",
+    "intent": "in",
+    "type": "real"
+   },
+   "v1": {
+    "arg": "v1",
+    "standard_name": "y_wind_at_surface_adjacent_layer",
+    "intent": "in",
+    "type": "real"
+   },
+   "t1": {
+    "arg": "t1",
+    "standard_name": "physics_timestep_initial_air_temperature_at_surface_adjacent_layer",
+    "intent": "in",
+    "type": "real"
+   },
+   "q1": {
+    "arg": "q1",
+    "standard_name": "physics_timestep_initial_specific_humidity_at_surface_adjacent_layer",
+    "intent": "in",
+    "type": "real"
+   },
+   "prslki": {
+    "arg": "prslki",
+    "standard_name": "ratio_of_exner_function_between_midlayer_and_interface_at_lowest_model_layer",
+    "intent": "in",
+    "type": "real"
+   },
+   "evap": {
+    "arg": "evap",
+    "standard_name": "surface_upward_specific_humidity_flux",
+    "intent": "in",
+    "type": "real"
+   },
+   "ffmm": {
+    "arg": "fm",
+    "standard_name": "Monin_Obukhov_similarity_function_for_momentum",
+    "intent": "in",
+    "type": "real"
+   },
+   "ffhh": {
+    "arg": "fh",
+    "standard_name": "Monin_Obukhov_similarity_function_for_heat",
+    "intent": "in",
+    "type": "real"
+   },
+   "fm10": {
+    "arg": "fm10",
+    "standard_name": "Monin_Obukhov_similarity_function_for_momentum_at_10m",
+    "intent": "in",
+    "type": "real"
+   },
+   "fh2": {
+    "arg": "fh2",
+    "standard_name": "Monin_Obukhov_similarity_function_for_heat_at_2m",
+    "intent": "in",
+    "type": "real"
+   },
+   "uustar": {
+    "arg": "ust",
+    "standard_name": "surface_friction_velocity",
+    "intent": "in",
+    "type": "real"
+   },
+   "tsfc": {
+    "arg": "tskin",
+    "standard_name": "surface_skin_temperature",
+    "intent": "in",
+    "type": "real"
+   },
+   "qss": {
+    "arg": "qsurf",
+    "standard_name": "surface_specific_humidity",
+    "intent": "in",
+    "type": "real"
+   },
+   "f10m": {
+    "arg": "f10m",
+    "standard_name": "ratio_of_wind_at_surface_adjacent_layer_to_wind_at_10m",
+    "intent": "out",
+    "type": "real"
+   },
+   "u10m": {
+    "arg": "u10m",
+    "standard_name": "x_wind_at_10m",
+    "intent": "out",
+    "type": "real"
+   },
+   "v10m": {
+    "arg": "v10m",
+    "standard_name": "y_wind_at_10m",
+    "intent": "out",
+    "type": "real"
+   },
+   "t2m": {
+    "arg": "t2m",
+    "standard_name": "air_temperature_at_2m",
+    "intent": "out",
+    "type": "real"
+   },
+   "q2m": {
+    "arg": "q2m",
+    "standard_name": "specific_humidity_at_2m",
+    "intent": "out",
+    "type": "real"
+   },
+   "dpt2m": {
+    "arg": "dpt2m",
+    "standard_name": "dewpoint_temperature_at_2m",
+    "intent": "out",
+    "type": "real"
+   }
+  },
+  "sfc_diag_post": {
+   "dry": {
+    "arg": "dry",
+    "standard_name": "flag_nonzero_land_surface_fraction",
+    "intent": "in",
+    "type": "logical"
+   },
+   "ps": {
+    "arg": "pgr",
+    "standard_name": "surface_air_pressure",
+    "intent": "in",
+    "type": "real"
+   },
+   "t2mmp": {
+    "arg": "t2mmp",
+    "standard_name": "temperature_at_2m_from_noahmp",
+    "intent": "in",
+    "type": "real"
+   },
+   "q2mp": {
+    "arg": "q2mp",
+    "standard_name": "specific_humidity_at_2m_from_noahmp",
+    "intent": "in",
+    "type": "real"
+   },
+   "t2m": {
+    "arg": "t2m",
+    "standard_name": "air_temperature_at_2m",
+    "intent": "inout",
+    "type": "real"
+   },
+   "q2m": {
+    "arg": "q2m",
+    "standard_name": "specific_humidity_at_2m",
+    "intent": "inout",
+    "type": "real"
+   },
+   "u10m": {
+    "arg": "u10m",
+    "standard_name": "x_wind_at_10m",
+    "intent": "in",
+    "type": "real"
+   },
+   "v10m": {
+    "arg": "v10m",
+    "standard_name": "y_wind_at_10m",
+    "intent": "in",
+    "type": "real"
+   },
+   "tmpmin": {
+    "arg": "tmpmin",
+    "standard_name": "minimum_temperature_at_2m",
+    "intent": "inout",
+    "type": "real"
+   },
+   "tmpmax": {
+    "arg": "tmpmax",
+    "standard_name": "maximum_temperature_at_2m",
+    "intent": "inout",
+    "type": "real"
+   },
+   "spfhmin": {
+    "arg": "spfhmin",
+    "standard_name": "minimum_specific_humidity_at_2m",
+    "intent": "inout",
+    "type": "real"
+   },
+   "spfhmax": {
+    "arg": "spfhmax",
+    "standard_name": "maximum_specific_humidity_at_2m",
+    "intent": "inout",
+    "type": "real"
+   },
+   "wind10mmax": {
+    "arg": "wind10mmax",
+    "standard_name": "maximum_wind_at_10m",
+    "intent": "inout",
+    "type": "real"
+   },
+   "u10mmax": {
+    "arg": "u10mmax",
+    "standard_name": "maximum_x_wind_at_10m",
+    "intent": "inout",
+    "type": "real"
+   },
+   "v10mmax": {
+    "arg": "v10mmax",
+    "standard_name": "maximum_y_wind_at_10m",
+    "intent": "inout",
+    "type": "real"
+   },
+   "dpt2m": {
+    "arg": "dpt2m",
+    "standard_name": "dewpoint_temperature_at_2m",
+    "intent": "inout",
+    "type": "real"
+   }
+  },
+  "GFS_surface_generic_post": {
+   "dry": {
+    "arg": "dry",
+    "standard_name": "flag_nonzero_land_surface_fraction",
+    "intent": "in",
+    "type": "logical"
+   },
+   "icy": {
+    "arg": "icy",
+    "standard_name": "flag_nonzero_sea_ice_surface_fraction",
+    "intent": "in",
+    "type": "logical"
+   },
+   "wet": {
+    "arg": "wet",
+    "standard_name": "flag_nonzero_wet_surface_fraction",
+    "intent": "in",
+    "type": "logical"
+   },
+   "ep1d": {
+    "arg": "ep1d",
+    "standard_name": "surface_upward_potential_latent_heat_flux",
+    "intent": "in",
+    "type": "real"
+   },
+   "gflx": {
+    "arg": "gflx",
+    "standard_name": "upward_heat_flux_in_soil",
+    "intent": "in",
+    "type": "real"
+   },
+   "t1": {
+    "arg": "tgrs_1",
+    "standard_name": "physics_timestep_initial_air_temperature_at_surface_adjacent_layer",
+    "intent": "in",
+    "type": "real"
+   },
+   "q1": {
+    "arg": "qgrs_1",
+    "standard_name": "physics_timestep_initial_specific_humidity_at_surface_adjacent_layer",
+    "intent": "in",
+    "type": "real"
+   },
+   "u1": {
+    "arg": "ugrs_1",
+    "standard_name": "physics_timestep_initial_x_wind_at_surface_adjacent_layer",
+    "intent": "in",
+    "type": "real"
+   },
+   "v1": {
+    "arg": "vgrs_1",
+    "standard_name": "physics_timestep_initial_y_wind_at_surface_adjacent_layer",
+    "intent": "in",
+    "type": "real"
+   },
+   "adjsfcdlw": {
+    "arg": "adjsfcdlw",
+    "standard_name": "surface_downwelling_longwave_flux",
+    "intent": "in",
+    "type": "real"
+   },
+   "adjsfcdsw": {
+    "arg": "adjsfcdsw",
+    "standard_name": "surface_downwelling_shortwave_flux",
+    "intent": "in",
+    "type": "real"
+   },
+   "t2m": {
+    "arg": "t2m",
+    "standard_name": "air_temperature_at_2m",
+    "intent": "in",
+    "type": "real"
+   },
+   "q2m": {
+    "arg": "q2m",
+    "standard_name": "specific_humidity_at_2m",
+    "intent": "in",
+    "type": "real"
+   },
+   "u10m": {
+    "arg": "u10m",
+    "standard_name": "x_wind_at_10m",
+    "intent": "in",
+    "type": "real"
+   },
+   "v10m": {
+    "arg": "v10m",
+    "standard_name": "y_wind_at_10m",
+    "intent": "in",
+    "type": "real"
+   },
+   "tsfc": {
+    "arg": "tsfc",
+    "standard_name": "surface_skin_temperature",
+    "intent": "in",
+    "type": "real"
+   },
+   "tsfc_wat": {
+    "arg": "tsfc_wat",
+    "standard_name": "surface_skin_temperature_over_water",
+    "intent": "in",
+    "type": "real"
+   },
+   "ps": {
+    "arg": "pgr",
+    "standard_name": "surface_air_pressure",
+    "intent": "in",
+    "type": "real"
+   },
+   "epi": {
+    "arg": "epi",
+    "standard_name": "instantaneous_surface_potential_evaporation",
+    "intent": "inout",
+    "type": "real"
+   },
+   "gfluxi": {
+    "arg": "gfluxi",
+    "standard_name": "instantaneous_surface_ground_heat_flux",
+    "intent": "inout",
+    "type": "real"
+   },
+   "gflux": {
+    "arg": "gflux",
+    "standard_name": "cumulative_surface_ground_heat_flux_multiplied_by_timestep",
+    "intent": "inout",
+    "type": "real"
+   },
+   "ep": {
+    "arg": "ep",
+    "standard_name": "cumulative_surface_upward_potential_latent_heat_flux_multiplied_by_timestep",
+    "intent": "inout",
+    "type": "real"
+   },
+   "zvfun": {
+    "arg": "zvfun",
+    "standard_name": "function_of_surface_roughness_length_and_green_vegetation_fraction",
+    "intent": "in",
+    "type": "real"
+   },
+   "hflx": {
+    "arg": "hflx",
+    "standard_name": "surface_upward_temperature_flux",
+    "intent": "in",
+    "type": "real"
+   },
+   "evap": {
+    "arg": "evap",
+    "standard_name": "surface_upward_specific_humidity_flux",
+    "intent": "in",
+    "type": "real"
+   },
+   "hflxq": {
+    "arg": "hflxq",
+    "standard_name": "kinematic_surface_upward_sensible_heat_flux_reduced_by_surface_roughness_and_vegetation",
+    "intent": "out",
+    "type": "real"
+   },
+   "hffac": {
+    "arg": "hffac",
+    "standard_name": "surface_upward_sensible_heat_flux_reduction_factor",
+    "intent": "out",
+    "type": "real"
+   },
+   "islmsk": {
+    "arg": "islmsk",
+    "standard_name": "sea_land_ice_mask",
+    "intent": "in",
+    "type": "integer"
+   }
+  }
+ }
+}

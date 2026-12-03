@@ -1,4 +1,4 @@
-/// 2D gridded weather field: the core data structure for model output.
+/// 2D gridded weather field — the core data structure for model output.
 use crate::error::{Result, WxFieldError};
 use crate::meta::FieldMeta;
 use crate::projection::Projection;

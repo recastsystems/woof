@@ -41,7 +41,7 @@ impl UrmaConfig {
         }
     }
 
-    // --- Grid specifications (2.5km CONUS, NDFD grid: same as RTMA) ---
+    // --- Grid specifications (2.5km CONUS, NDFD grid — same as RTMA) ---
 
     pub fn grid_nx() -> u32 {
         2345

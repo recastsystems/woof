@@ -124,6 +124,7 @@ rustwx-render = { path = "../rustwx-render" }
 # Point columns (soundings, meteograms) off an MPAS history, interpolated with
 # the same linear map the product remap draws maps with.
 rw-mpas = { path = "../rw-mpas" }
+rw-wxtiles = { path = "../rw-wxtiles" }
 rustwx-models = { path = "../rustwx-models" }
 rustwx-products = { path = "../rustwx-products" }
 rusty-weather = { path = "../rusty-weather" }

@@ -1,4 +1,4 @@
-//! SPC watch-type classifier: fuzzy-logic system for determining whether
+//! SPC watch-type classifier — fuzzy-logic system for determining whether
 //! atmospheric conditions favour a particular watch or hazard type.
 //!
 //! Rust port of `sharppy/sharptab/watch_type.py`.
@@ -16,7 +16,7 @@
 /// Possible watch / hazard categories, ranked roughly by severity.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum WatchType {
-    /// Particularly Dangerous Situation: Tornado Watch.
+    /// Particularly Dangerous Situation — Tornado Watch.
     PdsTornado,
     /// Tornado Watch.
     Tornado,
@@ -190,17 +190,17 @@ pub struct WatchParams {
 ///
 /// # Logic overview
 ///
-/// 1. **PDS TOR**: extreme STP (≥ 3), SRH (≥ 200), 0–8 km shear (> 45 kt),
+/// 1. **PDS TOR** — extreme STP (≥ 3), SRH (≥ 200), 0–8 km shear (> 45 kt),
 ///    low LCL, steep low-level lapse rates, minimal CIN, surface-based.
-/// 2. **TOR**: high STP (≥ 3 eff or ≥ 4 fixed) *or* moderate STP (≥ 1)
+/// 2. **TOR** — high STP (≥ 3 eff or ≥ 4 fixed) *or* moderate STP (≥ 1)
 ///    combined with strong shear, high RH, or favourable CIN.
-/// 3. **MRGL TOR**: STP ≥ 1 with weaker support, or STP ≥ 0.5 with SRH ≥ 150.
-/// 4. **SVR**: high SCP (≥ 4) or STP (≥ 1), or SCP ≥ 2 plus hail/DCAPE,
+/// 3. **MRGL TOR** — STP ≥ 1 with weaker support, or STP ≥ 0.5 with SRH ≥ 150.
+/// 4. **SVR** — high SCP (≥ 4) or STP (≥ 1), or SCP ≥ 2 plus hail/DCAPE,
 ///    or sig-severe × MMP product.
-/// 5. **MRGL SVR**: moderate SCP/SHIP/WNDG with relaxed CIN.
-/// 6. **FLASH FLOOD**: above-normal PWAT and slow upshear flow.
-/// 7. **BLIZZARD**: surface wind > 35 mph, T ≤ 0 °C, snow precip type.
-/// 8. **EXCESSIVE HEAT**: heat index > 105 °F.
+/// 5. **MRGL SVR** — moderate SCP/SHIP/WNDG with relaxed CIN.
+/// 6. **FLASH FLOOD** — above-normal PWAT and slow upshear flow.
+/// 7. **BLIZZARD** — surface wind > 35 mph, T ≤ 0 °C, snow precip type.
+/// 8. **EXCESSIVE HEAT** — heat index > 105 °F.
 pub fn possible_watch(p: &WatchParams) -> Vec<WatchType> {
     let mut types: Vec<WatchType> = Vec::new();
 
@@ -311,11 +311,11 @@ pub fn best_watch(p: &WatchParams) -> WatchType {
 /// Initial precipitation phase.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PrecipPhase {
-    /// Warm: rain.
+    /// Warm — rain.
     Rain,
-    /// Near-freezing: freezing rain or ZR/snow mix.
+    /// Near-freezing — freezing rain or ZR/snow mix.
     FreezingOrMix,
-    /// Cold: snow.
+    /// Cold — snow.
     Snow,
     /// No precipitation source found.
     None,

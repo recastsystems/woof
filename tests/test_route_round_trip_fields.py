@@ -348,10 +348,18 @@ def test_every_compared_inert_field_has_a_spelling_in_the_pair():
     # sf_ocean_physics and oml_gamma by their own spelling.
     from woof.surface_ocean import ocean_namelist_defaults
     table_read |= set(ocean_namelist_defaults())
+    # A private field (RunConfig._legacy_h_sca) is derived from a public one
+    # in __post_init__ (h_sca_adv_order unset), never written in a TOML, so
+    # the pair spells it through that field; its prepared-cache ruling
+    # (woof/ingest/prepared_cache.py) does not make it a setting.
     unspelled = sorted(
         field for field in _inert_run_fields() - round_trip_exempt_run_fields()
-        if field not in PHYSICS_SELECTOR_VALUES and field not in table_read
-        and f'"{field}' not in importer and f"{field} =" not in importer)
+        if not field.startswith("_")
+        and field not in PHYSICS_SELECTOR_VALUES and field not in table_read
+        # Either quote: the PWP ocean keys (ocean_levels, ocean_z, ocean_t,
+        # ocean_s, omdt) are read under single-quoted spellings.
+        and f'"{field}' not in importer and f"'{field}'" not in importer
+        and f"{field} =" not in importer)
     assert unspelled == []
 
 

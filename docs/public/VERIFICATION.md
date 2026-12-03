@@ -136,7 +136,7 @@ half-hourly).
 > one compiler stamp, `GCC: (Ubuntu 15.2.0-16ubuntu1) 15.2.0`, and no
 > Intel Fortran signature. The measurement, the `configure` transcript
 > and the full flag set are in the
-> [build recipe](wrf-reference/10d6e178d96648e35b826217cc001a1f598232bf6ceabd9ce07074a1f65e2031.build-recipe.md)
+> [build recipe](wrf-reference/339fbd9c085d243bc33d9994b2c4e8c3de5b17f6870259c7ae2bb66f826e0fe4.build-recipe.md)
 > committed beside the manifest that pins the binary. The reference
 > stream itself is unchanged -- only the description of how it was
 > compiled was wrong.

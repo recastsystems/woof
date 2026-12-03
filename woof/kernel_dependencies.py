@@ -58,8 +58,17 @@ def library_header_files():
     return _LIBRARY_FILES
 
 
-def include_tree_dependencies(options, snapshots, *, exclude_python_bytecode=False, source=None):
+def include_tree_dependencies(options, snapshots, *, exclude_python_bytecode=True, source=None):
     """Conservative binding for header macros, including CCCL dispatch.
+
+    Python bytecode (``__pycache__``, ``.pyc``/``.pyo``) is never bound: NVRTC
+    cannot include it, and an include root that is a Python package directory
+    (the regional adjoint's pbl_sfclay_noah and thompson_mp families pass
+    theirs) gains bytecode as the process imports, so the binding changed
+    between the build and the run and every image there missed
+    (header_tree_mismatch: a fresh recast-woof[gpu-cu12,regional-torch-cu12] install compiled
+    those units in the PyTorch check's first backward for 100 s, 3.0.8).
+    Roots without bytecode bind the same bytes as before.
 
     NVRTC has no host system-header search. Bind all files in every explicit
     include root, in search order, including extensionless C++ headers. Roots
@@ -105,31 +114,20 @@ def include_tree_dependencies(options, snapshots, *, exclude_python_bytecode=Fal
                                      or p.suffix in (".pyc", ".pyo"))))
             def read(path):
                 data = path.read_bytes()
-                # A computed dependency outside these roots cannot safely be
-                # served from a tree snapshot. Ordinary NVRTC still handles it.
-                directives = re.findall(rb'^\s*#\s*(?:include|define)\b[^\n]*', data, re.M)
-                for directive in directives:
-                    # Tokenize whole strings before looking for paths. NVTX's
-                    # Windows linker pragma contains an escaped "/EXPORT:"
-                    # inside a string; that is not an absolute header name.
-                    tokens = re.findall(rb'"((?:\\.|[^"\\\n])*)"|<([^>\n]*)>', directive)
-                    for quoted, angled in tokens:
-                        name = quoted or angled
-                        if not name.startswith((b"/", b"../")):
-                            continue
-                        target = (path.parent / name.decode()).resolve()
-                        if not any(target.is_relative_to(base) for base in resolved_roots):
-                            raise ValueError(f"header may escape include roots: {path.name}")
-                return (path.relative_to(root).as_posix(), hashlib.sha256(data).hexdigest())
+                escapes = _escaping_includes(path, data, resolved_roots)
+                return (path.relative_to(root).as_posix(), hashlib.sha256(data).hexdigest()), escapes
             try:
                 with ThreadPoolExecutor(min(16, max(1, len(paths)))) as pool:
-                    rows = list(pool.map(read, paths))
+                    read_rows = list(pool.map(read, paths))
+                rows = [row for row, _ in read_rows]
+                escaped = _escaped_closure({target for _, found in read_rows for target in found},
+                                           root.resolve(), resolved_roots)
             except ValueError as error:
                 snapshots[key] = ValueError(str(error))
                 raise
             from woof.compiler_metadata import _digest
-            snapshots[key] = _digest(rows)
-            snapshots[("files", key)] = (paths, rows, tuple(path.resolve() for path in paths))
+            snapshots[key] = _digest(rows + escaped)
+            snapshots[("files", key)] = (paths, rows, tuple(path.resolve() for path in paths), escaped)
         files = snapshots.get(("files", key))
         if library and files is not None:
             library_rows[len(result)] = files
@@ -142,11 +140,73 @@ def include_tree_dependencies(options, snapshots, *, exclude_python_bytecode=Fal
     return result
 
 
+def _escaping_includes(path, data, resolved_roots, *, beside=False):
+    """The files that ``path``'s literal ``#include`` lines name outside the include roots.
+
+    Those are bound by their bytes (with what they name in turn, :func:`_escaped_closure`), so a root holding
+    one still serves its images.  TEMPO's headers include ``../glibc_flt64.cuh`` beside their own folder: every
+    TEMPO image was refused at build time (unbound_headers) and the TEMPO driver compiled at first use, 26 s on
+    the critical path of a fresh install's first forecast (3.0.8, row 7).  A macro naming a header outside the
+    roots is computed and still refused, as is an angled name outside them.  ``beside``: ``path`` itself lies
+    outside the roots, so its plain quoted names (resolved beside it first) are outside too.
+    """
+    escapes = []
+    directives = re.findall(rb'^\s*#\s*(?:include|define)\b[^\n]*', data, re.M)
+    for directive in directives:
+        # Tokenize whole strings before looking for paths. NVTX's
+        # Windows linker pragma contains an escaped "/EXPORT:"
+        # inside a string; that is not an absolute header name.
+        tokens = re.findall(rb'"((?:\\.|[^"\\\n])*)"|<([^>\n]*)>', directive)
+        define = re.match(rb'\s*#\s*define\s+\w+(?:\([^)]*\))?(.*)$', directive)
+        if define is not None:
+            # A macro can name a header only as its whole body (``#define H "x.h"``,
+            # then ``#include H``). The NVTX that PyTorch's cuda-toolkit 13.2.2
+            # brings defines MSVC's ``__pragma(comment(linker, "/EXPORT:" ...))``
+            # with a plain string: refused here, every image in that
+            # environment was unbound and compiled at first use.
+            body = re.sub(rb'/\*.*?\*/|//.*$', b'', define.group(1)).strip()
+            if not re.fullmatch(rb'"(?:\\.|[^"\\\n])*"|<[^>\n]*>', body):
+                continue
+        for quoted, angled in tokens:
+            name = quoted or angled
+            if not (name.startswith((b"/", b"../")) or (beside and quoted)):
+                continue
+            target = (path.parent / name.decode()).resolve()
+            if any(target.is_relative_to(base) for base in resolved_roots):
+                continue
+            # A computed dependency outside these roots cannot safely be
+            # served from a tree snapshot. Ordinary NVRTC still handles it.
+            if define is not None or not quoted:
+                raise ValueError(f"header may escape include roots: {path.name}")
+            escapes.append(target)
+    return escapes
+
+
+def _escaped_closure(targets, root, resolved_roots):
+    """Sorted rows ``(<path from root>, sha256 or "absent")`` for the escaped files and the files they include.
+
+    Empty for a root whose headers name nothing outside the roots, so every such binding is unchanged."""
+    import os
+    seen, pending = set(), list(targets)
+    while pending:
+        target = pending.pop()
+        if target in seen:
+            continue
+        seen.add(target)
+        if target.is_file():
+            pending.extend(_escaping_includes(target, target.read_bytes(), resolved_roots, beside=True))
+    rows = []
+    for target in seen:
+        digest = hashlib.sha256(target.read_bytes()).hexdigest() if target.is_file() else "absent"
+        rows.append((Path(os.path.relpath(target, root)).as_posix(), digest))
+    return sorted(rows)
+
+
 def _leave_out_unnamed_library_headers(result, library_rows, library, source, snapshots, roots_key):
     """Rebind each root without the library headers nothing names (see above)."""
     from woof.compiler_metadata import _digest
     candidates = {}
-    for paths, _, resolved in library_rows.values():
+    for paths, _, resolved, _escaped in library_rows.values():
         for path, real in zip(paths, resolved):
             if real in library:
                 candidates.setdefault(path.name, set()).add(real)
@@ -158,7 +218,7 @@ def _leave_out_unnamed_library_headers(result, library_rows, library, source, sn
     session = snapshots.setdefault(("library-names", roots_key, names), {})
     if "mentions" not in session:
         mentions, base = {}, set()
-        for paths, _, resolved in library_rows.values():
+        for paths, _, resolved, _escaped in library_rows.values():
             for path, real in zip(paths, resolved):
                 if real not in mentions:
                     mentions[real] = frozenset(match.decode() for match in pattern.findall(path.read_bytes()))
@@ -179,10 +239,10 @@ def _leave_out_unnamed_library_headers(result, library_rows, library, source, sn
                     named.add(name)
                     pending.append(name)
         digests = {}
-        for index, (paths, rows, resolved) in library_rows.items():
+        for index, (paths, rows, resolved, escaped) in library_rows.items():
             kept = [row for path, row, real in zip(paths, rows, resolved)
                     if real not in library or path.name in named]
-            digests[index] = _digest(kept)
+            digests[index] = _digest(kept + list(escaped))
         session[spelled] = digests
     for index, digest in digests.items():
         result[index] = dict(tree_sha256=digest)

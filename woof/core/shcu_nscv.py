@@ -16,13 +16,15 @@ step's RAINCV from the deep scheme, ``mp_physics`` (which fixes ncloud) and
 """
 from __future__ import annotations
 
+import os
+
 import numpy as np
 
 DTYPE = np.float32
 
 #: Must equal kernels/shcu_nscv.cu's NSCV_SLOTS; the parity test re-reads
 #: the .cu source and fails if either side moves alone.
-NSCV_SLOTS = 22
+NSCV_SLOTS = 23
 NSCV_LANES = 32
 _TPB = 128
 #: Blocks kept in flight per SM: the workspace is charged per column in
@@ -80,22 +82,52 @@ def nscv_constants() -> dict[str, np.float32]:
     }
 
 
-def nscv_tile_columns(fn, ncol: int) -> int:
-    """Columns to keep in flight: enough to fill the card, and no more."""
+_WS_CACHE: dict[int, object] = {}
+
+
+def _get_workspace(nfloats: int):
+    """Reuse one NSCV workspace buffer per device, growing only when needed."""
     import cupy as cp
 
+    # Borrowed from the card's shared column-scheme arena (woof.core.column_scratch): scratch, written by the
+    # kernel before it is read, shared with SA-TKE-EDMF and GFS SAS on the same stream.
+    from woof.core import column_scratch
+    need = int(nfloats)
+    return column_scratch.borrow(need * np.dtype(DTYPE).itemsize).view(DTYPE)[:need]
+
+
+def release_workspace() -> int:
+    """Drop the shared column-scheme arena on all devices (the NSCV workspace lives there)."""
+    from woof.core import column_scratch
+    return column_scratch.release()
+
+
+def nscv_tile_columns(fn, ncol: int) -> int:
+    """Columns to keep in flight: enough to fill the card, and no more.
+
+    ``WOOF_NSCV_FULL_CHUNK=1`` runs all columns in a single launch;
+    ``WOOF_NSCV_TILE_BLOCKS_PER_SM=N`` overrides the blocks-per-SM cap.
+    """
+    import cupy as cp
+
+    if os.environ.get("WOOF_NSCV_FULL_CHUNK", "").strip() == "1":
+        return max(1, int(ncol))
     dev = cp.cuda.Device()
     sms = dev.attributes["MultiProcessorCount"]
-    per_sm = NSCV_TILE_BLOCKS_PER_SM
-    try:
-        from cupy_backends.cuda.api import driver
+    raw_per_sm = os.environ.get("WOOF_NSCV_TILE_BLOCKS_PER_SM", "").strip()
+    if raw_per_sm:
+        per_sm = max(1, int(raw_per_sm))
+    else:
+        per_sm = NSCV_TILE_BLOCKS_PER_SM
+        try:
+            from cupy_backends.cuda.api import driver
 
-        resident = driver.occupancyMaxActiveBlocksPerMultiprocessor(
-            fn.kernel.ptr, _TPB, 0)
-        per_sm = min(per_sm, int(resident))
-    except Exception:                              # noqa: BLE001
-        pass
-    per_sm = max(1, int(per_sm))
+            resident = driver.occupancyMaxActiveBlocksPerMultiprocessor(
+                fn.kernel.ptr, _TPB, 0)
+            per_sm = min(per_sm, int(resident))
+        except Exception:                              # noqa: BLE001
+            pass
+        per_sm = max(1, int(per_sm))
     return int(min(int(ncol), sms * per_sm * _TPB))
 
 
@@ -124,7 +156,7 @@ def launch_shcu_nscv(*, t, qv, qc, qi, p, p8w, pi, rho, u, v, dz8w, w,
                      raincv, xland, hpbl, hfx, qfx, hbot, htop,
                      dt: float, mp_physics: int, pgcon: float,
                      f_qc: bool, f_qi: bool, out=None,
-                     check_status: bool = True):
+                     check_status: bool = True, convective_cloud: bool = False):
     """Run NSCV over FP32 device columns; return its WRF-named outputs.
 
     Level arrays are ``(nz, ny, nx)``; ``p8w`` and ``w`` are
@@ -132,6 +164,10 @@ def launch_shcu_nscv(*, t, qv, qc, qi, p, p8w, pi, rho, u, v, dz8w, w,
     ``htop`` are updated IN PLACE for the columns that enter the scheme and
     left as they arrived elsewhere (the kernel header's divergence 1).
     ``out`` may supply the six tendency arrays and ``pratesh`` to write into.
+    ``convective_cloud`` also returns ``cnvw`` / ``cnvc`` (nz, ny, nx): the
+    shallow updraft's convective cloud water (kg/kg) and cover as NOAA's SAMF
+    diagnoses them for the radiation (ccpp-physics samfshalcnv.f).  Output
+    only: no other output moves a word.
     """
     import cupy as cp
 
@@ -175,6 +211,9 @@ def launch_shcu_nscv(*, t, qv, qc, qi, p, p8w, pi, rho, u, v, dz8w, w,
     if not np.isfinite(pgcon):
         raise ValueError("NSCV pgcon must be finite")
     status = cp.zeros((1,), dtype=cp.uint32)
+    if convective_cloud:
+        out["cnvw"] = cp.zeros(shape, dtype=DTYPE)
+        out["cnvc"] = cp.zeros(shape, dtype=DTYPE)
 
     from woof.core.kernels import get_kernel
 
@@ -182,7 +221,7 @@ def launch_shcu_nscv(*, t, qv, qc, qi, p, p8w, pi, rho, u, v, dz8w, w,
     k = nscv_constants()
     ncol = ny * nx
     tile = nscv_tile_columns(kernel, ncol)
-    ws = cp.empty(nscv_workspace_floats(nz, tile), dtype=DTYPE)
+    ws = _get_workspace(nscv_workspace_floats(nz, tile))
     for col0 in range(0, ncol, tile):
         span = min(tile, ncol - col0)
         blocks = (span + _TPB - 1) // _TPB
@@ -196,8 +235,9 @@ def launch_shcu_nscv(*, t, qv, qc, qi, p, p8w, pi, rho, u, v, dz8w, w,
             np.int32(bool(f_qc)), np.int32(bool(f_qi)),
             k["cp"], k["cliq"], k["cpv"], k["g"], k["xlv"], k["r_d"],
             k["r_v"], k["ep_1"], k["cice"], k["xls"], k["psat"],
-            np.int32(nz), np.int32(ncol), np.int32(col0)))
-    del ws
+            np.int32(nz), np.int32(ncol), np.int32(col0),
+            out["cnvw"] if convective_cloud else None,
+            out["cnvc"] if convective_cloud else None))
     out["status"] = status
     if check_status:
         from woof.core import health_ledger

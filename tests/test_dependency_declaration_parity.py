@@ -94,7 +94,7 @@ _PROVIDERS: dict[str, tuple[str, ...]] = {
     # The folded hex model's own third-party imports (woof/hex); each is gated below.
     "boto3": ("boto3",),
     # (WOOF 1.1.6) nvidia.nccl, the optional NCCL wheel woof/hex/nccl_runtime.py looks in -- see _OPTIONAL_BY_DESIGN.
-    "nvidia": ("nvidia-nccl-cu12",),
+    "nvidia": ("nvidia-nccl-cu12", "nvidia-nccl-cu13"),
     "cfgrib": ("cfgrib",),
     "cftime": ("cftime",),
     "mpi4py": ("mpi4py",),
@@ -641,7 +641,9 @@ def _shipped_sources(config: dict) -> list[Path]:
         else:                               # e.g. "tools": that package only
             root = REPO_ROOT / pattern
             files.extend(sorted(root.glob("*.py")))
-    return files
+    # (WOOF 1.2.0) the hex native dry reference kit is package data whose scripts run as paths (verify-dycore)
+    kit = REPO_ROOT / "woof" / "hex" / "data" / "native_dry_reference"
+    return [path for path in files if not path.is_relative_to(kit)]
 
 
 @lru_cache(maxsize=None)
@@ -705,7 +707,9 @@ def _third_party_imports(paths, siblings=frozenset()) -> dict[str, list[str]]:
     file is a test-tree module, not a distribution.
     """
 
-    stdlib = set(sys.stdlib_module_names)
+    # (WOOF 1.2.0) compression (compression.zstd) joined the standard library in Python 3.14; the folded hex's
+    # wire codec between hosts tries it inside a try/except, so a 3.12 runner does not list it and nothing declares it
+    stdlib = set(sys.stdlib_module_names) | {"compression"}
     sites: dict[str, list[str]] = {}
     for path in paths:
         rel = path.relative_to(REPO_ROOT).as_posix()
@@ -958,6 +962,11 @@ def test_all_covers_every_extra_a_forecast_user_needs(declaration, pyproject):
                 "one over the other; CUDA is the default and `--backend "
                 "amd` is the explicit selection (project ruling 2026-11-01: "
                 "an AMD backend from the same kernel source).",
+        "regional-torch": "the experimental PyTorch front for the adjoints "
+                 "(woof.ad.torch); no forecast needs it, and PyTorch is "
+                 "a large install that must match the box CUDA build.",
+        "regional-torch-cu12": "the same PyTorch front, paired with the CUDA 12 "
+                      "CuPy (recast-woof[gpu-cu12]); no forecast needs it.",
         "publish": "maintainer-only mirror publishing, needs credentials "
                    "on a dataset repository no user has",
         "geog": "the PARITY FALLBACK for the high-resolution warp, not "
@@ -979,6 +988,12 @@ def test_all_covers_every_extra_a_forecast_user_needs(declaration, pyproject):
                  "network options: PyTorch on top of [ad], so it is excused "
                  "for [ad]'s reason (two CuPy packages beside [all-cu12]), and "
                  "every option it serves is off by default.",
+        "nccl-cu12": "(WOOF 1.2.0) gpuwm-hex 0.7.0's NCCL wheel for multi-card and "
+                     "multi-host WOOF-HEX-A forecasts; a single-card forecast never "
+                     "loads it, and a run that needs it refuses by name.",
+        "nccl-cu13": "(WOOF 1.2.0) the CUDA 13 NCCL wheel, for [nccl-cu12]'s reason.",
+        "multihost": "(WOOF 1.2.0) ranks on several machines (NCCL), for "
+                     "[nccl-cu12]'s reason.",
         "hydro-conus": "the LGPL-2.1+ 7z decoder for the CONUS NHDPlus hydro "
                        "source archives; hydro is opt-in and the worldwide "
                        "fabric covers CONUS without it, and [all] stays on "
@@ -1151,7 +1166,9 @@ def test_no_shipped_module_imports_a_sibling_by_bare_name(pyproject):
 
     shipped = _shipped_sources(pyproject)
     module_names = {p.stem for p in shipped}
-    stdlib = set(sys.stdlib_module_names)
+    # (WOOF 1.2.0) compression (compression.zstd) joined the standard library in Python 3.14; the folded hex's
+    # wire codec between hosts tries it inside a try/except, so a 3.12 runner does not list it and nothing declares it
+    stdlib = set(sys.stdlib_module_names) | {"compression"}
     offenders: list[str] = []
     seen_recorded: set[str] = set()
     for path in shipped:

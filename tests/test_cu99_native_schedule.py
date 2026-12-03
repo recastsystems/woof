@@ -53,8 +53,13 @@ def test_native_plan_matches_wrf_and_restored_domain_clock(dt, clock, cudt):
                 assert plan.clock_dt == effective
                 assert plan.stepcu == interval
                 assert plan.column_stepcu == max(math.floor(cudt * 60 / effective + .5), 1)
-                assert bool(plan.advance) == (min(remainder, effective - remainder)
-                                              <= 1.e-6 * effective)
+                # WRF's advance_ppt runs on every model step; only the
+                # compatibility integrator's internal substeps (clock > dt)
+                # wait for the clock step's end (f17a9f9cd8).  dt = 11 from
+                # a 3600 s epoch is the case that tells the two apart.
+                assert bool(plan.advance) == (
+                    effective <= dt
+                    or min(remainder, effective - remainder) <= 1.e-6 * effective)
 
 
 @pytest.mark.parametrize("kwargs", [dict(dt=0), dict(dt=-1),

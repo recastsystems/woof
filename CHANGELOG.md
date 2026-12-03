@@ -1,5 +1,190 @@
 # Changelog
 
+## 1.2.0 (2026-12-02)
+
+WOOF 1.2.0 takes gpuwm 3.0.8 and gpuwm-hex 0.7.0. Forecasts change.
+
+ArWen Global 0.5.0 (`gpuwm-global`), woof-nam 0.3.0 (`recast-woof-nam`) and
+recast-woof-ocean 0.1.0 are separate projects, not extras of `recast-woof`:
+each needs the engine's own `gpuwm` package, which cannot share an
+environment with `recast-woof`. The README and `FAMILY.md` give one install
+line for each, in an environment of its own.
+
+New:
+
+- WOOF-HEX-A, experimental and opt-in: `--physics-suite gfs_v17` (on
+  `woof hex global`, `--forecast-arg=--physics-suite=gfs_v17`) runs GFS v17's
+  physics on the MPAS dynamics: the UFS develop GFS v17 suite with TEMPO and
+  RRTMGP (ufsatm's `suite_FV3_GFS_v17_p8_ugwpv1_tempo` with the RRTMGP
+  radiation group), from CUDA ports of ccpp-physics 8b1a00854f, called each
+  step as GFS's physics group. It is not the operational GFS v17
+  configuration (Thompson, RRTMG).
+- WOOF-HEX-A, with `gfs_v17`: the start adds GFS v17's surface, land,
+  sea-ice and ozone fields made from the GFS analysis; NOAA's fix files and
+  the MERRA-2 aerosol months are fetched from NOAA's public bucket before a
+  card is taken, each checked by size and SHA-256, and none is in a wheel;
+  a GFS-format history stream, `gfs-sfcf.<valid>.nc`, is written beside
+  each history frame.
+- `WOOF_GFS_V17_FP32_POOL=1` (experimental, opt-in) holds the GFS v17
+  physics state in single precision under fast numerics; it changes values.
+- WOOF-HEX-A, experimental and opt-in: the four derivative commands on
+  `gfs_v17`, `woof hex tangent`, `adjoint-test`, `sensitivity` and
+  `param-grad` with `--suite gfs_v17 --mesh MESH --init RUN` (RUN: a `woof hex global` run made
+  with `--forecast-arg=--physics-suite=gfs_v17`). Each runs the coupled step
+  over a window of the forecast's own steps on one card and ends with its own
+  check. Read at 120 km over 2 steps: `tangent` and `sensitivity` AGREE TO
+  FIRST ORDER; `adjoint-test` and `param-grad` did not complete their check
+  on this release's code (earlier builds of the same window read AGREES TO
+  FIRST ORDER and AGREES). Known limit: the adjoint of the precipitation
+  hand-over from the microphysics to the next step's land surface fails an
+  independent transpose check, so a sensitivity through it is not verified to
+  the transpose bar. With the commands unused no forecast changes.
+- `woof adjoint-test --suite gfs_v17` (experimental) lists which pieces of a
+  `gfs_v17` step have a tangent-linear and adjoint twin, and with
+  `--columns` runs their checks on real columns.
+- `[regional-torch]` and `[regional-torch-cu12]`: the PyTorch front of WOOF-ArWen's adjoint (experimental, opt-in); `[torch]` is unchanged.
+- WOOF-ArWen, experimental and opt-in: an adjoint of the regional engine for
+  one physics suite (Thompson, YSU, revised MM5 surface layer, Noah,
+  RTE+RRTMGP, no cumulus, specified boundaries, no sea ice).
+  `woof adjoint-test storm32 --steps 1` runs its checks on a built-in case,
+  `woof sensitivity`
+  writes the gradient of an end-state box mean with respect to every
+  starting field, and `--wrfinput DIR` takes a real domain from a WRF-style
+  start folder. Any other configuration is refused by name.
+- WOOF-ArWen, experimental and opt-in: the regional adjoint also covers the
+  100 m large-eddy configuration (built-in cases `les-smag-kessler`,
+  `les-smag-thompson`, `les-tke-kessler`, `les-tke-thompson`), and holds a
+  named scheme at its recorded value with `--held`.
+- WOOF-ArWen: `woof adjoint-test --kernels` checks the tangent-linear and
+  adjoint of the engine's own kernels (`--reach` for the 95 it offers), and
+  refuses by name a kernel not checked on the card's architecture.
+- WOOF-ArWen, experimental and opt-in: TEMPO over a long model step
+  (`tempo_sedi_semi = 1`, or `tempo_inner_seconds`), and TEMPO as GFS v17
+  runs it (`tempo_profile = "gfs_v17"`).
+- WOOF-ArWen, experimental and opt-in: single precision for the SA-TKE-EDMF
+  and GFS SAS columns (`satmedmf_precision`, `gfs_sas_precision`) and mixed
+  precision for TEMPO (`tempo_precision = "mixed"`), in fast numerics; each
+  changes values.
+- WOOF-ArWen, experimental and opt-in: WRF's CLM lake model
+  (`woof domain --lake-model clm`).
+- `--lake-state acspo-l3s` starts lakes anywhere from NOAA's ACSPO L3S
+  satellite lake surface temperature.
+- Zero-centred diverging colour scales for difference maps (`div_bwr`,
+  `div_brbg`).
+- WOOF-HEX-A, experimental and off by default: the `tempo_edmf` suite
+  (`--physics-suite tempo_edmf`): TEMPO v3.2.5 with SA-TKE-EDMF, GFS SAS and
+  NSCV convection, Noah-MP, the GSL orographic drag and RTE+RRTMGP.
+- WOOF-HEX-A, experimental and off by default: `--ngw` adds UGWP v1's
+  non-orographic gravity-wave drag to `tempo_edmf`.
+- WOOF-HEX-A: a 127-level globe grid with its lid at 66.3 km,
+  `--vertical-spec l127-v3`, on `woof hex global` and `woof hex s2s`.
+- WOOF-HEX-A: limited-area start rows `icon-eu` and `icon-d2`.
+- WOOF-HEX-A: runs with ArWen physics also run across hosts (`--hosts`).
+- WOOF-HEX-A: `--memory-margin FRACTION` on the forecast and global commands
+  sets the one-card admission's margin over the measured peak.
+- WOOF-HEX-A, experimental and off by default: `--reverse compiled` on
+  `woof hex adjoint-test` and `woof hex sensitivity` runs the tangent and
+  adjoint of the dry dynamical core step through compiled derivative rules,
+  on one card of compute capability 12.0, on global meshes of 60 km spacing
+  or coarser.
+- WOOF-HEX-A, experimental and off by default: `--history-codec
+  deflate-fast` writes history with faster compression; every value is the
+  default file's.
+- WOOF-HEX-A: `woof hex lbc-wait LBC_DIR` waits until every scheduled
+  boundary hour of a regional run is complete.
+
+Changed:
+
+- Starts carry no negative water vapour: relative humidity below zero after
+  the horizontal step is read as zero, in WOOF-HEX-A's starts and
+  boundaries.
+- TEMPO no longer makes water where its depletion limiters act: WOOF-ArWen
+  scales the whole collection in fast numerics (`tempo_rain_snow_limiter =
+  "upstream"` runs TEMPO as written; strict numerics keeps it as written),
+  and WOOF-HEX-A's correct mode, the default, does the same
+  (`config_physics_correct_skip='TP7'` keeps TEMPO as written).
+- CAPE, CIN, LFC and EL come from the parcel's dominant buoyant layer on the
+  soundings, maps and composites, and CIN is the negative area from the
+  parcel's start up to that layer's LFC; an empty CIN, LFC or EL map says
+  why.
+- WOOF-HEX-A: one parcel for every map, point sounding, meteogram and click
+  sounding, and the mixed-layer parcel is the pressure-weighted mean of its
+  lowest 100 hPa.
+- WOOF-HEX-A: the hour-0 2 m temperature and humidity are the model's own
+  first diagnosis.
+- WOOF-HEX-A: updraft helicity is cyclonic in either hemisphere.
+- WOOF-HEX-A: a state moved onto another mesh keeps its surface pressure
+  where the ground changes; `--height-remap terrain` keeps the previous map.
+- WOOF-HEX-A: maps read anywhere on Earth: southern-hemisphere wind barbs,
+  units by place, sea-surface temperature and sea ice over water only, and
+  pressure-level maps only where the ground stands below them.
+- WOOF-HEX-A: the product stage keeps the run's store hour by hour while the
+  forecast runs, and `woof hex redraw` draws from the store alone.
+- Sea-level pressure maps on global and coarse grids are smoothed over high
+  ground across at least 3.5 grid lengths.
+- Morrison reflectivity leaves out WRF's melting-snow term except in exact
+  mode.
+- The `wofs` ensemble's fill members follow the base suite, so a
+  Thompson-family base keeps a Morrison member.
+
+Fixed:
+
+- Kain-Fritsch and the other cumulus schemes that hold their rain rate give
+  their convective rain again when the adaptive time step is on.
+- Multiscale Kain-Fritsch and KF-CuP no longer accumulate negative
+  convective rain.
+- CAM-MG microphysics with RTE+RRTMGP runs, and Multiscale Kain-Fritsch with
+  RTE+RRTMGP no longer stops a few hours in.
+- Lin microphysics runs on 129 to 256 levels, and MYNN's WRF 4.7.1
+  generation runs at level counts other than 49 or 50.
+- With `sst_skin = 1` a cold start keeps the lake water temperature; a
+  slab-ocean run started from WRF files keeps its initial mixed layer; AFWA
+  precipitation type finds the cloud top as WRF does; wind turbines read from
+  WRF's own files land in the cells WRF puts them in.
+- Hail maps of a WOOF-HEX-A run draw in the right unit.
+- The RRFS ensemble member route (`--source rrfs-ens`) prepares again, and
+  RRFS starts no longer stop once lakes freeze.
+- `woof go --recipe time-lagged --max-lag-hours H` uses H.
+- Several accounts on one Linux host can fetch, share one geography archive
+  and one bridge folder, and take card locks.
+- ICON global, ICON-EU and ICON-D2 are fetched from DWD's v1 open-data tree,
+  which replaces the old addresses after 30 Nov 2026.
+- Soil at 600 m and finer is read from ISRIC's file server.
+- 20CRv3 fetches wait out the server's rate limits and keep a machine-wide
+  cache, and regions across the date line or 0 E fetch.
+- Sea ice that melts becomes open water on both engines.
+- RRTMGP runs columns deeper than 128 layers and under a lid near 80 km, and
+  its longwave closes the column above a top higher than about 43 km.
+- HAILCAST keeps its column arrays in a workspace, so the full HRRR fits one
+  96 GB card again.
+- `woof go CONFIG --prepare-only`, then `woof go CONFIG` into the same
+  output folder, forecasts that preparation.
+- Ensembles from mapped sources (ECMWF, AIFS, ICON, GEM) prepare every
+  member.
+- WOOF-HEX-A: a region's lateral boundaries carry the driving model's water
+  vapour on every boundary road, `--source rrfs` with its default GFS
+  boundaries and a `--boundary-source gfs` split from the start included.
+- WOOF-HEX-A: a regional storm merge on `gfs` runs through to the forecast.
+- WOOF-HEX-A: `woof hex render` on a plain install ends with its soundings
+  and exit status 0.
+- WOOF-HEX-A: runs on several cards with an engine cumulus or with
+  `tempo_edmf` no longer stop rank 1.
+- WOOF-HEX-A: an `hrrrv5` zoom globe started from RRFS no longer stops at
+  the soil handover.
+- WOOF-HEX-A: a global row resumes from its own checkpoint.
+- WOOF-HEX-A: `tempo_edmf` runs, graded globes and runs on several cards are
+  priced from their measured runs, so a card too small is refused before
+  the run.
+- WOOF-HEX-A: the 127-level grid with its lid at 45 km (`l127-v2`) damps its
+  top winds, and an init for a lid above 50 km keeps the source's levels
+  above 1 hPa.
+- WOOF-HEX-A: `woof hex lbc --physics-mode exact` writes the engine's exact
+  boundaries.
+- WOOF-HEX-A: the 120 km full-physics adjoint row
+  (`hrrrv5-full-x1.40962`) runs the cloud scheme's tangent in double
+  precision and is offered; `--cumulus cu_grell_freitas` on the derivative
+  commands is refused before a card is taken.
+
 ## 1.1.7 (2026-11-17)
 
 WOOF 1.1.7 takes gpuwm 3.0.4 and gpuwm-hex 0.6.2. Forecasts change.

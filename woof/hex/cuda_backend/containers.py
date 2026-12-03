@@ -175,7 +175,7 @@ class TransferStats:
 
     @property
     def gib_per_second(self) -> float:
-        return self.bytes / max(self.seconds, np.finfo(np.float64).tiny) / 2**30
+        return 0.0 if self.seconds <= 0.0 else self.bytes / self.seconds / 2**30
 
     def as_dict(self) -> dict[str, float | int]:
         return {

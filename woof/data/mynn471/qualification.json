@@ -1,7 +1,7 @@
 {
   "source_commit": "f52c197ed39d12e087d02c50f412d90d418f6186",
   "native_flags": "REAL32 GNU -O2 -fno-fast-math -ffp-contract=off -fno-tree-vectorize",
-  "paper": "~/weather/data/datasets/paper/wrf-ports/port-mynn-subopts/",
+  "paper": "datasets/paper/wrf-ports/port-mynn-subopts/",
   "raw_replay": {
     "rows": 14,
     "columns_per_row": 90,

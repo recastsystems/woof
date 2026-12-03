@@ -1,6 +1,6 @@
 /// Configuration and URL generation for the RTMA (Real-Time Mesoscale Analysis).
 ///
-/// RTMA is a 2.5km CONUS analysis product: no forecast hours, just analysis.
+/// RTMA is a 2.5km CONUS analysis product — no forecast hours, just analysis.
 /// Updated hourly with observations blended onto a high-resolution grid.
 pub struct RtmaConfig;
 

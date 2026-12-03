@@ -214,6 +214,12 @@ _TRANSITIVE_DEVICE_HELPERS = {
     # Grell 3D across the seam transport (golden/ports-cu): run_fixture launches
     # the G3 driver on the card with test_g3_cu5_parity's module-scope cupy.
     "tests/test_g3_halo.py": ("test_g3_cu5_parity", "run_fixture"),
+    # gfs_v17 (3.0.8): the interstitials after TEMPO run on the card through the oracle
+    # check's gpu(), which imports cupy at module scope.
+    "tests/test_gfs_mp_post.py": ("tools.gfs_mp_post_oracle.check", "gpu"),
+    # gfs_v17 (3.0.8): SAMF deep and shallow convection on the card, strict and fast, through the
+    # shared case helper's _run (cupy imported inside it); requires_gpu skips them on the CPU leg.
+    "tests/test_samf_ccpp.py": ("samf_ccpp_case", "_run"),
     "tests/test_chem_dust_wrf471_parity.py": ("chem_emis_parity_support", "replay"),
     "tests/test_chem_afwa_wrf471_parity.py": ("chem_emis_parity_support", "replay"),
     "tests/test_chem_seasalt_wrf471_parity.py": ("chem_emis_parity_support", "replay"),

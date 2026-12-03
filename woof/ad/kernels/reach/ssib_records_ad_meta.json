@@ -1,0 +1,29 @@
+{
+  "source": "gpuwm/core/kernels/ssib_records.cu",
+  "source_sha256": "0ac0fbd3b526f8fa29e963fd5b04944947543edde187d87be7fff700c04bd627",
+  "scalar_type": "float",
+  "kernels": [
+    {
+      "name": "ssib_feedback_pick",
+      "tl_name": "ssib_feedback_pick_tl",
+      "ad_name": "ssib_feedback_pick_ad",
+      "args": [
+        {"name": "parent", "type": "float", "role": "out"},
+        {"name": "child", "type": "float", "role": "in", "array_id": 0},
+        {"name": "count", "type": "int", "role": "passive_scalar"},
+        {"name": "pny", "type": "int", "role": "passive_scalar"},
+        {"name": "pnx", "type": "int", "role": "passive_scalar"},
+        {"name": "cny", "type": "int", "role": "passive_scalar"},
+        {"name": "cnx", "type": "int", "role": "passive_scalar"},
+        {"name": "pi0", "type": "int", "role": "passive_scalar"},
+        {"name": "pj0", "type": "int", "role": "passive_scalar"},
+        {"name": "ci0", "type": "int", "role": "passive_scalar"},
+        {"name": "cj0", "type": "int", "role": "passive_scalar"},
+        {"name": "ipos", "type": "int", "role": "passive_scalar"},
+        {"name": "jpos", "type": "int", "role": "passive_scalar"},
+        {"name": "nri", "type": "int", "role": "passive_scalar"},
+        {"name": "nrj", "type": "int", "role": "passive_scalar"}
+      ]
+    }
+  ]
+}

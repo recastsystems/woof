@@ -1,7 +1,7 @@
 {
   "schema": "gpuwm-snow-analysis-v1",
   "purpose": "Which observed snow analysis replaces the forcing's snow water and depth at the start, where one covers the domain. Each analysis is a row here, never a code path (the arbitrary acceptance test). Defect it fixes: spring snow started far too light from every forcing at SNOTEL sites (2023-04-27 12Z, raw source grids against SNOTEL: GFS 4-8 mm SWE against 530-1240 mm observed; HRRR 531 mm against 1242 mm in the Sierra and 20 mm against 530 mm in the San Juans; ERA5 2023-04-12 12Z 271 mm against 1188 mm in the Sierra). Our ingest carries each source within interpolation (init/raw SWE 1.00 on ERA5, HRRR and GFS); the sources themselves are that low.",
-  "opt_out_env": "GPUWM_SNOW_ANALYSIS",
+  "opt_out_env": "WOOF_SNOW_ANALYSIS",
   "opt_out_values": ["off", "0", "false", "no", "source"],
   "analyses": [
     {

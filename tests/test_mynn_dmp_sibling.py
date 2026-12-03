@@ -82,12 +82,18 @@ def test_default_source_pin_unchanged():
     # sign inside #if defined(MYNN_BOULAC_DOWN_SIGN); the default arm compiles
     # the same program (test_mp8_frozen and test_spp_consumers record the same
     # re-pin, with the PTX receipt). Was a22ef22a.
-    assert hashlib.sha256(source.encode()).hexdigest() == "c30d06fb305940a7081070435271e4bf47f309cd767a4926007a5289a8561a5c"
+    # RE-PINNED for 3.0.8 (01): mynn_pbl.cu default arm moved by the differentiation-tool
+    # hooks; forward output identity: OPT-IN-FOLDS-2026-11-25/FOLD-kernels-two-arch.md. Was c30d06fb.
+    # RE-PINNED for 3.0.8 (k2arch p2): mynn_pbl.cu default arm moved by the differentiation-tool
+    # hooks; forward output identity: OPT-IN-FOLDS-2026-11-25/FOLD-k2arch-cloud-mynn.md. Was 53096ac0.
+    assert hashlib.sha256(source.encode()).hexdigest() == "455c1ff025a2a72253645d270148d5133a28a512da3707450141013f394dc073"
 
 
 def test_export_arm_is_the_frozen_sibling_dmp_entry():
     source = _without_gsd41(_export_arm(_read("mynn_pbl.cu"), True))
-    assert hashlib.sha256(_dmp_entry(source).encode()).hexdigest() == "a83ed1f766e20c39b2e86eaaa71b3ce4e71ea8e062567ffa4316809817ad0085"
+    # RE-PINNED for 3.0.8 (01): mynn_pbl.cu plume-export DMP entry moved by the differentiation-tool
+    # hooks; forward output identity: OPT-IN-FOLDS-2026-11-25/FOLD-kernels-two-arch.md. Was a83ed1f7.
+    assert hashlib.sha256(_dmp_entry(source).encode()).hexdigest() == "7c4a137c2649eb381d8ed6ca9899ec6e0246fd98df530f80d5c28651619d6475"
 
 
 def test_the_marker_is_actually_exercised():

@@ -311,6 +311,36 @@ def test_time_lagged_plan_is_earlier_cycles_of_the_configs_own_source():
     assert len({member.seed for member in recipe.members}) == 3
 
 
+def test_time_lagged_plan_takes_cycles_no_older_than_max_lag_hours():
+    # --max-lag-hours on the recipe route. Breakage it prevents: the flag was parsed and dropped, so a time-lagged
+    # roster took cycles up to build_recipe's default 24 h old whatever the command line said (WOOF sends it).
+    request = EnsembleRequest(2, recipe="time-lagged")
+    recipe = recipe_door.plan_recipe(request, payload(), experiment(), max_lag_hours=1)
+    assert [member.trajectory.cycle.hour for member in recipe.members] == [18, 17]
+    with pytest.raises(recipe_door.RecipeRefusal, match="supplies 2 distinct trajectories covering this window, but 3"):
+        recipe_door.plan_recipe(EnsembleRequest(3, recipe="time-lagged"), payload(), experiment(), max_lag_hours=1)
+    with pytest.raises(recipe_door.RecipeRefusal, match="supplies 1 distinct trajectories"):
+        recipe_door.plan_recipe(request, payload(), experiment(), max_lag_hours=0)
+    # No flag: build_recipe's own default, unchanged.
+    assert len(recipe_door.plan_recipe(EnsembleRequest(3, recipe="time-lagged"), payload(), experiment()).members) == 3
+    assert recipe_door.max_lag_hours_flag(SimpleNamespace(max_lag_hours=6)) == 6
+    assert recipe_door.max_lag_hours_flag(SimpleNamespace()) is None
+
+
+def test_go_max_lag_hours_reaches_the_time_lagged_plan(tmp_path, door, stages):
+    config = _case(tmp_path)
+    out = tmp_path / "out"
+    refused = door("go", config, "--recipe", "time-lagged", "--members", "3", "--max-lag-hours", "1",
+                   "--outdir", out, "--dry-run")
+    assert refused.code != 0
+    assert "supplies 2 distinct trajectories covering this window, but 3 were requested" in refused.text
+    planned = door("go", config, "--recipe", "time-lagged", "--members", "2", "--max-lag-hours", "1",
+                   "--outdir", out, "--dry-run")
+    assert planned.code == 0, planned.text
+    assert "ensemble: member 1: hrrr 2026-08-19T23Z" in planned.out
+    assert stages.prepared == [] and stages.forecast == []
+
+
 def test_multi_model_plan_keeps_the_listed_trajectories_in_order():
     recipe = recipe_door.plan_recipe(EnsembleRequest(2, recipe="multi-model", trajectories=MULTI),
                                      payload(), experiment())

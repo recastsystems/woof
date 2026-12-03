@@ -5,7 +5,7 @@
 //! bytes; [`ValidateDepth::Deep`] additionally decompresses every non-empty
 //! chunk and verifies the decoded content against the index statistics.
 //!
-//! [`validate_hour_file`] returns `Ok(report)` for any file that opens:
+//! [`validate_hour_file`] returns `Ok(report)` for any file that opens —
 //! format problems land in `report.errors` so a CLI can print them all rather
 //! than stopping at the first. `Err(_)` is reserved for I/O failures.
 
@@ -78,7 +78,7 @@ impl ValidationBytes {
 /// How deeply to validate a store file.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ValidateDepth {
-    /// Header, meta, index geometry, payload bounds: no decompression.
+    /// Header, meta, index geometry, payload bounds — no decompression.
     Structural,
     /// Structural + decompress every chunk, verify raw_len, stats, flags.
     Deep,
@@ -520,7 +520,7 @@ fn check_hour_file(data: &[u8], depth: ValidateDepth, report: &mut ValidationRep
     ] {
         if *value == 0 {
             report.error(format!(
-                "meta: chunking.{field} is zero, chunking values must be nonzero"
+                "meta: chunking.{field} is zero — chunking values must be nonzero"
             ));
             chunking_bad = true;
         }
@@ -658,13 +658,13 @@ fn check_hour_file(data: &[u8], depth: ValidateDepth, report: &mut ValidationRep
     let mut geometry_bad = chunking_bad;
     if nx > MAX_NX_NY {
         report.error(format!(
-            "meta: nx={nx} exceeds sanity bound {MAX_NX_NY}, file may be hostile"
+            "meta: nx={nx} exceeds sanity bound {MAX_NX_NY} — file may be hostile"
         ));
         geometry_bad = true;
     }
     if ny > MAX_NX_NY {
         report.error(format!(
-            "meta: ny={ny} exceeds sanity bound {MAX_NX_NY}, file may be hostile"
+            "meta: ny={ny} exceeds sanity bound {MAX_NX_NY} — file may be hostile"
         ));
         geometry_bad = true;
     }
@@ -672,7 +672,7 @@ fn check_hour_file(data: &[u8], depth: ValidateDepth, report: &mut ValidationRep
     // not yet set above); otherwise the multiply itself could overflow.
     if !geometry_bad && nx.saturating_mul(ny) > MAX_NX_NY_PRODUCT {
         report.error(format!(
-            "meta: nx*ny={} exceeds sanity bound {MAX_NX_NY_PRODUCT}, file may be hostile",
+            "meta: nx*ny={} exceeds sanity bound {MAX_NX_NY_PRODUCT} — file may be hostile",
             nx * ny
         ));
         geometry_bad = true;
@@ -685,7 +685,7 @@ fn check_hour_file(data: &[u8], depth: ValidateDepth, report: &mut ValidationRep
     ] {
         if *value > MAX_CHUNK_DIM {
             report.error(format!(
-                "meta: chunking.{field}={value} exceeds sanity bound {MAX_CHUNK_DIM}, file may be hostile"
+                "meta: chunking.{field}={value} exceeds sanity bound {MAX_CHUNK_DIM} — file may be hostile"
             ));
             geometry_bad = true;
         }
@@ -817,7 +817,7 @@ fn check_hour_file(data: &[u8], depth: ValidateDepth, report: &mut ValidationRep
     }
 
     // Check overlaps and build payload_records for Check 9. Records that
-    // overflowed offset+len (overflow_records) are excluded: their end offset
+    // overflowed offset+len (overflow_records) are excluded — their end offset
     // is undefined and would panic or produce nonsense. Records that merely
     // exceed file_len are kept so Check 9 can still diagnose truncation.
     let mut payload_records: Vec<&ChunkRecord> = Vec::new();
@@ -848,13 +848,13 @@ fn check_hour_file(data: &[u8], depth: ValidateDepth, report: &mut ValidationRep
     }
 
     // Check 8: expected raw_len per record. Skipped if geometry is bad (sanity
-    // bounds or zero chunking, Issue 1) or if the record has out-of-range tile
-    // coords (Issue 2), both cases would cause subtract-with-overflow or
+    // bounds or zero chunking — Issue 1) or if the record has out-of-range tile
+    // coords (Issue 2) — both cases would cause subtract-with-overflow or
     // divide-by-zero panics.
     // Records that fail raw_len check are tracked so deep phase can skip them.
     if !geometry_bad {
         for (i, rec) in records.iter().enumerate() {
-            // Skip records whose tile coords are out of range: their y0/x0
+            // Skip records whose tile coords are out of range — their y0/x0
             // values would exceed ny/nx making (ny - y0) wrap around.
             if record_issues[i] & ISSUE_RANGE != 0 {
                 continue;
@@ -1000,7 +1000,7 @@ fn check_hour_file(data: &[u8], depth: ValidateDepth, report: &mut ValidationRep
     }
 
     // Check 10: per-variable chunk-set completeness. Skipped if geometry is
-    // bad (sanity bounds or zero chunking: Issue 1/sanity guard) since
+    // bad (sanity bounds or zero chunking — Issue 1/sanity guard) since
     // div_ceil would produce hostile tile counts and the multiply below would
     // panic or produce wrong results.
     if !geometry_bad && !index_sort_bad {
@@ -1090,7 +1090,7 @@ fn check_hour_file(data: &[u8], depth: ValidateDepth, report: &mut ValidationRep
     // =======================================================================
     // Deep checks: decompress each non-empty chunk and verify content.
     // Structurally-invalid records (bad payload spans, out-of-range tile
-    // coords, or raw_len mismatch) never reach this phase: they are gated
+    // coords, or raw_len mismatch) never reach this phase — they are gated
     // out to avoid panics or unbounded allocation on hostile input.
     // =======================================================================
     for (i, rec) in records.iter().enumerate() {
@@ -2024,8 +2024,8 @@ mod tests {
     // Path-traversal rejection test
     // -----------------------------------------------------------------------
 
-    /// A run.json with two hostile `file` values (one absolute path and one
-    /// `..`-relative path) must be rejected before any filesystem join occurs.
+    /// A run.json with two hostile `file` values — one absolute path and one
+    /// `..`-relative path — must be rejected before any filesystem join occurs.
     ///
     /// Assertions:
     ///  - `validate_run_dir` returns `Ok` (no I/O error)
@@ -2071,7 +2071,7 @@ mod tests {
 
         // Pick a file that exists outside the run dir as the absolute-path target.
         // Using grid.rwg itself (a real file in the run dir's parent hierarchy)
-        // is the clearest choice: we know it exists and has real bytes.
+        // is the clearest choice — we know it exists and has real bytes.
         let outside_file = run_dir_path.join("grid.rwg");
         let absolute_target = outside_file.to_string_lossy().into_owned();
 
@@ -2398,7 +2398,7 @@ mod tests {
         );
 
         // Deep must also complete (not OOM/hang) and must NOT produce a
-        // "decompress failed" error for this record: it was skipped because it
+        // "decompress failed" error for this record — it was skipped because it
         // is in raw_len_bad_records.  It may produce other errors for the same
         // record (e.g. the raw_len mismatch is already in structural).
         let deep = validate_hour_file(&path, ValidateDepth::Deep).unwrap();
@@ -2417,7 +2417,7 @@ mod tests {
         let _ = fs::remove_dir_all(&dir);
     }
 
-    /// Patch a dense chunk's raw_len to (MAX_DEEP_CHUNK_RAW_LEN + 1): a value
+    /// Patch a dense chunk's raw_len to (MAX_DEEP_CHUNK_RAW_LEN + 1) — a value
     /// that Check 8 will also flag as mismatching geometry, but crucially the
     /// deep phase must emit the cap-exceeded error and never attempt to
     /// decompress (no "zstd decompress failed" in the error list).
@@ -2537,7 +2537,7 @@ mod tests {
 
         let path = write_corrupt(&dir, "wrong-valid-count.rws", &bytes);
 
-        // Structural: valid_count is not checked structurally, must pass.
+        // Structural: valid_count is not checked structurally — must pass.
         let structural = validate_hour_file(&path, ValidateDepth::Structural).unwrap();
         assert!(
             structural.is_ok(),
@@ -2580,7 +2580,7 @@ mod tests {
 
         let path = write_corrupt(&dir, "wrong-min.rws", &bytes);
 
-        // Structural: min is not checked structurally, must pass.
+        // Structural: min is not checked structurally — must pass.
         let structural = validate_hour_file(&path, ValidateDepth::Structural).unwrap();
         assert!(
             structural.is_ok(),

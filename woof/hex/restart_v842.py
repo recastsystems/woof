@@ -18,6 +18,8 @@ from pathlib import Path
 import shutil
 import subprocess
 import tempfile
+import threading
+from time import perf_counter
 from typing import Any, Iterator, Mapping
 
 import numpy as np
@@ -57,6 +59,25 @@ def _json_attrs(attrs: Mapping[str, Any]) -> dict:
     return {str(k):plain(v) for k,v in attrs.items() if k != '_NCProperties'}
 
 
+#: rw_mpas_stream's ``--abi`` words, by bridge path (asked once per build).
+_ABI_WORDS: dict[str, frozenset[str]] = {}
+
+
+def bridge_codecs(bridge: str | None = None) -> frozenset[str]:
+    """The history codecs ``rw_mpas_stream`` writes, read from its own ``--abi`` line.
+
+    Every build writes ``deflate`` (zlib, the default); a build that carries another codec names it as a
+    ``codec-NAME`` word (``codec-deflate-fast`` since the engine's libdeflate codec). The answer is the bridge's
+    own, never a version string, so a rebuilt bridge is believed and an old one is not."""
+    path = bridge or _bridge()
+    words = _ABI_WORDS.get(path)
+    if words is None:
+        probe = subprocess.run([path, "--abi"], capture_output=True, text=True, timeout=60)
+        words = frozenset(probe.stdout.split()) if probe.returncode == 0 else frozenset()
+        _ABI_WORDS[path] = words
+    return frozenset({"deflate"} | {word[len("codec-"):] for word in words if word.startswith("codec-")})
+
+
 def _call(request: dict, directory: Path) -> dict:
     """Run the real Rust stream reader/writer and propagate its error."""
     request_path = directory / 'request.json'
@@ -69,7 +90,20 @@ def _call(request: dict, directory: Path) -> dict:
         raise ValueError('stream bridge ABI mismatch')
     if 'dimension_order' in request and not response.get('ordered_metadata'):
         raise ValueError('rw_mpas_stream must be rebuilt with ordered metadata support')
+    require_asked_codec(request, response)
     return response
+
+
+def require_asked_codec(request: dict, response: dict) -> None:
+    """Refuse a write whose bridge did not write the codec the request asked for (both MPAS-route stream writers).
+
+    THE BREAKAGE THIS PREVENTS: an rw_mpas_stream older than its codec member ignores it and writes zlib, so
+    --history-codec deflate-fast would be quietly written the default way. The file is not published."""
+    asked = (request.get('compression') or {}).get('codec')
+    if asked and response.get('codec') != asked:
+        raise ValueError(f"rw_mpas_stream wrote codec {response.get('codec') or 'deflate (it predates codec choice)'} "
+                         f"where {asked} was asked: rebuild it (its --abi then names codec-{asked}) or run without "
+                         f"--history-codec {asked}")
 
 
 def _date(value: datetime | str) -> datetime:
@@ -93,6 +127,79 @@ def initial_time_or_blank(value: datetime | str | None) -> datetime | None:
 def time_units(initial: datetime | None) -> str:
     """CF ``Time`` units as native writes them: mpas_atm_core.F:273-274 and mpas_attlist.F:296 (trimmed)."""
     return 'seconds since' if initial is None else f'seconds since {initial:%Y-%m-%d %H:%M:%S}'
+
+
+#: How the MPAS route's last stream write reached the disk (woof.hex.history_direct), for receipts and tests.
+last_direct: dict = {}
+#: Set once the MPAS route has said why its bridge does not write through gpuwm_direct.
+_BRIDGE_DIRECT_REFUSED: dict = {}
+
+
+def _call_direct(request: dict, stage: Path, staged: Path, append: bool) -> dict:
+    """The bridge's write of ``staged``, its bytes reaching the disk by ``WOOF_HEX_HISTORY_DIRECT``'s route.
+
+    The same routes as the WOOF-ArWen route's ``history_writer.atomic_write``: ``behind`` (default) pushes the bridge's
+    written pages to the disk behind it; ``image`` (experimental) has the bridge write a memory image that is copied
+    to ``staged`` with O_DIRECT as it grows, and refuses an append (the bridge would need the existing file in the
+    image) by name, writing that one on ``behind``; ``off`` leaves the page cache to the kernel. The bridge writes
+    every byte either way."""
+    from . import history_direct
+    chosen = history_direct.route()
+    last_direct.clear()
+    if chosen == 'direct':
+        # REFUSED BY NAME (27 Nov 2026): rw_mpas_stream writes its files without HDF5's file driver -- with
+        # HDF5_DRIVER naming a driver that does not exist it still wrote the same files -- so gpuwm_direct cannot
+        # take its writes. Its bytes reach the disk by the behind route; the line is said once per process.
+        refused = ('the MPAS route\'s stream bridge (rw_mpas_stream) writes its files itself, not through HDF5\'s '
+                   'file driver')
+        if not _BRIDGE_DIRECT_REFUSED:
+            _BRIDGE_DIRECT_REFUSED['why'] = refused
+            history_direct.say(f'history writer: the gpuwm_direct driver is not used on the MPAS route: {refused}; '
+                               f'its files go to the disk by the behind route')
+        last_direct['direct_refused'] = refused
+        chosen = 'behind'
+    if chosen == 'image':
+        refused = ('an append to an existing stream file is not written from a memory image' if append
+                   else history_direct.image_refusal(staged))
+        if refused is None:
+            image = history_direct.image_path(staged)
+            try:
+                copier = history_direct.ImageCopy(image, staged)
+            except OSError as error:
+                refused = f'the stream folder refuses O_DIRECT ({os.strerror(error.errno or 0)})'
+        if refused is None:
+            try:
+                response = _call({**request, 'path': str(image)}, stage)
+            except (OSError, RuntimeError) as error:
+                full = history_direct.image_out_of_room(error)
+                copier.close()
+                staged.unlink(missing_ok=True)
+                if not full:
+                    raise
+                line = (f'history writer: stream {staged.name}: its memory image in {history_direct.image_dir()} ran '
+                        f'out of room; nothing was published; writing it again on the behind route')
+                history_direct.say(line)
+                last_direct['image_no_room'] = line
+                chosen = 'behind'
+            else:
+                try:
+                    last_direct.update(copier.finish())
+                finally:
+                    copier.close()
+                return response
+        else:
+            history_direct.say(f'history writer: stream {staged.name} is written on the behind route, not from a '
+                               f'memory image: {refused}')
+            last_direct['image_refused'] = refused
+            chosen = 'behind'
+    if chosen == 'behind' and history_direct.behind_available():
+        behind = history_direct.WriteBehind(staged)
+        try:
+            return _call(request, stage)
+        finally:
+            last_direct.update(behind.stop())
+    last_direct['route'] = 'off'
+    return _call(request, stage)
 
 
 def _publish_stream(staged: Path, path: Path, mode: str) -> None:
@@ -170,6 +277,208 @@ def _sweep_dead_handoffs(root: Path) -> None:
             continue
 
 
+#: Where a writer thread wants the seconds of its ``write_stream`` calls (``stage_sink``); nothing is kept without
+#: one.  Receipt timing only: no file byte depends on it.
+_STAGES = threading.local()
+
+
+@contextmanager
+def stage_sink(sink: dict) -> Iterator[dict]:
+    """Collect the stage seconds of the ``write_stream`` calls this thread makes inside the block into ``sink``."""
+    previous = getattr(_STAGES, 'sink', None)
+    _STAGES.sink = sink
+    try:
+        yield sink
+    finally:
+        _STAGES.sink = previous
+
+
+def _stage(name: str, seconds: float) -> None:
+    sink = getattr(_STAGES, 'sink', None)
+    if sink is not None:
+        sink[name] = sink.get(name, 0.0) + float(seconds)
+
+
+def usable_cores() -> int:
+    """Cores this process may run on: its affinity where the system reports one, else every core.
+
+    THE BREAKAGE THIS PREVENTS (rented 192-core box, 2026-11-26): a job pinned to 8 cores counted 192, so it
+    would have put eight frames in flight on eight cores (rw_mpas_stream itself counts the affinity).
+    """
+    try:
+        return max(1, len(os.sched_getaffinity(0)))
+    except (AttributeError, OSError):
+        return max(1, os.cpu_count() or 1)
+
+
+def handoff_threads(files: int) -> int:
+    """Threads that place one stream's raw words side by side (WOOF_HEX_STREAM_HANDOFF_THREADS; 1 = one by one)."""
+    chosen = int(os.environ.get('WOOF_HEX_STREAM_HANDOFF_THREADS', '0') or 0)
+    if chosen <= 0:
+        chosen = min(16, usable_cores())
+    return max(1, min(int(files), chosen))
+
+
+def own_file(array: np.ndarray) -> str | None:
+    """The file whose whole content is ``array``'s words in C order (a shared ``np.memmap`` of it), or None.
+
+    A frame assembled straight into file maps (``FrameStore``) is already where rw_mpas_stream reads it.
+    """
+    if not isinstance(array, np.ndarray) or not array.flags.c_contiguous or array.nbytes == 0:
+        return None
+    base = array
+    while base is not None and not isinstance(base, np.memmap):
+        base = getattr(base, 'base', None)
+    if base is None or getattr(base, 'filename', None) is None or base.offset != 0 or base.mode not in ('w+', 'r+'):
+        return None
+    try:
+        whole = os.path.getsize(base.filename) == array.nbytes
+    except OSError:
+        return None
+    same_start = array.__array_interface__['data'][0] == base.__array_interface__['data'][0]
+    return str(base.filename) if whole and same_start else None
+
+
+def _place_words(array: np.ndarray, path: Path) -> None:
+    """``array.tofile(path)``, with the copy outside the GIL when the words are one contiguous block."""
+    if array.flags.c_contiguous and array.nbytes and not array.dtype.hasobject:
+        try:
+            view = memoryview(array.reshape(-1).view(np.uint8))
+        except (ValueError, TypeError):
+            view = None
+        if view is not None:
+            fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+            try:
+                done, total = 0, len(view)
+                while done < total:
+                    # os.pwrite releases the GIL for the copy; one call stays under the kernel's 2 GiB cap.
+                    done += os.pwrite(fd, view[done:done + (1 << 30)], done)
+            finally:
+                os.close(fd)
+            return
+    array.tofile(path)
+
+
+class RawHandoff:
+    """One stream write's raw field words, placed where rw_mpas_stream reads them, on several cores.
+
+    THE COST THIS REMOVES (24 km globe over 8 cards, 2026-11-25): ``array.tofile`` wrote the frame's fields one
+    after another on the one writer thread, 10 GB per history frame, inside a 36-45 s encode that outlasted the
+    13 s between hourly frames, so the forecast waited on its writer for 63 s of a 6 h run.  The files hold the
+    bytes ``tofile`` wrote (the same words under the same names); a field that is already a whole file
+    (``own_file``) is not copied at all.  ``WOOF_HEX_STREAM_HANDOFF_THREADS=1`` places them one by one, as before.
+    """
+
+    def __init__(self) -> None:
+        self._pending: list = []
+        self.mapped = 0
+
+    def place(self, array: np.ndarray, path: Path) -> str:
+        """The file the bridge reads ``array`` from: its own file, else ``path`` (written by ``flush``)."""
+        own = own_file(array)
+        if own is not None:
+            self.mapped += 1
+            return own
+        self._pending.append((array, Path(path)))
+        return str(path)
+
+    def flush(self) -> None:
+        """Write every pending file; the first error in request order is raised, as the serial loop raised it."""
+        pending, self._pending = self._pending, []
+        began = perf_counter()
+        workers = handoff_threads(len(pending))
+        if workers < 2:
+            for array, path in pending:
+                _place_words(array, path)
+        else:
+            from concurrent.futures import ThreadPoolExecutor
+            # Largest first, so no thread is left with a big field at the end; results are read in request order.
+            order = sorted(range(len(pending)), key=lambda i: -pending[i][0].nbytes)
+            with ThreadPoolExecutor(max_workers=workers, thread_name_prefix='mpas-handoff') as pool:
+                futures = {i: pool.submit(_place_words, *pending[i]) for i in order}
+                for i in range(len(pending)):
+                    futures[i].result()
+        _stage('handoff_seconds', perf_counter() - began)
+        _stage('handoff_copied_bytes', sum(int(array.nbytes) for array, _ in pending))
+        _stage('handoff_mapped_fields', self.mapped)
+
+
+class FrameStore:
+    """Host storage for one assembled frame that rw_mpas_stream reads in place: file maps on the handoff tmpfs.
+
+    ``empty(shape, dtype)`` is ``np.empty`` whose words live in a file of the handoff root (WOOF_HEX_STREAM_HANDOFF,
+    default /dev/shm), so the frame a multi-card run assembles on rank 0 is not copied again before the encode
+    (``RawHandoff``).  The folder carries its owner's PID like every handoff folder, so a killed run's frames are
+    swept by the next writer (``_sweep_dead_handoffs``).  ``create`` returns None when the root has no room for
+    the frame twice over (a container's 64 MB /dev/shm) or WOOF_HEX_STREAM_FRAME_MAPS=0: the caller then
+    assembles in ordinary memory, as before.
+    """
+
+    def __init__(self, directory: Path) -> None:
+        self.directory = directory
+        self._count = 0
+        self._lock = threading.Lock()
+
+    @classmethod
+    def create(cls, need_bytes: int) -> 'FrameStore | None':
+        choice = os.environ.get('WOOF_HEX_STREAM_HANDOFF', '/dev/shm')
+        if (not choice or choice == 'scratch'
+                or os.environ.get('WOOF_HEX_STREAM_FRAME_MAPS', '1').strip().lower() in ('0', 'off', 'false', 'no')):
+            return None
+        root = Path(choice)
+        try:
+            if not (root.is_dir() and os.access(root, os.W_OK)):
+                return None
+            _sweep_dead_handoffs(root)
+            if shutil.disk_usage(root).free <= 2 * int(need_bytes):
+                return None
+            return cls(Path(tempfile.mkdtemp(prefix=f'{_HANDOFF_PREFIX}p{os.getpid()}-frame-', dir=root)))
+        except OSError:
+            return None
+
+    def empty(self, shape, dtype) -> np.ndarray:
+        dtype = np.dtype(dtype)
+        if int(np.prod(shape, dtype=np.int64)) == 0 or dtype.hasobject:
+            return np.empty(shape, dtype=dtype)
+        with self._lock:
+            index, self._count = self._count, self._count + 1
+        return _descriptorless_memmap(self.directory / f'frame-{index}.raw', dtype, tuple(shape))
+
+    def release(self) -> None:
+        """Remove the files (their pages go once the last map of them is gone)."""
+        shutil.rmtree(self.directory, ignore_errors=True)
+
+
+def _descriptorless_memmap(path: Path, dtype: np.dtype, shape: tuple) -> np.ndarray:
+    """``np.memmap(path, dtype, 'w+', shape)`` that keeps no file descriptor open while the map lives.
+
+    THE BREAKAGE THIS PREVENTS (24 km globe on 8 cards, 192 cores, 26 Nov 2026): ``np.memmap`` maps through
+    ``mmap.mmap``, which keeps a duplicate descriptor per map.  Rank 0 assembles each frame field by field into
+    ``FrameStore`` maps, and with up to eight frames in flight on a large host the descriptors passed the
+    common soft limit of 1024: the forecast stopped at hour 4 with ``[Errno 24] Too many open files``.  The
+    result is still an ``np.memmap`` with its ``filename``, ``offset`` 0 and mode ``w+``, so ``own_file`` reads
+    it in place exactly as before.  Python before 3.13 has no ``trackfd`` and keeps ``np.memmap`` itself.
+    """
+    nbytes = int(np.prod(shape, dtype=np.int64)) * dtype.itemsize
+    fd = os.open(path, os.O_RDWR | os.O_CREAT | os.O_TRUNC, 0o600)
+    try:
+        os.ftruncate(fd, nbytes)
+        try:
+            mapping = mmap.mmap(fd, nbytes, access=mmap.ACCESS_WRITE, trackfd=False)
+        except TypeError:
+            mapping = None
+    finally:
+        os.close(fd)
+    if mapping is None:
+        return np.memmap(path, dtype=dtype, mode='r+', shape=shape)
+    array = np.ndarray.__new__(np.memmap, shape, dtype=dtype, buffer=mapping, offset=0, order='C')
+    array._mmap = mapping
+    array.offset = 0
+    array.mode = 'w+'
+    array.filename = os.path.abspath(path)
+    return array
+
+
 def _handoff_root(fields: Mapping[str, Any], fallback: Path) -> Path:
     """Where raw field words wait for rw_mpas_stream: memory, not the disk.
 
@@ -207,7 +516,8 @@ def write_stream(path: str | Path, stream: Stream | str, mesh: object,
                  scratch: str | Path | None = None,
                  record_index: int | None = None,
                  registry_attributes: bool = True,
-                 extra_fields: Mapping[str, Any] | None = None) -> Path:
+                 extra_fields: Mapping[str, Any] | None = None,
+                 omit_fields=()) -> Path:
     """MPAS src/core_atmosphere/Registry.xml:498-1349, strict stream snapshot.
 
     ``extra_fields`` (name -> (float32 array, its axes without Time, units)) appends variables the Registry
@@ -218,12 +528,20 @@ def write_stream(path: str | Path, stream: Stream | str, mesh: object,
     in-memory axes; Rust reorders to reversed Registry axes. Connectivity is
     offset only for variables marked converted by the mesh authority.
     Existing files follow the native clobber policy; writes publish atomically.
+
+    ``omit_fields``: fields without a Time axis that this file leaves out because the stream's first file holds
+    them (mpasphys.history_static, "static once"); a field with a Time axis is refused.
     """
     from .output import HistoryField
     if isinstance(stream, str): stream = registry_stream(stream, physics=physics)
     if 'output' not in stream.options['type'].split(';'):
         raise ValueError(f'{stream.name}: not an output stream')
     names = stream.fields(active_packages, physics=physics, streams=streams)
+    if omit_fields:
+        from .mpasphys.history_static import check
+        for name in omit_fields:
+            check(stream.name, name, field_definition(name, physics=physics))
+        names = [n for n in names if n not in omit_fields]
     if not names:
         raise ValueError(f'{stream.name}: stream is inactive or has no fields')
     path = Path(path).expanduser().resolve()
@@ -252,6 +570,7 @@ def write_stream(path: str | Path, stream: Stream | str, mesh: object,
     with tempfile.TemporaryDirectory(prefix='.mpas-stream-',dir=scratch_root) as temporary, \
          tempfile.TemporaryDirectory(prefix=f'{_HANDOFF_PREFIX}p{os.getpid()}-',dir=handoff_root) as raw:
         stage=Path(temporary); handoff_dir=Path(raw); variables=[]; dimension_order=[]
+        words=RawHandoff(); began=perf_counter()
         for index,name in enumerate(names):
             definition=field_definition(name,physics=physics)
             logical_dims=tuple(definition['dimensions'])
@@ -307,6 +626,11 @@ def write_stream(path: str | Path, stream: Stream | str, mesh: object,
                     dims=tuple(dims)
                     if len(dims)!=array.ndim or len(set(dims))!=len(dims):
                         raise ValueError(f'{name}: supply explicit HistoryField dimensions for shape {array.shape}')
+                    if array.ndim>1 and array.flags.f_contiguous and not array.flags.c_contiguous:
+                        # A column-major array is handed over as it lies in memory, under its axes reversed:
+                        # the bridge permutes named axes, so the file is the one its row-major copy gives
+                        # (restart_v842.RawHandoff: no transposing copy on the writer thread).
+                        array=array.T; dims=tuple(reversed(dims))
                     if set(dims)-set(logical_dims) or set(logical_dims)-{'Time'}-set(dims):
                         raise ValueError(f'{name}: input axes {dims} disagree with Registry {logical_dims}')
                     for dim,size in zip(dims,array.shape):
@@ -314,9 +638,8 @@ def write_stream(path: str | Path, stream: Stream | str, mesh: object,
                             raise ValueError(f'{name}: {dim}={size} differs from authority {sizes[dim]}')
                         sizes[dim]=int(size)
                     # Raw contiguous host handoff; native file encoding is Rust.
-                    handoff=handoff_dir/f'field-{index}.raw'
-                    array.tofile(handoff)
-                    variable.update(filename=str(handoff),shape=array.shape,input_dimensions=dims,input_dtype=input_dtype,
+                    handoff=words.place(array,handoff_dir/f'field-{index}.raw')
+                    variable.update(filename=handoff,shape=array.shape,input_dimensions=dims,input_dtype=input_dtype,
                                     connectivity_offset=1 if name in converted else 0)
             variable['attribute_order']=list(variable['attrs'])
             variables.append(variable)
@@ -335,12 +658,11 @@ def write_stream(path: str | Path, stream: Stream | str, mesh: object,
             for dim in logical:
                 if dim not in dimension_order:
                     dimension_order.append(dim)
-            handoff=stage/f'extra-{offset}.raw'
-            array.tofile(handoff)
+            handoff=words.place(array,stage/f'extra-{offset}.raw')
             attrs={'units':str(units),'long_name':name}
             variables.append({'name':name,'dtype':'f8' if precision=='double' else 'f4',
                               'dimensions':tuple(reversed(logical)),'attrs':_json_attrs(attrs),
-                              'filename':str(handoff),'shape':array.shape,'input_dimensions':dims,
+                              'filename':handoff,'shape':array.shape,'input_dimensions':dims,
                               'input_dtype':'f4','connectivity_offset':0,'attribute_order':list(attrs)})
         used={d for v in variables for d in v['dimensions']}
         absent=used-set(sizes)
@@ -383,9 +705,14 @@ def write_stream(path: str | Path, stream: Stream | str, mesh: object,
         compression=history_compression.for_stream(stream.name,stream.options,append=append,record_index=record_index)
         if compression is not None:
             request['compression']=compression
-        _call(request,stage)
+        # Every raw file is complete before the bridge starts (it maps them).
+        words.flush()
+        _stage('prepare_seconds',perf_counter()-began); began=perf_counter()
+        _call_direct(request,stage,staged,append)
+        _stage('bridge_seconds',perf_counter()-began); began=perf_counter()
         with staged.open('rb') as handle: os.fsync(handle.fileno())
         _publish_stream(staged, path, mode)
+        _stage('publish_seconds',perf_counter()-began)
     return path
 
 

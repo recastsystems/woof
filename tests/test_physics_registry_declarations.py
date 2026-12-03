@@ -239,3 +239,46 @@ def test_single_domain_plan_takes_the_root_column():
 def test_registry_file_stays_canonical_after_declaration_growth():
     registry = physics_registry()
     assert canonical_json(registry) == canonical_json(physics_registry())
+
+
+def test_wrf_print_only_observation_controls_are_checked_by_the_law_they_cite():
+    """WRF v4.7.1 reads these only to print observation diagnostics, or not
+    at all; they cited the forecast, whose code never reads them.  They now
+    cite the observation law, which refuses a value WRF could not hold."""
+    import math
+    from types import SimpleNamespace
+
+    import pytest
+
+    from woof.config import RunConfig
+    from woof.fddaobs.config import validate_settings
+
+    keys = ("obs_ipf_errob", "obs_ipf_in4dob", "obs_ipf_init", "obs_ipf_nudob",
+            "obs_npfi", "obs_prt_freq", "obs_prt_max", "obs_rinsig",
+            "obs_coef_pstr", "obs_nudge_pstr")
+    for key in keys:
+        assert _parameters()[key]["consuming_read"] == "woof/fddaobs/config.py", key
+    cfg = RunConfig(nx=20, ny=20, nz=20, dx=3000.0, dy=3000.0, ztop=20000.0,
+                    dt=6.0, run_seconds=60.0, obs_nudge_opt=1, max_obs=1000,
+                    obs_twindo=0.6667, obs_rinxy=240.0)
+    fields = {name: getattr(cfg, name) for name in cfg.__dataclass_fields__}
+    validate_settings(SimpleNamespace(**fields))
+    validate_settings(SimpleNamespace(**{**fields, "obs_ipf_errob": True, "obs_npfi": 10,
+                                         "obs_rinsig": 0.1}))
+    for key, bad in (("obs_ipf_nudob", 2), ("obs_npfi", -1), ("obs_prt_max", 2.5),
+                     ("obs_rinsig", math.nan), ("obs_coef_pstr", "x")):
+        with pytest.raises(ValueError, match=key):
+            validate_settings(SimpleNamespace(**{**fields, key: bad}))
+
+
+def test_aercu_fct_is_a_settable_knob():
+    """MSKF and Morrison read aercu_fct, and the row carried a default and
+    readers but no citation, so plan review refused it as declared but not
+    implemented."""
+    spec = _parameters()["aercu_fct"]
+    assert parameter_is_implemented(spec), spec
+    plan = _single_plan()
+    plan["domains"][0]["parameters"] = {"aercu_fct": 0.5}
+    report = validate_physics_plan(plan)
+    assert "is declared but not implemented" not in " ".join(
+        error.get("message", "") for error in report["errors"]), report["errors"]

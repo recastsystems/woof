@@ -32,6 +32,7 @@ tests/test_highres_geog_stack_refusal.py # static-fields must load to test the g
 tests/test_horiz.py # gpuwm_preprocess_cpu remaps masked surface fields.
 tests/test_hrrr_single_domain_benchmark.py # gpuwm_preprocess_cpu executes slot preparation.
 tests/test_ingest_preflight.py # rw_netcdf decodes orography before shape/value preflight.
+tests/test_lake_state_acspo.py # gpuwm_preprocess_cpu samples the observed lake field onto the grid.
 tests/test_lake_temperature.py # gpuwm_preprocess_cpu remaps lake surface fields.
 tests/test_lake_static.py # static-fields builds lake bathymetry with WPS average, bounded search and masking.
 tests/test_mapped_atmospheric_writer.py # gpuwm_mapped_engine and gpuwm_preprocess_cpu decode, publish and crop preparation.
@@ -146,3 +147,12 @@ tests/test_analysis_boundary.py # rw_netcdf and netcdf-writer read and patch the
 tests/test_analysis_door.py # rw_netcdf and netcdf-writer read the bundle and write the door's derived files.
 tests/test_wrf_options_page.py # rw-wind-table decodes the turbine table the windfarm_opt = 2 (MAV) probe imports; the 2.9.12 R7b CPU route refused it without the decoder.
 tests/test_static_highres_dateline.py # static-fields warps two real GLO-30 clips moved either side of 180 degrees (1 of 5 fails with no bridge reachable).
+tests/test_static_highres_international.py # static-fields must load for the dateline, pole and coverage refusals to be reached; without it 7 tests see geography-stack-missing (public CI cpu windows-2025, runs 44984203950 and 45263074184).
+tests/test_ad_regen.py # cargo builds tools/ad/cuda-ad-gen to regenerate woof.ad's derivative kernels and compare bytes.
+tests/test_ad_regional_regen.py # cargo builds tools/ad/cuda-ad-gen; the regional derivative kernels regenerate to the committed bytes
+tests/test_analysis_exchange.py # rw_netcdf, netcdf_writer built from the checkout; the file refuses without it (3.0.8 sweep).
+tests/test_dfi_startup_contract.py # libarwen_dfi built from the checkout; the file refuses without it (3.0.8 sweep).
+tests/test_mix_full_fields_hrrr.py # rw_netcdf built from the checkout; the file refuses without it (3.0.8 sweep).
+tests/test_wrfinput_resume_generation.py # netcdf_writer built from the checkout; the file refuses without it (3.0.8 sweep).
+tests/test_wrfinput_soil_units.py # rw_netcdf built from the checkout; the file refuses without it (3.0.8 sweep).
+tests/test_tslist_bridge.py # gpuwm_tslist (tools/tslist_bridge) built from the checkout; the file refuses without it (3.0.8 sweep).

@@ -312,6 +312,42 @@ def admit_boundary_cycle(source, issued):
                               f"choose UTC hours {hours}")
 
 
+def _composition_requested(args) -> bool:
+    return bool(getattr(args, "source_parameters", None) or getattr(args, "storm_merge", None))
+
+
+def _table_road_row(source) -> bool:
+    """A global row with a mapped composition (gfs): it has a table road and a composition road."""
+    return ((source.get("intermediate") or {}).get("backend") == "mapped-composition"
+            and source.get("coverage", "global") == "global")
+
+
+def on_its_road(source, args, *, table_leads: bool):
+    """``source`` as the series it feeds reads it: the road its intermediates travel and that road's first guess.
+
+    A global source keeps its table-driven cadence unless the run requests composition selectors or a storm merge
+    (or reads a table lead); otherwise adding a TC composition to a source row silently bypasses its posted leads and
+    makes --boundary-interval-hours unusable. The table road decodes through the row's Vtable with the row's first
+    guess (RH); the composition keeps its own humidity convention (SPECHUMD) and its own first guess.  Limited-area
+    composition-only sources (HAFS) use their own door.  The start row and the boundary row both go through here.
+
+    THE BREAKAGE THIS PREVENTS (woof hex 0.4.12 to 0.6.1 and the 0.7.0 candidate; 0.6.2 stopped these runs earlier, at
+    the intermediate stage; found 29 Nov 2026 on
+    ``woof hex regional --point 46.25,-93.65 --source rrfs --cycle 2026-11-25T18 --hours 3``): only the start row was
+    put on its road, so the RRFS start's GFS boundaries travelled gfs's composition road (SPECHUMD, no RH) with the
+    table road's ``use_spechumd: no``; rw_mpas_lbc formed qv from the absent RH, every boundary file's lbc_qv was 0,
+    and the boundary zone dried out (Minneapolis 2 m dewpoint 17 -> -93 F in 3 h). The same pairing reached any
+    ``--boundary-source gfs`` split from the start (another start row, or another boundary cycle), and was in the plan of
+    ``--source gfs`` with a storm merge or --source-parameters (those stopped before their boundaries). The composition
+    road also ignored the plan's hourly boundary step (it writes every 3 h).
+    """
+    if (source.get("intermediate") or {}).get("backend") != "mapped-composition":
+        return source
+    if _table_road_row(source) and (table_leads or not _composition_requested(args)):
+        return {**source, "intermediate": {"row": None}}
+    return {**source, "first_guess": source["intermediate"].get("first_guess", source["first_guess"])}
+
+
 def _source_summary(source):
     return {"id": source["id"], "display_name": source.get("display_name"),
             "intermediate_row": (source.get("intermediate") or {}).get("row"),
@@ -518,17 +554,12 @@ def plan(args: argparse.Namespace) -> dict[str, Any]:
     # a storm merge. Otherwise adding a TC composition to a source row silently bypasses its posted leads and
     # makes --boundary-interval-hours unusable. Composition keeps its own humidity convention; ordinary table
     # decoding keeps the source's first guess. Limited-area composition-only sources still use their own door.
-    composition = (source.get("intermediate") or {}).get("backend") == "mapped-composition"
-    if parent is None and composition:
-        requested_composition = bool(getattr(args, "source_parameters", None) or getattr(args, "storm_merge", None))
-        if source.get("coverage", "global") == "global" and (lead or not requested_composition):
-            if lead and requested_composition:
-                raise RegionalRefusal(
-                    f"--lead-hours runs {source['id']!r} from its table leads; --source-parameters and the storm "
-                    "merge belong to its composition door, which reads one cycle's hours from 0")
-            source = {**source, "intermediate": {"row": None}}
-        else:
-            source = {**source, "first_guess": source["intermediate"].get("first_guess", source["first_guess"])}
+    if parent is None:
+        if lead and _composition_requested(args) and _table_road_row(source):
+            raise RegionalRefusal(
+                f"--lead-hours runs {source['id']!r} from its table leads; --source-parameters and the storm "
+                "merge belong to its composition door, which reads one cycle's hours from 0")
+        source = on_its_road(source, args, table_leads=bool(lead))
     hours = args.hours if args.hours is not None else row["hours"]
     if float(hours) != int(hours) or int(hours) < 1:
         raise RegionalRefusal(
@@ -546,6 +577,21 @@ def plan(args: argparse.Namespace) -> dict[str, Any]:
             boundary_cycle=getattr(args, "boundary_cycle", None), requested=requested)
         split = source["id"] != boundary["id"] or cycle != issued
         members = member_rows(source, cycle, boundary, issued, member)
+        # The boundary row travels the road the start row's rule gives it, with that road's first guess (on_its_road).
+        # Unsplit, the boundaries read the start's own met directory, so they are the start row on its road.
+        boundary = on_its_road(boundary, args, table_leads=False) if split else source
+        cadence = ((boundary.get("intermediate") or {}).get("cadence_hours")
+                   if (boundary.get("intermediate") or {}).get("backend") == "mapped-composition"
+                   and (boundary.get("intermediate") or {}).get("row") else None)
+        if cadence and interval != cadence:
+            # THE BREAKAGE THIS PREVENTS (woof hex 0.7.0 candidate, 29 Nov 2026): a composition road writes one
+            # intermediate every cadence_hours whatever the plan says, so a storm-merge region planned a 1 h boundary
+            # step from the row's table cadence and got boundaries every 3 h, and the receipt said 1.
+            if requested is not None:
+                raise RegionalRefusal(
+                    f"--boundary-interval-hours {requested}: {boundary['id']}'s composition (asked for by "
+                    f"--source-parameters or the storm merge) writes a boundary every {cadence} h")
+            interval = cadence
         if (source.get("intermediate") or {}).get("row") and lead:
             raise RegionalRefusal(f"--lead-hours needs a source that writes forecast leads through its table row; "
                                   f"{source['id']!r} reaches the region through its own intermediate door")
@@ -610,6 +656,11 @@ def plan(args: argparse.Namespace) -> dict[str, Any]:
     if slot_refusal is not None:
         # The forecast door's own refusal, read before the mesh and any download (forecast_args_slot_refusal).
         raise RegionalRefusal(slot_refusal + " Nothing was built or downloaded.")
+    if parent is None and getattr(args, "storm_merge", None):
+        from .mapped_intermediate import storm_merge_tool_refusal
+        tool_refusal = storm_merge_tool_refusal()
+        if tool_refusal is not None:
+            raise RegionalRefusal(tool_refusal)
     producer = _producer_suite({"forecast_args": physics_flags})
     if args.vertical_spec and producer:
         # THE BREAKAGE THIS PREVENTS (13 Nov 2026): a producer suite builds its start with
@@ -620,6 +671,17 @@ def plan(args: argparse.Namespace) -> dict[str, Any]:
             f"{producer}'s own producer on that producer's vertical grid (L60 for hrrrv5), which would ignore the "
             "file. Leave --vertical-spec out to run on that grid, or choose a suite that builds its start from the "
             "row's vertical grid.")
+    if args.vertical_spec:
+        from .vertical_spec import VerticalSpec
+        # THE BREAKAGE THIS PREVENTS (hex 0.7.0, 28 Nov 2026): the regional forecast never adds a declaration's
+        # forecast controls (a v3 sponge, a v2 runtime block), so a region given one ran without its upper damping
+        # (and the v2 radiation) and said nothing.  The global and s2s doors carry them.
+        carried = VerticalSpec.from_file(vertical).forecast_arguments()
+        if carried:
+            raise RegionalRefusal(
+                f"--vertical-spec {args.vertical_spec} declares forecast controls ({' '.join(carried)}) that the "
+                "regional forecast does not carry; give a declaration without a sponge or runtime block (vertical-spec"
+                "/v1), or run it through `woof hex global`.")
     if parent is None:
         from .mpasphys.rrfs.cold_start_rrfs import require_boundary_producer
         require_boundary_producer(getattr(args, "boundary_recipe", None), producer)
@@ -723,7 +785,7 @@ def _met_series(value):
         return [value]
     start = dict(value, hours=0, boundary_interval_hours=1)
     boundary = dict(value, source=value["boundary_source"], cycle=value["boundary_cycle"],
-                    lead_hours=value["boundary_lead_hours"])
+                    lead_hours=value["boundary_lead_hours"], boundary_series=True)
     boundary["paths"] = dict(value["paths"], met=value["paths"]["lbc_met"],
                               grib=str(Path(value["paths"]["grib"]) / "boundaries"))
     return [start, boundary]
@@ -950,13 +1012,18 @@ def _stage_one_intermediate(args, value, status) -> dict[str, Any]:
             "--workers", str(args.workers)]
     if getattr(args, "source_parameters", None):
         argv += ["--source-parameters", args.source_parameters]
-    from woof.storm_merge import command_arguments
-    argv += command_arguments(args)
-    from .packaged_intermediate import handles as has_packaged_intermediate
-    suite = (value.get("physics") or {}).get("suite")
-    if (suite and has_packaged_intermediate(value["source"]["intermediate_row"])
-            and (value.get("split_boundary") or int(value["source"]["first_guess"]["nfgsoillevels"]) > 4)):
-        argv += ["--physics-suite", suite]
+    from .mapped_intermediate import storm_merge_arguments
+    argv += storm_merge_arguments(args)
+    # THE BREAKAGE THIS PREVENTS (21 Nov 2026, `woof hex regional --source hrrr --forecast-arg=--physics-suite=hrrrv5`,
+    # 2024-04-27T00 on a 30 km drawn region): the suite reached the intermediate only for a packaged source with more
+    # than four first-guess soil levels or a split boundary, so HRRR (and RRFS, whose row declares four) wrote its soil
+    # as four Noah layers, the hrrrv5 init read those four (--nfgsoillevels 4) and RUC stopped at step 1. The
+    # intermediate is told the suite the init is built for, on every road, and writes the soil set that init reads
+    # (hrrr_intermediate.soil_set_for_suite: the source's nine nodes for a producer suite, Noah layers otherwise);
+    # its receipt's --nfgsoillevels is what _first_guess hands the init.
+    suite_argv = _init_suite_argv(value)
+    if "--physics-suite" in suite_argv:
+        argv += ["--physics-suite", suite_argv[suite_argv.index("--physics-suite") + 1]]
     started = time.monotonic()
     result = {"returncode": _cli(argv, status), "seconds": round(time.monotonic() - started, 3)}
     if prefetch is not None:
@@ -993,11 +1060,15 @@ def _stage_intermediate_from_table(args, value, status) -> dict[str, Any]:
         argv = [sys.executable, "-m", "woof.hex.cli", "init-source", "--source", value["source"]["id"],
                 "--cycle", when.strftime("%Y-%m-%dT%H"), "--lead-hours", str(read), "--out-dir", str(out),
                 "--stop-after", "decode"]
+        if row.get("coverage", "global") != "global":
+            # A limited-area row on the table road (ICON-EU, ICON-D2): init-source resolves it for a regional cut.
+            argv += ["--coverage", row["coverage"]]
         if value["source"]["id"] in (value.get("member_rows") or ()):
             argv += ["--member", str(value["member"])]
         # Only the initial hour needs a cold land donor. Boundary hours are meteorology,
-        # not new cold starts; the analysis-only donor cannot be attached to those leads.
-        if lead != first:
+        # not new cold starts; the analysis-only donor cannot be attached to those leads. A split boundary series
+        # (its own met directory) holds no start at all, so none of its hours takes the donor.
+        if lead != first or value.get("boundary_series"):
             argv += ["--soil-remap", "off"]
         with (out / "init-source.log").open("w", encoding="utf-8") as handle:
             code = subprocess.run(argv, stdout=handle, stderr=subprocess.STDOUT).returncode
@@ -1265,6 +1336,9 @@ def _stage_init_state(args, value, status) -> dict[str, Any]:
     if "--physics-suite" in suite_argv:
         from .physics_default import init_producer
         if init_producer(suite_argv[suite_argv.index("--physics-suite") + 1]):
+            # The producer runs its row's recipe: hand it none of the v8.4.2 switches (render-anywhere item 42).
+            from .mpasphys.rrfs.cold_start_rrfs import without_recipe_switches
+            argv = without_recipe_switches(argv)
             # The producer builds its own static on the cull (RUC's BNU soils and fractional land use, MODIS LAI)
             # when the region's v8.4.2 static lacks those fields: it needs the cull's grid and the geography.
             argv += ["--grid", generated["cull"]["grid"]]
@@ -1275,8 +1349,13 @@ def _stage_init_state(args, value, status) -> dict[str, Any]:
     from .init_sources import cold_soil_init_flags, surface_input_init_flags
     _, source = resolve_regional_source(value["source"]["id"])
     if source.get("cold_soil") or source.get("surface_input"):
-        decoded = json.loads((Path(value["paths"]["met"]) / "leads" / f"f{int(value['lead_hours']):03d}"
-                              / "init-source-receipt.json").read_text())
+        # THE BREAKAGE THIS PREVENTS (woof hex 0.7.0 candidate, 29 Nov 2026, `regional --source gfs --storm-merge
+        # gfs-pressure ...`): a start on the row's composition road decodes no table products and writes no
+        # init-source receipt, so the init stage stopped on the missing file. It has no staged donor: the source's own
+        # soil, as cold_soil_init_flags says for a start without one (--soil-remap off, the reason on stderr).
+        decoded = (json.loads((Path(value["paths"]["met"]) / "leads" / f"f{int(value['lead_hours']):03d}"
+                               / "init-source-receipt.json").read_text())
+                   if value["source"].get("intermediate_row") is None else {"products": []})
         if source.get("cold_soil"):
             argv += cold_soil_init_flags(decoded["products"], source["cold_soil"])
         argv += surface_input_init_flags(decoded.get("surface_input"))
@@ -1459,7 +1538,29 @@ def _stage_contract(args, value, status) -> dict[str, Any]:
             "receipt": str(out), "log": str(log)}
 
 
+def refuse_forecast_folder_in_use(folder: str | Path) -> None:
+    """Refuse, in words, a forecast folder that already holds output files from an earlier run.
+
+    THE BREAKAGE THIS PREVENTS (gpuwm 3.0.7 user confirmation, 26 Nov 2026): rerunning ``woof hex regional`` in the
+    folder of a killed run reran the forecast stage over its partial history; the forecast refuses to overwrite a
+    history file, and the door said only "the forecast stage exited 2" (the FileExistsError was in
+    forecast/native-runtime-timings.json)."""
+
+    folder = Path(folder)
+    if not folder.is_dir():
+        return
+    left = sorted(p.name for p in folder.iterdir() if p.is_file() and p.suffix == ".nc")
+    if left:
+        shown = ", ".join(left[:3]) + (f" and {len(left) - 3} more" if len(left) > 3 else "")
+        raise RegionalRefusal(
+            f"the forecast folder {folder} already holds {len(left)} output file(s) from an earlier run ({shown}); "
+            "a forecast writes fresh files and never overwrites them, so this stage would stop. Remove that folder to "
+            "run the forecast again (the mesh, intermediate, init and boundary stages are kept), or give a new "
+            "--work-dir")
+
+
 def _stage_forecast(args, value, status) -> dict[str, Any]:
+    refuse_forecast_folder_in_use(value["paths"]["forecast"])
     generated = _generated(value)
     cull = generated["cull"]
     argv = ["forecast", "--mesh", cull["row"], "--grid", cull["grid"], "--static", cull["static"],

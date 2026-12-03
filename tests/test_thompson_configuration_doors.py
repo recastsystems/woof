@@ -80,6 +80,10 @@ def test_non_fork_import_is_byte_identical_to_the_previous_importer(tmp_path):
     # top.  Exactly that TOML line and that report line, once each.
     open_top, rigid = "\ntop_lid = false\n", "\ntop_lid = true\n"
     assert actual.count(open_top) == 1 and expected.count(rigid) == 1
+    # And the eclipse and HAILCAST lines every import states since
+    # d4ce97c6bbc and 97e9a3ca061 (after this control), once each.
+    from test_audit_parent_generic_bytes import without_import_capability_lines
+    actual = without_import_capability_lines(actual)
     assert without_wrf_clock_lines(actual).replace(
         open_top, rigid).encode() == expected.encode()
     old_lines = old_report.format().splitlines()
@@ -87,8 +91,27 @@ def test_non_fork_import_is_byte_identical_to_the_previous_importer(tmp_path):
                 if line.startswith("  top_lid = True: ")]
     assert len(lid_rows) == 1
     old_lines.remove(lid_rows[0])
-    assert (without_wrf_clock_report(report.format()).splitlines()
-            == old_lines)
+    # The report rows later lanes added or reworded, each once: the
+    # theta-m notice (bfc7f4d09d), the eclipse decision (d4ce97c6bb) and the
+    # scalar transport wording (6ff85c287e).
+    new_lines = without_wrf_clock_report(report.format()).splitlines()
+    added = ["Scheme-generation notices:",
+             "  Thermal prognostic: use_theta_m=0 (explicit namelist value); "
+             "dry potential temperature."]
+    at = new_lines.index(added[0])
+    assert new_lines[at:at + 2] == added
+    del new_lines[at:at + 2]
+    eclipse = [line for line in new_lines
+               if line.startswith("  &physics ra_sw_eclipse = 1, 1 [fixed: [1, 1]]: no eclipse ")]
+    assert len(eclipse) == 1
+    new_lines.remove(eclipse[0])
+    scalar_new = ("  &dynamics scalar_adv_opt = 1, 1 [fixed: 1]: validated equal to "
+                  "the supported positive-definite path")
+    scalar_old = ("  &dynamics scalar_adv_opt = 1, 1 [fixed: 1]: validated equal to "
+                  "the supported moist_adv_opt=1 path")
+    assert new_lines.count(scalar_new) == 1 and old_lines.count(scalar_old) == 1
+    new_lines[new_lines.index(scalar_new)] = scalar_old
+    assert new_lines == old_lines
 
 
 @pytest.mark.parametrize("name", ["hrrr_configuration_cut.toml",

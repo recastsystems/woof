@@ -15,6 +15,20 @@ pub const MAX_SOURCE: usize = 20_000_000;
 // no such list and is refused rather than read as a mesh with none.
 const PLAN_MAGIC: &[u8; 8] = b"GDT101P3";
 const EARTH_RADIUS_M: f64 = 6_371_229.;
+/// How far a regional target may sit from its nearest published cell
+/// centre, as a multiple of that cell's own spacing (the distance from its
+/// centre to the nearest other published centre), and still be inside the
+/// mesh.  On an equilateral triangular mesh every point of a cell lies
+/// within the cell's circumradius of its centre, and the circumradius
+/// equals the edge-neighbour centre spacing, so the ratio is at most 1.
+/// Measured on DWD's ICON R03B07 global mesh (grid 26), which has no edge,
+/// over four million random points of the sphere (2026-11-25): largest
+/// ratio 1.43, 99.999th percentile 1.30, median 0.51.  On the limited-area
+/// ICON-EU (grid 62) and ICON-D2 (grid 47) meshes the factor admits points
+/// at most 10.0 km and 3.1 km from a published centre (median spacings
+/// 5.2 km and 1.7 km), so a target more than about one cell past the outer
+/// published cells is refused rather than given their values.
+pub const SUPPORT_FACTOR: f64 = 1.6;
 pub type Result<T> = std::result::Result<T, String>;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -342,9 +356,11 @@ pub fn build_plan(lat: &[f64], lon: &[f64], land: &[f64], source_grid: Vec<u8>,
     // field that publishes a value there.  The coordinates are still read
     // for every cell: they travel complete in their own records.
     let mut points = Vec::with_capacity(lat.len());
+    let mut positions = Vec::with_capacity(lat.len());
     let mut unpublished = Vec::new();
     for i in 0..lat.len() {
         let position = xyz(lat[i], lon[i])?;
+        positions.push(position);
         if land[i].is_nan() { unpublished.push(i as u32); continue; }
         points.push(Point { xyz: position, id: i as u32 });
     }
@@ -353,15 +369,43 @@ pub fn build_plan(lat: &[f64], lon: &[f64], land: &[f64], source_grid: Vec<u8>,
     }
     partition(&mut points, 0);
     let max_d2 = (2. * (max_distance_m / EARTH_RADIUS_M / 2.).sin()).powi(2);
+    // A whole-sphere target is asked of a whole-sphere mesh, which has no
+    // outside; a regional one may be asked of a limited-area mesh, and every
+    // point of it must lie inside the published cells (SUPPORT_FACTOR).
+    let regional = !target.is_global();
+    // Each nearest donor's own spacing, measured once when first needed.
+    let mut spacing = vec![f64::NAN; if regional { lat.len() } else { 0 }];
     let mut stencils = Vec::with_capacity(target.len());
     for j in 0..target.ny {
         for i in 0..target.nx {
-            let q = xyz(target.south + j as f64 * target.dy,
-                        (target.west + i as f64 * target.dx + 180.).rem_euclid(360.) - 180.)?;
+            let (tlat, tlon) = (target.south + j as f64 * target.dy,
+                                (target.west + i as f64 * target.dx + 180.).rem_euclid(360.) - 180.);
+            let q = xyz(tlat, tlon)?;
             let mut best = [EMPTY; 4];
             search(&points, &q, 0, &mut best);
             if best[3].d2 > max_d2 || best[3].id == u32::MAX {
                 return Err(format!("four native donors do not reach target i={i}, j={j} within {max_distance_m} m"));
+            }
+            if regional {
+                let nearest = best[0].id as usize;
+                if spacing[nearest].is_nan() {
+                    let mut own = [EMPTY; 4];
+                    search(&points, &positions[nearest], 0, &mut own);
+                    spacing[nearest] = own.iter()
+                        .filter(|c| c.id as usize != nearest && c.id != u32::MAX)
+                        .map(|c| c.d2).fold(f64::INFINITY, f64::min).sqrt();
+                }
+                let spacing = spacing[nearest];
+                let distance = best[0].d2.sqrt();
+                if distance > SUPPORT_FACTOR * spacing {
+                    return Err(format!(
+                        "target i={i}, j={j} (lat {tlat:.4}, lon {tlon:.4}) lies outside the published \
+                         native cells: its nearest cell centre is {:.1} km away, {:.2} times the local \
+                         cell spacing of {:.1} km (inside the mesh it is at most {SUPPORT_FACTOR}); a \
+                         point beyond the mesh is refused, not given its boundary cells' values",
+                        distance * EARTH_RADIUS_M / 1000., distance / spacing,
+                        spacing * EARTH_RADIUS_M / 1000.));
+                }
             }
             let mut weights = [0.; 4];
             if best[0].d2 <= 1e-24 { weights[0] = 1.; }
@@ -663,6 +707,98 @@ mod tests {
         let mut bytes=Vec::new(); plan().write(&mut bytes).unwrap();
         bytes[..8].copy_from_slice(b"GDT101P2");
         assert!(Plan::read(&bytes[..]).is_err());
+    }
+    /// A limited-area triangular mesh: the centres of a regular triangular
+    /// tiling of edge `a` degrees over [0, w] x [0, h], all land.
+    fn triangle_mesh(a: f64, w: f64, h: f64) -> (Vec<f64>, Vec<f64>) {
+        let (mut lat, mut lon) = (Vec::new(), Vec::new());
+        let row = a * 3f64.sqrt() / 2.;
+        let mut j = 0;
+        while (j as f64) * row < h {
+            let y0 = j as f64 * row;
+            let mut i = 0;
+            while (i as f64) * a / 2. < w {
+                let x0 = i as f64 * a / 2.;
+                // Up and down triangles alternate along a row.
+                let up = (i + j) % 2 == 0;
+                lat.push(y0 + if up { row / 3. } else { 2. * row / 3. });
+                lon.push(x0 + a / 2.);
+                i += 1;
+            }
+            j += 1;
+        }
+        (lat, lon)
+    }
+    #[test] fn a_regional_window_inside_a_limited_area_mesh_is_planned() {
+        let (lat, lon) = triangle_mesh(0.05, 2., 2.);
+        let land = vec![1.; lat.len()];
+        let t = Target { west: 0.2, south: 0.2, dx: 0.02, dy: 0.02, nx: 81, ny: 81 };
+        let p = build_plan(&lat, &lon, &land, native_grid(lat.len()), 78, t, 80_000.).unwrap();
+        assert_eq!(p.stencils.len(), 81 * 81);
+    }
+    #[test] fn a_target_beyond_the_mesh_edge_is_refused_not_extrapolated() {
+        let (lat, lon) = triangle_mesh(0.05, 2., 2.);
+        let land = vec![1.; lat.len()];
+        // Reaches 0.1 degree (two cell edges) east of the mesh, well inside
+        // the 80 km donor radius that alone used to admit it.
+        let t = Target { west: 1.5, south: 0.5, dx: 0.02, dy: 0.02, nx: 31, ny: 11 };
+        let error = build_plan(&lat, &lon, &land, native_grid(lat.len()), 78, t, 80_000.).unwrap_err();
+        assert!(error.contains("outside the published native cells"), "{error}");
+    }
+    #[test] fn unpublished_boundary_cells_count_as_outside() {
+        // The same mesh with a lateral strip masked the way DWD masks its
+        // limited-area boundary: the published edge is the inner edge.
+        let (lat, lon) = triangle_mesh(0.05, 2., 2.);
+        let land: Vec<f64> = lon.iter().map(|&x| if x > 1.6 { f64::NAN } else { 1. }).collect();
+        let t = Target { west: 1.2, south: 0.5, dx: 0.02, dy: 0.02, nx: 31, ny: 11 };
+        assert!(build_plan(&lat, &lon, &land, native_grid(lat.len()), 78, t, 80_000.).is_err());
+        let t = Target { west: 1.0, south: 0.5, dx: 0.02, dy: 0.02, nx: 26, ny: 11 };
+        build_plan(&lat, &lon, &land, native_grid(lat.len()), 78, t, 80_000.).unwrap();
+    }
+    #[test] fn the_dateline_seam_of_a_regional_window_is_inside_a_mesh_that_spans_it() {
+        // A mesh straddling 180 degrees, its longitudes on the -180/180 branch.
+        let (lat, lon) = triangle_mesh(0.05, 2., 2.);
+        let lon: Vec<f64> = lon.iter().map(|&x| { let v = 179. + x; if v >= 180. { v - 360. } else { v } }).collect();
+        let land = vec![0.; lat.len()];
+        let t = Target { west: 179.5, south: 0.5, dx: 0.02, dy: 0.02, nx: 51, ny: 51 };
+        let p = build_plan(&lat, &lon, &land, native_grid(lat.len()), 78, t, 80_000.).unwrap();
+        let field: Vec<f64> = lon.iter().map(|&x| x.to_radians().cos()).collect();
+        let out = apply(&p, &field, Method::Idw4).unwrap();
+        // cos(longitude) is continuous across the seam: no jump between the
+        // columns either side of 180 degrees.
+        for j in 0..51 { assert!((out[j * 51 + 25] - out[j * 51 + 24]).abs() < 1e-3); }
+    }
+    /// DWD's real ICON-EU grid-62 cell centres at the mesh's south-west
+    /// corner (25 Nov 2026 12Z v1 CLAT/CLON, cut to lat 24.5..27.0, lon
+    /// -26.0..-22.5; the cut's own north and east edges are not the mesh's).
+    fn icon_eu_sw_corner() -> (Vec<f64>, Vec<f64>) {
+        let text = include_str!("../tests/fixtures/icon-eu-grid62-sw-corner-cells.txt");
+        let (mut lat, mut lon) = (Vec::new(), Vec::new());
+        for line in text.lines().filter(|l| !l.starts_with('#') && !l.trim().is_empty()) {
+            let mut p = line.split_whitespace().map(|x| x.parse::<f64>().unwrap());
+            lat.push(p.next().unwrap());
+            lon.push(p.next().unwrap());
+        }
+        (lat, lon)
+    }
+    #[test] fn the_real_icon_eu_corner_admits_the_registry_window_and_refuses_past_the_cells() {
+        let (lat, lon) = icon_eu_sw_corner();
+        assert_eq!(lat.len(), 1602);
+        let land = vec![0.; lat.len()];
+        let grid = native_grid(lat.len());
+        // The farthest south-west any ArWen ICON-EU target reaches: the
+        // registry window's corner (lat 25.5625, lon -24.625) less the
+        // 0.5-degree halo and one lattice step, lat 25.0, lon -25.1875.
+        let inside = Target { west: -25.1875, south: 25.0, dx: 0.0625, dy: 0.0625, nx: 17, ny: 17 };
+        build_plan(&lat, &lon, &land, grid.clone(), 78, inside, 80_000.).unwrap();
+        // Half a degree south of the southernmost published centre (24.86 N),
+        // and half a degree west of the westernmost (25.38 W): both refused,
+        // though four donors sit well inside the 80 km radius of either.
+        let south = Target { south: 24.375, ..inside };
+        let error = build_plan(&lat, &lon, &land, grid.clone(), 78, south, 80_000.).unwrap_err();
+        assert!(error.contains("outside the published native cells"), "{error}");
+        let west = Target { west: -25.875, ..inside };
+        assert!(build_plan(&lat, &lon, &land, grid, 78, west, 80_000.).is_err());
     }
     #[test] fn holes_in_geometry_are_not_extrapolated() {
         assert!(build_plan(&[30.,30.,30.125,30.125], &[0.,0.125,0.,0.125],&[1.;4],native_grid(4),78,target(),80_000.).is_err());

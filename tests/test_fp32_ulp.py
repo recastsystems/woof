@@ -105,6 +105,13 @@ def _inside_nested_checkout(rel_dir: str) -> bool:
 #: ``build/`` does not get it past the gate.
 _BUILD_OUTPUT = ("build/", "dist/")
 
+#: Recast WOOF: components/hex is the hex model's own repository folded in, an estate of its own in the sense of a
+#: nested checkout above (its scripts run from its own src/ and do not import woof.core.fp32_ulp, and its battery
+#: holds its own rules).  Read as part of this tree, its tools/run_v841_smagorinsky_authority_pin.py read as a
+#: re-derivation and two nvrtc_witness scripts written with a UTF-8 byte-order mark read as uncompilable text
+#: (Python itself runs them).  The folded package woof/hex stays in this estate.
+_FOLDED_ESTATES = ("components/hex/",)
+
 
 def test_signed_zero_is_one_point_on_the_line():
     """The exact case every broken copy got wrong.
@@ -361,7 +368,7 @@ def _estate_sources() -> tuple[dict[str, Path], dict[str, Path]]:
     source, generated = {}, {}
     for path in sorted(_REPO_ROOT.rglob("*.py")):
         rel = path.relative_to(_REPO_ROOT).as_posix()
-        if any(rel.startswith(prefix) for prefix in _VENDORED):
+        if any(rel.startswith(prefix) for prefix in _VENDORED + _FOLDED_ESTATES):
             continue
         if _inside_nested_checkout(
                 rel.rsplit("/", 1)[0] if "/" in rel else ""):

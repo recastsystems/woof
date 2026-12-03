@@ -159,7 +159,8 @@ def test_build_experiment_refuses_the_pairing_by_name(version_identity_bound):
     assert "grid_id = 3" in text                 # the parent that decides it
     assert "bl_pbl_physics = 0" in text          # the value that decides it
     assert "inflow_perturbation = false" in text  # the remedy, spelled out
-    assert "P6-LES-DECISIONS-RATIFIED-2026-08-05" in text   # the ruling
+    assert "decision G4 of the 2026-08-05 LES decisions" in text   # the decision, by a name, not a private page
+    assert "docs/internal" not in text   # no public tree carries that page
 
 
 def test_a_legal_pairing_is_still_admitted(version_identity_bound):

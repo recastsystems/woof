@@ -601,7 +601,10 @@ def test_plan_says_fits_exactly_where_the_card_held_the_run(cells, cards, levels
     assert fit["predicted_peak_mib"] >= measured * (1 + card_fit.WHOLE_RUN_MARGIN) - 0.01
     if outcome == "ran":
         assert fit["fits"]
-        assert fit["predicted_peak_mib"] <= measured * 1.15
+        # Never above both the run (+15 %) and what the forecast door asks of a rank of this size (the rank ledger,
+        # which holds a fixed per-card part a small rank of a 0.4.9 strict run did not show: r300 on 8 cards).
+        door = 0.0 if cards == 1 else fit["rank_ledger"]["comfortable_bytes"] / 1024**2
+        assert fit["predicted_peak_mib"] <= max(measured * 1.15, door + 0.01)
     else:
         assert not fit["fits"]
 
@@ -619,14 +622,20 @@ def test_fewest_cards_follow_the_measured_runs():
 
 
 def test_a_suite_with_no_multicard_run_is_priced_as_a_rank_not_as_one_cards_loop():
+    """A rank of a suite with no several-card whole run is priced by the rank ledger (its own row: hrrrv5's 30 km
+    splits), as the forecast door prices it, not as its one-card curve times a rank ratio (2026-11-25: that ratio,
+    extrapolated, made the plan ask 3, 6 and 7 cards for globes that ran on 2, 4 and 6)."""
+    from woof.hex.mpasphys import rank_ledger
+
     card = mesh_point.resolve_card("rtx-5090")
     two = card_fit.predict(163842, card=card, levels=59, dt_seconds=300, hours=1, suite="hrrrv5", cards=2)
     one = card_fit.predict(81921, card=card, levels=59, dt_seconds=300, hours=1, suite="hrrrv5")
-    excess = two["whole_run_floor"]["rank_excess"]
-    assert excess["ratio"] > 1.1  # the 2-card r700 rank against the one-card curve at its columns (1.18 on the 0.4.14 curve)
-    assert two["predicted_peak_mib"] == pytest.approx(one["predicted_peak_mib"] * excess["ratio"], rel=1e-4)
-    # hrrrv5 is never priced from the lighter convection_permitting rows while it has runs of its own.
-    assert two["whole_run_floor"]["physics"]["suite"] == "hrrrv5"
+    shape = rank_ledger.largest_rank(163842, 2)
+    priced = rank_ledger.rank_ledger(shape["local_cells"], 59, suite="hrrrv5", owned_cells=shape["owned_cells"])
+    assert two["whole_run_floor"] is None and "hrrrv5" in two["rank_ledger"]["row"]
+    assert two["predicted_peak_mib"] == pytest.approx(priced["comfortable_bytes"] / 1024**2, abs=1e-3)
+    # A rank holds more than one card's loop at the same columns.
+    assert two["predicted_peak_mib"] > one["predicted_peak_mib"]
 
 
 def test_the_arwen_route_keeps_its_own_runs():

@@ -89,6 +89,30 @@
         "type": "string"
       }
     },
+    "build_recipe_original_sha256": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$",
+      "description": "SHA-256 of the build recipe as first measured, when the committed copy was normalized afterwards (build_recipe_normalization says how)"
+    },
+    "build_recipe_normalization": {
+      "type": "string",
+      "description": "what was changed in the committed build recipe after its first measurement"
+    },
+    "namelist_original_sha256": {
+      "type": "object",
+      "description": "file name -> SHA-256 of a namelist as the reference run consumed it, for each committed copy normalized afterwards (namelist_normalization says how)",
+      "additionalProperties": {
+        "type": "string",
+        "pattern": "^[0-9a-f]{64}$"
+      }
+    },
+    "namelist_normalization": {
+      "type": "object",
+      "description": "file name -> what was changed in that committed namelist",
+      "additionalProperties": {
+        "type": "string"
+      }
+    },
     "unmeasured": {
       "type": "object",
       "description": "for each hash group this manifest does not yet carry, why. A manifest that carries this block is refused by certify; the block exists so the refusal is legible rather than mysterious.",

@@ -21,6 +21,11 @@ woof hex mesh-plan --global-mesh --point LAT,LON \
 `SOURCE` is an existing global init-source table row. New sources remain table
 work. `--source-table`, `--member` and repeated `--staged` pass through to that
 door. No meteorological decode, regrid, init or rendering is implemented here.
+
+To draw a spec by hand first, open `docs/mesh-studio/index.html` (experimental, offline):
+it counts cells with the generator's rule and exports the `custom.json` that `--spec`
+takes. See [mesh-studio.md](mesh-studio.md).
+
 The default 55-level vertical declaration is the global door's bundled tc55-v1.
 The run keeps normal forecast defaults, including fast numerics and physics.
 

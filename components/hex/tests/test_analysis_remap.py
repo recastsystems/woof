@@ -174,3 +174,106 @@ def test_surface_transfer_keeps_soil_snow_column_and_sea_ice_identity(tmp_path, 
         np.testing.assert_array_equal(child['xland'][0], [1, 1])
         assert result['nearest_compatible_columns'] == 0
         assert np.all(child['surface_pressure'][0] > 80000)
+
+
+def _moved_mountain(species=module.SPECIES):
+    """Four columns of one resting isothermal (270 K) dry atmosphere: a 1,500 m mountain moved off column 0 onto
+    column 1 (0: 1,500 m -> 700 m, 1: 700 m -> 1,500 m), two flat columns, terrain-following levels to 20 km."""
+    g, rd, cp, p0, temperature = 9.80616, 287., 1004.5, 1e5, 270.
+    levels, top = 30, 20000.
+    eta = np.linspace(0., 1., levels + 1)[:, None]
+    dzw = np.diff(eta[:, 0] * top)
+
+    def column(ground):
+        ground = np.asarray(ground, dtype=np.float64)[None, :]
+        zgrid = ground + (top - ground) * eta
+        pressure = lambda z: p0 * np.exp(-g * z / (rd * temperature))
+        dz = np.diff(zgrid, axis=0)
+        zz = dzw[:, None] / dz
+        rho_zz = (pressure(zgrid[:-1]) - pressure(zgrid[1:])) / (g * dzw[:, None])
+        centre = .5 * (zgrid[1:] + zgrid[:-1])
+        theta_m = p0 / (rd * rho_zz * zz) * (pressure(centre) / p0) ** ((cp - rd) / cp)
+        n = ground.shape[1]
+        state = SimpleNamespace(rho=rho_zz.astype(np.float32), rho_theta=(rho_zz * theta_m).astype(np.float32),
+                                rho_u=np.zeros((levels, 1), np.float32), rho_w=np.zeros((levels + 1, n), np.float32),
+                                scalars=np.zeros((len(species), levels, n), np.float32))
+        vertical = SimpleNamespace(zgrid=zgrid.astype(np.float32), dzw=dzw.astype(np.float32),
+                                   zz=zz.astype(np.float32))
+        mesh = SimpleNamespace(arrays={}, is_regional=False)
+        saved = SimpleNamespace(normal_velocity=state.rho_u, vertical_velocity=state.rho_w)
+        return SimpleNamespace(state=state, vertical=vertical, mesh=mesh, saved_diagnostics=saved,
+                               truth=pressure(zgrid[0]))
+    return column([1500., 700., 0., 0.]), column([700., 1500., 0., 0.])
+
+
+def _mass_only_remap(payload, weights, **_):
+    """moving_state.remap_atmosphere's mass path, call for call, without the momentum and target-mesh pieces."""
+    from woof.hex.moving_balance import extend_below_ground
+    from woof.hex.moving_state import height_remap_map
+    old = payload['state']
+    if height_remap_map(weights):
+        extend_below_ground(weights, old, [i for i, name in enumerate(payload['scalar_names'])
+                                           if name in ('qv', 'qc', 'qr', 'qi', 'qs', 'qg', 'qh')])
+    rho, _ = weights.conserved(old['rho'], density=old['rho'])
+    rho_theta, _ = weights.conserved(old['rho_theta'], density=old['rho'])
+    return SimpleNamespace(rho=rho, rho_theta=rho_theta, scalars=np.zeros((old['scalars'].shape[0], *rho.shape),
+                                                                         np.float32)), None, {}
+
+
+def _moved(monkeypatch, **height):
+    from scipy.sparse import csr_matrix
+    from woof.hex import moving_state
+    from woof.hex.moving_remap import ConservativeMap
+    monkeypatch.setenv('CUDA_VISIBLE_DEVICES', '')
+    monkeypatch.setattr(module, 'horizontal_map',
+                        lambda *args: ConservativeMap(csr_matrix(np.eye(4)), np.ones(4), np.ones(4), {}))
+    monkeypatch.setattr(moving_state, 'remap_atmosphere', _mass_only_remap)
+    source, target = _moved_mountain()
+    state, _, receipt = module.remap(source, target, None, None, None, module.SPECIES, **height)
+    surface, _ = module.atmospheric_surface_diagnostics(state, target.vertical)
+    own, _ = module.atmospheric_surface_diagnostics(target.state, target.vertical)
+    # The step the move adds: the moved state's surface pressure against the same atmosphere built on the target's
+    # own terrain (both through the engine's surface-pressure formula, so its discretization cancels).
+    return (surface.astype(np.float64) - own) / 100., receipt
+
+
+def test_a_state_moved_onto_new_terrain_keeps_its_surface_pressure_by_default(monkeypatch):
+    """THE BREAKAGE (live global cycle, 22 Nov 2026): the transfer stretched each donor column onto the target's
+    ground, so a cell whose ground fell 800 m kept the mountain column's mass and a forecast started 100 hPa off at
+    the worst cell.  By default (``absolute``) each moved column's surface pressure is the atmosphere's own there."""
+    step, receipt = _moved(monkeypatch)
+    # What is left (2.3 hPa where the ground fell 800 m) is the extension's own assumption: a donor continued below
+    # its ground at constant theta (dry adiabatic) where this atmosphere is isothermal.  The previous default left
+    # 134 hPa here (next test).
+    assert np.max(np.abs(step)) < 3.0, step
+    np.testing.assert_allclose(step[1:], 0., atol=0.1)
+    assert receipt['height_remap']['name'] == 'absolute' and receipt['height_remap']['below_ground_extension']
+    assert receipt['surface_pressure_step']['max_hpa'] < 3.0
+
+
+def test_the_previous_stretched_columns_stay_reachable_by_name(monkeypatch):
+    step, receipt = _moved(monkeypatch, height='terrain')
+    # Each stretched column keeps its old column mass, cooled or warmed by the stretch: well over 100 hPa low
+    # where the ground fell (column 0) and high where it rose (column 1); the flat columns do not move.
+    assert step[0] < -60. and step[1] > 60., step
+    np.testing.assert_allclose(step[2:], 0., atol=0.05)
+    assert receipt['surface_pressure_step']['max_hpa'] > 60.
+    assert receipt['surface_pressure_step']['worst'][0]['cell'] in (0, 1)
+    with pytest.raises(ValueError, match='not one of'):
+        _moved(monkeypatch, height='sigma')
+
+
+def test_an_initialized_template_takes_the_moved_states_surface_pressure(tmp_path):
+    """The first frame of a forecast from a moved state published the template's surface pressure (its own cold
+    start, three hours away): the transfer writes the moved state's own."""
+    source, _ = _moved_mountain()
+    with Dataset(tmp_path / 'template.nc', 'w') as d:
+        d.createDimension('Time', None); d.createDimension('nCells', 4)
+        for name in ('surface_pressure', 'precipw'):
+            d.createVariable(name, 'f4', ('Time', 'nCells'))[0] = np.full(4, 1., np.float32)
+        written = module.write_surface_diagnostics(d, module.vapour_first(source.state, module.SPECIES),
+                                                   source.vertical)
+    assert written == ['surface_pressure', 'precipw']
+    with Dataset(tmp_path / 'template.nc') as d:
+        np.testing.assert_allclose(d['surface_pressure'][0], source.truth, rtol=2e-3)
+        np.testing.assert_array_equal(d['precipw'][0], 0.)

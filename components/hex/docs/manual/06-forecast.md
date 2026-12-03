@@ -279,7 +279,7 @@ By default the door then draws the standard products itself; with
 next step is a paste rather than a lookup. Its form:
 
 ```
-NEXT woof hex render --history <out>/cuda-history.<valid-time>.nc --mesh <grid> --out <out>/png --simulation-start <start>
+NEXT woof hex render --history <out>/cuda-history.<valid-time>.nc --mesh <grid> --init <init> --out <out>/png --simulation-start <start>
 ```
 
 ## 6.4 What a run claims: read the receipt

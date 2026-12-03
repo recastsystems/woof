@@ -352,7 +352,7 @@ fn svg(
         ticks.push_str(&format!("<path d='M80 {yy} H1020' stroke='#dde3eb'/><text x='70' y='{}' text-anchor='end'>{label}</text>",yy+4.));
     }
     format!(
-        "<svg xmlns='http://www.w3.org/2000/svg' width='1100' height='490' viewBox='0 0 1100 490'><rect width='1100' height='490' fill='white'/><g font-family='sans-serif' font-size='14' fill='#152235'><text x='80' y='30' font-size='21'>Archive reach {} / paired series {} / gauge {}</text><text x='80' y='60'>Streamflow (m³/s), hourly comparison; UTC</text>{ticks}{}{}<text x='80' y='380'>{}</text><text x='1020' y='380' text-anchor='end'>{}</text><text x='80' y='420' fill='#0671bc'>Blue: published archive</text><text x='470' y='420' fill='#d94b00'>Orange: {}</text><text x='80' y='460'>{}</text></g></svg>",
+        "<svg xmlns='http://www.w3.org/2000/svg' width='1100' height='490' viewBox='0 0 1100 490'><rect width='1100' height='490' fill='white'/><g font-family='sans-serif' font-size='14' fill='#152235'><text x='80' y='30' font-size='21'>Archive reach {} / paired series {} / gauge {}</text><text x='80' y='60'>Streamflow (m³/s) — hourly comparison; UTC</text>{ticks}{}{}<text x='80' y='380'>{}</text><text x='1020' y='380' text-anchor='end'>{}</text><text x='80' y='420' fill='#0671bc'>Blue: published archive</text><text x='470' y='420' fill='#d94b00'>Orange: {}</text><text x='80' y='460'>{}</text></g></svg>",
         link.archive_feature_id,
         xml(&link.candidate_feature_id),
         xml(link.station_id.as_deref().unwrap_or("unspecified")),

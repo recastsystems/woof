@@ -50,7 +50,7 @@ def test_the_table_states_the_second_day_and_the_globe_as_measured():
 
 
 def test_the_readme_table_of_rows_is_the_door_table():
-    text = (TREE / "README.md").read_text(encoding="utf-8")
+    text = (TREE / "docs/differentiable/hrrrv5-reference.md").read_text(encoding="utf-8")
     assert "**Which rows run which cloud files.**" in text
     lines = [ln for ln in text.splitlines() if ln.startswith("| the ") and "cloud" in ln]
     by_row = {ln.split("|")[1].strip(): ln for ln in lines}

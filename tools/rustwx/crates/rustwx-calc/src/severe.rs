@@ -162,6 +162,17 @@ pub struct WindDiagnosticsBundle {
     pub shear_06km_ms: Vec<f64>,
 }
 
+/// A CIN plane as a map or store shows it: missing (NaN) where the parcel has no LFC. CIN is the work needed to lift
+/// the parcel to its LFC (AMS glossary), so without one it has no value; the parcel routine returns 0 there so the
+/// composites that weigh CIN by CAPE keep reading 0.
+pub fn cin_plane(cin_jkg: &[f64], lfc_m: &[f64]) -> Vec<f64> {
+    cin_jkg
+        .iter()
+        .zip(lfc_m)
+        .map(|(&cin, &lfc)| if lfc.is_nan() { f64::NAN } else { cin })
+        .collect()
+}
+
 pub fn compute_cape_cin(
     grid: GridShape,
     volume: EcapeVolumeInputs<'_>,

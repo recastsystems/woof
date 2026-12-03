@@ -241,7 +241,7 @@ def test_the_printed_figures_are_the_measured_ones():
     cd = row["gradient_line"]["cloud_derivative"]
     assert cd["default"] == "number"                                    # 0.6.0: number-following default
     assert "2.06e-06 against 1.67e-06" in cd["routes"]["gated"]["default_when_before"]   # dist46: gated's reasons
-    readme = (Path(__file__).resolve().parents[1] / "README.md").read_text(encoding="utf-8")
+    readme = (Path(__file__).resolve().parents[1] / "docs/differentiable/hrrrv5-reference.md").read_text(encoding="utf-8")
     assert "16 times" not in readme and "287 s on the default route" not in readme and "238 GiB" not in readme
     for figure in ("239.5 s", "195.7 s", "205.3 s", "249,661 MiB", "184.4 s", "1.37 times", "0.09 of the real"):
         assert figure in readme, figure

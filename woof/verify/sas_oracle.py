@@ -266,7 +266,9 @@ def grade_stage2(directory=None, mod=None) -> dict:
     return {"q1": tq.row(), "t1": tt.row()}
 
 
-def grade_stage3(directory=None, mod=None, shalconv=1) -> dict:
+def grade_stage3(directory=None, mod=None, shalconv=1, convective_cloud=False) -> dict:
+    """Stage 3 (CU_SAS) word for word; ``convective_cloud`` also asks the kernel for
+    the output-only convective cloud, which must leave every graded word as it is."""
     from woof.core import sas
     cases = load_cases(directory)
     recs = load_stage3(directory, shalconv=shalconv)
@@ -285,7 +287,7 @@ def grade_stage3(directory=None, mod=None, shalconv=1) -> dict:
         dtcol=np.array([c["dt"] for c in cases], dtype=np.float32),
         stepcucol=np.array([c["stepcu"] for c in cases], dtype=np.int32),
         pgconcol=np.array([c["pgcon"] for c in cases], dtype=np.float32),
-        mod=mod, shalconv=shalconv)
+        mod=mod, shalconv=shalconv, convective_cloud=convective_cloud)
     host = {k: cp.asnumpy(v) for k, v in out.items()}
     tallies = {name: Tally() for name in STAGE3_LEVEL + STAGE3_SURFACE}
     for j, r in enumerate(recs):

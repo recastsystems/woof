@@ -291,7 +291,7 @@ fn polar_stereo_grid(
 /// Approximated as regular lat/lon spacing. For exact Gaussian latitudes,
 /// one would need to compute roots of Legendre polynomials.
 fn gaussian_grid(grid: &GridDefinition, nx: usize, ny: usize, n: usize) -> (Vec<f64>, Vec<f64>) {
-    // Use the same logic as latlon_grid, the lat1/lat2/lon1/lon2 and
+    // Use the same logic as latlon_grid — the lat1/lat2/lon1/lon2 and
     // approximate dy have already been populated by the parser.
     latlon_grid(grid, nx, ny, n)
 }

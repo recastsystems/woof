@@ -157,8 +157,6 @@ class ArwenSurfaceUpdate:
                                    if k in self.backend._constructor.expected_surface_classification()}
         # The last execution census retains its own pre-alarm classification.
         driver.surface_classification = dict(self.classification)
-        if self.noahmp is not None:
-            self.noahmp.__dict__.pop("_surface_layout_cache", None)
 
     def records(self, now):
         import cupy as cp

@@ -41,9 +41,47 @@ pub fn build_projected_map_with_projection(
     let mut projected =
         rustwx_render::build_projected_map_with_options(lat_deg, lon_deg, &options)?;
     projected.inverse_raster_projection =
-        inverse_raster_projection_for_latlon_mesh(projection, frame_bounds, lat_deg, lon_deg);
+        presentation_inverse_raster(projection, bounds, frame_bounds, lat_deg, lon_deg);
     drop_layers_the_frame_is_too_large_for(&mut projected, bounds);
     Ok(projected)
+}
+
+/// The regular-grid inverse raster of a presentation map: the family the map itself is drawn in.
+///
+/// The map's projection is chosen from the requested bounds; a geographic map's frame is then widened to the canvas
+/// aspect (`frame_bounds`). Choosing the inverse again from the widened frame can name another family: a 95 by 45
+/// degree box over North America is a broad continent (geographic), and its frame widened to 95 by 71 degrees is a
+/// North America Lambert candidate. The fill was then sampled through a Lambert inverse onto a frame laid out in
+/// degrees, so every pixel read one edge column of the grid.
+///
+/// THE BREAKAGE THIS PREVENTS (store-is-the-record proof, 24 Nov 2026): all 603 maps of the 23 Nov 18Z kept store's
+/// 9.3 km tier (-144.5 to -49.5 E, 16.4 to 61.1 N) came out one flat colour or empty and were reported drawn, while
+/// the bare frames of the same store were right. Where both choices agree (every other view) the inverse is exactly
+/// what it was.
+fn presentation_inverse_raster(
+    projection: Option<&GridProjection>,
+    bounds: (f64, f64, f64, f64),
+    frame_bounds: (f64, f64, f64, f64),
+    lat_deg: &[f32],
+    lon_deg: &[f32],
+) -> Option<InverseRasterProjection> {
+    let inverse = inverse_raster_projection_for_latlon_mesh(projection, frame_bounds, lat_deg, lon_deg)?;
+    let drawn = presentation_projection_for_bounds(projection, bounds, projection_presentation_variant());
+    match drawn {
+        Some(drawn) if std::mem::discriminant(&drawn) != std::mem::discriminant(&inverse.projection) => {
+            let mut aligned = inverse_raster_projection_for_latlon_mesh(projection, bounds, lat_deg, lon_deg)?;
+            if std::mem::discriminant(&aligned.projection) != std::mem::discriminant(&drawn) {
+                return None; // no regular-grid inverse of the drawn family: the forward raster draws it
+            }
+            // The frame drawn is the widened one: clip and centre on it, as the inverse did before.
+            aligned.clip_bounds = inverse_raster_clip_bounds(frame_bounds, &aligned.projection);
+            if matches!(aligned.projection, rustwx_render::ProjectionSpec::Geographic) {
+                aligned.reference_longitude_deg = Some(center_longitude_for_bounds(frame_bounds));
+            }
+            Some(aligned)
+        }
+        _ => Some(inverse),
+    }
 }
 
 /// The short side of a frame, in km, from its geographic bounds.
@@ -149,7 +187,14 @@ fn presentation_projected_map_options(
 /// and the domain is regional.  A global frame keeps its padded Robinson
 /// silhouette.
 fn planned_grid_frame(bounds: (f64, f64, f64, f64)) -> bool {
-    rustwx_render::auto_layout_active() && !is_global_scale_domain(bounds)
+    // A zoom (`--bounds`) is framed on its own box; the canvas is planned
+    // from that box's shape in `natural_grid_aspect`.  Breakage it prevents:
+    // the auto canvas drew the whole grid and dropped the requested zoom, so
+    // a lake close-up was cut from a whole-domain picture afterwards and lost
+    // its title's end and its colour bar's legibility.
+    rustwx_render::auto_layout_active()
+        && !is_global_scale_domain(bounds)
+        && !crate::shared_context::zoom_frame_requested()
 }
 
 /// The grid's own projected aspect (width over height) in the projection
@@ -169,7 +214,9 @@ pub fn natural_grid_aspect(
         presentation_projected_map_options(projection, bounds, 1.0).0
     };
     let mut domain = options.domain;
-    domain.frame_source = ProjectedFrameSource::FullDomain;
+    if !crate::shared_context::zoom_frame_requested() {
+        domain.frame_source = ProjectedFrameSource::FullDomain;
+    }
     domain.pad_fraction = 0.0;
     domain.fit_to_target_aspect = false;
     let projected = rustwx_render::build_projected_domain(lat_deg, lon_deg, &domain)?;
@@ -295,7 +342,7 @@ pub fn build_requested_projected_map_with_projection(
     let mut projected =
         rustwx_render::build_projected_map_with_options(lat_deg, lon_deg, &options)?;
     projected.inverse_raster_projection =
-        inverse_raster_projection_for_latlon_mesh(projection, frame_bounds, lat_deg, lon_deg);
+        presentation_inverse_raster(projection, bounds, frame_bounds, lat_deg, lon_deg);
     Ok(projected)
 }
 
@@ -441,6 +488,10 @@ fn full_domain_projected_frame_enabled(
     projection: Option<&GridProjection>,
     bounds: (f64, f64, f64, f64),
 ) -> bool {
+    if crate::shared_context::zoom_frame_requested() {
+        // A zoom is drawn over the box asked for, however large.
+        return false;
+    }
     let auto = full_domain_projected_frame_default(projection, bounds);
     std::env::var("RUSTWX_PROJECTED_FRAME_SOURCE")
         .ok()
@@ -1066,5 +1117,38 @@ mod tests {
             basemap_detail_for_bounds((-170.0, -50.0, 5.0, 84.0)),
             BasemapDetail::Broad
         );
+    }
+}
+
+#[cfg(test)]
+mod drawn_family_tests {
+    use super::*;
+    use rustwx_core::{GridShape, LatLonGrid};
+
+    /// The 23 Nov 18Z kept store's 9.3 km tier: a broad-continent box drawn geographic, whose frame widened to the
+    /// canvas aspect is a North America Lambert candidate. The inverse raster must be the drawn family.
+    #[test]
+    fn inverse_raster_follows_the_drawn_family_when_the_widened_frame_would_choose_another() {
+        let bounds = (-144.5162, -49.5004, 16.4389, 61.0673);
+        let (nx, ny) = (5usize, 4usize);
+        let mut lat = Vec::new();
+        let mut lon = Vec::new();
+        for j in 0..ny {
+            for i in 0..nx {
+                lat.push((bounds.2 + (bounds.3 - bounds.2) * j as f64 / (ny - 1) as f64) as f32);
+                lon.push((bounds.0 + (bounds.1 - bounds.0) * i as f64 / (nx - 1) as f64) as f32);
+            }
+        }
+        let grid = LatLonGrid::new(GridShape::new(nx, ny).unwrap(), lat, lon).unwrap();
+        let variant = ProjectionPresentationVariant::Adaptive;
+        let drawn = presentation_projection_for_bounds(Some(&GridProjection::Geographic), bounds, variant).unwrap();
+        assert!(matches!(drawn, rustwx_render::ProjectionSpec::Geographic));
+        let frame = presentation_frame_bounds_for_grid(Some(&GridProjection::Geographic), bounds, variant, 1287.0 / 918.0);
+        let widened = presentation_projection_for_bounds(Some(&GridProjection::Geographic), frame, variant).unwrap();
+        assert!(!matches!(widened, rustwx_render::ProjectionSpec::Geographic), "the case needs the widened frame to differ");
+        let inverse = presentation_inverse_raster(Some(&GridProjection::Geographic), bounds, frame, &grid.lat_deg, &grid.lon_deg)
+            .expect("a regular grid keeps its inverse raster");
+        assert!(matches!(inverse.projection, rustwx_render::ProjectionSpec::Geographic));
+        assert_eq!(inverse.reference_longitude_deg, Some(center_longitude_for_bounds(frame)));
     }
 }

@@ -10,7 +10,7 @@
 /// Standard sea-level pressure (hPa).
 const P0: f64 = 1013.25;
 
-/// Standard sea-level temperature (K): matches MetPy's value.
+/// Standard sea-level temperature (K) — matches MetPy's value.
 const T0: f64 = 288.0;
 
 /// Temperature lapse rate in the troposphere (K/m).
@@ -42,7 +42,7 @@ const BARO_EXP: f64 = G * M_AIR / (R_STAR * LAPSE_RATE);
 /// ```
 ///
 /// # Arguments
-/// * `height_m`, Geometric height above mean sea level (m)
+/// * `height_m` — Geometric height above mean sea level (m)
 ///
 /// # Returns
 /// Pressure in hPa.
@@ -66,7 +66,7 @@ pub fn height_to_pressure_std(height_m: f64) -> f64 {
 /// ```
 ///
 /// # Arguments
-/// * `pressure_hpa`: Pressure (hPa)
+/// * `pressure_hpa` — Pressure (hPa)
 ///
 /// # Returns
 /// Geometric height above mean sea level (m).
@@ -96,8 +96,8 @@ pub fn pressure_to_height_std(pressure_hpa: f64) -> f64 {
 /// ```
 ///
 /// # Arguments
-/// * `altimeter_hpa`, Altimeter setting (hPa)
-/// * `elevation_m`, Station elevation above MSL (m)
+/// * `altimeter_hpa` — Altimeter setting (hPa)
+/// * `elevation_m` — Station elevation above MSL (m)
 ///
 /// # Returns
 /// Station pressure (hPa).
@@ -119,8 +119,8 @@ pub fn altimeter_to_station_pressure(altimeter_hpa: f64, elevation_m: f64) -> f6
 /// ```
 ///
 /// # Arguments
-/// * `station_hpa`, Station pressure (hPa)
-/// * `elevation_m`, Station elevation above MSL (m)
+/// * `station_hpa` — Station pressure (hPa)
+/// * `elevation_m` — Station elevation above MSL (m)
 ///
 /// # Returns
 /// Altimeter setting (hPa).
@@ -148,9 +148,9 @@ pub fn station_to_altimeter_pressure(station_hpa: f64, elevation_m: f64) -> f64 
 /// `T_sfc + 0.5 * L * elev` (the average of surface and sea-level temperature).
 ///
 /// # Arguments
-/// * `alt_hpa`, Altimeter setting (hPa)
-/// * `elevation_m`, Station elevation above MSL (m)
-/// * `t_c`, Station temperature (degrees Celsius)
+/// * `alt_hpa`      — Altimeter setting (hPa)
+/// * `elevation_m`  — Station elevation above MSL (m)
+/// * `t_c`          — Station temperature (degrees Celsius)
 ///
 /// # Returns
 /// Estimated sea-level pressure (hPa).
@@ -189,9 +189,9 @@ pub fn altimeter_to_sea_level_pressure(alt_hpa: f64, elevation_m: f64, t_c: f64)
 /// ```
 ///
 /// # Arguments
-/// * `sigma`, Sigma value in [0, 1] (0 = model top, 1 = surface)
-/// * `psfc_hpa`, Surface pressure (hPa)
-/// * `ptop_hpa`, Model top pressure (hPa)
+/// * `sigma` — Sigma value in [0, 1] (0 = model top, 1 = surface)
+/// * `psfc_hpa` — Surface pressure (hPa)
+/// * `ptop_hpa` — Model top pressure (hPa)
 ///
 /// # Returns
 /// Pressure (hPa).
@@ -209,10 +209,10 @@ pub fn sigma_to_pressure(sigma: f64, psfc_hpa: f64, ptop_hpa: f64) -> f64 {
 /// and the low/high-RH adjustments specified by the NWS.
 ///
 /// # Arguments
-/// * `temperature_c`: Air temperature (degrees Celsius). The regression is only
+/// * `temperature_c` — Air temperature (degrees Celsius). The regression is only
 ///   applicable when T >= 27 C (80 F); returns a simpler Steadman approximation
 ///   below that threshold.
-/// * `relative_humidity_pct`: Relative humidity (percent, 0-100)
+/// * `relative_humidity_pct` — Relative humidity (percent, 0-100)
 ///
 /// # Returns
 /// Heat index in degrees Celsius.
@@ -265,8 +265,8 @@ pub fn heat_index(temperature_c: f64, relative_humidity_pct: f64) -> f64 {
 /// The formula is always evaluated (matching MetPy's default behavior).
 ///
 /// # Arguments
-/// * `temperature_c`, Air temperature (degrees Celsius)
-/// * `wind_speed_ms`, Wind speed at 10 m height (m/s)
+/// * `temperature_c` — Air temperature (degrees Celsius)
+/// * `wind_speed_ms` — Wind speed at 10 m height (m/s)
 ///
 /// # Returns
 /// Wind chill temperature in degrees Celsius. The formula is applied
@@ -290,9 +290,9 @@ pub fn windchill(temperature_c: f64, wind_speed_ms: f64) -> f64 {
 /// - Otherwise: returns the air temperature
 ///
 /// # Arguments
-/// * `temperature_c`, Air temperature (degrees Celsius)
-/// * `rh_pct`, Relative humidity (percent, 0-100)
-/// * `wind_speed_ms`, Wind speed at 10 m height (m/s)
+/// * `temperature_c` — Air temperature (degrees Celsius)
+/// * `rh_pct` — Relative humidity (percent, 0-100)
+/// * `wind_speed_ms` — Wind speed at 10 m height (m/s)
 ///
 /// # Returns
 /// Apparent temperature in degrees Celsius.

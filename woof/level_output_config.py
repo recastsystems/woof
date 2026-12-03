@@ -118,6 +118,17 @@ def import_controls(diags, tc, max_dom, error):
     return rows
 
 
+def _consuming_read(name):
+    """The file whose code reads ``name``: the step's level diagnostics, the
+    stream writer (its window, file names and frames), or, for the DFI
+    switches, the admission here, the only code that reads them."""
+    if name.endswith(('_begin_s', '_end_s', '_outname')) or name.startswith('frames_per_'):
+        return 'woof/io/level_output.py'
+    if name.endswith('_lev_diags_dfi'):
+        return 'woof/level_output_config.py'
+    return 'woof/core/level_output.py'
+
+
 def registry_rows(registry):
     for name, default in DEFAULTS.items():
         registry.setdefault('parameters', {})[name] = {
@@ -125,7 +136,7 @@ def registry_rows(registry):
             'type': ('array' if isinstance(default, tuple) else 'string' if isinstance(default, str)
                      else 'integer' if type(default) is int else 'real'),
             'per_domain': name.startswith(('auxhist', 'frames_per_')) or name in ('p_lev_interval_s', 'z_lev_interval_s'),
-            'consuming_read': 'woof/core/level_output.py'}
+            'consuming_read': _consuming_read(name)}
     for switch, stream, suffix in (('p_lev_diags', 23, 'PL'), ('z_lev_diags', 22, 'ZL')):
         registry.setdefault('diagnostic_packages', {})[switch] = {
             '0': {'label': 'Off', 'fields': []},

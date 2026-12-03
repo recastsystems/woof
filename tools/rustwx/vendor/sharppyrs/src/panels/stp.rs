@@ -1,4 +1,4 @@
-//! "Effective Layer STP (with CIN)" inset: port of the vendored
+//! "Effective Layer STP (with CIN)" inset — port of the vendored
 //! `sharppy.viz.stp` (`backgroundSTP` + `plotSTP`) with the
 //! SHARPpy-Reimagined patches from `sharpmod.render` applied:
 //! per-EF-category box/label colors, the `NONTOR -> NON` rename, the

@@ -55,11 +55,19 @@ def install_noahmp_seaice(backend, seam):
             if service is not None:
                 # Snapshot the layout actually handed to Noah-MP, before ice
                 # evolution or a later analysis record changes its categories.
-                # These are existing host counts: no device read or sync.
-                census = self.noahmp_params._surface_layout_cache[2]["census"]
-                service.physics_classification = dict(service.classification,
-                    sflx_land_columns=census["land"], open_water_columns=census["water"],
-                    sea_ice_columns=census["sea_ice"], glacier_columns=census["glacier"])
+                # Every water/ice conversion on this route (a surface record,
+                # the ocean publish, rollback, restore, a moving-ocean
+                # transfer) ends in service.refresh_classification(), and none
+                # runs between that refresh and this call, so the service's
+                # classification is the layout this call ran. Existing host
+                # counts: no device read or sync on the step path.
+                # THE BREAKAGE THIS PREVENTS: the snapshot read Noah-MP's host
+                # layout cache (noahmp_params._surface_layout_cache), which the
+                # engine's device-resident layout, always taken since woof
+                # 2.9.14, never builds, so every ArWen-route run with a surface
+                # service (a surface series, or --ocean-mode prognostic or pwp)
+                # stopped at its first Noah-MP call.
+                service.physics_classification = dict(service.classification)
             if service is not None and getattr(service, "ocean", None) is not None:
                 service.ocean.step(self, atmosphere, self.bldt_seconds, rain)
             else:

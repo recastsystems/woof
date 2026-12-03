@@ -46,7 +46,7 @@ def test_a_row_without_a_download_needs_its_file_and_records_it(tmp_path):
     import tomllib
     from woof.ingest.lake_state import select_lake_state, source_rows
     offline = [rid for rid, row in source_rows().items()
-               if any('url' not in field for field in row['field'])]
+               if any('url' not in field for field in row.get('field', ()))]
     assert offline, 'the table carries a row read from a local file'
     row = offline[0]
     with pytest.raises(ValueError, match='--lake-state-path FILE'):
@@ -477,6 +477,7 @@ def test_gpuwm_go_carries_the_choice_on_its_wrf_input_routes(tmp_path, monkeypat
     assert go_main(_go_args(str(met), '--lake-state', 'forcing')) == 0
     assert commands[-1][:2] == ['run', '--met-em']
     assert commands[-1][commands[-1].index('--lake-state') + 1] == 'forcing'
-    # The CONFIG route reads its own lake_state_source key.
-    with pytest.raises(GoRefusal, match='WRF-input execution'):
-        go_main(_go_args('forecast.toml', '--lake-state', 'forcing'))
+    # The CONFIG route reads its own lake_state_source key: the flag is written into every
+    # [[domain]] there (go_cli._at_flag_lake_state; tests/test_lake_ice_door.py), not refused.
+    from woof.wrfinput_go import refuse_unrouted_go_controls
+    refuse_unrouted_go_controls(_go_args('forecast.toml', '--lake-state', 'forcing'))

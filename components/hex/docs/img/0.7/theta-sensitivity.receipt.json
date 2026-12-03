@@ -1,0 +1,35 @@
+{
+  "door": "sensitivity",
+  "suite": "gfs_v17",
+  "start_time": "2024-05-21T00:00:00",
+  "mesh": "x1.40962",
+  "cells": 40962,
+  "levels": 55,
+  "steps": 2,
+  "dt_s": 720.0,
+  "precision": "f32",
+  "card_name": "NVIDIA RTX PRO 6000 Blackwell Server Edition",
+  "metric": {
+    "J": 307.08883855024385,
+    "levels": [
+      1,
+      2,
+      3,
+      4,
+      5,
+      6,
+      7,
+      8,
+      9,
+      10
+    ],
+    "name": "theta_m",
+    "region": "box 30.0..45.0 N, -100.0..-80.0 E"
+  },
+  "exit": 4,
+  "verdict": "NOT JUDGEABLE",
+  "hex_commit": "b2bc4745b",
+  "engine_commit": "6c05ac9492",
+  "source_receipt_sha256": "d813a3fe2b3eef707de28d65f93e667b75239085206721b4c26f3ffd0759836c",
+  "map_sha256": "30c2fc0369a634201416f22c4f3e1007facb4ec995376dc9434e817ec4313ab2"
+}

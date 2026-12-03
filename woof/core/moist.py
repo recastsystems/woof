@@ -70,6 +70,8 @@ flow-dependent boundary treatment.
 """
 
 from __future__ import annotations
+from woof.core.ad_seams import seam as _ad_seam
+from woof.core.launch_observer import observed_elementwise as _observed_elementwise
 
 from functools import lru_cache
 
@@ -80,6 +82,9 @@ from woof.config import RunConfig
 from woof.wrf_exact import ENABLED as WRF_EXACT
 from woof.core import constants as c
 from woof.core.advection import launch_flux_div_scalar, vertical_orders, scalar_horizontal_order
+# This module's own calls of the flux-divergence launch are a seam (the
+# potential-temperature call in woof.core.advection is not).
+launch_flux_div_scalar = _ad_seam("moist.launch_flux_div_scalar")(launch_flux_div_scalar)
 from woof.core.grid import BaseState, VerticalCoord
 from woof.grid_requirements import FIFTH_ORDER_STENCIL_AXIS
 from woof.core.kernels import get_kernel, get_kernel_int_defines
@@ -377,8 +382,10 @@ def extra_moist_species(state: DomainState) -> tuple[str, ...]:
     from woof.core.dyn_lightning import DYN_LIGHTNING_SCALARS
     lights = tuple(name for name in DYN_LIGHTNING_SCALARS
                    if getattr(state, name, None) is not None)
+    # GFS v17 prognostic ozone last, so every selection without it keeps its order.
+    ozone = ("o3mr",) if getattr(state, "o3mr", None) is not None else ()
     return _extra_water_species(state) + (
-        ("qke_adv",) if getattr(state, "qke_adv", None) is not None else ()) + carried + tracers + lights
+        ("qke_adv",) if getattr(state, "qke_adv", None) is not None else ()) + carried + tracers + lights + ozone
 
 
 def moist_species(state: DomainState) -> tuple[str, ...]:
@@ -400,6 +407,7 @@ def _mut2d(mu, ny: int, nx: int) -> cp.ndarray:
         cp.broadcast_to(cp.asarray(mu, dtype=DTYPE), (ny, nx)))
 
 
+@_ad_seam('moist.launch_pd_fluxes')
 def launch_pd_fluxes(q, q0, ru, rv, rw, mut, coord, dx, dy, dt,
                      fxl, fxc, fyl, fyc, fzl, fzc,
                      msft=None, has_msf=None,
@@ -459,6 +467,7 @@ def launch_pd_fluxes(q, q0, ru, rv, rw, mut, coord, dx, dy, dt,
             grid, (_TPB, 1, 1), args)
 
 
+@_ad_seam('moist.launch_pd_renorm_apply')
 def launch_pd_renorm_apply(q0, mu_old, fxl, fxc, fyl, fyc, fzl, fzc,
                            tend, coord, dx, dy, dt,
                            msft=None, has_msf=None,
@@ -495,6 +504,7 @@ def launch_pd_renorm_apply(q0, mu_old, fxl, fxc, fyl, fyc, fzl, fzc,
     kern(grid, (_TPB, 1, 1), args)
 
 
+@_ad_seam('moist._pd_fold_sources')
 def _pd_fold_sources(state: DomainState, cfg: RunConfig, name: str,
                      q0, chm0, dt_eff: float, physics_tendencies,
                      fixed_tendency=None, lbc_held=None):
@@ -581,12 +591,13 @@ def _pd_fold_kernel(count: int):
     body = "float q = q0;\n" + "".join(
         f"q = __fadd_rn(q, __fdiv_rn(__fmul_rn(dt, {name}), chm0));\n"
         for name in names) + "out = q;"
-    return cp.ElementwiseKernel(
+    return _observed_elementwise(cp.ElementwiseKernel(
         "float32 q0, " + "".join(f"float32 {name}, " for name in names)
         + "float32 chm0, float32 dt", "float32 out", body,
-        f"gpuwm_pd_fold_sources_{count}")
+        f"gpuwm_pd_fold_sources_{count}"))
 
 
+@_ad_seam('moist._exclude_specified_ring_advection')
 def _exclude_specified_ring_advection(tend, spec_zone: int) -> None:
     """Clear the specified ring of a PD advective tendency, in place.
 
@@ -679,12 +690,13 @@ def _update_scalar_kernel(has_msf: bool, has_physics: bool, has_fixed: bool,
     if clamp:
         body.append("v = isnan(v) ? T(NAN) : T(max(v, T(0)));")
     body.append("q = v;")
-    return cp.ElementwiseKernel(
+    return _observed_elementwise(cp.ElementwiseKernel(
         ", ".join(params), "T q", "\n".join(body),
         "gpuwm_update_scalar", preamble=_NAN_PREAMBLE,
-        options=("-fmad=false",))
+        options=("-fmad=false",)))
 
 
+@_ad_seam('moist._update_scalar_in_place')
 def _update_scalar_in_place(q, q0, tend, c1h, c2h, mu0, mu, dt_eff: float,
                             *, msft=None, physics=None, fixed=None,
                             clamp: bool) -> None:
@@ -865,6 +877,7 @@ def _advance_species_wrf(state: DomainState, cfg: RunConfig, name: str, q, q0,
                             mu_row, dt_eff, clamp=False)
 
 
+@_ad_seam("moist.advance_scalars_stage")
 def advance_scalars_stage(state: DomainState, cfg: RunConfig,
                           ru, rv, ww, dt_eff: float, final: bool,
                           apply_relax: bool = True,
@@ -936,7 +949,7 @@ def advance_scalars_stage(state: DomainState, cfg: RunConfig,
     boundary_y = cfg.open_y or boundary_forced
     # WRF advect_scalar_pd fully supports specified domains (dedicated
     # limiter bounds, module_advect_em.F:7697-7715), and the ratified
-    # the reference case namelist runs moist_adv_opt=1 -- so the PD final stage is
+    # reference run's namelist runs moist_adv_opt=1 -- so the PD final stage is
     # ENABLED under specified BCs (the pre-fix routing forced the
     # unlimited-plus-clamp path there, manufacturing scalar mass).
     # Radiative-open domains keep the non-PD routing.  WRF's
@@ -1400,6 +1413,7 @@ def init_moist_balanced(cfg: RunConfig, coord: VerticalCoord,
     return s
 
 
+@_ad_seam('moist.advance_tke_stage')
 def advance_tke_stage(state: DomainState, cfg: RunConfig,
                       ru, rv, ww, dt_eff: float, final: bool,
                       fixed_tendency=None, implicit=None) -> None:
@@ -1541,6 +1555,7 @@ def advance_tke_stage(state: DomainState, cfg: RunConfig,
             (q,), ru, rv, cfg.spec_zone)
 
 
+@_ad_seam('moist.bound_tke')
 def bound_tke(tke, upper_bound: float) -> None:
     """WRF ``bound_tke`` (dyn_em/module_em.F:2490-2520), in place.
 

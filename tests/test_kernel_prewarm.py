@@ -369,7 +369,15 @@ def test_parallel_plan_covers_selected_physics_and_code_dependent_shapes():
         assert ("acoustic", dims) in tiers
         columns = (("GPUWM_SHAPE_NZ", cfg.nz), ("GPUWM_SHAPE_NY", 1),
                    ("GPUWM_SHAPE_NX", cfg.ny * cfg.nx))
-        assert ("mynn_pbl", (("MYNN_GSD41", 1),) + columns) in tiers
+        shaped = ("mynn_pbl", (("MYNN_GSD41", 1),) + columns)
+        # A column count whose 80 x (nz + 1) plume offsets pass int32 keeps
+        # the generic MYNN tier asserted above: NVRTC 12.9 segfaults on the
+        # shaped one (kernel_shape._COLUMN_VECTORS; full CONUS is 1.9 M
+        # columns, the crash starts at 536,871 at nz = 49).
+        if 80 * (cfg.nz + 1) * cfg.ny * cfg.nx > 2147483647:
+            assert shaped not in tiers
+        else:
+            assert shaped in tiers
 
 
 def test_hrrr_recipe_prewarm_receipt_says_first_step_ready(monkeypatch):

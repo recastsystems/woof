@@ -52,6 +52,77 @@ def test_a_compile_is_published_and_a_cache_load_is_not(tmp_path,
     assert second["compile_seconds"] >= first["compile_seconds"]
 
 
+def test_a_module_served_from_prebuilt_images_is_not_published_as_a_compile(tmp_path, monkeypatch):
+    """3.0.8 round 4: a served image is written to the cache too, so counting cache files published
+    "compiling GPU kernels" for every module the prebuilt images served (row 7, TEMPO).  With the image bridge's
+    compile counter on CuPy's NVRTC route, a module is published only when its own thread's requests reached NVRTC."""
+    import sys
+    import threading
+    import types
+
+    from woof import kernel_aot
+
+    def nvrtc(*args, **kwargs):
+        return b"cubin", None
+    compiler = types.SimpleNamespace(_compile_using_nvrtc_no_warning=nvrtc)
+    monkeypatch.setitem(sys.modules, "cupy.cuda.compiler", compiler)
+    assert kernel_aot.bridge_counts() is None
+    kernel_aot._install_compile_counter(compiler)
+    kernel_aot._install_compile_counter(compiler)  # once per process
+    assert compiler._compile_using_nvrtc_no_warning.__wrapped__ is nvrtc
+    monkeypatch.setattr(kernel_aot, "_EVENTS", [])
+    monkeypatch.setenv(notice.CUPY_CACHE_ENV, str(tmp_path))
+    elsewhere = lambda: threading.Thread(target=compiler._compile_using_nvrtc_no_warning, args=("x",))
+    seen = []
+    with progress.event_sink(lambda event, **fields: seen.append(fields)):
+        with notice.observe_module_compile("woof.core.kernels:served"):
+            kernel_aot.mark("aot", "nvrtc.direct.served", 0.01)
+            kernel_aot.mark("jit", "cupy.cache.fell-through-to-the-disk-cache", 0.01)  # a verdict, not a compile
+            (tmp_path / notice.DIRECT_NVRTC_SUBDIR).mkdir()
+            (tmp_path / notice.DIRECT_NVRTC_SUBDIR / "served-image").write_bytes(b"x")
+        with notice.observe_module_compile("woof.core.kernels:compiled"):
+            kernel_aot.mark("aot", "nvrtc.direct.half", 0.01)
+            other = elsewhere(); other.start(); other.join()  # another thread's compile is not this module's
+            compiler._compile_using_nvrtc_no_warning("source")
+            kernel_aot.count_compile()  # a kernel-plan compile worker's
+            (tmp_path / "compiled").write_bytes(b"x")
+        with notice.observe_module_compile("woof.core.kernels:neighbour"):
+            other = elsewhere(); other.start(); other.join()
+            (tmp_path / "written-by-the-other-thread").write_bytes(b"x")
+    assert [fields["module"] for fields in seen] == ["woof.core.kernels:compiled"]
+    assert seen[0]["message"] == "compiling GPU kernels"
+    assert seen[0]["nvrtc_requests"] == 2 and seen[0]["prebuilt_images_loaded"] == 1
+
+
+def test_the_cache_is_scanned_again_only_after_its_directory_changed(
+        tmp_path, monkeypatch):
+    """A warm cache holds tens of thousands of entries and every module load
+    counts it twice: the count is kept until the directory's mtime moves."""
+    import os
+    import time
+    (tmp_path / "a").write_bytes(b"x")
+    old = time.time_ns() - 60_000_000_000
+    os.utime(tmp_path, ns=(old, old))
+    scans = []
+    real = os.scandir
+    monkeypatch.setattr(notice.os, "scandir",
+                        lambda path: scans.append(path) or real(path))
+    assert notice._cache_file_count(tmp_path) == 1
+    assert notice._cache_file_count(tmp_path) == 1
+    assert len(scans) == 1
+    (tmp_path / "b").write_bytes(b"x")
+    os.utime(tmp_path, ns=(old + 10_000_000_000,) * 2)   # whole seconds: any clock moves
+    assert notice._cache_file_count(tmp_path) == 2
+    assert len(scans) == 2
+    # a directory written in the last two seconds is counted every time
+    (tmp_path / "c").write_bytes(b"x")
+    os.utime(tmp_path)
+    assert notice._cache_file_count(tmp_path) == 3
+    assert notice._cache_file_count(tmp_path) == 3
+    assert len(scans) == 4
+    assert notice._cache_file_count(tmp_path / "missing") == 0
+
+
 def test_run_plan_relays_the_compile_as_a_declared_warning(tmp_path,
                                                           monkeypatch):
     from woof import runplan
@@ -86,13 +157,14 @@ def test_the_loader_compiles_through_the_observer():
     tier and, since 01402fcb1, the integer-define tier of a no-FMA unit
     (the gsd_41 MYNN generation), and the SLUCM/BEP no-FTZ site (the WRF
     4.8 urban water balance, golden/wrf-fixes): each RawModule the loader
-    builds is observed beside its compile.
+    builds is observed beside its compile, the KEPS --maxrregcount=112 load
+    (530f9e4668) as well.
     """
 
     source = (Path(__file__).resolve().parents[1] / "woof" / "core"
               / "kernels" / "__init__.py").read_text(encoding="utf-8")
     sites = source.count("cp.RawModule(")
-    assert sites == 5
+    assert sites == 6
     assert source.count("_compile_observed(mod, ") == sites
     assert "mod.compile()" not in source
 

@@ -1,0 +1,1161 @@
+diff --git a/tools/rustwx/crates/rustwx-models/src/lib.rs b/tools/rustwx/crates/rustwx-models/src/lib.rs
+index c7828513..b53df8ce 100644
+--- a/tools/rustwx/crates/rustwx-models/src/lib.rs
++++ b/tools/rustwx/crates/rustwx-models/src/lib.rs
+@@ -1191,6 +1191,49 @@ const FIELD_850_TEMP: GribFieldSpec = field_spec(
+     &["TMP:850 mb"],
+ );
+ 
++// The 600 hPa level (render-anywhere item 29, Lhasa and Everest, 22 Nov 2026): over a plateau whose ground stands
++// at 550-650 hPa, 850 and 700 hPa are underground and 500 hPa is the only level offered; 600 hPa is the level
++// people read over high ground.
++const FIELD_600_TEMP: GribFieldSpec = field_spec(
++    "temperature_600mb",
++    "600mb Temperature",
++    ProductFamily::Pressure,
++    GribLevelKind::IsobaricHpa,
++    Some(600),
++    Some(FieldSelector::isobaric(CanonicalField::Temperature, 600)),
++    &["TMP:600 mb"],
++);
++
++const FIELD_600_HEIGHT: GribFieldSpec = field_spec(
++    "height_600mb",
++    "600mb Height",
++    ProductFamily::Pressure,
++    GribLevelKind::IsobaricHpa,
++    Some(600),
++    Some(FieldSelector::isobaric(CanonicalField::GeopotentialHeight, 600)),
++    &["HGT:600 mb"],
++);
++
++const FIELD_600_U: GribFieldSpec = field_spec(
++    "u_600mb",
++    "600mb U Wind",
++    ProductFamily::Pressure,
++    GribLevelKind::IsobaricHpa,
++    Some(600),
++    Some(FieldSelector::isobaric(CanonicalField::UWind, 600)),
++    &["UGRD:600 mb"],
++);
++
++const FIELD_600_V: GribFieldSpec = field_spec(
++    "v_600mb",
++    "600mb V Wind",
++    ProductFamily::Pressure,
++    GribLevelKind::IsobaricHpa,
++    Some(600),
++    Some(FieldSelector::isobaric(CanonicalField::VWind, 600)),
++    &["VGRD:600 mb"],
++);
++
+ const FIELD_700_TEMP: GribFieldSpec = field_spec(
+     "temperature_700mb",
+     "700mb Temperature",
+@@ -4376,6 +4419,15 @@ const PLOT_RECIPES: &[PlotRecipe] = &[
+         barbs_v: Some(FIELD_700_V),
+         style: RenderStyle::WeatherTemperature,
+     },
++    PlotRecipe {
++        slug: "600mb_temperature_height_winds",
++        title: "600mb Temperature / Height / Winds",
++        filled: FIELD_600_TEMP,
++        contours: Some(FIELD_600_HEIGHT),
++        barbs_u: Some(FIELD_600_U),
++        barbs_v: Some(FIELD_600_V),
++        style: RenderStyle::WeatherTemperature,
++    },
+     PlotRecipe {
+         slug: "2m_relative_humidity",
+         title: "2m AGL Relative Humidity",
+@@ -6853,6 +6905,13 @@ pub fn selector_supported_for_model(selector: FieldSelector, model: ModelId) ->
+             | CanonicalField::VWind,
+             VerticalSelector::IsobaricHpa(level_hpa),
+         ) if is_supported_upper_air_level(level_hpa) => true,
++        (
++            CanonicalField::GeopotentialHeight
++            | CanonicalField::Temperature
++            | CanonicalField::UWind
++            | CanonicalField::VWind,
++            VerticalSelector::IsobaricHpa(600),
++        ) => model_files_carry_600_hpa(model),
+         (CanonicalField::Dewpoint, VerticalSelector::IsobaricHpa(level_hpa))
+             if matches!(level_hpa, 700 | 850) =>
+         {
+@@ -9289,6 +9348,28 @@ fn model_specific_surface_field_gap(field: &GribFieldSpec, model: ModelId) -> Op
+ // NOTE: rustwx-io has a same-named fn with intentionally wider semantics
+ // (every 25 hPa from 100 to 1000): that one is what extraction can admit;
+ // this one is what recipe validation/UI exposes.
++/// The models whose wired files carry the 600 hPa temperature, height and wind (25 hPa pressure files, GFS and GDAS
++/// 0.25-degree pgrb2, ECMWF open data's pressure levels) and local WRF output, whose volumes are interpolated on a
++/// 25 hPa ladder. The rest (GEFS pgrb2a, SREF, the AI and ensemble products) do not, or are not verified, and stay
++/// blocked by name.
++fn model_files_carry_600_hpa(model: ModelId) -> bool {
++    matches!(
++        model,
++        ModelId::Hrrr
++            | ModelId::HrrrAk
++            | ModelId::Gfs
++            | ModelId::Gdas
++            | ModelId::Rap
++            | ModelId::Nam
++            | ModelId::RrfsA
++            | ModelId::Rrfs
++            | ModelId::RrfsPublic
++            | ModelId::RrfsFireWx
++            | ModelId::EcmwfOpenData
++            | ModelId::WrfGdex
++    )
++}
++
+ fn is_supported_upper_air_level(level_hpa: u16) -> bool {
+     matches!(level_hpa, 200 | 250 | 300 | 500 | 700 | 850 | 925)
+ }
+diff --git a/tools/rustwx/crates/rustwx-models/src/tests.rs b/tools/rustwx/crates/rustwx-models/src/tests.rs
+index 0bbb2315..cc15be49 100644
+--- a/tools/rustwx/crates/rustwx-models/src/tests.rs
++++ b/tools/rustwx/crates/rustwx-models/src/tests.rs
+@@ -3501,3 +3501,35 @@ fn the_column_plane_rows_ask_for_the_selectors_the_wrfout_import_writes() {
+         assert!(plot_recipe_fetch_plan(slug, ModelId::WrfGdex).is_ok(), "{slug}");
+     }
+ }
++
++/// render-anywhere item 29 (Lhasa, 22 Nov 2026): no 600 hPa map existed for a plateau. The recipe resolves for every
++/// model whose files carry the level and is blocked by name for the rest.
++#[test]
++fn temperature_600_recipe_tracks_model_support() {
++    let selectors = vec![
++        FieldSelector::isobaric(CanonicalField::Temperature, 600),
++        FieldSelector::isobaric(CanonicalField::GeopotentialHeight, 600),
++        FieldSelector::isobaric(CanonicalField::UWind, 600),
++        FieldSelector::isobaric(CanonicalField::VWind, 600),
++    ];
++    assert!(plot_recipe("600mb_temperature_height_winds").is_some());
++    for model in [ModelId::Hrrr, ModelId::Gfs, ModelId::Gdas, ModelId::Rap, ModelId::Nam, ModelId::RrfsA,
++                  ModelId::EcmwfOpenData, ModelId::WrfGdex] {
++        let plan = plot_recipe_fetch_plan("600mb_temperature_height_winds", model).unwrap();
++        assert_eq!(plan.selectors(), selectors, "{model}");
++        assert!(plot_recipe_fetch_blockers("600mb_temperature_height_winds", model).unwrap().is_empty(), "{model}");
++    }
++    for model in [ModelId::Gefs, ModelId::Sref, ModelId::Rtma, ModelId::Href] {
++        let blockers = plot_recipe_fetch_blockers("600mb_temperature_height_winds", model).unwrap();
++        assert!(!blockers.is_empty(), "{model} does not carry 600 hPa");
++    }
++    // the store contract is model-free: a local run asks for the four planes
++    let needs: Vec<_> = plot_recipe_store_requirements("600mb_temperature_height_winds")
++        .unwrap()
++        .into_iter()
++        .filter_map(|requirement| requirement.selector)
++        .collect();
++    for selector in &selectors {
++        assert!(needs.contains(selector), "{selector}");
++    }
++}
+diff --git a/tools/rustwx/crates/rustwx-products/src/derived.rs b/tools/rustwx/crates/rustwx-products/src/derived.rs
+index 674483d0..503e1435 100644
+--- a/tools/rustwx/crates/rustwx-products/src/derived.rs
++++ b/tools/rustwx/crates/rustwx-products/src/derived.rs
+@@ -2700,6 +2700,41 @@ fn heavy_ecape_subtitle_right(recipe: DerivedRecipe, source: SourceId) -> String
+     }
+ }
+ 
++/// What a helicity map south of the equator says about its sign: the converter and the importer draw every helicity,
++/// EHI and fixed-layer STP map cyclonic positive (a southern storm's clockwise helicity with its sign turned), so a
++/// reader who knows the southern convention must be told.
++///
++/// THE BREAKAGE THIS PREVENTS (render-anywhere, verify-3 note, 22 Nov 2026): the Cape's 0-3 km SRH map rendered 300-500
++/// m2/s2 of cyclonic helicity in positive colours and did not say so; only the sounding beside it did. A view wholly
++/// north of the equator draws as before.
++pub(crate) fn helicity_sign_note(recipe: DerivedRecipe, bounds: (f64, f64, f64, f64)) -> Option<&'static str> {
++    let helicity = matches!(
++        recipe,
++        DerivedRecipe::Srh01km
++            | DerivedRecipe::Srh03km
++            | DerivedRecipe::Ehi01km
++            | DerivedRecipe::Ehi03km
++            | DerivedRecipe::StpFixed
++    );
++    (helicity && bounds.2 < 0.0).then_some("cyclonic positive")
++}
++
++#[cfg(test)]
++mod helicity_sign_note_tests {
++    use super::*;
++
++    /// render-anywhere verify-3 note (the Cape, 22 Nov 2026): the southern SRH map did not say its sign.
++    #[test]
++    fn a_southern_helicity_map_says_cyclonic_positive() {
++        let cape = (15.35, 22.15, -44.46, -30.88);
++        let plains = (-105.0, -90.0, 30.0, 45.0);
++        assert!(helicity_sign_note(DerivedRecipe::Srh03km, cape).unwrap().contains("cyclonic positive"));
++        assert!(helicity_sign_note(DerivedRecipe::StpFixed, (-80.0, -30.0, -10.0, 12.0)).is_some());
++        assert_eq!(helicity_sign_note(DerivedRecipe::Srh03km, plains), None, "a northern map is unchanged");
++        assert_eq!(helicity_sign_note(DerivedRecipe::Srh01km, plains), None);
++    }
++}
++
+ fn render_derived_heavy_recipe(
+     request: &DerivedBatchRequest,
+     recipe: DerivedRecipe,
+@@ -3414,7 +3449,12 @@ fn render_derived_output_recipe(
+         .map_err(thread_render_error)?,
+     );
+     render_request.geographic_bounds = Some(request.domain.bounds);
+-    let title = derived_title_for_request(request, recipe.title());
++    // South of the equator the headline says the sign (helicity_sign_note): in the title, where a narrow frame's
++    // subtitle would cut it off.
++    let title = match helicity_sign_note(recipe, request.domain.bounds) {
++        Some(note) => derived_title_for_request(request, &format!("{}, {note}", recipe.title())),
++        None => derived_title_for_request(request, recipe.title()),
++    };
+     render_request.title = Some(title.clone());
+     if let Some(subtitle_left) = render_overrides.subtitle_left {
+         render_request.subtitle_left = Some(subtitle_left.to_string());
+diff --git a/tools/rustwx/crates/rustwx-products/src/direct.rs b/tools/rustwx/crates/rustwx-products/src/direct.rs
+index 5b6a496a..e3527bf6 100644
+--- a/tools/rustwx/crates/rustwx-products/src/direct.rs
++++ b/tools/rustwx/crates/rustwx-products/src/direct.rs
+@@ -37,6 +37,7 @@ mod planning;
+ mod projection;
+ mod query;
+ mod rendering;
++pub use rendering::mask_land_on_water_only_plane;
+ mod titles;
+ mod types;
+ pub use titles::{local_accumulation_window, local_accumulation_window_from_cycle};
+diff --git a/tools/rustwx/crates/rustwx-products/src/direct/rendering.rs b/tools/rustwx/crates/rustwx-products/src/direct/rendering.rs
+index 78c8e9fe..743db034 100644
+--- a/tools/rustwx/crates/rustwx-products/src/direct/rendering.rs
++++ b/tools/rustwx/crates/rustwx-products/src/direct/rendering.rs
+@@ -450,6 +450,180 @@ fn maybe_apply_below_ground_mask_overlay(
+     Ok(())
+ }
+ 
++/// The land over a plane written over water only (the sea-surface temperature, the sea ice): the plane's missing
++/// points are the model's land (the converter writes them missing on land cells and takes a coastal point from its
++/// water cells only). The fill is given its nearest water value under the land, so the raster has no square holes,
++/// and the map's own coastline is the mask: the basemap's land, less its lakes, is drawn over the field as one
++/// polygon in the land colour, so the field reaches the drawn coast on every mesh, coarse cells included. A lake the
++/// model does not hold as water keeps no value (its points stay missing and show the basemap's lake). A map with no
++/// basemap land takes the model's own land instead, contoured from the drawn/missing pattern lightly smoothed, as the
++/// below-ground mask is. Nothing changes on a plane with no missing point.
++///
++/// THE BREAKAGE THIS PREVENTS (render-anywhere item 59 and the SST note, verify-3, 22 Nov 2026): the raster left a
++/// whole render-grid square transparent round every missing corner, so the sea-surface map's land was cut in
++/// cell-sized squares round small islands, and the sea-ice map, whose land was blended in as 0, rendered an ice edge
++/// along every coast inside the Arctic pack.
++pub fn mask_land_on_water_only_plane(request: &mut MapRenderRequest) -> Result<(), Box<dyn std::error::Error>> {
++    let Some(projected_domain) = request.projected_domain.as_ref() else {
++        return Ok(());
++    };
++    let nx = request.field.grid.shape.nx;
++    let ny = request.field.grid.shape.ny;
++    if nx < 2 || ny < 2 || request.field.values.len() != nx * ny {
++        return Ok(());
++    }
++    if projected_domain.x.len() != nx * ny || projected_domain.y.len() != nx * ny {
++        return Ok(());
++    }
++    let missing = request.field.values.iter().filter(|value| !value.is_finite()).count();
++    if missing == 0 || missing == nx * ny {
++        return Ok(());
++    }
++    let rings_of = |role: rustwx_render::PolygonRole| -> Vec<Vec<(f64, f64)>> {
++        request
++            .projected_polygons
++            .iter()
++            .filter(|poly| poly.role == role)
++            .flat_map(|poly| poly.rings.iter().cloned())
++            .collect()
++    };
++    let land = rings_of(rustwx_render::PolygonRole::Land);
++    if !land.is_empty() {
++        // A basemap lake is cut out of the mask only where the model holds water in it (a drawn point inside it);
++        // a lake the model does not resolve stays land, so it never shows a value carried in from the nearest sea
++        // (Lake Tahoe on a 120 km mesh). Missing points inside a held lake stay missing.
++        let lakes = rings_of(rustwx_render::PolygonRole::Lake);
++        let all = vec![true; request.field.values.len()];
++        let lake_of = ring_of_points(&lakes, &projected_domain.x, &projected_domain.y, &all);
++        let mut held = vec![false; lakes.len()];
++        for (value, ring) in request.field.values.iter().zip(&lake_of) {
++            if let (Some(ring), true) = (ring, value.is_finite()) {
++                held[*ring] = true;
++            }
++        }
++        let missing_before: Vec<bool> = request.field.values.iter().map(|value| !value.is_finite()).collect();
++        fill_missing_from_nearest(&mut request.field.values, nx, ny);
++        for ((value, ring), missing) in request.field.values.iter_mut().zip(&lake_of).zip(missing_before) {
++            if missing && ring.is_some_and(|ring| held[ring]) {
++                *value = f32::NAN;
++            }
++        }
++        let mut rings = land;
++        rings.extend(lakes.into_iter().zip(held).filter(|(_, held)| *held).map(|(ring, _)| ring));
++        request.projected_mask_polygons.push(rustwx_render::ProjectedPolygonFill {
++            rings,
++            color: WATER_ONLY_LAND_COLOR,
++            role: rustwx_render::PolygonRole::Land,
++        });
++        return Ok(());
++    }
++    let water: Vec<f32> = request
++        .field
++        .values
++        .iter()
++        .map(|value| if value.is_finite() { 1.0 } else { -1.0 })
++        .collect();
++    let water = box_smooth_once(&box_smooth_once(&water, nx, ny), nx, ny);
++    fill_missing_from_nearest(&mut request.field.values, nx, ny);
++    let lowest = water.iter().copied().fold(f32::INFINITY, f32::min);
++    let mut mask_field = request.field.clone();
++    mask_field.values = water;
++    let mask_scale = ColorScale::Discrete(DiscreteColorScale {
++        levels: vec![f64::from(lowest) - 1.0, 0.0],
++        colors: vec![WATER_ONLY_LAND_COLOR],
++        extend: ExtendMode::Neither,
++        mask_below: None,
++    });
++    let (geometry, _) = build_projected_contour_geometry_profile(
++        &mask_field,
++        projected_domain,
++        &mask_scale,
++        &[],
++        ProjectedContourLineStyle::default(),
++    )?;
++    request
++        .projected_mask_polygons
++        .extend(geometry.fills.into_iter().map(|mut fill| {
++            fill.color = WATER_ONLY_LAND_COLOR;
++            // The basemap's own land colour, whatever the theme (the colour above is the fallback).
++            fill.role = rustwx_render::PolygonRole::Land;
++            fill
++        }));
++    Ok(())
++}
++
++/// Which ring, if any, each selected point `(x[i], y[i])` stands inside, in the rings' own projected coordinates;
++/// unselected points read None. The rings are rasterised once, each by itself, on a grid over the selected points'
++/// extent, about 1,500 cells on its long side, so a lake is found to a fraction of a render cell.
++fn ring_of_points(rings: &[Vec<(f64, f64)>], x: &[f64], y: &[f64], selected: &[bool]) -> Vec<Option<usize>> {
++    let mut out = vec![None; selected.len()];
++    if rings.is_empty() || x.len() != selected.len() || y.len() != selected.len() {
++        return out;
++    }
++    let (mut x0, mut x1, mut y0, mut y1) = (f64::INFINITY, f64::NEG_INFINITY, f64::INFINITY, f64::NEG_INFINITY);
++    for i in 0..selected.len() {
++        if selected[i] && x[i].is_finite() && y[i].is_finite() {
++            x0 = x0.min(x[i]);
++            x1 = x1.max(x[i]);
++            y0 = y0.min(y[i]);
++            y1 = y1.max(y[i]);
++        }
++    }
++    if !(x1 > x0) || !(y1 > y0) {
++        return out;
++    }
++    let long = (x1 - x0).max(y1 - y0);
++    let cell = long / 1500.0;
++    let (w, h) = (((x1 - x0) / cell).ceil() as usize + 1, ((y1 - y0) / cell).ceil() as usize + 1);
++    let mut inside: Vec<Option<usize>> = vec![None; w * h];
++    let mut crossings: Vec<f64> = Vec::new();
++    for (index, ring) in rings.iter().enumerate() {
++        let edges: Vec<((f64, f64), (f64, f64))> = (0..ring.len())
++            .map(|k| (ring[k], ring[(k + 1) % ring.len()]))
++            .filter(|((ax, ay), (bx, by))| ax.is_finite() && ay.is_finite() && bx.is_finite() && by.is_finite())
++            .collect();
++        let (low, high) = edges.iter().fold((f64::INFINITY, f64::NEG_INFINITY), |(lo, hi), ((_, ay), (_, by))| {
++            (lo.min(ay.min(*by)), hi.max(ay.max(*by)))
++        });
++        if !(high >= y0) || !(low <= y1 + cell) {
++            continue;
++        }
++        let first_row = ((low - y0) / cell).ceil().max(0.0) as usize;
++        let last_row = (((high - y0) / cell).floor().min((h - 1) as f64)).max(0.0) as usize;
++        for row in first_row..=last_row {
++            let yc = y0 + row as f64 * cell;
++            crossings.clear();
++            for &((ax, ay), (bx, by)) in &edges {
++                if (ay > yc) != (by > yc) {
++                    crossings.push(ax + (yc - ay) * (bx - ax) / (by - ay));
++                }
++            }
++            crossings.sort_by(|a, b| a.total_cmp(b));
++            for pair in crossings.chunks_exact(2) {
++                let first = ((pair[0] - x0) / cell).ceil().max(0.0) as usize;
++                let last = ((pair[1] - x0) / cell).floor().min((w - 1) as f64);
++                if last < 0.0 || first as f64 > last {
++                    continue;
++                }
++                for column in first..=(last as usize) {
++                    inside[row * w + column] = Some(index);
++                }
++            }
++        }
++    }
++    for i in 0..selected.len() {
++        if selected[i] && x[i].is_finite() && y[i].is_finite() {
++            let column = (((x[i] - x0) / cell).round() as usize).min(w - 1);
++            let row = (((y[i] - y0) / cell).round() as usize).min(h - 1);
++            out[i] = inside[row * w + column];
++        }
++    }
++    out
++}
++
++/// The fallback land colour of a water-only plane's mask (the light basemap's land).
++const WATER_ONLY_LAND_COLOR: Color = Color::rgba(250, 250, 246, 255);
++
+ /// A short note on what a map leaves out or adds (a mask, isobars not drawn,
+ /// isotherms), carried in the request's centre subtitle until the caller
+ /// appends it to the left subtitle ([`take_map_note_into_subtitle`]).
+@@ -1803,3 +1977,72 @@ mod precipitable_water_legend_tests {
+         assert_eq!(mode, Some(LegendMode::Thresholds));
+     }
+ }
++
++#[cfg(test)]
++mod water_only_plane_tests {
++    use super::*;
++
++    /// render-anywhere item 59 and the SST note (verify-3, 22 Nov 2026): the land of a water-only plane was cut in
++    /// render-grid squares (transparent squares round every missing corner).
++    #[test]
++    fn a_water_only_plane_has_no_holes_and_its_land_is_one_smooth_polygon() {
++        let (nx, ny) = (24usize, 20usize);
++        let lat: Vec<f32> = (0..ny * nx).map(|i| 60.0 + (i / nx) as f32 * 0.1).collect();
++        let lon: Vec<f32> = (0..ny * nx).map(|i| 10.0 + (i % nx) as f32 * 0.1).collect();
++        let grid = rustwx_core::LatLonGrid::new(rustwx_core::GridShape::new(nx, ny).unwrap(), lat, lon).unwrap();
++        // an island of missing points in the middle of water at 90 per cent ice
++        let values: Vec<f32> = (0..ny * nx)
++            .map(|i| {
++                let (j, k) = (i / nx, i % nx);
++                if (8..12).contains(&j) && (9..14).contains(&k) { f32::NAN } else { 90.0 }
++            })
++            .collect();
++        let field = rustwx_core::Field2D::new(rustwx_core::ProductKey::named("ice"), "%", grid, values).unwrap();
++        let scale = ColorScale::Discrete(DiscreteColorScale {
++            levels: vec![15.0, 100.0],
++            colors: vec![Color::rgba(0, 0, 255, 255)],
++            extend: ExtendMode::Neither,
++            mask_below: None,
++        });
++        let mut request = MapRenderRequest::from_core_field(field, scale);
++        request.projected_domain = Some(rustwx_render::ProjectedDomain {
++            x: (0..ny * nx).map(|i| (i % nx) as f64).collect(),
++            y: (0..ny * nx).map(|i| (i / nx) as f64).collect(),
++            extent: rustwx_render::ProjectedExtent { x_min: 0.0, x_max: (nx - 1) as f64, y_min: 0.0, y_max: (ny - 1) as f64 },
++        });
++        mask_land_on_water_only_plane(&mut request).unwrap();
++        assert!(request.field.values.iter().all(|v| v.is_finite()), "no transparent squares under the land");
++        assert!(!request.projected_mask_polygons.is_empty(), "the land is drawn");
++        assert!(request
++            .projected_mask_polygons
++            .iter()
++            .all(|poly| matches!(poly.role, rustwx_render::PolygonRole::Land)));
++        // with the basemap's land: the land (less its lakes) is the mask, a missing point in a lake keeps no value,
++        // and a missing point at sea takes its nearest water value
++        let square = |x0: f64, y0: f64, x1: f64, y1: f64| vec![(x0, y0), (x1, y0), (x1, y1), (x0, y1)];
++        let mut coast = request.clone();
++        coast.projected_mask_polygons.clear();
++        coast.field.values = (0..ny * nx).map(|i| if i % nx >= 18 || (i % nx == 3 && i / nx == 3) { f32::NAN } else { 90.0 }).collect();
++        coast.projected_polygons = vec![
++            rustwx_render::ProjectedPolygonFill { rings: vec![square(17.5, -1.0, 30.0, 30.0)], color: Color::rgba(0, 0, 0, 255), role: rustwx_render::PolygonRole::Land },
++            rustwx_render::ProjectedPolygonFill { rings: vec![square(19.5, 9.5, 21.5, 11.5)], color: Color::rgba(0, 0, 0, 255), role: rustwx_render::PolygonRole::Lake },
++        ];
++        mask_land_on_water_only_plane(&mut coast).unwrap();
++        assert_eq!(coast.projected_mask_polygons.len(), 1);
++        assert_eq!(coast.projected_mask_polygons[0].rings.len(), 1, "a lake the model does not hold stays land");
++        assert!(coast.field.values[10 * nx + 22].is_finite(), "land under the mask takes the nearest water value");
++        // the model holds water at one point of the lake: the lake is cut out, and its missing points stay missing
++        let mut held = coast.clone();
++        held.projected_mask_polygons.clear();
++        held.field.values = (0..ny * nx).map(|i| if i % nx >= 18 && i != 10 * nx + 21 { f32::NAN } else { 90.0 }).collect();
++        mask_land_on_water_only_plane(&mut held).unwrap();
++        assert_eq!(held.projected_mask_polygons[0].rings.len(), 2, "the land and its lake, even-odd");
++        assert!(held.field.values[10 * nx + 20].is_nan(), "a missing point in a held lake keeps no value");
++        assert!(coast.field.values[3 * nx + 3].is_finite(), "a missing point at sea takes the nearest water value");
++        // a plane with nothing missing is untouched
++        let mut plain = request.clone();
++        plain.projected_mask_polygons.clear();
++        mask_land_on_water_only_plane(&mut plain).unwrap();
++        assert!(plain.projected_mask_polygons.is_empty());
++    }
++}
+diff --git a/tools/rustwx/crates/rustwx-products/src/non_ecape.rs b/tools/rustwx/crates/rustwx-products/src/non_ecape.rs
+index 306d581b..2edc8eca 100644
+--- a/tools/rustwx/crates/rustwx-products/src/non_ecape.rs
++++ b/tools/rustwx/crates/rustwx-products/src/non_ecape.rs
+@@ -627,6 +627,7 @@ fn prepare_non_ecape_hour(
+             None
+         } else {
+             let windowed_request = HrrrWindowedBatchRequest {
++                geographic_overlays: None,
+                 model: request.model,
+                 date_yyyymmdd: latest.cycle.date_yyyymmdd.clone(),
+                 cycle_override_utc: Some(latest.cycle.hour_utc),
+@@ -917,6 +918,7 @@ fn run_prepared_non_ecape_domain(
+ 
+     let windowed_request =
+         (!prepared.normalized.windowed_products.is_empty()).then(|| HrrrWindowedBatchRequest {
++            geographic_overlays: None,
+             model: request.model,
+             date_yyyymmdd: pinned_date.clone(),
+             cycle_override_utc: pinned_cycle,
+diff --git a/tools/rustwx/crates/rustwx-products/src/plot_design.rs b/tools/rustwx/crates/rustwx-products/src/plot_design.rs
+index f727cd90..0daf533e 100644
+--- a/tools/rustwx/crates/rustwx-products/src/plot_design.rs
++++ b/tools/rustwx/crates/rustwx-products/src/plot_design.rs
+@@ -460,6 +460,7 @@ pub fn operational_fill_scale_for_recipe_in(
+                 VerticalSelector::IsobaricHpa(250) => (-70.0, -29.0, 1.0, Some((-40.0, 70.0))),
+                 VerticalSelector::IsobaricHpa(300) => (-70.0, -29.0, 1.0, Some((-40.0, 70.0))),
+                 VerticalSelector::IsobaricHpa(500) => (-50.0, 6.0, 1.0, Some((-40.0, 70.0))),
++                VerticalSelector::IsobaricHpa(600) => (-45.0, 16.0, 1.0, Some((-40.0, 80.0))),
+                 VerticalSelector::IsobaricHpa(700) => (-40.0, 26.0, 1.0, Some((-40.0, 90.0))),
+                 VerticalSelector::IsobaricHpa(850) => (-40.0, 40.0, 5.0, Some((-40.0, 110.0))),
+                 _ => (-50.0, 50.5, 0.5, Some((-40.0, 120.0))),
+@@ -723,6 +724,12 @@ pub fn operational_contour_layer_for_values(
+             vertical: rustwx_core::VerticalSelector::IsobaricHpa(700),
+             ..
+         } => operational_height_contour_policy(range_step(100.0, 401.0, 6.0)),
++        // 600 hPa stands near 4,200 m: 330-510 dam covers the polar winter to the tropics.
++        FieldSelector {
++            field: CanonicalField::GeopotentialHeight,
++            vertical: rustwx_core::VerticalSelector::IsobaricHpa(600),
++            ..
++        } => operational_height_contour_policy(range_step(330.0, 511.0, 6.0)),
+         FieldSelector {
+             field: CanonicalField::GeopotentialHeight,
+             vertical: rustwx_core::VerticalSelector::IsobaricHpa(850),
+diff --git a/tools/rustwx/crates/rustwx-products/src/viewer.rs b/tools/rustwx/crates/rustwx-products/src/viewer.rs
+index 0395dbb8..de343084 100644
+--- a/tools/rustwx/crates/rustwx-products/src/viewer.rs
++++ b/tools/rustwx/crates/rustwx-products/src/viewer.rs
+@@ -531,7 +531,7 @@ fn curated_headline(name: &str) -> Option<&'static str> {
+         "graupelnc" => Some("Graupel since start, liquid equivalent"),
+         "hailnc" => Some("Hail since start, liquid equivalent"),
+         "sst" => Some("Sea-surface temperature"),
+-        "seaice" => Some("Sea-ice concentration (edge at 15 per cent)"),
++        "seaice" => Some(SEA_ICE_TITLE),
+         "snow_level_ft" => Some("Snow level guide: wet-bulb 0 C height"),
+         _ => None,
+     }
+@@ -1273,6 +1273,15 @@ mod tests {
+         assert_eq!(ice.convert, UnitConvert::FractionToPercent);
+         assert!((ice.convert.apply(0.15) - 15.0).abs() < 1e-4);
+         assert!(ice.title.starts_with("Sea-ice concentration"));
++        // render-anywhere item 59: the pack is the map's darkest colour, far from the open sea (#eef4f9) and the
++        // land (#fafaf6), and the title says per cent.
++        assert!(ice.title.contains("per cent"));
++        let pack = match &ice.scale {
++            ColorScale::Discrete(scale) => *scale.colors.last().unwrap(),
++            other => panic!("sea ice is a discrete scale, {other:?}"),
++        };
++        let luminance = |c: Color| 0.2126 * f64::from(c.r) + 0.7152 * f64::from(c.g) + 0.0722 * f64::from(c.b);
++        assert!(luminance(pack) < 0.4 * luminance(Color::rgba(0xee, 0xf4, 0xf9, 255)), "pack {pack:?}");
+         let sst = curated_style_for_store_variable("wrf_sst", &derived, "K", ModelId::WrfGdex).unwrap();
+         assert_eq!(sst.title, "Sea-surface temperature");
+         let feet = curated_style_for_store_variable("wrf_snow_level_ft", &derived, "ft", ModelId::WrfGdex).unwrap();
+@@ -2199,12 +2208,21 @@ mod category_plane_regression {
+ /// Snow level (wet-bulb 0 C height, ft MSL): 500 ft bins from 2,000 to
+ /// 10,000 ft, purple-blue where snow reaches the plains, through green and
+ /// yellow to red where only the high peaks are cold enough.
++/// The sea-ice map's headline: the quantity, its unit and where the edge is drawn.
++pub const SEA_ICE_TITLE: &str = "Sea-ice concentration in per cent, ice edge at 15";
++
+ /// Sea-ice concentration, per cent, from the ice edge (15 per cent, where open water ends by the usual convention)
+-/// to 100; below 15 per cent is open water and draws nothing. Deep blue at the edge to white for solid pack.
++/// to 100; below 15 per cent is open water and draws nothing. Pale blue at the edge, deepening to navy for solid
++/// pack, so the pack is the strongest colour on the map and plainly unlike the open water (the pale sea) and the land
++/// (near white).
++///
++/// THE BREAKAGE THIS PREVENTS (render-anywhere item 59, Svalbard, 22 Nov 2026): the ramp ran deep blue at the edge to
++/// #f7fbff for 100 per cent, and the open sea is #eef4f9, so solid pack and open water were one colour and only the
++/// edge band told which side was ice.
+ fn sea_ice_concentration_style() -> StoreVariableStyle {
+     let levels = vec![15.0, 30.0, 45.0, 60.0, 75.0, 90.0, 100.0];
+-    let colors: Vec<Color> = [(0x2c, 0x5d, 0x9e), (0x4f, 0x86, 0xc0), (0x7d, 0xac, 0xd8), (0xa9, 0xcc, 0xe8),
+-        (0xd2, 0xe5, 0xf4), (0xf7, 0xfb, 0xff)]
++    let colors: Vec<Color> = [(0xc6, 0xdb, 0xef), (0x9e, 0xca, 0xe1), (0x6b, 0xae, 0xd6), (0x42, 0x92, 0xc6),
++        (0x21, 0x71, 0xb5), (0x08, 0x30, 0x6b)]
+         .iter()
+         .map(|&(r, g, b)| Color::rgba(r, g, b, 255))
+         .collect();
+@@ -2213,7 +2231,7 @@ fn sea_ice_concentration_style() -> StoreVariableStyle {
+     apply_probe_static_design(&mut request);
+     request.legend.mode = LegendMode::Thresholds;
+     StoreVariableStyle {
+-        title: "Sea-ice concentration (edge at 15 per cent)".to_string(),
++        title: SEA_ICE_TITLE.to_string(),
+         display_units: "%".to_string(),
+         convert: UnitConvert::FractionToPercent,
+         scale: request.scale,
+diff --git a/tools/rustwx/crates/rustwx-products/src/windowed.rs b/tools/rustwx/crates/rustwx-products/src/windowed.rs
+index 33c6aa94..f21239be 100644
+--- a/tools/rustwx/crates/rustwx-products/src/windowed.rs
++++ b/tools/rustwx/crates/rustwx-products/src/windowed.rs
+@@ -574,6 +574,11 @@ pub struct HrrrWindowedBatchRequest {
+     /// Where these frames came from, for the headline parenthetical.
+     #[serde(default)]
+     pub title_provenance: TitleProvenance,
++    /// gpuwm addition: the same `--overlays` payload the hourly maps draw (a cyclone's track and centres, the
++    /// graticule, the caller's lines and points). THE BREAKAGE THIS PREVENTS (render-anywhere item 44, 22 Nov 2026):
++    /// the wind swath of a tropical-cyclone view rendered no track, though every hourly map of the view rendered it.
++    #[serde(default, skip_serializing_if = "Option::is_none")]
++    pub geographic_overlays: Option<crate::geographic_overlays::MapOverlays>,
+ }
+ 
+ impl HrrrWindowedBatchRequest {
+@@ -1241,6 +1246,7 @@ fn sampling_windowed_request(
+     use_cache: bool,
+ ) -> HrrrWindowedBatchRequest {
+     HrrrWindowedBatchRequest {
++        geographic_overlays: None,
+         model,
+         date_yyyymmdd: String::new(),
+         cycle_override_utc: None,
+@@ -1633,6 +1639,25 @@ pub fn render_windowed_products_from_store_grids(
+     Ok(run_hrrr_windowed_batch_from_prepared(request, &prepared)?.products)
+ }
+ 
++/// The request's `--overlays` payload drawn on one windowed map, as every hourly map of the view draws it. THE
++/// BREAKAGE THIS PREVENTS (render-anywhere item 44, 22 Nov 2026): the wind swath of a tropical-cyclone view rendered no
++/// track, though the door passes the same overlays to the whole series render.
++pub(crate) fn apply_windowed_overlays(
++    render_request: &mut MapRenderRequest,
++    request: &HrrrWindowedBatchRequest,
++    lat_deg: &[f32],
++    lon_deg: &[f32],
++    projection: Option<&rustwx_core::GridProjection>,
++    target_ratio: f64,
++) -> Result<(), String> {
++    match request.geographic_overlays.as_ref() {
++        Some(overlays) => {
++            overlays.apply(render_request, lat_deg, lon_deg, projection, request.domain.bounds, target_ratio)
++        }
++        None => Ok(()),
++    }
++}
++
+ /// Shared-timing placeholder for store-rendered windowed batches: nothing
+ /// was fetched or decoded, so every counter is zero and every fetch list
+ /// empty.
+@@ -1770,6 +1795,15 @@ fn run_hrrr_windowed_batch_from_prepared_with_total_start(
+                         )
+                         .map_err(thread_windowed_error)?;
+                     }
++                    apply_windowed_overlays(
++                        &mut render_request,
++                        request,
++                        &computed.field.grid.lat_deg,
++                        &computed.field.grid.lon_deg,
++                        projection,
++                        target_ratio,
++                    )
++                    .map_err(thread_windowed_error)?;
+                     let save_timing = save_png_profile_with_options(
+                         &render_request,
+                         &output_path,
+diff --git a/tools/rustwx/crates/rustwx-products/src/windowed/tests.rs b/tools/rustwx/crates/rustwx-products/src/windowed/tests.rs
+index bb6acbfd..d065d032 100644
+--- a/tools/rustwx/crates/rustwx-products/src/windowed/tests.rs
++++ b/tools/rustwx/crates/rustwx-products/src/windowed/tests.rs
+@@ -156,6 +156,7 @@ fn windowed_render_request_uses_modern_map_chrome() {
+         scale: rustwx_render::ColorScale::Discrete(crate::windowed_decoder::qpf_scale()),
+     };
+     let request = HrrrWindowedBatchRequest {
++        geographic_overlays: None,
+         model: ModelId::Hrrr,
+         date_yyyymmdd: "20260424".to_string(),
+         cycle_override_utc: Some(22),
+@@ -260,6 +261,7 @@ fn windowed_render_request_carries_the_maps_inverse_raster_projection() {
+         scale: rustwx_render::ColorScale::Discrete(crate::windowed_decoder::qpf_scale()),
+     };
+     let request = HrrrWindowedBatchRequest {
++        geographic_overlays: None,
+         model: ModelId::Gfs,
+         date_yyyymmdd: "20260920".to_string(),
+         cycle_override_utc: Some(0),
+@@ -342,6 +344,7 @@ fn a_locally_imported_windowed_title_names_its_grid() {
+         scale: rustwx_render::ColorScale::Discrete(crate::windowed_decoder::qpf_scale()),
+     };
+     let request = HrrrWindowedBatchRequest {
++        geographic_overlays: None,
+         model: ModelId::WrfGdex,
+         date_yyyymmdd: "20260801".to_string(),
+         cycle_override_utc: Some(8),
+@@ -423,6 +426,7 @@ fn windowed_render_request_labels_fixed_window_instead_of_requested_end_hour() {
+         scale: rustwx_render::ColorScale::Discrete(crate::windowed_decoder::rh2m_scale(true)),
+     };
+     let request = HrrrWindowedBatchRequest {
++        geographic_overlays: None,
+         model: ModelId::Hrrr,
+         date_yyyymmdd: "20260424".to_string(),
+         cycle_override_utc: Some(0),
+@@ -581,3 +585,77 @@ fn full_longitude_envelope_keeps_windowed_grid_uncropped() {
+     assert!(point_in_geographic_bounds(179.99, 37.0, narrow));
+     assert!(!point_in_geographic_bounds(-92.0, 37.0, narrow));
+ }
++
++/// render-anywhere item 44 (the Samoa low, 22 Nov 2026): the wind swath rendered no track though the hourly maps did.
++#[test]
++fn a_windowed_map_draws_the_overlays_the_hourly_maps_draw() {
++    let shape = rustwx_core::GridShape::new(2, 2).unwrap();
++    let grid = rustwx_core::LatLonGrid::new(shape, vec![-12.0, -12.0, -13.0, -13.0], vec![-171.0, -170.0, -171.0, -170.0])
++        .unwrap();
++    let field = rustwx_core::Field2D::new(rustwx_core::ProductKey::named("wind"), "kt", grid, vec![10.0, 20.0, 30.0, 40.0])
++        .unwrap();
++    let computed = crate::windowed_decoder::ComputedWindowedField {
++        field,
++        title: "10 m wind run max".to_string(),
++        metadata: HrrrWindowedProductMetadata {
++            strategy: "test".to_string(),
++            contributing_forecast_hours: vec![1, 2, 3],
++            window_hours: None,
++        },
++        scale: rustwx_render::ColorScale::Discrete(crate::windowed_decoder::qpf_scale()),
++    };
++    let overlays: crate::geographic_overlays::MapOverlays = serde_json::from_str(
++        r#"{"lines": [{"points": [[-12.5, -170.8], [-12.4, -170.5], [-12.3, -170.2]]}],
++            "points": [{"lat": -12.3, "lon": -170.2}], "labels": [{"lat": -12.3, "lon": -170.2, "text": "997 hPa"}]}"#,
++    )
++    .unwrap();
++    let mut request = HrrrWindowedBatchRequest {
++        geographic_overlays: Some(overlays),
++        model: ModelId::WrfGdex,
++        date_yyyymmdd: "20261122".to_string(),
++        cycle_override_utc: Some(12),
++        forecast_hour: 3,
++        source: SourceId::Gdex,
++        domain: DomainSpec::new("tropical-cyclone", (-171.0, -170.0, -13.0, -12.0)),
++        out_dir: PathBuf::new(),
++        cache_root: PathBuf::new(),
++        use_cache: false,
++        products: vec![HrrrWindowedProduct::Wind10mRunMax],
++        output_width: 1200,
++        output_height: 900,
++        png_compression: PngCompressionMode::Default,
++        place_label_overlay: None,
++        subtitle_left_suffix: None,
++        subtitle_right_override: None,
++        title_provenance: TitleProvenance::default(),
++    };
++    let projected = ProjectedMap {
++        projected_x: vec![0.0, 1.0, 0.0, 1.0],
++        projected_y: vec![1.0, 1.0, 0.0, 0.0],
++        extent: rustwx_render::ProjectedExtent { x_min: 0.0, x_max: 1.0, y_min: 0.0, y_max: 1.0 },
++        lines: Vec::new(),
++        polygons: Vec::new(),
++        inverse_raster_projection: None,
++    };
++    let build = |request: &HrrrWindowedBatchRequest| {
++        build_windowed_render_request(
++            HrrrWindowedProduct::Wind10mRunMax, &computed, request, &projected, "20261122", 12, 3, ModelId::WrfGdex,
++            SourceId::Gdex,
++        )
++    };
++    let mut drawn = build(&request);
++    let (lines, points, labels) =
++        (drawn.projected_lines.len(), drawn.projected_points.len(), drawn.projected_place_labels.len());
++    apply_windowed_overlays(&mut drawn, &request, &computed.field.grid.lat_deg, &computed.field.grid.lon_deg, None, 4.0 / 3.0)
++        .unwrap();
++    assert_eq!(drawn.projected_lines.len(), lines + 1, "the track");
++    assert_eq!(drawn.projected_points.len(), points + 1, "the centre");
++    assert_eq!(drawn.projected_place_labels.len(), labels + 1, "the label");
++    // with no overlays the map is drawn as before
++    request.geographic_overlays = None;
++    let mut plain = build(&request);
++    let before = plain.projected_lines.len();
++    apply_windowed_overlays(&mut plain, &request, &computed.field.grid.lat_deg, &computed.field.grid.lon_deg, None, 4.0 / 3.0)
++        .unwrap();
++    assert_eq!(plain.projected_lines.len(), before);
++}
+diff --git a/tools/rustwx/crates/rustwx-render/src/lib.rs b/tools/rustwx/crates/rustwx-render/src/lib.rs
+index 54569e1d..4f5609f6 100644
+--- a/tools/rustwx/crates/rustwx-render/src/lib.rs
++++ b/tools/rustwx/crates/rustwx-render/src/lib.rs
+@@ -669,6 +669,8 @@ impl RustRenderer {
+                         let (centered, shift_x) = center_horizontal_canvas_content(
+                             &image,
+                             opts.presentation.canvas_background,
++                            // the middle half of the map rectangle: clear of the header and its descenders
++                            image_timing.map_y + image_timing.map_h / 4..image_timing.map_y + image_timing.map_h * 3 / 4,
+                         );
+                         moved_x += shift_x;
+                         centered
+diff --git a/tools/rustwx/crates/rustwx-render/src/render.rs b/tools/rustwx/crates/rustwx-render/src/render.rs
+index 11b0d293..54f33aa7 100644
+--- a/tools/rustwx/crates/rustwx-render/src/render.rs
++++ b/tools/rustwx/crates/rustwx-render/src/render.rs
+@@ -5917,32 +5917,50 @@ fn pixel_matches_background(px: image::Rgba<u8>, background: Rgba) -> bool {
+ /// (positive = rightward).  gpuwm addition (VENDOR.md): this is the pass
+ /// every regional domain-framed panel takes, so until it reported its
+ /// shift no regional panel could publish a georeference at all.
++///
++/// The margins balanced are those of `map_rows` (the middle of the map rectangle: the frame, the field, the colour bar
++/// and its labels); the header above is moved with them but not counted, and the move is held so the header stays on the
++/// canvas. THE BREAKAGE THIS PREVENTS (render-anywhere item 15, the Western Cape core zoom and any tall window, 22 Nov
++/// 2026): a narrow frame's header widens to the left of the frame until its text fits, so balancing the whole
++/// content put the header-and-map group in the middle and the map right of it, with the left third of the picture
++/// empty. A frame as wide as its header (every wide window) has the same margins either way and is not moved
++/// differently.
+ pub(crate) fn center_horizontal_canvas_content(
+     img: &RgbaImage,
+     background: Rgba,
++    map_rows: std::ops::Range<u32>,
+ ) -> (RgbaImage, i64) {
+     if img.width() <= 2 {
+         return (img.clone(), 0);
+     }
+ 
+-    let mut min_x = img.width();
+-    let mut max_x = 0;
+-    for y in 0..img.height() {
+-        for x in 0..img.width() {
+-            if !pixel_matches_background(*img.get_pixel(x, y), background) {
+-                min_x = min_x.min(x);
+-                max_x = max_x.max(x);
++    let bounds = |rows: std::ops::Range<u32>| {
++        let mut min_x = img.width();
++        let mut max_x = 0;
++        for y in rows {
++            for x in 0..img.width() {
++                if !pixel_matches_background(*img.get_pixel(x, y), background) {
++                    min_x = min_x.min(x);
++                    max_x = max_x.max(x);
++                }
+             }
+         }
+-    }
+-
+-    if min_x > max_x {
++        (min_x <= max_x).then_some((min_x, max_x))
++    };
++    let map_rows = map_rows.start.min(img.height())..map_rows.end.min(img.height());
++    let map_top = map_rows.start;
++    let Some((min_x, max_x)) = bounds(map_rows).or_else(|| bounds(0..img.height())) else {
+         return (img.clone(), 0);
+-    }
++    };
+ 
+     let left_margin = min_x;
+     let right_margin = img.width().saturating_sub(max_x).saturating_sub(1);
+-    let shift = (right_margin as i64 - left_margin as i64) / 2;
++    let mut shift = (right_margin as i64 - left_margin as i64) / 2;
++    if let Some((header_min, header_max)) = bounds(0..map_top) {
++        let room_left = -i64::from(header_min);
++        let room_right = i64::from(img.width()) - 1 - i64::from(header_max);
++        shift = shift.clamp(room_left.min(0), room_right.max(0));
++    }
+     if shift == 0 {
+         return (img.clone(), 0);
+     }
+diff --git a/tools/rustwx/crates/rustwx-render/src/render/tests.rs b/tools/rustwx/crates/rustwx-render/src/render/tests.rs
+index eb0f86f0..2eebb156 100644
+--- a/tools/rustwx/crates/rustwx-render/src/render/tests.rs
++++ b/tools/rustwx/crates/rustwx-render/src/render/tests.rs
+@@ -998,7 +998,7 @@ fn center_horizontal_canvas_content_balances_outer_margins() {
+         img.put_pixel(x, 1, Rgba::BLACK.to_image_rgba());
+     }
+ 
+-    let (centered, shift) = center_horizontal_canvas_content(&img, bg);
++    let (centered, shift) = center_horizontal_canvas_content(&img, bg, 0..0);
+     let mut min_x = centered.width();
+     let mut max_x = 0;
+     for y in 0..centered.height() {
+@@ -2541,3 +2541,46 @@ fn dimensionless_units_carry_no_colorbar_label() {
+         assert_eq!(crate::legend_units_label(units).as_deref(), Some(units));
+     }
+ }
++
++/// render-anywhere item 15 (the Western Cape core zoom and a tall California window, 22 Nov 2026): the header of a
++/// narrow frame hangs left of it, and balancing the whole content left the map right of centre with the left third
++/// empty. The map's own rows are balanced now; the header moves with them and stays on the canvas. A content block
++/// whose header is no wider than its map is moved exactly as before.
++#[test]
++fn a_narrow_map_is_centred_on_its_own_rows_not_its_header() {
++    let bg = Rgba::new(247, 248, 250);
++    let ink = image::Rgba([20, 20, 20, 255]);
++    let mut img = RgbaImage::from_pixel(1200, 900, bg.to_image_rgba());
++    // header rows 10-60 from x 16 to 730; map frame and bar rows 80-860 from x 387 to 808
++    for y in 10..60 {
++        for x in 16..=730 {
++            img.put_pixel(x, y, ink);
++        }
++    }
++    for y in 80..860 {
++        for x in 387..=808 {
++            img.put_pixel(x, y, ink);
++        }
++    }
++    let (_, whole) = center_horizontal_canvas_content(&img, bg, 0..0);
++    let (centered, shift) = center_horizontal_canvas_content(&img, bg, 80..860);
++    let left = (0..1200).find(|&x| centered.get_pixel(x, 400) == &ink).unwrap();
++    let right = (0..1200).rev().find(|&x| centered.get_pixel(x, 400) == &ink).unwrap();
++    assert!(whole > 150, "balancing the header put the map {whole} px right");
++    assert!((left as i64 - (1199 - right as i64)).abs() <= 2, "the map is centred: {left}..{right}, shift {shift}");
++    let header_left = (0..1200).find(|&x| centered.get_pixel(x, 30) == &ink).unwrap();
++    assert_eq!(header_left as i64, 16 + shift, "the header moves with the map and stays on the canvas");
++    // a wide map under a narrower header: the same move as before
++    let mut wide = RgbaImage::from_pixel(1200, 900, bg.to_image_rgba());
++    for y in 10..60 {
++        for x in 100..=700 {
++            wide.put_pixel(x, y, ink);
++        }
++    }
++    for y in 80..860 {
++        for x in 40..=1100 {
++            wide.put_pixel(x, y, ink);
++        }
++    }
++    assert_eq!(center_horizontal_canvas_content(&wide, bg, 80..860).1, center_horizontal_canvas_content(&wide, bg, 0..0).1);
++}
+diff --git a/tools/rustwx/crates/rusty-weather/src/render_all.rs b/tools/rustwx/crates/rusty-weather/src/render_all.rs
+index f148857b..ea00d3f9 100644
+--- a/tools/rustwx/crates/rusty-weather/src/render_all.rs
++++ b/tools/rustwx/crates/rusty-weather/src/render_all.rs
+@@ -681,6 +681,7 @@ pub fn render_windowed_products(
+     )?;
+     let compute_ms = compute_started.elapsed().as_millis();
+     let windowed_request = HrrrWindowedBatchRequest {
++        geographic_overlays: config.geographic_overlays.clone(),
+         model: config.model,
+         date_yyyymmdd: config.date_yyyymmdd.clone(),
+         cycle_override_utc: Some(config.cycle_utc),
+diff --git a/tools/rustwx/crates/rusty-weather/src/store_render.rs b/tools/rustwx/crates/rusty-weather/src/store_render.rs
+index a0f3bc99..6d9ab48d 100644
+--- a/tools/rustwx/crates/rusty-weather/src/store_render.rs
++++ b/tools/rustwx/crates/rusty-weather/src/store_render.rs
+@@ -379,6 +379,45 @@ pub struct GenericRenderedVariable {
+ /// from the decoded plane itself rather than the writer-recorded tile
+ /// statistics (`stats_2d`), because this lane always decodes the full
+ /// plane anyway and the vendored rw-store predates the stats reader.
++/// A `var:` map's headline: the quantity, then the view's name and spacing in parentheses when the batch names them,
++/// as every named product's headline does.
++pub fn generic_variable_title(
++    quantity: String,
++    provenance: &rustwx_products::shared_context::TitleProvenance,
++) -> String {
++    match provenance.title_parenthetical() {
++        Some(label) => format!("{quantity} ({label})"),
++        None => quantity,
++    }
++}
++
++#[cfg(test)]
++mod generic_variable_title_tests {
++    use super::*;
++
++    /// render-anywhere verify-3 note (22 Nov 2026): the sea-surface, sea-ice and snow-level maps were the only maps of
++    /// a run whose title did not say which view and spacing they were.
++    #[test]
++    fn a_var_map_title_names_its_view() {
++        let view = rustwx_products::shared_context::TitleProvenance::LocalImport {
++            grid_label: Some("South Pacific 3.7-101 km".to_string()),
++        };
++        assert_eq!(
++            generic_variable_title("Sea-surface temperature".to_string(), &view),
++            "Sea-surface temperature (South Pacific 3.7-101 km)"
++        );
++        let catalog = rustwx_products::shared_context::TitleProvenance::SourceCatalog;
++        assert_eq!(generic_variable_title("Sea-surface temperature".to_string(), &catalog), "Sea-surface temperature");
++    }
++}
++
++/// A stored plane the converter writes over water only (missing on land): the sea-surface temperature and the sea
++/// ice (rw-mpas `history::sea_surface_over_water`).
++pub fn is_water_only_plane(variable: &str) -> bool {
++    let name = variable.strip_prefix("wrf_").unwrap_or(variable).to_ascii_lowercase();
++    matches!(name.as_str(), "sst" | "seaice" | "xice")
++}
++
+ pub fn render_generic_store_variable(
+     source: &StoreFieldSource,
+     config: &super::StoreRenderConfig,
+@@ -474,7 +513,10 @@ pub fn render_generic_store_variable(
+         .apply_to_request(&mut request);
+     request.width = config.output_width;
+     request.height = config.output_height;
+-    request.title = Some(style.title);
++    // The view's name and spacing, as every named product's headline carries them (`MSLP / 10m Winds (Core zoom
++    // 3.1-5.5 km)`). THE BREAKAGE THIS PREVENTS (render-anywhere, verify-3 note, 22 Nov 2026): the sea-surface, sea-ice
++    // and snow-level maps were the only maps of a run whose title did not say which view they were.
++    request.title = Some(generic_variable_title(style.title, &config.title_provenance));
+     request.cbar_tick_step = style.cbar_tick_step;
+     request.render_density = style.colormap_options.render_density;
+     request.legend = style.colormap_options.legend;
+@@ -488,6 +530,9 @@ pub fn render_generic_store_variable(
+     request.projected_lines = projected.lines;
+     request.projected_polygons = projected.polygons;
+     request.inverse_raster_projection = projected.inverse_raster_projection;
++    if is_water_only_plane(variable) {
++        rustwx_products::direct::mask_land_on_water_only_plane(&mut request)?;
++    }
+     // gpuwm addition (VENDOR.md): publish the panel's own transform with
+     // EXACTLY the arguments the `build_projected_map_with_projection`
+     // call above took, so the georeference the save path emits can never
+diff --git a/tools/rustwx/crates/rw-wrfbatch/src/wrf_column_planes.rs b/tools/rustwx/crates/rw-wrfbatch/src/wrf_column_planes.rs
+index 62f22cda..14351df8 100644
+--- a/tools/rustwx/crates/rw-wrfbatch/src/wrf_column_planes.rs
++++ b/tools/rustwx/crates/rw-wrfbatch/src/wrf_column_planes.rs
+@@ -264,6 +264,9 @@ pub(crate) fn planned_store_selectors(options: &WrfProcessOptions) -> Vec<FieldS
+         .collect()
+ }
+ 
++/// The converter's simulated infrared brightness temperature on the mesh cells (rw-mpas `IR_TB`, K).
++pub(crate) const MESH_CELL_IR_VARIABLE: &str = "IR_TB";
++
+ /// A column's native fields for one frame, read once and shared by every
+ /// plane that needs them.
+ struct Columns {
+@@ -769,6 +772,23 @@ pub(crate) fn push_column_planes(
+                 let slices: Vec<&[f64]> = ice.iter().map(|q| q.as_slice()).collect();
+                 ice_water_path(&slices, layer_mass.as_deref().expect("set above"), nz, cells)
+             }
++            // The converter's brightness temperature, computed on the mesh's own cells and remapped linearly, when the
++            // frame carries it (rw-mpas `IR_TB`). THE BREAKAGE THIS PREVENTS (render-anywhere item 19, 22 Nov 2026):
++            // computed here per render pixel from interpolated cloud, the answer is a step, so cloud edges followed
++            // the mesh triangles: cell-sized polygons on coarse cells, steps on 3 km cells. A WRF file has no such
++            // variable and is computed here as before.
++            ColumnPlaneKind::SimulatedInfrared if file.has_var(MESH_CELL_IR_VARIABLE) => {
++                match file.read_var(MESH_CELL_IR_VARIABLE, timeidx) {
++                    Ok(values) if values.len() == cells => values.iter().map(|v| *v as f32).collect(),
++                    _ => {
++                        fields.notes.push(format!(
++                            "{} skipped: {MESH_CELL_IR_VARIABLE} is not a {cells}-point plane",
++                            plane.store_name
++                        ));
++                        continue;
++                    }
++                }
++            }
+             ColumnPlaneKind::SimulatedInfrared => {
+                 let (Some(cloud_water), Some(water_vapour)) =
+                     (read_volume("QCLOUD"), read_volume("QVAPOR"))
+diff --git a/tools/rustwx/crates/rw-wrfbatch/src/wrf_process.rs b/tools/rustwx/crates/rw-wrfbatch/src/wrf_process.rs
+index cde0997c..474a3a1f 100644
+--- a/tools/rustwx/crates/rw-wrfbatch/src/wrf_process.rs
++++ b/tools/rustwx/crates/rw-wrfbatch/src/wrf_process.rs
+@@ -3849,7 +3849,7 @@ fn push_canonical(
+ /// of the canonical 37-level ladder the volumes interpolate, so publishing
+ /// them is a copy of existing certified planes, never a second
+ /// interpolation.
+-const ISOBARIC_RECIPE_LEVELS_HPA: [u16; 7] = [200, 250, 300, 500, 700, 850, 925];
++const ISOBARIC_RECIPE_LEVELS_HPA: [u16; 8] = [200, 250, 300, 500, 600, 700, 850, 925];
+ 
+ /// Publish the chart-recipe levels of the interpolated `*_iso` volumes as
+ /// canonical selector planes (`geopotential_height_500hpa`, ...).  Values
+diff --git a/tools/rustwx/vendor/sharppyrs/src/panels/hodo.rs b/tools/rustwx/vendor/sharppyrs/src/panels/hodo.rs
+index b8122a7a..877bc7d6 100644
+--- a/tools/rustwx/vendor/sharppyrs/src/panels/hodo.rs
++++ b/tools/rustwx/vendor/sharppyrs/src/panels/hodo.rs
+@@ -315,6 +315,15 @@ fn draw_hodo_trace(p: &Painter, g: &Geom, prof: &Profile) -> bool {
+ fn draw_smv(p: &Painter, g: &Geom, fonts: &Fonts, prof: &Profile, style: &SkewTStyle) {
+     let (rstu, rstv, lstu, lstv) = prof.srwind;
+     if !qc(rstu) || !qc(lstu) {
++        if prof.storm_readouts_withheld() {
++            p.text(
++                g.pt(15.0, g.hgt - 36.0),
++                Align2::LEFT_TOP,
++                crate::profile::STORM_READOUTS_LEFT_OUT,
++                fonts.critical.clone(),
++                CRIT_TEXT_COLOR,
++            );
++        }
+         return;
+     }
+     let stroke = Stroke::new(1.0, style.fg_color);
+diff --git a/tools/rustwx/vendor/sharppyrs/src/profile.rs b/tools/rustwx/vendor/sharppyrs/src/profile.rs
+index e2e7edf4..40fb0ded 100644
+--- a/tools/rustwx/vendor/sharppyrs/src/profile.rs
++++ b/tools/rustwx/vendor/sharppyrs/src/profile.rs
+@@ -130,6 +130,23 @@ pub struct Profile {
+     location_footprint: Option<LocationFootprint>,
+ }
+ 
++/// Ground above this (m) with no CAPE gets no storm read-outs: the 0-6 km layer of a summit is the jet stream, and a
++/// Bunkers motion of 72 kt there names no storm (render-anywhere items 33 and 64; the products door's soundings,
++/// rw_hex_points, keep the same rule).
++pub const STORM_READOUT_MAX_GROUND_M: f64 = 3000.0;
++/// The most-unstable CAPE (J/kg) under which a summit column counts as having none.
++pub const STORM_READOUT_MIN_CAPE: f64 = 25.0;
++/// What the window says in place of the storm read-outs.
++pub const STORM_READOUTS_LEFT_OUT: &str = "No storm read-outs: no CAPE, ground above 3000 m";
++
++/// THE BREAKAGE THIS PREVENTS (render-anywhere item 64, verify-3, 22 Nov 2026): a click on Everest at 15Z (ground
++/// 410 hPa, no CAPE) showed "Bunkers Right 276/72 kt", "SFC-3km SRH 238" and the supercell and SHIP panels: the jet
++/// stream as storm numbers. Any summit, any hemisphere; a column with CAPE, or ground below 3,000 m, is unchanged.
++fn storm_readouts_withheld_for(inner: &sharprs::Profile, mucape: f64) -> bool {
++    let ground_m = inner.hght.get(inner.sfc).copied().unwrap_or(f64::NAN);
++    ground_m > STORM_READOUT_MAX_GROUND_M && !(mucape >= STORM_READOUT_MIN_CAPE)
++}
++
+ fn clean(v: &[f64], missing: f64) -> Vec<f64> {
+     v.iter()
+         .map(|x| {
+@@ -210,6 +227,15 @@ impl Profile {
+             ));
+         }
+ 
++        // Item 33's rule in the click window (render-anywhere item 64): above 3,000 m of ground with no CAPE the storm
++        // motion, and every helicity and storm-relative number built on it, is left out.
++        let srwind = if storm_readouts_withheld_for(&inner, mupcl.bplus) {
++            right_esrh = f64::NAN;
++            (f64::NAN, f64::NAN, f64::NAN, f64::NAN)
++        } else {
++            srwind
++        };
++
+         let mlr = indices::max_lapse_rate(
+             &inner,
+             Some(2000.0),
+@@ -243,6 +269,13 @@ impl Profile {
+         }
+     }
+ 
++    /// Whether this column's storm read-outs are left out: ground above [`STORM_READOUT_MAX_GROUND_M`] with
++    /// most-unstable CAPE under [`STORM_READOUT_MIN_CAPE`] J/kg. Its Bunkers motion is then missing, and with it every
++    /// helicity, storm-relative wind and composite built on that motion.
++    pub fn storm_readouts_withheld(&self) -> bool {
++        storm_readouts_withheld_for(&self.inner, self.mupcl.bplus)
++    }
++
+     /// Attach or clear the sampled area represented by this profile.
+     pub fn set_location_footprint(&mut self, footprint: Option<LocationFootprint>) {
+         self.location_footprint = footprint;
+@@ -368,3 +401,36 @@ mod tests {
+         assert!(LocationFootprint::new(35.0, f64::NAN, 36.0, -98.0).is_none());
+     }
+ }
++
++#[cfg(test)]
++mod storm_readout_tests {
++    use super::*;
++
++    /// A cold, dry column with a jet aloft (the Everest click at 15Z, 22 Nov 2026: ground 410 hPa, no CAPE, 70+ kt
++    /// at 6 km), with its ground at `ground_hpa` and `ground_m`.
++    fn summit_column(ground_hpa: f64, ground_m: f64) -> SoundingData {
++        let pres: Vec<f64> = (0..24).map(|k| ground_hpa * (-450.0 * k as f64 / 8000.0).exp()).collect();
++        let hght: Vec<f64> = (0..24).map(|k| ground_m + 450.0 * k as f64).collect();
++        let tmpc: Vec<f64> = (0..24).map(|k| -24.0 - 2.0 * k as f64).collect();
++        let dwpc: Vec<f64> = tmpc.iter().map(|t| t - 25.0).collect();
++        let wdir = vec![270.0; 24];
++        let wspd: Vec<f64> = (0..24).map(|k| 30.0 + 3.0 * k as f64).collect();
++        SoundingData { pres, hght, tmpc, dwpc, wdir, wspd, omeg: None, latitude: Some(27.99), longitude: Some(86.93),
++                       missing: None }
++    }
++
++    /// render-anywhere item 64 (verify-3, 22 Nov 2026): the click window printed "Bunkers Right 276/72 kt" and
++    /// "SFC-3km SRH 238" on Everest, the jet stream as storm numbers.
++    #[test]
++    fn a_summit_with_no_cape_has_no_storm_motion() {
++        let summit = Profile::new(summit_column(410.0, 7300.0)).expect("profile");
++        assert!(summit.storm_readouts_withheld());
++        assert!(summit.srwind.0.is_nan() && summit.srwind.2.is_nan(), "{:?}", summit.srwind);
++        let derived = crate::derived::DerivedParams::compute(&summit);
++        assert!(derived.srh1km.is_nan() && derived.srh3km.is_nan(), "{} {}", derived.srh1km, derived.srh3km);
++        // the same shear over low ground keeps its storm motion (the rule reads the ground, not the shear)
++        let low = Profile::new(summit_column(1000.0, 100.0)).expect("profile");
++        assert!(!low.storm_readouts_withheld());
++        assert!(low.srwind.0.is_finite(), "{:?}", low.srwind);
++    }
++}

@@ -1,0 +1,51 @@
+{
+  "source": "gpuwm/core/kernels/tc_waves.cu",
+  "source_sha256": "a878e542572412c026352812e68738537a225854be19bc23d7184ccdf3276d07",
+  "scalar_type": "float",
+  "kernels": [
+    {
+      "name": "tc_fetch_waves",
+      "tl_name": "tc_fetch_waves_tl",
+      "ad_name": "tc_fetch_waves_ad",
+      "args": [
+        {"name": "u10", "type": "float", "role": "in", "array_id": 0},
+        {"name": "v10", "type": "float", "role": "in", "array_id": 1},
+        {"name": "ust", "type": "float", "role": "in", "array_id": 2},
+        {"name": "land", "type": "float", "role": "in", "array_id": 3},
+        {"name": "hs", "type": "float", "role": "inout", "array_id": 4},
+        {"name": "phase", "type": "float", "role": "inout", "array_id": 5},
+        {"name": "diss", "type": "float", "role": "out"},
+        {"name": "slope", "type": "float", "role": "out"},
+        {"name": "z0", "type": "float", "role": "out"},
+        {"name": "fetch", "type": "float", "role": "passive_scalar"},
+        {"name": "flo", "type": "float", "role": "passive_scalar"},
+        {"name": "fhi", "type": "float", "role": "passive_scalar"},
+        {"name": "bins", "type": "int", "role": "passive_scalar"},
+        {"name": "n", "type": "int", "role": "passive_scalar"}
+      ]
+    },
+    {
+      "name": "tc_spectral_waves",
+      "tl_name": "tc_spectral_waves_tl",
+      "ad_name": "tc_spectral_waves_ad",
+      "args": [
+        {"name": "e", "type": "float", "role": "in", "array_id": 0},
+        {"name": "f", "type": "float", "role": "in", "array_id": 1},
+        {"name": "df", "type": "float", "role": "in", "array_id": 2},
+        {"name": "k", "type": "float", "role": "in", "array_id": 3},
+        {"name": "moments", "type": "float", "role": "in", "array_id": 4},
+        {"name": "depth", "type": "float", "role": "in", "array_id": 5},
+        {"name": "hs", "type": "float", "role": "in", "array_id": 6},
+        {"name": "tp", "type": "float", "role": "in", "array_id": 7},
+        {"name": "ust", "type": "float", "role": "in", "array_id": 8},
+        {"name": "phase", "type": "float", "role": "out"},
+        {"name": "diss", "type": "float", "role": "out"},
+        {"name": "slope", "type": "float", "role": "out"},
+        {"name": "rough", "type": "float", "role": "out"},
+        {"name": "nf", "type": "int", "role": "passive_scalar"},
+        {"name": "nd", "type": "int", "role": "passive_scalar"},
+        {"name": "n", "type": "int", "role": "passive_scalar"}
+      ]
+    }
+  ]
+}

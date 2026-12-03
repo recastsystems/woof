@@ -26,6 +26,66 @@ The card margin is charged once after the sum. Preflight verifies layout
 ownership, file hashes, device assignments and admission, then runs the ordinary
 host preflight. It does not construct rank stacks or establish identity.
 
+On the MPAS physics route, one rank alone on its card is priced by a ledger of
+the arrays that rank holds (`woof.hex.mpasphys.rank_ledger`, rows in
+`data/mpas-rank-ledger.v1.json`), from the real partition: the columns the rank
+owns and the columns it holds with its three halo rings. Each term names an
+array group, what it scales with and where its number was measured. The resident
+physics fields and the output diagnostics buffers are the numbers every run
+writes into `native-physics-receipt.rankN.json`; the rest is what measured cards
+held beyond those. The ledger gives two sizes. A rank's comfortable size is what
+its card shows when it has room, cached work arrays included; what it needs is
+that less the cached work arrays a measured run completed without. The door
+refuses a card with less free than the rank needs, and says so on stderr and in
+`device-memory-admission.json` (`admitted_below_comfortable_bytes`) when it
+admits a rank under its comfortable size; such a run returns cached work arrays
+at physics boundaries by itself.
+
+The receipt-backed row was measured with the 0.7.0 tree on RTX PRO 6000 cards
+(97,887 MiB), mesoscale_reference, 55 levels, fast numerics, one rank process
+per card: the 24 km globe (x1.1024002) on 2 and 4 cards, the 15 km globe
+(x1.2621442) on 4 (its fullest card held 84,194 MiB) and on 3 (every card filled, and the run completed), and the variable globe
+g2b (537,346 cells, a 3 km cap) on 2 and 4. Since 0.7.0 a rank process lets go
+of each halo round's fields once the round's fence is queued; before, a rank
+kept every step's halo temporaries and held 5 to 12 GB more a card (the 0.6.2
+row is kept in the file as the record). The largest term is split by what its
+arrays scale with, from an allocation census: arrays with a level dimension
+follow the init's level count, more or fewer; arrays without one do not. A
+suite or build with measured splits of its own is a row in that file.
+
+Process ranks of an WOOF-route suite (tempo_edmf) are priced by their own row
+of the same file (`rank_ledger.arwen_rank_ledger`): a part per card, a part per
+local column and level, the suite's scalar blocks (its species count from the
+physics backend row) and the monotonic limiter's scratch for the species a pass
+the schedule will use. The levels are read from the init. A 127-level 15 km
+rank on 8 cards fits a 96 GB card at one species a pass and not at seven.
+
+Every door that states how many cards an MPAS-route globe needs, or how much
+memory each card needs, reads the same ledger, so their answers cannot drift
+apart and all move together when its rows are refitted: the forecast door (the real
+partition), the plan (`woof hex global ... --stage plan`, its `cards` entry:
+the fewest cards whose largest rank fits each visible card's free memory, with
+every count's price), `woof hex mesh-plan` (`card_fit.predict` and its
+by-card list), the ensemble door's `--cards-per-member auto`, and the box
+lease size (`cards.lease`: the largest rank's comfortable size). Before the
+partition is built, the largest rank's owned and local columns are estimated
+from the cell count (`rank_ledger.largest_rank`, fitted on the door's real
+partitions of the 24, 15 and 13 km globes; no real rank is above it). One card
+is the one-member curve, not the ledger. Ask the plan for the count on your
+cards rather than reading one from this page.
+
+Every one of those doors keeps the same margin over a rank's price as the
+one-card door keeps over a run's peak: 10 % (`rank_ledger.margin_fraction`).
+A split whose ranks would fill their cards to the top is not a default: on
+empty 96 GB cards the doors answer 2 cards for 24 km, 4 for 15 km, 5 for 13 km
+and 8 for 10 km. The explicit `--memory-margin FRACTION` lowers the share for
+one run (the door prints a warning): 15 km then runs on 3 cards (it completed
+with every card at 96.5 to 97.0 GB), and the refusal names the largest
+fraction that admits. A rank that fills its card returns cached blocks at
+every physics boundary and can die on its first extra product pass, history
+frame or physics step. The same rule holds for WOOF-route ranks: tempo_edmf
+at 15 km and 127 levels on 8 cards is admitted only with the override.
+
 `--samehost-reference boundary-fingerprints.jsonl` compares reconstructed owned
 regions with a single-card reference at each recorded boundary. With a
 reference the default interval is one step. Without a reference the default is
@@ -74,8 +134,9 @@ The forecast door forwards `--checkpoint-hours 3` and `--restart-from CHECKPOINT
 ## Ranks on several hosts
 
 `woof hex forecast ... --hosts hostA:0,hostB:0` runs one rank process per
-listed card on the MPAS-physics route, across machines (cards `a-b`, or joined
-with `+`). The command runs on the first host, which holds rank 0 and writes
+listed card across machines (cards `a-b`, or joined with `+`), on either physics
+route: the MPAS-physics route, and since 0.7.0 the engine-column route
+(`tempo_edmf` and the WOOF-ArWen suites; its own section is below). The command runs on the first host, which holds rank 0 and writes
 every output file. The door starts every other host with `ssh`
 (`WOOF_HEX_MULTIHOST_SSH` replaces the ssh command, for example to start it
 inside a card queue), so each host needs the same installation, inputs and
@@ -92,6 +153,56 @@ the first and `WOOF_HEX_MULTIHOST_HOST_INDEX=N` on each other one, with the same
 `MASTER_ADDR` (the first host's address), `MASTER_PORT` and
 `WOOF_HEX_MULTIHOST_TOKEN` on all. `local0:0,local1:0` runs two virtual hosts on
 one machine; their halos still take NCCL's network path.
+
+### The engine-column route across hosts (`tempo_edmf` and the WOOF-ArWen suites)
+
+Since 0.7.0 `--hosts` also runs the engine-column (WOOF-physics) route, whose
+process ranks used to share one host's memory. Each other host starts only its
+own ranks. Each rank takes its whole request from rank 0 over TCP (its sliced
+inputs and the forecast process's run-time registrations), and halos go over
+NCCL. The other hosts write their logs beside the output, in `<out>.multihost/`.
+Install NCCL on every host with the extra:
+
+```sh
+pip install "recast-woof[multihost]"     # nvidia-nccl-cu12; [nccl-cu13] on CUDA 13
+```
+
+The door names a missing NCCL before it starts any other host. The exact
+two-machine command of the 16-card proof, run on host A:
+
+```sh
+export LD_LIBRARY_PATH=/opt/amazon/ofi-nccl/lib:/opt/amazon/efa/lib:$LD_LIBRARY_PATH FI_PROVIDER=efa  # AWS EFA
+woof hex forecast --mesh hex-x1.2621442-native --grid <grid> --static <static> --init <init> \
+  --orographic-statistics <oro> --start-time 2026-11-25_12:00:00 --hours 3 --dt 90 \
+  --history-every-minutes 180 --out <out> --scratch <scratch> --no-products \
+  --physics-suite=tempo_edmf --hosts hostA:0-7,hostB:0-7
+```
+
+**What must be the same on both machines:**
+- the installation, at the same path;
+- every input file named on the command line (init, grid, static, orography and the mesh rows), at the same path;
+- the parent folders of `--out` and `--scratch`.
+
+The `GPUWM_*`, `NCCL_*`, `FI_*` and `OMP_*` variables are passed to the other host.
+Host B must accept ssh from host A without a password.
+
+**Whether halos took the fast interconnect:** run with `NCCL_DEBUG=INFO`.
+`NET/Libfabric/0/GDRDMA` (AWS EFA) or `NET/IB` (InfiniBand) means the fast path;
+`NET/Socket` means TCP. The door also prints one warning line when no NCCL network
+plugin is on `LD_LIBRARY_PATH`.
+
+Measured on 26 Nov 2026: 15 km (x1.2621442), 127 levels, `tempo_edmf`, 3 h, fast
+numerics, two machines of 8 RTX PRO 6000 (96 GB) each over EFA, compared with 8
+ranks on one such machine. Each run was done once; the receipts are kept.
+
+| | 16 ranks, two machines | 8 ranks, one machine |
+|---|---|---|
+| seconds per step (median of steps 2-120) | 2.49 | 4.9 |
+| fullest card | 71.2 GiB | 94.9 GiB |
+| rank time waiting in stream syncs | 7.9 % | - |
+
+On the same card type, 2 ranks on two hosts (real or virtual) wrote the same
+words as one card at 60 km (0 of 520,361,496 values different).
 
 `--checkpoint-hours` seals rank shards on every host: rank 0's under `--out`,
 each other host's under its own `--out/.multihost/host<N>/` when the door

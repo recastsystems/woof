@@ -114,9 +114,11 @@ extern "C" __global__ void rrtmgp_gas_optics(
   const int col = cell_id / nlay;
   const int lay = cell_id - col * nlay;
   const int minor_slots = (max(nminor_lower, nminor_upper) + 3) & ~3;
+#ifndef GPUWM_AD_MODE
   extern __shared__ float s_storage[];
   float* s_scaling = s_storage + (threadIdx.x / 32)
       * (minor_slots + 8 * nflav);
+#endif
 
   const int npressk = npres + 1;
   const float avogad = 6.02214076e23f;
@@ -166,6 +168,7 @@ extern "C" __global__ void rrtmgp_gas_optics(
     // expression, two divisions each.  The block computes each exactly once.
     // Same expression, same operand order, same bits.
     const int nminor = iatm == 0 ? nminor_lower : nminor_upper;
+#ifndef GPUWM_AD_MODE
     for (int mm = threadIdx.x % 32; mm < nminor; mm += 32) {
       const int im = idx_minor[mm];
       float scaling = (im == 0 ? col_dry
@@ -214,6 +217,7 @@ extern "C" __global__ void rrtmgp_gas_optics(
         s_flavor[f].fm1 = fm1;
     }
     __syncwarp();
+#endif
 
     for (int gpt = threadIdx.x % 32; gpt < ngpt; gpt += 32) {
       const int iflav = gpoint_flavor[iatm * ngpt + gpt];
@@ -225,7 +229,33 @@ extern "C" __global__ void rrtmgp_gas_optics(
 #pragma unroll
       for (int itemp = 0; itemp < 2; ++itemp) {
         const int jtr = jt + itemp;
+#ifndef GPUWM_AD_MODE
         const RRTMGPFlavorWeights weights = s_flavor[iflav * 2 + itemp];
+#else
+        RRTMGPFlavorWeights weights;
+        {
+          const int gas1 = flavor[iflav * 2];
+          const int gas2 = flavor[iflav * 2 + 1];
+          const float ref1 = vmr_ref[(iatm * (ngas + 1) + gas1) * ntemp + jtr];
+          const float ref2 = vmr_ref[(iatm * (ngas + 1) + gas2) * ntemp + jtr];
+          const float ratio = ref1 / ref2;
+          const float col1 = (gas1 == 0) ? col_dry
+              : vmr[cell * (ngas + 1) + gas1] * col_dry;
+          const float col2 = (gas2 == 0) ? col_dry
+              : vmr[cell * (ngas + 1) + gas2] * col_dry;
+          const float cmix_v = __fmaf_rn(ratio, col2, col1);
+          const float eta = cmix_v > 2.0f * 1.17549435e-38f
+              ? col1 / cmix_v : 0.5f;
+          const float loceta = eta * (neta - 1);
+          const int je_v = min((int)loceta, neta - 2);
+          const float feta = loceta - truncf(loceta);
+          const float wt = itemp == 0 ? 1.0f - ftemp : ftemp;
+          weights.cmix = cmix_v;
+          weights.je = je_v;
+          weights.fm0 = __fmul_rn(__fsub_rn(1.0f, feta), wt);
+          weights.fm1 = __fmul_rn(feta, wt);
+        }
+#endif
         cmix[itemp] = weights.cmix;
         je[itemp] = weights.je;
         fm[0][itemp] = weights.fm0;
@@ -252,7 +282,22 @@ extern "C" __global__ void rrtmgp_gas_optics(
       for (int q = mstart[gpt]; q < q_end; ++q) {
         const int m = mlist[q];
         const int gs = limits[m * 2];
+#ifndef GPUWM_AD_MODE
         const float scaling = s_scaling[m];
+#else
+        const int im = idx_minor[m];
+        float scaling = (im == 0 ? col_dry
+            : vmr[cell * (ngas + 1) + im] * col_dry);
+        if (density[m]) {
+          scaling *= 0.01f * p / t;
+          const int iscale = idx_scaling[m];
+          if (iscale > 0) {
+            const float special = vmr[cell * (ngas + 1) + iscale]
+                                  / (1.0f + h2o_vmr);
+            scaling *= complement[m] ? 1.0f - special : special;
+          }
+        }
+#endif
         const int kk = starts[m] + (gpt - gs);
         const float minor01 = __fmaf_rn(fm[0][0],
             kminor[k2_index(jt, je[0], kk, neta, nk)],
@@ -330,7 +375,9 @@ extern "C" __global__ void rrtmgp_gas_optics_reference(
   if (cell_id >= ncol * nlay) return;
   const int col = cell_id / nlay;
   const int lay = cell_id - col * nlay;
+#ifndef GPUWM_AD_MODE
   extern __shared__ float s_scaling[];
+#endif
 
   const int npressk = npres + 1;
   const float avogad = 6.02214076e23f;
@@ -380,6 +427,7 @@ extern "C" __global__ void rrtmgp_gas_optics_reference(
     // expression, two divisions each.  The block computes each exactly once.
     // Same expression, same operand order, same bits.
     const int nminor = iatm == 0 ? nminor_lower : nminor_upper;
+#ifndef GPUWM_AD_MODE
     for (int mm = threadIdx.x; mm < nminor; mm += blockDim.x) {
       const int im = idx_minor[mm];
       float scaling = (im == 0 ? col_dry
@@ -396,6 +444,7 @@ extern "C" __global__ void rrtmgp_gas_optics_reference(
       s_scaling[mm] = scaling;
     }
     __syncthreads();
+#endif
 
     for (int gpt = threadIdx.x; gpt < ngpt; gpt += blockDim.x) {
       const int iflav = gpoint_flavor[iatm * ngpt + gpt];
@@ -445,7 +494,22 @@ extern "C" __global__ void rrtmgp_gas_optics_reference(
       for (int q = mstart[gpt]; q < q_end; ++q) {
         const int m = mlist[q];
         const int gs = limits[m * 2];
+#ifndef GPUWM_AD_MODE
         const float scaling = s_scaling[m];
+#else
+        const int im = idx_minor[m];
+        float scaling = (im == 0 ? col_dry
+            : vmr[cell * (ngas + 1) + im] * col_dry);
+        if (density[m]) {
+          scaling *= 0.01f * p / t;
+          const int iscale = idx_scaling[m];
+          if (iscale > 0) {
+            const float special = vmr[cell * (ngas + 1) + iscale]
+                                  / (1.0f + h2o_vmr);
+            scaling *= complement[m] ? 1.0f - special : special;
+          }
+        }
+#endif
         const int kk = starts[m] + (gpt - gs);
         const float kval =
             fm[0][0] * kminor[k2_index(jt,     je[0],     kk, neta, nk)]

@@ -376,21 +376,25 @@ def target_from_mesh(
     narrowed by hand, left 1,750 of the cut's cells outside the intermediate.  Those cells interpolated
     nothing, and case 7 stopped on "temperature extrapolation above the first-guess column top" and "1528
     nonpositive soil temperatures".  The box here is asymmetric: each side keeps the margin where the source
-    has ground and gives it up where it does not, and the door refuses, by count, a mesh whose own cells the
-    source does not cover.
+    has ground and gives it up where it does not, and the door refuses, by count, a mesh whose own cells and
+    edges the source does not cover.
+
+    THE EDGES (21 Nov 2026, a 30 km hrrrv5 region from HRRR 2024-04-27T00): a limited-area mesh's outermost edges,
+    the outer face of its specified zone, lie half a ring cell past the outermost cell centres, and the init and
+    the boundaries interpolate u at them.  A box that misses them leaves u = 1e30 there (seven east edges of that
+    region, 120,714 nonfinite words when the boundary contract was minted).  A packaged source's box always
+    counted the edges; the projected road (HRRR) counted cells only, so its box missed them wherever it was
+    trimmed to the source or the ring cells are wider than twice the margin.  Every road counts both.
     """
 
     if not spacing_deg > 0.0:
         raise IntermediateRefusal(f"--spacing-deg {spacing_deg} is not positive")
     lat, lon = mesh_cell_degrees(grid)
     counts = {"cells": int(lat.size)}
-    if row is None:
-        # Packaged exports authenticate both cell and edge stencils. Outer
-        # edges can extend beyond a cell-only box on coarse regional meshes.
-        edge_lat, edge_lon = _mesh_point_degrees(grid, "Edge")
-        counts["edges"] = int(edge_lat.size)
-        lat = np.concatenate((lat, edge_lat))
-        lon = np.concatenate((lon, edge_lon))
+    edge_lat, edge_lon = _mesh_point_degrees(grid, "Edge")
+    counts["edges"] = int(edge_lat.size)
+    lat = np.concatenate((lat, edge_lat))
+    lon = np.concatenate((lon, edge_lon))
     centre, relative = _relative_longitudes(lon)
     stencil = STENCIL_POINTS * spacing_deg
     lat_margin = float(margin_km) / KM_PER_DEG
@@ -406,7 +410,7 @@ def target_from_mesh(
                           dlat=spacing_deg, dlon=spacing_deg,
                           nx=int(round((east_rel - west_rel) / spacing_deg)) + 1,
                           ny=int(round((north - south) / spacing_deg)) + 1)
-    # The box the cells themselves need: every cell with its interpolation stencil.
+    # The box the mesh itself needs: every cell and edge with its interpolation stencil.
     need = {"south": float(lat.min()) - stencil, "north": float(lat.max()) + stencil,
             "west_rel": float(relative.min()) - stencil, "east_rel": float(relative.max()) + stencil,
             "centre": centre}
@@ -418,21 +422,23 @@ def target_from_mesh(
     except IntermediateRefusal as refusal:
         source_grid, x0, x1, y0, y1 = _source_window_limits(row)
         x, y = _native_positions(source_grid, lat, lon)
-        beyond = int(((x < x0) | (x > x1) | (y < y0) | (y > y1)).sum())
-        if not beyond:
+        beyond = ((x < x0) | (x > x1) | (y < y0) | (y > y1))
+        if not beyond.any():
             raise
         raise IntermediateRefusal(
-            f"{beyond} of the {lat.size} cells of {grid} lie outside what {row.name} can interpolate (its "
-            f"native grid less the decoder's halo); an init over them would read no meteorology there.  Cut the "
-            f"mesh inside {row.description or row.name}") from refusal
-    outside = cells_outside(target, lat, lon)
-    if outside:
+            f"{_points_text(beyond, counts)} of {grid} lie outside what {row.name} can interpolate (its "
+            f"native grid less the decoder's halo); an init over them would read no meteorology there and the "
+            f"boundaries would carry u = 1e30 on those edges.  Cut the mesh inside "
+            f"{row.description or row.name}") from refusal
+    outside = cells_outside_mask(target, lat, lon)
+    if outside.any():
         raise IntermediateRefusal(
-            f"{outside} of the {lat.size} cells of {grid} lie outside what {row.name} can interpolate (its "
+            f"{_points_text(outside, counts)} of {grid} lie outside what {row.name} can interpolate (its "
             f"native grid less the decoder's halo); an init over them would read no meteorology there "
-            f"(case 7 stops on temperature extrapolation or nonpositive soil temperatures).  Cut the mesh "
-            f"inside {row.description or row.name}")
-    basis = {"from_grid": str(grid), "cells": int(lat.size),
+            f"(case 7 stops on temperature extrapolation or nonpositive soil temperatures) and the boundaries "
+            f"would carry u = 1e30 on those edges.  Cut the mesh inside {row.description or row.name}")
+    basis = {"from_grid": str(grid), **counts,
+             # The reach of the cells and edges together (the edges' outer face is the mesh's outline).
              "cells_deg": {"south": float(lat.min()), "north": float(lat.max()),
                            "west": west_longitude(centre + float(relative.min())),
                            "east": west_longitude(centre + float(relative.max()))},
@@ -440,16 +446,31 @@ def target_from_mesh(
     return target, basis
 
 
-def cells_outside(target: LatLonTarget, lat: np.ndarray, lon: np.ndarray, *,
-                  stencil_points: int = STENCIL_POINTS) -> int:
-    """How many cells lack ``stencil_points`` target points on every side of them inside the box."""
+def _points_text(mask: np.ndarray, counts: Mapping[str, int]) -> str:
+    """'N of the C cells and M of the E edges' for a mask over cells followed by edges."""
+
+    cells = int(counts["cells"])
+    return (f"{int(mask[:cells].sum())} of the {cells} cells and {int(mask[cells:].sum())} of the "
+            f"{int(counts.get('edges', 0))} edges")
+
+
+def cells_outside_mask(target: LatLonTarget, lat: np.ndarray, lon: np.ndarray, *,
+                       stencil_points: int = STENCIL_POINTS) -> np.ndarray:
+    """Which points lack ``stencil_points`` target points on every side of them inside the box."""
 
     x = ((lon - target.west) % 360.0) / target.dlon
     y = (lat - target.south) / target.dlat
     eps = 1e-9
     inside = ((x >= stencil_points - eps) & (x <= target.nx - 1 - stencil_points + eps)
               & (y >= stencil_points - eps) & (y <= target.ny - 1 - stencil_points + eps))
-    return int((~inside).sum())
+    return ~inside
+
+
+def cells_outside(target: LatLonTarget, lat: np.ndarray, lon: np.ndarray, *,
+                  stencil_points: int = STENCIL_POINTS) -> int:
+    """How many cells lack ``stencil_points`` target points on every side of them inside the box."""
+
+    return int(cells_outside_mask(target, lat, lon, stencil_points=stencil_points).sum())
 
 
 def mesh_cells_outside_met(met: Path, mesh: Path) -> dict[str, Any] | None:
@@ -1823,9 +1844,10 @@ def add_lbc_parser(commands: Any) -> None:
     parser.add_argument("--oned-underflow", choices=("preserve", "reproduce-ifx-ftz"), default="preserve")
     parser.add_argument("--physics-mode", choices=("correct", "exact"), default="correct",
                         help="correct (default): boundary winds extrapolate like the initial conditions "
-                             "(IN4) and every boundary file must carry its valid time (IN5); exact: "
+                             "(IN4), every boundary file must carry its valid time (IN5) and first-guess "
+                             "relative humidity below 0 is read as 0 (IN6); exact: "
                              "native init_atmosphere v8.4.2 case 9.  An rw_mpas_lbc without "
-                             "--physics-mode writes case 9 and the door receipt names IN4/IN5 as gaps")
+                             "--physics-mode writes case 9 and the door receipt names IN4-IN6 as gaps")
     parser.add_argument("--lbc-exe", type=Path, default=None, metavar="FILE")
     parser.add_argument("--workers", type=int, default=None, metavar="N",
                         help="rw_mpas_lbc processes writing boundary times at once (default: one per time, "
@@ -1886,6 +1908,10 @@ def _run_producer_lbc(arguments: argparse.Namespace, producer, grid: Path) -> in
         raise IntermediateRefusal(
             f"the intermediates in {arguments.met_dir} do not cover {arguments.start_time}..{arguments.stop_time} "
             "at both ends; a boundary series with a missing end freezes the boundary there without saying so")
+    # The producer's case 9 reads its row's own switch (use_spechumd true: SPECHUMD, else RH).
+    refusal = first_guess_moisture_refusal([path for _, path in times], "yes")
+    if refusal:
+        raise IntermediateRefusal(refusal)
     out_dir = Path(arguments.out_dir).expanduser().absolute()
     try:
         record = run_rrfs_lbc(producer, init=grid, intervals=[(f"{t:%Y-%m-%d_%H:%M:%S}", p) for t, p in times],
@@ -1896,6 +1922,9 @@ def _run_producer_lbc(arguments: argparse.Namespace, producer, grid: Path) -> in
     except RrfsInitError as error:
         raise IntermediateRefusal(str(error)) from error
     files = [Path(path) for path in record["files"]]
+    refusal = dry_boundary_refusal(files)
+    if refusal:
+        raise IntermediateRefusal(refusal)
     door_receipt = {
         "schema": "gpuwm-hex.lbc-door/v1", "route": "init-producer case 9",
         "physics_suite": arguments.physics_suite, "grid": str(grid), **record,
@@ -1923,6 +1952,78 @@ def _boundary_digests(times, files) -> dict[str, list[dict[str, Any]]]:
     return {"intermediates": [{"valid_time": f"{t:%Y-%m-%d_%H:%M:%S}", "path": str(p), "sha256": digests[p]}
                               for t, p in times],
             "files": [{"path": str(p), "bytes": p.stat().st_size, "sha256": digests[p]} for p in files]}
+
+
+#: Why a first guess must carry the moisture field its switch reads, and a boundary series never be dry (cited by both
+#: refusals below). The engine forms qv from SPECHUMD under --use-spechumd yes (falling back to RH when SPECHUMD is
+#: absent or all zero) and from RH under no, with nothing to say when that field is missing.
+DRY_FIRST_GUESS_DEFECT = (
+    "THE BREAKAGE THIS PREVENTS (woof hex 0.4.12 to 0.6.1 and the 0.7.0 candidate, found 29 Nov 2026, "
+    "`woof hex regional --point 46.25,-93.65 "
+    "--source rrfs --cycle 2026-11-25T18 --hours 3`): the GFS boundary files carried SPECHUMD and no RH while the "
+    "boundaries were built with --use-spechumd no, so every lbc_qv was 0 and the boundary zone dried out "
+    "(Minneapolis 2 m dewpoint 17 -> -93 F in 3 h)")
+
+
+def first_guess_moisture_refusal(mets: Sequence[Path], use_spechumd: str) -> str | None:
+    """Why ``mets`` cannot give qv under ``--use-spechumd use_spechumd``, or None.
+
+    Under ``no`` the engine reads RH only; under ``yes`` SPECHUMD, else RH. A file without the field the switch reads
+    gives qv = 0 everywhere (DRY_FIRST_GUESS_DEFECT); this reads the record headers only, never the values."""
+    from .errors import MpasPortError
+    from .wps_intermediate import WpsIntermediateReader
+
+    for met in mets:
+        try:
+            with WpsIntermediateReader(Path(met)) as reader:
+                names = {field.field for field in reader.iter_fields(load_values=False)}
+        except (MpasPortError, OSError, ValueError):
+            continue  # not a readable intermediate: the engine that reads it refuses it by its own words
+        refusal = moisture_switch_refusal(met, names, use_spechumd)
+        if refusal:
+            return refusal
+    return None
+
+
+def moisture_switch_refusal(met: Any, names: Any, use_spechumd: str | None) -> str | None:
+    """Why the switch ``--use-spechumd use_spechumd`` reads no moisture from an intermediate holding the fields
+    ``names`` although it carries some, or None: under ``no`` with SPECHUMD and no RH. (``yes`` falls back to RH; a
+    boundary series with no moisture at all is refused once written, by :func:`dry_boundary_refusal`.)"""
+    names = set(names)
+    if use_spechumd == "no" and "RH" not in names and "SPECHUMD" in names:
+        return (f"{met} carries SPECHUMD and no RH, and --use-spechumd no forms water vapour from RH only: every qv "
+                f"would be 0; the source row's first guess for this road must say use_spechumd yes. "
+                f"{DRY_FIRST_GUESS_DEFECT}")
+    return None
+
+
+def dry_boundary_refusal(files: Sequence[Path]) -> str | None:
+    """Why the written boundary files cannot be used: one whose ``lbc_qv`` is 0 at every cell and level, or None.
+
+    Each such file is renamed ``<name>.dry-refused`` so no forecast reads it (DRY_FIRST_GUESS_DEFECT)."""
+    from netCDF4 import Dataset
+    import numpy as np
+
+    dry = []
+    for path in files:
+        try:
+            with Dataset(path) as dataset:
+                if "lbc_qv" not in dataset.variables:
+                    continue
+                values = np.asarray(dataset.variables["lbc_qv"][:], dtype=np.float64)
+        except OSError:
+            continue  # not a readable netCDF file: the forecast's own boundary reader refuses it
+        # Every value exactly 0: a moist series may hold a few tiny negative values on its outer ring (an RRFS
+        # preset run held down to -0.027 g/kg in 0.044 % of them at hour 0), and those are not this defect.
+        if values.size and not np.any(values):
+            dry.append(Path(path))
+    if not dry:
+        return None
+    for path in dry:
+        path.replace(path.with_name(path.name + ".dry-refused"))
+    return (f"{len(dry)} of {len(files)} boundary files have lbc_qv = 0 at every cell and level "
+            f"({', '.join(p.name for p in dry)}; renamed .dry-refused): a forecast from them dries its boundary zone. "
+            f"{DRY_FIRST_GUESS_DEFECT}")
 
 
 def run_lbc(arguments: argparse.Namespace) -> int:
@@ -1973,8 +2074,11 @@ def run_lbc(arguments: argparse.Namespace) -> int:
             f"--fg-interval-seconds is one number"
         )
     interval = gaps.pop()
+    refusal = first_guess_moisture_refusal([path for _, path in times], arguments.use_spechumd)
+    if refusal:
+        raise IntermediateRefusal(refusal)
     from .lbc_producer import lbc_physics_mode
-    physics, correct_record = lbc_physics_mode(engine, getattr(arguments, "physics_mode", "exact"))
+    physics, correct_record = lbc_physics_mode(engine, getattr(arguments, "physics_mode", "correct"))
     out_dir = Path(arguments.out_dir).expanduser().absolute()
     out_dir.mkdir(parents=True, exist_ok=True)
     receipt = out_dir / "lbc-receipt.json"
@@ -2046,9 +2150,15 @@ def run_lbc(arguments: argparse.Namespace) -> int:
             part_out.rmdir()
         receipt.write_text(json.dumps({"schema": "gpuwm-hex.lbc-engine-parts/v1", "parts": engine_receipts},
                                       indent=2) + "\n", encoding="utf-8", newline="\n")
+    if correct_record:
+        from .lbc_producer import engine_receipts_of, settle_lbc_record
+        correct_record = settle_lbc_record(correct_record, engine_receipts_of(receipt))
     files = sorted(out_dir.glob("lbc.*.nc"))
     if not files:
         raise IntermediateRefusal(f"rw_mpas_lbc exited 0 and wrote no lbc.*.nc into {out_dir}")
+    refusal = dry_boundary_refusal(files)
+    if refusal:
+        raise IntermediateRefusal(refusal)
     door_receipt = {
         "schema": "gpuwm-hex.lbc-door/v1",
         "engine": str(engine), "engine_sha256": sha256_file(engine),

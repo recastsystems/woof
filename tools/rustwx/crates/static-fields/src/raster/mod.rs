@@ -19,11 +19,12 @@
 //! GeoTIFF windows (i16, Interrupted Goode Homolosine via the recorded
 //! crs_override), plus the crate's own deflate-compressed GeoTIFF
 //! output for derived windows.  Decode dependencies: `miniz_oxide`
-//! (deflate), `weezl` (LZW), `sha2` (bound-raster verification), all
+//! (deflate), `weezl` (LZW), `sha2` (bound-raster verification) — all
 //! lockfile-pinned workspace residents; see `tools/rustwx/VENDOR.md`.
 
 pub mod geotiff;
 pub mod proj;
+pub mod vrt;
 pub mod warp;
 
 use crate::error::{Result, StaticError};
@@ -196,7 +197,7 @@ impl Crs {
 /// <= 1e-6 m before any warp uses them (validate-the-instrument).
 ///
 /// The hub is geographic degrees: `from` is inverted to lon/lat, `to`
-/// applied forward, exactly the pipeline PROJ builds for these CRS
+/// applied forward — exactly the pipeline PROJ builds for these CRS
 /// pairs (no datum shift exists between them, so PROJ's own pipeline
 /// is the ballpark lon/lat pass-through this reproduces).
 pub fn transform_points(

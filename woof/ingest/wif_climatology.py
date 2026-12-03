@@ -677,8 +677,19 @@ def wif_surface_emission(w_wif_now_level1, phb):
 
 
 def wif_fields_for_grid(climatology: WifClimatology, target_lat, target_lon,
-                        date_str, pb, phb, *, backend="rust"):
+                        date_str, pb, phb, *, backend="rust",
+                        above_top="refuse"):
     """The full pipeline: horizontal -> temporal -> orient -> vertical -> 2d.
+
+    ``above_top``: what a target level above the climatology's top level
+    gets.  ``"refuse"`` (WRF's real.exe, the default) raises.
+    ``"constant"`` gives it the column's top-level value, the constant
+    extrapolation the same call already makes below the deepest level: the
+    target pressure is raised to the column's top pressure where it lies
+    above it, so a grid with every level inside the climatology is
+    interpolated word for word as before.  The MPAS route takes it for a
+    lid above the climatology's top (the GFS v17 127-level grid, lid 79 km,
+    top layer at 1.2 Pa).
 
     Stage order is WRF's own: metgrid interpolates every monthly level
     horizontally first; real.exe then weights months to ``date_str``,
@@ -727,6 +738,12 @@ def wif_fields_for_grid(climatology: WifClimatology, target_lat, target_lon,
            for name in horiz}
     p_now, (w_now, i_now) = orient_bottom_up(
         now["pressure"], now["qnwfa"], now["qnifa"])
+    if above_top == "constant":
+        pb = np.maximum(np.asarray(pb, dtype=np.float32),
+                        np.asarray(p_now[-1], dtype=np.float32)[None])
+    elif above_top != "refuse":
+        raise WifClimatologyError(
+            f"above_top must be 'refuse' or 'constant', not {above_top!r}")
     nwfa = vertical(w_now, p_now, pb)
     nifa = vertical(i_now, p_now, pb)
     nwfa2d, nifa2d = wif_surface_emission(w_now[0], phb)

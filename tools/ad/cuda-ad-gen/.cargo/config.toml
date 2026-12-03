@@ -1,0 +1,7 @@
+# cuda-ad-gen has no external crates; the source replacement keeps
+# `cargo test --offline` from ever reaching crates.io, as for the other workspaces.
+[source.crates-io]
+replace-with = "vendored-sources"
+
+[source.vendored-sources]
+directory = "../../rustwx/vendor/crates-io"

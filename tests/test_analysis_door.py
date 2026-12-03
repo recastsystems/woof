@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import threading
 from datetime import datetime
 from pathlib import Path
 from types import SimpleNamespace
@@ -301,6 +302,11 @@ def no_diagnostics(monkeypatch):
     return calls
 
 
+def _door_threads() -> set:
+    """The door's reads beside its construction that are still running."""
+    return {thread for thread in threading.enumerate() if thread.name == "analysis-door-beside"}
+
+
 def _initialization(plan_path: Path, outdir: Path):
     outdir.mkdir(parents=True, exist_ok=True)
     return door.AnalysisInitialization(SimpleNamespace(lateral_boundaries=None), door.load_plan(plan_path),
@@ -431,8 +437,11 @@ def test_a_cycling_restart_applies_at_its_instant_once(tmp_path, run, no_diagnos
     # the leg's own checkpoint at that instant: the analysis is already in it
     own = tmp_path / "own.gpuwmrst"
     own.write_bytes(b"this leg after the analysis went in")
+    earlier = _door_threads()
     state, _ = leg(own)
     assert np.array_equal(state.mup, raw_fields(run / "wrfinput_d01")["MU"])
+    # that leg never read the rebuilt background, and its decode of it ended with the act all the same
+    assert _door_threads() <= earlier
 
 
 def test_a_restart_before_the_analysis_time_is_refused(tmp_path, run, no_diagnostics):
@@ -443,10 +452,14 @@ def test_a_restart_before_the_analysis_time_is_refused(tmp_path, run, no_diagnos
     state = _host_state(run / "wrfinput_d01")
     state.elapsed_seconds = 1800.0
     model, nodes = _tree(state)
+    earlier = _door_threads()
     with pytest.raises(door.AnalysisDoorRefusal, match="not before it"):
         _initialization(resolved["plan"], tmp_path / "w").after_restore(
             model=model, nodes=nodes, start_time=datetime(2022, 6, 13, 22), run_seconds=7200.0,
             restart=background)
+    # the background's decode started beside the construction ended with the refused act: nothing of
+    # this leg goes on starting rw_netcdf beside what the process does next
+    assert _door_threads() <= earlier
 
 
 def test_an_increment_the_runs_physics_does_not_carry_is_refused():

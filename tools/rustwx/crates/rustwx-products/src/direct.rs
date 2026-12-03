@@ -42,6 +42,13 @@ mod titles;
 mod types;
 pub use titles::{local_accumulation_window, local_accumulation_window_from_cycle};
 pub use types::AccumulationWindow;
+
+/// The component slugs of a product drawn as a composed canvas of several panels (`cloud_cover_levels`,
+/// `precipitation_type`), or `None` for a product drawn as one field. A composed canvas has no one field to draw as a
+/// bare frame; each of its panels is a product of its own that does.
+pub fn composed_panel_components(slug: &str) -> Option<&'static [&'static str]> {
+    composite::composite_panel_spec(slug).map(|spec| spec.component_slugs)
+}
 pub(crate) use batch::{
     prepare_direct_batch_from_loaded, run_direct_batch_from_loaded, run_direct_batch_from_prepared,
 };
@@ -59,7 +66,8 @@ use domain::{
 use fetch::{extract_direct_fetch_group_from_loaded, find_loaded_bytes_for_group};
 pub use planning::{
     FetchGroup, direct_recipe_is_time_invariant, direct_recipe_requires_explicit_opt_in,
-    store_direct_recipe_slugs, supported_direct_recipe_slugs,
+    direct_recipe_is_named_only, store_direct_recipe_slugs, store_direct_recipe_slugs_for_all,
+    supported_direct_recipe_slugs,
 };
 use planning::{
     PlannedDirectRecipe, canonical_fetch_product_for_selectors, group_direct_fetches,
@@ -408,7 +416,7 @@ pub fn render_direct_recipes_chunked_from_loader(
         if prepared.is_empty() {
             // Mirrors the unchunked pass: no projected map means no
             // renderable recipe in this chunk (and, in practice, none at
-            // all, a chunk only lacks maps when its fields are absent).
+            // all — a chunk only lacks maps when its fields are absent).
             continue;
         }
         completed.extend(render_cropped_direct_recipes(
@@ -946,10 +954,21 @@ fn render_direct_recipe(
         )?);
         render_request.geographic_bounds = Some(request.domain.bounds);
         apply_source_raster_policy(latest.source, &mut render_request);
+        // A cloud plane drawn as yes/no keeps its own title (plot_design::present_cloud_yes_no). THE BREAKAGE THIS
+        // PREVENTS (globe, 26 Nov 2026): the yes/no map and tiles were titled and named "Cloud Cover" again here.
+        let base_title = if render_request
+            .title
+            .as_deref()
+            .is_some_and(|t| t.contains(rustwx_models::CLOUD_YES_NO_MARK))
+        {
+            rustwx_models::cloud_yes_no_title(item.recipe.slug)
+        } else {
+            item.recipe.title
+        };
         render_request.title = Some(direct_title_for_planned_product(
             request,
             item.plan.product.as_ref(),
-            item.recipe.title,
+            base_title,
         ));
         render_request.subtitle_left =
             Some(request.subtitle_left_override.clone().unwrap_or_else(|| {
@@ -1233,6 +1252,8 @@ fn render_direct_composite_panel(
         panel_requests.push(panel_request);
     }
     let request_build_ms = request_build_start.elapsed().as_millis();
+    // Each member map to a second output, if one is installed (the data tiles; rustwx_render::sink).
+    rustwx_render::sink::offer_members(&panel_requests, spec.component_slugs, output_path);
 
     let title = direct_panel_title_for_request(request, recipe.title);
     let subtitle_left = request.subtitle_left_override.clone().unwrap_or_else(|| {

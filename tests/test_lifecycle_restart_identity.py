@@ -570,7 +570,10 @@ def test_a_real_same_run_duplicate_still_refuses(tmp_path):
     writers._episode_by_grid_id = {2: 1}
     writers._published_paths = set()
     writers._writers = {2: SimpleNamespace(submit=lambda *_a, **_k: None)}
-    node = SimpleNamespace(cfg=SimpleNamespace(grid_id=2),
+    # run: the native auxiliary switches a t = 0 submit reads, all off.
+    node = SimpleNamespace(cfg=SimpleNamespace(grid_id=2, run=SimpleNamespace(
+                               mean_diag=0, diurnal_diag=0,
+                               output_diagnostics=0, auxhist3_interval=0)),
                            clock=SimpleNamespace(tick_den=1),
                            state=SimpleNamespace())
 

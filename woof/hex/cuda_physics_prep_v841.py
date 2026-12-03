@@ -2663,7 +2663,15 @@ def _prepare_mpas_to_phys_body_v841(
     species_names = tuple(scalar_names)
     species_outputs = frozenset(f"{name}_p" for name in species_names)
     species_arrays = [output[f"{name}_p"] for name in species_names]
-    species_table = _device_pointer_table(cp, species_arrays)
+    from .turbo_controls import (
+        cache_ptr_tables_enabled as _cache_ptrs,
+        cached_uint64_table as _cached_u64,
+    )
+    species_table = (
+        _cached_u64(cp, [int(item.data.ptr) for item in species_arrays])
+        if _cache_ptrs()
+        else _device_pointer_table(cp, species_arrays)
+    )
 
     _launch(
         kernel_cache,
@@ -2811,43 +2819,58 @@ def _prepare_mpas_to_phys_body_v841(
             invalid,
         ),
     )
-    _launch(
-        kernel_cache,
-        "validate_prep_v841_f32",
-        ncells,
-        (
-            np.int32(nlev),
-            np.int32(ncells),
-            np.int32(nedges),
-            np.int32(geometry.max_edges),
-            np.int32(1 if post_rk_wsm6 else 0),
-            np.int32(prepare_winds),
-            np.int32(prepare_noahmp),
-            GRAVITY_F32,
-            RV_OVER_RD_F32,
-            geometry._edges_on_cell,
-            geometry._n_edges_on_cell,
-            geometry._coeffs_reconstruct,
-            geometry._lat_cell,
-            geometry._lon_cell,
-            state.scalars,
-            saved.theta_m,
-            saved.exner,
-            np.int32(len(species_names)),
-            species_table,
-            *(output[name] if output[name] is not None else np.uint64(0)
-              for name in _MASS_NONSPECIES_FIELDS),
-            *(output[name] for name in _INTERFACE_FIELDS),
-            *(output[name] for name in _SURFACE_FIELDS),
-            *(noahmp_output[name] if prepare_noahmp else np.uint64(0) for name in (
-                "dz8w", "qv_curr", "t_phy", "u_phy", "v_phy", "p8w"
-            )),
-            invalid,
-        ),
+    from .turbo_controls import (
+        defer_validation_word as _defer_word,
+        should_validate as _should_validate,
     )
-    started = time.perf_counter()
-    invalid_value = int(cp.asnumpy(invalid)[0])
-    validation = TransferStats(int(invalid.nbytes), time.perf_counter() - started)
+    _run_validate_prep = _should_validate()
+    if _run_validate_prep:
+        _launch(
+            kernel_cache,
+            "validate_prep_v841_f32",
+            ncells,
+            (
+                np.int32(nlev),
+                np.int32(ncells),
+                np.int32(nedges),
+                np.int32(geometry.max_edges),
+                np.int32(1 if post_rk_wsm6 else 0),
+                np.int32(prepare_winds),
+                np.int32(prepare_noahmp),
+                GRAVITY_F32,
+                RV_OVER_RD_F32,
+                geometry._edges_on_cell,
+                geometry._n_edges_on_cell,
+                geometry._coeffs_reconstruct,
+                geometry._lat_cell,
+                geometry._lon_cell,
+                state.scalars,
+                saved.theta_m,
+                saved.exner,
+                np.int32(len(species_names)),
+                species_table,
+                *(output[name] if output[name] is not None else np.uint64(0)
+                  for name in _MASS_NONSPECIES_FIELDS),
+                *(output[name] for name in _INTERFACE_FIELDS),
+                *(output[name] for name in _SURFACE_FIELDS),
+                *(noahmp_output[name] if prepare_noahmp else np.uint64(0) for name in (
+                    "dz8w", "qv_curr", "t_phy", "u_phy", "v_phy", "p8w"
+                )),
+                invalid,
+            ),
+        )
+    if _defer_word(
+        invalid,
+        site=("hexcore.prep.post_rk" if post_rk_wsm6 else "hexcore.prep.phase1"),
+        message="MPAS_to_physics CUDA preparation failed numeric/geometry validation",
+        error_cls=FloatingPointError,
+    ):
+        invalid_value = 0
+        validation = TransferStats(int(invalid.nbytes), 0.0)
+    else:
+        started = time.perf_counter()
+        invalid_value = int(cp.asnumpy(invalid)[0])
+        validation = TransferStats(int(invalid.nbytes), time.perf_counter() - started)
     if invalid_value != 0:
         # A refusal has to name what it refused.  The kernel sets one flag for
         # the whole launch, so the flag alone says "some column, some level,

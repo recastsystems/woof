@@ -849,7 +849,7 @@ def test_snow_above_the_plausibility_ceiling_refuses_with_its_numbers():
         preprocess_noah_soil(fields, soil_type=soil_type)
     message = str(refusal.value)
     assert "snow water" in message
-    assert "20000" in message
+    assert "32768" in message
     assert "60000" in message
     assert "kg m-2" in message
 

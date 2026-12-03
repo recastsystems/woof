@@ -216,10 +216,9 @@ def test_an_h100_is_refused_in_plain_words(installed, tmp_path, monkeypatch, cap
     assert 25_000 <= need <= 32_000   # the door's own need for this command (the row's, or its route's)
     words = words.replace(f"{need:,} MiB free", "NEED MiB free")
     assert words.startswith("row hrrrv5-q12.96.2890.n40.60w91.30 runs on NVIDIA Blackwell cards of compute "
-                            "capability 12.0 (GeForce RTX 50 series, RTX PRO Blackwell) only, and card N is a Hopper "
-                            "card (compute capability 9.0, as H100, H200, GH200). To run it, use a compute "
-                            "capability 12.0 card with at least NEED MiB free, for example GeForce RTX 5090 (32 GB) "
-                            "or RTX PRO 6000 Blackwell (96 GB)."), words
+                            "capability 12.0 only, and card N is a Hopper card (compute capability 9.0). To run it, "
+                            "use a compute capability 12.0 card with at least NEED MiB free, for example a 32 GB card "
+                            "or a 96 GB card."), words
     assert words.endswith("Nothing was downloaded") and installed == []
     assert "STARTED FRESH" not in capsys.readouterr().out
 
@@ -228,9 +227,9 @@ def test_the_storm_row_names_only_the_card_that_holds_it(installed, tmp_path, mo
     monkeypatch.setattr(d, "compute_capability", lambda card: "8.9")
     monkeypatch.setattr(d, "total_mib", lambda card: 97887)   # a 96 GB card of another family, so only the family is wrong
     monkeypatch.setattr(d, "free_mib", lambda card: 97000)
-    with pytest.raises(d.AdDoorError, match=r"card \S+ is an Ada Lovelace card \(compute capability 8\.9, as GeForce RTX "
-                                            r"40 series.*at least 96,600 MiB free, for example RTX PRO 6000 Blackwell "
-                                            r"\(96 GB\)\. \(Its derivative images are compiled for sm_120"):
+    with pytest.raises(d.AdDoorError, match=r"card \S+ is an Ada Lovelace card \(compute capability 8\.9\)"
+                                            r".*at least 96,600 MiB free, for example a 96 GB card\. "
+                                            r"\(Its derivative images are compiled for sm_120"):
         d.Context(_parse(["sensitivity", "--row", STORM, "--steps", "59", "--circle", "40.6,-91.3,150",
                           "--out", str(tmp_path / "o")]), "sensitivity")
     assert installed == []
@@ -251,7 +250,7 @@ def test_a_24gb_card_of_an_older_family_hears_its_family_before_its_size(install
 def test_card_family_words():
     assert rows.capability_of("sm_120") == "12.0" and rows.capability_of("sm_90") == "9.0"
     assert rows.capability_of("sm_100") == "10.0" and rows.capability_of("sm_90a") == "9.0"
-    assert rows.family_words("sm_80") == "an Ampere card (compute capability 8.0, as A100, A30)"
+    assert rows.family_words("sm_80") == "an Ampere card (compute capability 8.0)"
     assert rows.family_words("sm_53") == "a card of compute capability 5.3"
     for cc in ("7.0", "7.5", "8.0", "8.6", "8.9", "9.0", "10.0", "12.0"):
         assert rows.arch_of(cc) in rows.CARD_FAMILIES

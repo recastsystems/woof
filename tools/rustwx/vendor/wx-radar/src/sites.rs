@@ -3,7 +3,7 @@
 //! Provides a static table of operational NEXRAD (WSR-88D) sites and a lookup
 //! function by site identifier.
 //!
-//! Research/test radars (KOUN, KCRI) are excluded: use `--site` directly if needed.
+//! Research/test radars (KOUN, KCRI) are excluded — use `--site` directly if needed.
 
 use wx_field::RadarSite;
 

@@ -22,7 +22,10 @@ Only those two channels are removed.  A string literal that is not a
 docstring stays, because a read can legitimately go through one --
 ``getattr(cfg, "moist_cq", True)`` in ``woof/core/acoustic.py`` is such a
 read -- and blanking every string would fail real code for containing a
-string.
+string.  For the same reason a name the code BUILDS counts: an f-string or
+a ``+`` chain whose literal pieces spell at least eight identifier
+characters, such as ``getattr(cfg, f'auxhist{stream}_interval_s')``, reads
+every knob its pattern matches whole (``_constructed_names``).
 
 Two properties matter beyond correctness.  A claim cannot outlive the code
 that justified it -- delete the consuming read and this fails.  And each
@@ -44,6 +47,7 @@ from __future__ import annotations
 import argparse
 import ast
 import dataclasses
+import functools
 import io
 import re
 import sys
@@ -83,6 +87,12 @@ _UNIMPLEMENTED_BUT_CARRIED = {
     "nssl_3moment": (
         "carried on RunConfig so woof/core/nssl2_contract.py can refuse the "
         "three-moment branch BY NAME at validation; nothing integrates it"),
+    "shalwater_z0": (
+        "carried on RunConfig so the WRF v4.8.0 MYNN-SFC transcription "
+        "(woof/core/mynnsfc_b66187f.py) can hand the kernel WRF's off value "
+        "0, and so woof/config.py and validate_mynnsfc_b66187f can refuse "
+        "shalwater_z0 = 1 BY NAME: that branch reads the water_depth "
+        "bathymetry static, which no woof preparation produces"),
 }
 
 
@@ -190,6 +200,63 @@ def _python_code_without_prose(text: str) -> str:
     return "\n".join(lines)
 
 
+#: Literal characters a constructed name must spell before it can prove a
+#: read.  ``f"{name}_s"`` names nothing in particular; the shortest real
+#: one in the tree, ``stem + '_begin_s'``, spells eight.
+_CONSTRUCTED_NAME_MINIMUM_LITERAL = 8
+
+
+@functools.lru_cache(maxsize=64)
+def _constructed_names(text: str) -> tuple[re.Pattern, ...]:
+    """Names the code builds from literal pieces, as anchored patterns.
+
+    ``getattr(cfg, f'auxhist{stream}_interval_s')`` and
+    ``getattr(cfg, 'obs_no_pbl_nudge_' + suffix)`` read real knobs whose
+    full names are never spelled in one literal, so a literal search called
+    those reads missing.  Each f-string and each ``+`` chain of string
+    pieces becomes a pattern whose computed parts match one identifier
+    run.  Only code is walked: a docstring is a plain constant and a
+    comment is not in the tree, so prose still proves nothing.
+    """
+
+    try:
+        tree = ast.parse(text)
+    except (SyntaxError, ValueError) as error:
+        raise UnparseableCitation(str(error)) from error
+
+    def pieces(node):
+        if isinstance(node, ast.Constant) and isinstance(node.value, str):
+            return [node.value]
+        if isinstance(node, ast.JoinedStr):
+            out = []
+            for value in node.values:
+                out.extend(pieces(value) if isinstance(value, ast.Constant) else [None])
+            return out
+        if isinstance(node, ast.BinOp) and isinstance(node.op, ast.Add):
+            left, right = pieces(node.left), pieces(node.right)
+            if any(isinstance(p, str) for p in left + right):
+                return left + right
+        return [None]
+
+    patterns = []
+    nested = set()
+    for node in ast.walk(tree):
+        if isinstance(node, ast.BinOp) and isinstance(node.op, ast.Add):
+            # A chain is read whole, from its outermost ``+``.
+            nested.update((id(node.left), id(node.right)))
+        if id(node) in nested or not isinstance(node, (ast.JoinedStr, ast.BinOp)):
+            continue
+        parts = pieces(node)
+        literal = "".join(p for p in parts if isinstance(p, str))
+        if None not in parts or len(literal) < _CONSTRUCTED_NAME_MINIMUM_LITERAL:
+            continue
+        if not re.fullmatch(r"\w*", literal):
+            continue
+        patterns.append(re.compile("".join(
+            re.escape(p) if isinstance(p, str) else r"\w+" for p in parts)))
+    return tuple(patterns)
+
+
 def _code_without_prose(text: str, suffix: str) -> str:
     if suffix in {".py", ".pyi"}:
         return _python_code_without_prose(text)
@@ -284,7 +351,9 @@ def check(root: Path) -> list[str]:
                 f"read can be proven out of it: {error}")
             continue
         pattern = rf"\b{re.escape(name)}\b"
-        if not re.search(pattern, code):
+        if not re.search(pattern, code) and not (
+                path.suffix in {".py", ".pyi"} and any(
+                    built.fullmatch(name) for built in _constructed_names(text))):
             if re.search(pattern, text):
                 failures.append(
                     f"{name}: consuming_read {citation!r} names it only in a "

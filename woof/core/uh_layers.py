@@ -79,6 +79,21 @@ def scratch_shapes(cfg):
             for suffix, _, _ in _owned_bands(bool(cfg.gsd_diagnostics))}
 
 
+def work_shapes(cfg):
+    """The three device work planes :func:`update` draws, for memory planning.
+
+    The vorticity plane's depth is fixed at the first step from the terrain
+    (:func:`_levels`, at most ``nz``) plus :func:`_spare`, so it is priced at
+    that bound; the band planes are exact.
+    """
+    if not active(cfg):
+        return {}
+    ny, nx = int(cfg.ny), int(cfg.nx)
+    return {_RV_SLOT: (int(cfg.nz) + _spare(ny * nx), ny, nx),
+            _COL_SLOT: (len(BANDS), ny, nx),
+            _USE_SLOT: (len(BANDS), ny, nx)}
+
+
 def owned_slots(state):
     """The maxima this package keeps on ``state`` (empty when off)."""
     existing = getattr(state, "existing_scratch", None)

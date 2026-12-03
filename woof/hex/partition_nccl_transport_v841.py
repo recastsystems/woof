@@ -85,7 +85,9 @@ class NcclHaloTransport(SameHostTransport):
         self.descriptor_cache_size = int(os.environ.get("WOOF_HEX_HALO_DESCRIPTOR_CACHE", "4096"))
         self.stage_same_device = False
         self.field_halo_indices = dict(field_halo_indices or {})
-        self.release_fields_after_fence = False
+        # A rank drops its fields once its consumer fence is queued (the process transport's own rule and knob).
+        from .partition_process_transport_v841 import fields_released_after_fence
+        self.release_fields_after_fence = fields_released_after_fence()
         self.release_fields_on_retire = True
         if not self.tables or len(self.tables) != len(self.devices) or not 0 <= self.rank < len(self.tables):
             raise SameHostTransportError("one table and one device are required for every rank")
@@ -276,8 +278,10 @@ class NcclHaloTransport(SameHostTransport):
                 stream.wait_event(unpacked)
                 if timing is not None:
                     timing["wait_end"].record(stream)
-                # Fields, packets and descriptors stay referenced until the unpack has run on the card.
-                self._retained.append((unpacked, owners, fields, timing, time.monotonic()))
+                # Packets and descriptors stay referenced until the unpack has run on the card; the fields only when
+                # the fence does not order their reuse (partition_process_transport_v841.fields_released_after_fence).
+                self._retained.append((unpacked, owners, () if self.release_fields_after_fence else fields, timing,
+                                       time.monotonic()))
                 with self._stats_lock:
                     self.stats["rounds"] += 1
                     self.stats["nccl_groups"] += 1

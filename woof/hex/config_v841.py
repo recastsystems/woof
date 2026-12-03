@@ -702,10 +702,19 @@ def _upper_configuration(name, base):
         days=self.config_rayleigh_damp_u_timescale_days
         if not np.isfinite(days) or days<=0:
             _refuse("config_rayleigh_damp_u_timescale_days",days,"the Rayleigh coefficient divides by a positive timescale","a finite positive timescale")
+        # The eddy sponge (cuda_upper_damping_v841.apply_rayleigh_eddy_cuda): off at 0 levels, the default.
+        eddy=self.config_rayleigh_damp_eddy_levels
+        if type(eddy) is not int or eddy<0:
+            _refuse("config_rayleigh_damp_eddy_levels",eddy,"the eddy sponge's level count is a nonnegative integer (0 is off)","0, or the number of top levels to damp")
+        eddy_days=self.config_rayleigh_damp_eddy_timescale_days
+        if not np.isfinite(eddy_days) or eddy_days<=0:
+            _refuse("config_rayleigh_damp_eddy_timescale_days",eddy_days,"the eddy sponge's coefficient divides by a positive timescale","a finite positive timescale")
     return make_dataclass(name,[
         ("config_number_cam_damping_levels",int,4),
         ("config_number_rayleigh_damp_u_levels",int,6),
-        ("config_rayleigh_damp_u_timescale_days",float,5.0)],
+        ("config_rayleigh_damp_u_timescale_days",float,5.0),
+        ("config_rayleigh_damp_eddy_levels",int,0),
+        ("config_rayleigh_damp_eddy_timescale_days",float,1.0)],
         bases=(base,),namespace={"__module__":__name__,"validate":validate},frozen=True,slots=True)
 
 

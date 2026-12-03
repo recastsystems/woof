@@ -432,8 +432,8 @@ _VERIFIED_SOURCE_PHYSICS_PROFILES = {
         PHYSICS_PROFILE, THOMPSON_PHYSICS_PROFILE,
         MORRISON_PHYSICS_PROFILE, NSSL2_PHYSICS_PROFILE,
         NSSL2_LEGACY_RRTMG_PHYSICS_PROFILE),
-    # The packaged ICON-EU regular-lat-lon profile runs the same generic
-    # mapped route, so it reports the same verified suite set the other
+    # The packaged ICON-EU profile (native grid 62, normalized like ICON
+    # global) runs the same generic mapped route, so it reports the same verified suite set the other
     # packaged pressure profiles do (reported metadata, not a gate).
     "icon-eu": (
         PHYSICS_PROFILE, THOMPSON_PHYSICS_PROFILE,
@@ -1088,16 +1088,18 @@ def runner_capabilities() -> dict[str, object]:
                 _SOURCE_PHYSICS_PROFILES["icon-eu"]),
             "physics_profile_ids_semantics": source_profile_ids_semantics,
             "limitations": [
-                "initialises from DWD's regular-lat-lon ICON-EU product "
-                "set (field-per-file bz2 GRIB2); pressure-level moisture "
-                "is derived from relative humidity because DWD publishes "
-                "no specific humidity there",
+                "initialises from DWD's native ICON-EU mesh (GDT 101, "
+                "grid 62), remapped by gdt101_remap onto the WPS domain "
+                "plus a 0.5-degree halo at 0.0625 degrees; pressure-level "
+                "moisture is derived from relative humidity because DWD "
+                "publishes no specific humidity there",
                 "FR_LAND and HSURF are once-per-cycle invariants, "
-                "broadcast after an invariance proof; sentinel-valued "
-                "ocean soil is masked from the mapping's own land "
-                "fraction",
-                "the native icosahedral ICON global product set (GDT "
-                "101) is refused with the grid family named",
+                "broadcast after an invariance proof; soil is read from "
+                "land cells only and is missing over water",
+                "ICON-EU publishes no sea-ice fraction, so none is read",
+                "the domain must lie inside lat 25.5625..70.875, lon "
+                "-24.625..63.1875, where every point the remap reads is "
+                "inside the published cells",
                 "not yet accepted by unchanged stock WRF",
             ],
         },
@@ -9479,10 +9481,18 @@ class _FirstStepStallWatch:
         grown = self._grown_entries()
         head = (f"forecast: model step 1 has been running for "
                 f"{self._delay:.0f} s -- ")
-        if state.reason in (COLD_CACHE, ARCHITECTURE_MISSING) or grown:
+        # Images served from the prebuilt packs are written to the cache too:
+        # the bridge's own counts say whether anything was sent to NVRTC.
+        from woof.kernel_compile_notice import _bridge_counts
+        bridged = _bridge_counts()
+        served_only = bool(bridged) and bridged.get("jit", 0) == 0 and bridged.get("aot", 0) > 0
+        if (state.reason in (COLD_CACHE, ARCHITECTURE_MISSING) or grown) and not served_only:
             reason = state.reason or "cache_grew_during_first_step"
             if grown:
                 detail += f", and {grown} more have been written since"
+            if bridged:
+                detail += (f"; {bridged.get('jit', 0)} request(s) compiled and {bridged.get('aot', 0)} "
+                           "loaded from prebuilt images so far")
             print(f"{head}this is the one-time NVRTC compile of this run's "
                   f"GPU kernels for the local card ({detail}); typically "
                   "1-3 minutes, and the result is cached so later runs "
@@ -9564,6 +9574,10 @@ def _announce_kernel_compile(progress_path: Path, inputs, exp,
     if state.notice is None:
         return
     print(state.notice, flush=True)
+    if not state.compiling:
+        # The kernels load from the prebuilt images: the line says so, and the
+        # run's status is not flipped to COMPILING_GPU_KERNELS.
+        return
     if step_log is not None:
         step_log.announce_kernel_compile(
             reason=state.reason,
@@ -12138,7 +12152,9 @@ def _finish_owned_columns(columns, *, halt: bool = False):
     :meth:`woof.live_columns.LiveColumns.stop` is.  One line says what was
     written, on stderr: stdout carries only the run's JSON summary, which
     callers parse (2.9.10 pass 1: the line landed on stdout ahead of the
-    summary). Nothing raised here changes the forecast's result.
+    summary). Nothing raised here changes the forecast's result; an hour
+    the store still lacks after two tries is said by :func:`_columns_exit`,
+    which the runner's exit status is.
     """
 
     if columns is None:
@@ -12156,6 +12172,19 @@ def _finish_owned_columns(columns, *, halt: bool = False):
           + (f" ({failed} frame(s) failed)" if failed else ""),
           file=sys.stderr, flush=True)
     return summary
+
+
+def _columns_exit(summary) -> int:
+    """The runner's exit status from its store's summary: 0, or 1 with the store's one
+    ``missing`` line on stderr (hours without a sounding after two tries,
+    :func:`woof.live_columns.require_complete`). A run with no store
+    (``WOOF_COLUMNS=off``) has no summary and exits 0."""
+
+    line = (summary or {}).get("missing")
+    if not line:
+        return 0
+    print(f"prepared forecast: {line}", file=sys.stderr, flush=True)
+    return 1
 
 
 def _route_owned_first_products(args, *, outdir: Path, observer,
@@ -12674,12 +12703,12 @@ def main(argv=None, *, observer=None, prestaged_boundaries=None,
                   file=sys.stderr)
             return SOURCE_BEHIND_EXIT_CODE
         raise
-    _finish_owned_columns(columns)
+    columns_summary = _finish_owned_columns(columns)
     if report.get("schema") == "gpuwm-ensemble-run.v1":
         print(json.dumps({"schema": report["schema"], "status": report["status"],
             "members": report["request"]["members"], "completed_seconds": report["completed_seconds"],
             "ensemble_manifest": str(outdir / "ensemble-run.json")}, sort_keys=True))
-        return 0
+        return _columns_exit(columns_summary)
     print(json.dumps({
         "schema": report["schema"],
         "status": report["status"],
@@ -12690,14 +12719,14 @@ def main(argv=None, *, observer=None, prestaged_boundaries=None,
         "prepared_content_sha256": report["input"][
             "prepared_content_sha256"],
     }, sort_keys=True))
-    return 0
-
-
-if __name__ == "__main__":
-    raise SystemExit(main())
+    return _columns_exit(columns_summary)
 
 
 def _wrf_reference_receipt(cfg) -> dict:
     """woof.wrf_reference.wrf_reference_receipt, for the report."""
     from woof.wrf_reference import wrf_reference_receipt
     return wrf_reference_receipt(cfg)
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

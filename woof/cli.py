@@ -779,6 +779,9 @@ def build_parser(*, render_only: bool = False, preset_only: bool = False,
     model_presets_register_cli = _lazy_register("woof.model_presets")
     model_presets_register_cli(sub)
     certify_register_cli(sub)
+    # Tangent-linear and adjoint checks (woof.ad); nothing of it loads unless
+    # this command runs.
+    _lazy_register("woof.ad.cli")(sub)
     spectral_op_register_cli(sub)
     multi_run_register_cli(sub)
     report_register_cli(sub)

@@ -1,0 +1,129 @@
+{
+  "schema": "gpuwm-hex-gfs-v17-radiation-inputs-v1",
+  "status": "experimental, opt-in, suite gfs_v17 only; every other suite unchanged",
+  "engine_module": "woof.core.gfs_radiation_inputs:GfsRadiationInputs",
+  "engine_kernels": "gpuwm/core/kernels/gfs_radiation_inputs.cu",
+  "source": "ufs-community/ccpp-physics 8b1a00854f (Apache-2.0): aerinterp.F90, radiation_aerosols.F90, rrtmgp_aerosol_optics.F90, radiation_gases.F90, radiation_astronomy.F90, radiation_surface.F90, GFS_radiation_surface.F90",
+  "settings": {
+    "iaer": 1011,
+    "iaermdl": 1,
+    "iaerflg": 11,
+    "volcanic": false,
+    "ico2": 2,
+    "ictm": 1,
+    "isol": 2,
+    "ialb": 2,
+    "iems": 2,
+    "frac_grid": true,
+    "lsm": "noahmp",
+    "min_seaice": 0.15,
+    "min_lakeice": 0.15,
+    "fhswr_s": 3600,
+    "nstp_coszmn": "max(6, nint(fhswr/dt))",
+    "active_gases": "h2o_co2_o3_n2o_ch4_o2",
+    "n2o_vmr": 3.1e-07,
+    "ch4_vmr": 1.5e-06,
+    "o2_vmr": 0.209
+  },
+  "outputs_ccpp_standard_names": [
+    "aerosol_optical_depth_for_shortwave_bands_01_16 (aersw_tau, col x lev x 14, RRTMGP band order)",
+    "aerosol_single_scattering_albedo_for_shortwave_bands_01_16 (aersw_ssa)",
+    "aerosol_asymmetry_parameter_for_shortwave_bands_01_16 (aersw_g)",
+    "aerosol_optical_depth_for_longwave_bands_01_16 (aerlw_tau, col x lev x 16)",
+    "aerosol_single_scattering_albedo_for_longwave_bands_01_16 (aerlw_ssa)",
+    "aerosol_asymmetry_parameter_for_longwave_bands_01_16 (aerlw_g)",
+    "atmosphere_optical_thickness_due_to_ambient_aerosol_particles (aerodp, col x 6: total, dust, BC, OC, SU, SS)",
+    "volume_mixing_ratio_of_co2/n2o/ch4/o2",
+    "solar_constant",
+    "surface albedo NIR/VIS direct/diffuse",
+    "surface_longwave_emissivity",
+    "cosine_of_solar_zenith_angle_for_daytime_points_on_radiation_timestep"
+  ],
+  "fix_files": [
+    {
+      "name": "optics_BC.dat",
+      "noaa_fix": "fix/lut/20220805/optics_BC.v1_3.dat",
+      "bytes": 202000,
+      "sha256": "54c3050d0db8ce8fa238d235cb414cfd662258c5e04f9db4f0e24d0db5e575a9"
+    },
+    {
+      "name": "optics_DU.dat",
+      "noaa_fix": "fix/lut/20220805/optics_DU.v15_3.dat",
+      "bytes": 461637,
+      "sha256": "49cb1d7d92147711a8d9a19f49700aaf8890a0bdf5ccb31032af119b2e9a7450"
+    },
+    {
+      "name": "optics_OC.dat",
+      "noaa_fix": "fix/lut/20220805/optics_OC.v1_3.dat",
+      "bytes": 202000,
+      "sha256": "e1b465500cfb52a8a126d1369d547e57dc777c89c8cc6a5b029cc074b2d3e850"
+    },
+    {
+      "name": "optics_SS.dat",
+      "noaa_fix": "fix/lut/20220805/optics_SS.v3_3.dat",
+      "bytes": 502753,
+      "sha256": "32b1d728db069ed9157f6d6a1b425a2370d6ddd67136787cb402369ee52fb33a"
+    },
+    {
+      "name": "optics_SU.dat",
+      "noaa_fix": "fix/lut/20220805/optics_SU.v1_3.dat",
+      "bytes": 101749,
+      "sha256": "e116cae06300b957529514a0415cfc8f56dee319c041fdc52295c0b257a67ac9"
+    },
+    {
+      "name": "co2monthlycyc.txt",
+      "noaa_fix": "fix/am/20220805/co2dat_4a/global_co2monthlycyc1976_2009.txt",
+      "bytes": 27302,
+      "sha256": "3b767fd31f0a1fc3d484c25915c45204d669f32b971225c6577538aad9bf8842"
+    },
+    {
+      "name": "co2historicaldata_2023.txt",
+      "noaa_fix": "fix/am/20220805/co2dat_4a/global_co2historicaldata_2023.txt",
+      "bytes": 24484,
+      "sha256": "6f4e724048a1c0002c7081607550a8dd0c00675aa7b4657bd502edee5af2bf95"
+    },
+    {
+      "name": "co2historicaldata_2024.txt",
+      "noaa_fix": "fix/am/20220805/co2dat_4a/global_co2historicaldata_2024.txt",
+      "bytes": 24484,
+      "sha256": "9510667166403256072d82170869f2f1c4a6eb7fa4bb00428e8752e50fbbe3e7"
+    },
+    {
+      "name": "co2historicaldata_2025.txt",
+      "noaa_fix": "fix/am/20220805/co2dat_4a/global_co2historicaldata_2025.txt",
+      "bytes": 24484,
+      "sha256": "e162a59b28eb152e1738903c8bb86abe6a667f2fc4d8109674f152d5ff6158d8"
+    },
+    {
+      "name": "solarconstant_noaa_an.txt",
+      "noaa_fix": "fix/am/20220805/global_solarconstant_noaa_an.txt",
+      "bytes": 7973,
+      "sha256": "d2177cf38b60ac4fca23524aa1d187bed58dfcd412e96a6a3c50c9cef9b71cb8"
+    },
+    {
+      "name": "merra2.aerclim.2003-2014.m05.nc",
+      "noaa_fix": "fix/aer/20220805/merra2.aerclim.2003-2014.m05.nc",
+      "bytes": 1018901352,
+      "sha256": "78a4a9a6b334a1a7ad6b8f7370e8e3e8328cac54b5dd805298c945ed9e3ff458"
+    },
+    {
+      "name": "merra2.aerclim.2003-2014.m06.nc",
+      "noaa_fix": "fix/aer/20220805/merra2.aerclim.2003-2014.m06.nc",
+      "bytes": 1018901352,
+      "sha256": "2097aad6eab77c4605b1ccfec52fc4457f4373bb3272bf803e75c5dbef1a6ef7"
+    },
+    {
+      "name": "merra2.aerclim.2003-2014.mMM.nc (other 10 months)",
+      "noaa_fix": "fix/aer/20220805/merra2.aerclim.2003-2014.mMM.nc",
+      "bytes": 1018901352,
+      "sha256": "on-demand staged via gpuwm.core.gfs_radiation --stage --months MM"
+    }
+  ],
+  "numerics": {
+    "strict": "float64, explicit round-to-nearest arithmetic, glibc-equal log/pow (glibc_flt64.cuh), correctly rounded cos",
+    "fast": "float32"
+  },
+  "source_bucket": "https://noaa-nws-global-pds.s3.amazonaws.com",
+  "gfs_fix_version": "20220805",
+  "engine_manifest": "gpuwm/data/gfs_v17/radiation_fix_manifest.v1.json"
+}

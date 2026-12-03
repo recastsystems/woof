@@ -1520,3 +1520,64 @@ def report(planned: Mapping[str, Any]) -> list[str]:
     if gradient is not None:
         lines.append(f"  generator        steepest growth in its own field {float(gradient):.1f} % a cell")
     return lines
+
+
+# ---------------------------------------------------------------------------------------------------------------------
+# A generator ask that the coarse seeding cannot close is re-seeded, not refused.
+# ---------------------------------------------------------------------------------------------------------------------
+#: The generator's words for the seeding fault this re-seed answers (rw_mpas_mesh, multigrid level 0).
+NON_MANIFOLD_SEEDING = "non-manifold vertex"
+#: Each retry asks for this many more cells than the generator's own count: 0.05 to 0.4 per cent, so the spacing of
+#: every zone moves by at most 0.2 per cent while the coarse level gets a different seed set.
+RESEED_STEPS = (5e-4, 1e-3, 2e-3, 4e-3)
+
+
+def generator_cells(text: str) -> int | None:
+    """The cell count the generator built toward, from its own log (``MULTIGRID levels coarse finest``)."""
+    for line in text.splitlines():
+        words = line.strip().split("\t")
+        if words[0] == "MULTIGRID" and len(words) >= 4 and words[-1].isdigit():
+            return int(words[-1])
+    for line in text.splitlines():
+        words = line.strip().split("\t")
+        if words[0] == "SIZED" and len(words) >= 2 and words[1].isdigit():
+            return int(words[1])
+    return None
+
+
+def reseeded_generator_argv(argv: Sequence[Any], text: str, attempt: int) -> list[str] | None:
+    """The generator's argv for re-seed ``attempt`` (0-based) after a seeding fault, or None when none applies.
+
+    THE BREAKAGE THIS PREVENTS (render-anywhere item 1, Svalbard, 22 Nov 2026): a 120 km globe with two 3 km polygons,
+    north-west Spitsbergen and the Barents Sea, was refused at its first stage with "the ring around generator 1051
+    closes early ... which is a non-manifold vertex": the generator's coarsest multigrid level (1,893 seeds) could not
+    close one ring. The same ask built when moved 0.3 degrees, and with 121,100 cells for its 121,026. The fault is in
+    the seeding, not the ask, so the door asks again for a fraction of a per cent more cells (a different coarse seed
+    set, the same spacings) before it refuses. Any place, any shape: the retry reads only the generator's own words.
+    """
+    if NON_MANIFOLD_SEEDING not in text or attempt >= len(RESEED_STEPS):
+        return None
+    cells = generator_cells(text)
+    if cells is None:
+        return None
+    wanted = int(math.ceil(cells * (1.0 + RESEED_STEPS[attempt])))
+    out: list[str] = []
+    words = [str(item) for item in argv]
+    skip = False
+    for index, word in enumerate(words):
+        if skip:
+            skip = False
+            continue
+        if word in ("--cells", "--card", "--vram-gib", "--fit-spacing"):
+            skip = True   # the count is now stated; a card or a fit would size it again
+            continue
+        out.append(word)
+    return out + ["--cells", str(wanted)]
+
+
+def reseed_refusal(tried: Sequence[int]) -> str:
+    """What a customer can change when every re-seed of an ask failed."""
+    counts = ", ".join(f"{count:,}" for count in tried)
+    return (f"the mesh generator could not seed this ask: its coarsest level leaves a non-manifold vertex, and asking "
+            f"again with {counts} cells did not clear it. The ask itself is valid. Moving one fine region's edge by "
+            "a few kilometres, or the background spacing by 1 to 2 km, builds it")

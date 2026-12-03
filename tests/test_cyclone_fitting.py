@@ -597,8 +597,17 @@ def test_real_planner_declared_hardware_no_gpu_probe(monkeypatch):
             assert result["streaming"]["road"] == "resident"
             assert result["fitting"]["proposed_dimensions"] == [
                 list(tc.ROOT_DIMS), list(tc.CHILD_DIMS)]
+        else:
+            # A reduction is the RESIDENT tree not fitting, never the
+            # streamed road's fixed floor charged against a card that holds
+            # the tree resident (the defect this sweep was written for).
+            assert "needs" in result["fitting"]["reason"]
+            assert "bytes resident" in result["fitting"]["reason"]
     assert found_reduction, "declared hardware sweep must exercise an actual reduced plan"
-    assert {6., 7.25, 7.5, 8., 12.} <= unreduced
+    # 6 GiB reduces since the resident estimate of the requested tree
+    # passed its admission budget there (6,037,078,783 B against
+    # 5,611,845,284 B at ceeb813561); every rung from 7.25 GiB admits it.
+    assert {7.25, 7.5, 8., 12.} <= unreduced
 
 
 def test_real_fixed_floor_excludes_grid_sized_column_workspaces():
@@ -897,30 +906,57 @@ def test_a_refusal_names_the_resident_layout_it_measured(monkeypatch, hardware):
 #: gigabyte of budget lower, refused a SMALLER pole-reaching rung for
 #: exactly that reason.  Reproduced on the real door at --point=82,-20:
 #: 9 GiB emitted 200x160 (unpreparable), 8.45 GiB proposed 160x128.
+#:
+#: Since 281ce4ce0d the auto projection at 82 N, polar stereographic, is
+#: pole-capable (pole-enclosing regional domains prepare), so the door
+#: authors the requested root there (the first cell below).  The bound is
+#: still the wizard's for a projection that is not, and the cells after it
+#: face it on Lambert, the projection that reproduced the defect.
 POLAR = dict(INTENT, point=(82., -20.))
 
 
-def test_a_polar_request_is_sized_off_the_pole_not_emitted_into_it(
+def test_a_polar_request_is_authored_around_the_pole_on_polar_stereographic(
         monkeypatch, hardware):
     monkeypatch.setattr(dw, "_sizing_phases", lambda exp, **kw: phases(GIB))
     result = tc.plan_cyclone(**POLAR, **hardware)
 
+    assert result["kind"] == "configuration"
+    assert result["fitting"]["changed"] is False
+    projection = tomllib.loads(result["config_text"])["projection"]
+    assert projection["map_proj"] == "polar"
+    assert dw._footprint_contains_pole(projection, *tc.ROOT_DIMS, tc.ROOT_DX_M)
+    assert dw.point_request_bound(projection, *tc.ROOT_DIMS, tc.ROOT_DX_M) is None
+
+
+@pytest.fixture
+def lambert_near_the_pole(monkeypatch):
+    """The 82 N request on a Lambert cone, where the pole is singular."""
+
+    monkeypatch.setattr(dw, "auto_projection", lambda lat: "lambert")
+
+
+def test_a_polar_request_is_sized_off_the_pole_not_emitted_into_it(
+        monkeypatch, hardware, lambert_near_the_pole):
+    monkeypatch.setattr(dw, "_sizing_phases", lambda exp, **kw: phases(GIB))
+    result = tc.plan_cyclone(**POLAR, **hardware)
+
     assert result["kind"] == "proposal"
-    assert result["fitting"]["proposed_dimensions"] == [[160, 128], [128, 128]]
+    # On the Lambert cone at 82 N the largest pole-clear rung is 180x144.
+    assert result["fitting"]["proposed_dimensions"] == [[180, 144], [144, 144]]
     assert "reaches the north pole" in result["fitting"]["reason"]
     # The bound the SEARCH stopped on, carried out of the fitter rather
     # than re-derived from the emitted root.
     assert result["fitting"]["stopped_by"]["scope"] == dw.POINT_FIT_PROJECTION_SCOPE
-    assert "170 x 136" in result["fitting"]["stopped_by"]["reason"]
+    assert "190 x 152" in result["fitting"]["stopped_by"]["reason"]
     assert "The next larger layout was rejected on the PROJECTION" in         result["fitting"]["notice"]
     # The layout it proposes is one the pole guard passes -- which is the
     # whole point of shrinking rather than emitting.
     projection = tomllib.loads(result["config_text"])["projection"]
-    assert not dw._footprint_contains_pole(projection, 160, 128, tc.ROOT_DX_M)
+    assert not dw._footprint_contains_pole(projection, 180, 144, tc.ROOT_DX_M)
 
 
 def test_a_request_bound_reduction_is_never_offered_a_tile_mode(
-        monkeypatch, hardware):
+        monkeypatch, hardware, lambert_near_the_pole):
     """`--tiles off` moves where the bytes land, not where the domain
     sits.  Naming it against a bound no memory mode can fix would send
     the reader after a remedy that cannot help -- and the resident probe
@@ -962,14 +998,16 @@ def test_a_request_bound_reduction_is_never_offered_a_tile_mode(
 #: proposed.  `fitting.keeps_coverage` carried the same false payload to
 #: a machine reader.
 def test_a_polar_request_that_binds_on_memory_too_is_offered_no_tile_mode(
-        monkeypatch, hardware):
+        monkeypatch, hardware, lambert_near_the_pole):
     def price(exp, **kw):
         # The resident route ADMITS the unreduced domain here.  That is
         # the point: nothing about memory suppresses the claim, so what
         # the assertions below see is the request bound doing it.
         if is_resident_probe(exp):
             return phases(4 * GIB)
-        return phases(11 * GIB if exp.domains[0].run.nx > 170 else GIB)
+        # Memory refuses the requested 200x160 (which the pole refuses
+        # too, on the Lambert cone); the pole alone then stops 190x152.
+        return phases(11 * GIB if exp.domains[0].run.nx > 190 else GIB)
 
     monkeypatch.setattr(dw, "_sizing_phases", price)
     polar = tc.plan_cyclone(**POLAR, **hardware)
@@ -978,7 +1016,7 @@ def test_a_polar_request_that_binds_on_memory_too_is_offered_no_tile_mode(
     # And the notice still says what DID stop the fit, so withholding the
     # remedy does not cost the reader the reason.
     assert "reaches the north pole" in polar["fitting"]["notice"]
-    assert polar["fitting"]["proposed_dimensions"] == [[160, 128], [128, 128]]
+    assert polar["fitting"]["proposed_dimensions"] == [[180, 144], [144, 144]]
 
     # CONTROL: the same fixture, the same budget, the same refusal
     # resource -- one thing different, a point the request bound does not

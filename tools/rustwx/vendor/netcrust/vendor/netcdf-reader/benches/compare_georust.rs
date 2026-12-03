@@ -1561,7 +1561,7 @@ fn bench_cf_conventions_overhead(c: &mut Criterion) {
     validate_cases();
     let mut group = c.benchmark_group("cf_conventions_overhead");
 
-    // Use large_nc4_compressed: it has f32 data, good for measuring promotion overhead.
+    // Use large_nc4_compressed — it has f32 data, good for measuring promotion overhead.
     for case in CASES
         .iter()
         .filter(|c| matches!(c.id, "large_nc4_compressed"))
@@ -1580,7 +1580,7 @@ fn bench_cf_conventions_overhead(c: &mut Criterion) {
             b.iter(|| black_box(netcdf_rust.read_variable_as_f64(case.variable).unwrap()));
         });
 
-        // Unpacked (includes type promotion + scale/offset: no-op if absent)
+        // Unpacked (includes type promotion + scale/offset — no-op if absent)
         group.bench_function(BenchmarkId::new("read_variable_unpacked", case.id), |b| {
             b.iter(|| black_box(netcdf_rust.read_variable_unpacked(case.variable).unwrap()));
         });

@@ -697,6 +697,10 @@ def test_unmarked_source_metadata_bytes_match_the_staged_baseline():
     manifest = json.loads((directory / "projected_grid_pairing_baseline.json").read_text())
     source = gzip.decompress((directory / "source_adapter_pairing_baseline.py.gz").read_bytes())
     assert hashlib.sha256(source).hexdigest() == manifest["source_adapters_sha256"]
+    # The retained bytes are the engine's (from gpuwm.source_authorities import ...); executed beside WOOF's
+    # renamed registry they take the assembly's name rules first (tests/woof_engine_spelling.py).
+    from woof_engine_spelling import woof_spelling
+    source = woof_spelling(source.decode("utf-8"))
     module_name = "_source_adapter_pairing_baseline"
     baseline = types.ModuleType(module_name)
     # The retained registry loads its model tables beside the live package.
@@ -706,10 +710,18 @@ def test_unmarked_source_metadata_bytes_match_the_staged_baseline():
     try:
         exec(compile(source, "<retained-source-adapter-baseline>", "exec"), baseline.__dict__)
         before = {adapter.source_id: adapter for adapter in baseline.source_adapters()}
+        # archive_windows is availability data read off the stores (when each
+        # mirror's objects begin), measured and dated row by row and extended
+        # as stores change (AIFS's Google rung, rrfs-ens, 960765f359); grid
+        # pairing never reads or writes it.  Every other field must stay the
+        # staging parent's bytes.
+        def unmarked(adapter):
+            return {key: value for key, value in adapter.to_dict().items()
+                    if key != "archive_windows"}
         for adapter in source_adapters():
             if adapter.same_grid_pairing is None and adapter.source_id in before:
-                actual = json.dumps(adapter.to_dict(), separators=(",", ":"))
-                previous = json.dumps(before[adapter.source_id].to_dict(), separators=(",", ":"))
+                actual = json.dumps(unmarked(adapter), separators=(",", ":"))
+                previous = json.dumps(unmarked(before[adapter.source_id]), separators=(",", ":"))
                 assert actual.encode("utf-8") == previous.encode("utf-8"), adapter.source_id
     finally:
         sys.modules.pop(module_name, None)

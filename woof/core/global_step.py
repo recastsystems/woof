@@ -6,6 +6,18 @@ Python constructs its launch schedule once, before the forecast clock starts.
 """
 import numpy as np
 
+# The stepper's named work arrays and their staggering kind (the shapes dict
+# in __init__).  woof.core.global_state.scratch_slots prices them from this
+# same tuple.
+WORK_ARRAYS = (('ru','u'),('rv','v'),('rw','w'),('ww','w'),('divv','s'),
+    ('muu','mu'),('muv','mv'),('mut','m'),('muts','m'),('muus','mu'),('muvs','mv'),
+    ('mu0','m'),('u0','u'),('v0','v'),('w0','w'),('t0','s'),('ph0','w'),
+    ('us','u'),('vs','v'),('ws','w'),('ts','s'),('phs','w'),('mus','m'),('ww1','w'),
+    ('c2a','s'),('pm1','s'),('ru_tend','u'),('rv_tend','v'),('rw_tend','w'),
+    ('t_tend','s'),('ph_tend','w'),('mu_tend','m'),('muave','m'),('mudf','m'),
+    ('t_ave','s'),('dummy_mass','m'),('exner','s'),('temperature','s'),('ps','m'),
+    ('heat','s'),('held','s'))
+
 
 class GlobalHydrostaticStepper:
     def __init__(self, fields, *, dt, sound_steps=4, filter_lat=45.,
@@ -84,14 +96,7 @@ class GlobalHydrostaticStepper:
                 'w':(nz+1,ny,nx),'m':(ny,nx),'mu':(ny,nx+1),'mv':(ny+1,nx)}
         def work_array(name,kind):
             self.work[name]=allocate(shapes[kind],name)
-        for name,kind in (('ru','u'),('rv','v'),('rw','w'),('ww','w'),('divv','s'),
-            ('muu','mu'),('muv','mv'),('mut','m'),('muts','m'),('muus','mu'),('muvs','mv'),
-            ('mu0','m'),('u0','u'),('v0','v'),('w0','w'),('t0','s'),('ph0','w'),
-            ('us','u'),('vs','v'),('ws','w'),('ts','s'),('phs','w'),('mus','m'),('ww1','w'),
-            ('c2a','s'),('pm1','s'),('ru_tend','u'),('rv_tend','v'),('rw_tend','w'),
-            ('t_tend','s'),('ph_tend','w'),('mu_tend','m'),('muave','m'),('mudf','m'),
-            ('t_ave','s'),('dummy_mass','m'),('exner','s'),('temperature','s'),('ps','m'),
-            ('heat','s'),('held','s')):
+        for name,kind in WORK_ARRAYS:
             work_array(name,kind)
         if 'rthraten' in fields:self.work['heat']=fields['rthraten']
         self.work['moist']=allocate((0,nz,ny,nx),'moist')

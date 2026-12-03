@@ -16,7 +16,7 @@ The GPU code is WOOF-ArWen's, shared, not rewritten: the stone model kernels ``h
 HRRR v4.1.21, the default) and ``hailcast_columns`` (WRF 4.6.1) and ``hail_psd`` are compiled from the installed
 woof's own ``woof/core/kernels/hail.cu`` and headers through woof's loader (its flags: no FMA contraction).
 Those are the bytes whose columns match WRF's and HRRR's Fortran (woof fix/hailcast; the 94 real storm columns
-in ``tests/data/oracles/hailcast``); ``SHARED_SHA256`` pins them.  What is hex's own is the MPAS side: the column
+in ``tests/data/oracles/hailcast``); ``SHARED_GENERATIONS`` pins them.  What is hex's own is the MPAS side: the column
 inputs formed from the MPAS state (temperature from theta_m and exner, total pressure, moist density
 rho_zz*zz*(1+qv), mass-level heights from zgrid), the updraft-duration count over a cell and its cellsOnCell
 neighbours (WRF's 3x3 neighbourhood on the hexagonal mesh), the cadence (every ``HAILDT`` s of model time, WRF's
@@ -59,15 +59,30 @@ DURATION_S = 900.0
 #: hailcast_version -> woof kernel (woof.core.hail.HAILCAST_KERNELS).
 KERNELS = {"wrf_39_noaa": "hailcast_columns_wrf39", "wrf_461": "hailcast_columns"}
 DEFAULT_VERSION = "wrf_39_noaa"
-#: The woof files whose stone model and PSD were checked against WRF's and HRRR's Fortran (woof fix/hailcast
-#: 7bb4db932d; the same bytes in gpuwm 2.9.12, 3.0.3 and 3.0.4).  THE BREAKAGE THIS PREVENTS: an installed woof
-#: whose stone model differs would write hail sizes no Fortran comparison stands behind, under the same names.
-SHARED_SHA256 = {
-    "hail.cu": "eaa6302d020f5c8b",
-    "hailcast_support.cuh": "a6b82a22fc3d4a80",
-    "hailcast_wrf.cuh": "4cf483057a46b815",
-    "hailcast_wrf39.cuh": "1057e2bde6bebbc2",
+#: The woof files whose stone model and PSD were checked against WRF's and HRRR's Fortran, by generation of the
+#: kernels' launch.  ``frame``: woof fix/hailcast 7bb4db932d (the same bytes in gpuwm 2.9.12, 3.0.3, 3.0.4 and the
+#: 3.0.8 candidate up to b11b38c25e), the stone model's seven column arrays in each thread's local frame, one thread a
+#: column.  ``workspace``: the gpuwm 3.0.8 candidate from c0b307503d, the same arithmetic with those arrays in a
+#: global workspace the launch passes (``woof.core.hail.launch_hailcast``; the driver no longer backs a 7,392 B
+#: frame for every resident thread of the card), held to the same 94 Fortran columns by tests/test_hailcast.py.
+#: THE BREAKAGE THIS PREVENTS: an installed woof whose stone model differs would write hail sizes no Fortran
+#: comparison stands behind, under the same names.
+SHARED_GENERATIONS = {
+    "frame": {
+        "hail.cu": "eaa6302d020f5c8b",
+        "hailcast_support.cuh": "a6b82a22fc3d4a80",
+        "hailcast_wrf.cuh": "4cf483057a46b815",
+        "hailcast_wrf39.cuh": "1057e2bde6bebbc2",
+    },
+    "workspace": {
+        "hail.cu": "cd47cb8654b908ed",
+        "hailcast_support.cuh": "a6b82a22fc3d4a80",
+        "hailcast_wrf.cuh": "09f89a2439f6a0d4",
+        "hailcast_wrf39.cuh": "68bb879352c31fb3",
+    },
 }
+#: The file names every generation pins.
+SHARED_FILES = tuple(SHARED_GENERATIONS["frame"])
 HAILCAST_FIELDS = ("HAILCAST_DIAM_MAX", "HAILCAST_DIAM_MEAN", "HAILCAST_DIAM_STD",
                    *(f"HAILCAST_DHAIL{i}" for i in range(1, 6)))
 PSD_FIELDS = ("HAIL_MAXK1", "HAIL_MAX2D")
@@ -178,19 +193,60 @@ def shared_sources() -> dict[str, str]:
     """The installed woof's hail kernel files and their sha256 prefixes (raises if woof has none)."""
     import woof.core.kernels as kernels
     root = Path(kernels.__file__).parent
-    return {name: hashlib.sha256((root / name).read_bytes()).hexdigest()[:16] for name in SHARED_SHA256}
+    return {name: hashlib.sha256((root / name).read_bytes()).hexdigest()[:16] for name in SHARED_FILES}
 
 
-def check_shared() -> None:
-    """Refuse a woof whose hail kernels are not the bytes compared with WRF's and HRRR's Fortran."""
+def launch_generation() -> str:
+    """``workspace`` when the installed woof launches its stone model with a caller's workspace, else ``frame``."""
+    try:
+        from woof.core import hail
+    except ImportError:
+        return "frame"
+    return "workspace" if callable(getattr(hail, "launch_hailcast", None)) else "frame"
+
+
+def check_shared() -> str:
+    """The generation of the installed woof's hail kernels; refuse bytes not compared with WRF's and HRRR's Fortran.
+
+    THE BREAKAGE THE SECOND CHECK PREVENTS: kernel files of one generation under a ``woof.core.hail`` of the other
+    would launch the stone model with the wrong argument list (the workspace kernels take one more pointer).
+    """
     try:
         found = shared_sources()
     except (ImportError, OSError) as error:
         raise RuntimeError(f"the installed woof has no HAILCAST kernels ({error}); gpuwm 2.9.12 or later has them")
-    wrong = {name: digest for name, digest in found.items() if digest != SHARED_SHA256[name]}
-    if wrong:
-        raise RuntimeError("the installed woof's hail kernels are not the ones compared with WRF's Fortran: "
-                           + ", ".join(f"{name} {digest} (proven {SHARED_SHA256[name]})" for name, digest in wrong.items()))
+    for generation, proven in SHARED_GENERATIONS.items():
+        if found == proven:
+            launches = launch_generation()
+            if launches != generation:
+                raise RuntimeError(f"the installed woof's hail kernels are the {generation} generation and its "
+                                   f"woof.core.hail launches the {launches} one")
+            return generation
+    newest = SHARED_GENERATIONS["workspace"]
+    raise RuntimeError("the installed woof's hail kernels are not the ones compared with WRF's Fortran: "
+                       + ", ".join(f"{name} {digest} (proven {newest[name]})" for name, digest in found.items()
+                                   if digest not in {row[name] for row in SHARED_GENERATIONS.values()}))
+
+
+def launch_stone(stone_model: str, generation: str, profiles: tuple, ht: Any, dur: Any, outputs: tuple, ncol: int,
+                 nz: int, workspace: Any = None) -> None:
+    """One launch of woof's stone model over ``ncol`` columns (ny = 1): ``profiles`` the eleven (nz, ncol) inputs,
+    ``outputs`` the five embryos, max, mean, sd and run maximum; ``workspace`` a float32 array of
+    ``woof.core.hail.workspace_shape(nz, ncol)`` or larger (the ``workspace`` generation only)."""
+    if generation == "workspace":
+        from woof.core.hail import launch_hailcast
+        launch_hailcast(stone_model, tuple(profiles), ht, dur, tuple(outputs), int(ncol), 1, int(nz), workspace)
+        return
+    gpuwm_kernel(KERNELS[stone_model])(((int(ncol) + 31) // 32,), (32,),
+                                       (*profiles, ht, dur, *outputs, np.int32(ncol), np.int32(1), np.int32(nz)))
+
+
+def stone_workspace(cp: Any, generation: str, nz: int, ncol: int) -> Any:
+    """The workspace one launch over at most ``ncol`` columns needs (None for the ``frame`` generation)."""
+    if generation != "workspace" or not ncol:
+        return None
+    from woof.core.hail import workspace_shape
+    return cp.zeros(workspace_shape(int(nz), int(ncol)), cp.float32)
 
 
 def gpuwm_kernel(name: str):
@@ -215,7 +271,7 @@ class Hailcast:
     def __init__(self, cp: Any, *, n_cells: int, n_levels: int, cells_on_cell: np.ndarray,
                  n_edges_on_cell: np.ndarray, fine: np.ndarray, n_out: int | None = None,
                  stone_model: str = DEFAULT_VERSION, psd: str | None = None, psd_row: Mapping | None = None,
-                 n_ext: int | None = None, halo: Any = None):
+                 n_ext: int | None = None, halo: Any = None, generation: str | None = None):
         self.cp = cp
         self.n = int(n_cells)
         self.nl = int(n_levels)
@@ -226,7 +282,8 @@ class Hailcast:
         self.halo = halo
         if self.n_ext < self.n:
             raise ValueError(f"the local extent ({self.n_ext}) is smaller than the counted cells ({self.n})")
-        if self.nl > 256:
+        self.generation = generation or launch_generation()
+        if self.generation == "frame" and self.nl > 256:
             raise ValueError("HAILCAST column storage supports at most 256 mass levels (woof HailColumn<256>)")
         coc = np.asarray(cells_on_cell, dtype=np.int64)[:self.n]
         self.maxedges = int(coc.shape[1])
@@ -255,7 +312,10 @@ class Hailcast:
         self.runmax = cp.zeros(self.n_out, f32)
         self.psd_window = cp.zeros((2, self.n_out), f32) if psd else None
         self.module = cp.RawModule(code=_SOURCE)
-        self._stone = gpuwm_kernel(KERNELS[stone_model])
+        self._stone = gpuwm_kernel(KERNELS[stone_model]) if self.generation == "frame" else None
+        # The workspace generation's column arrays, sized once for every fine column (a launch over fewer columns
+        # uses its first slices); allocated at the first stone, so a run that never integrates one holds none.
+        self._workspace = None
         self._psd_kernel = gpuwm_kernel("hail_psd") if psd == "arwen" else None
         self.last = None                    # model time (s) of the last fold
         self.updates = self.integrations = self.columns = self.frames = 0
@@ -379,9 +439,11 @@ class Hailcast:
         embryos = [cp.ascontiguousarray(slots[3 + i]) for i in range(5)]
         maximum, mean, sd = (cp.ascontiguousarray(slots[i]) for i in range(3))
         # woof hailcast_columns*: (t, z, p, rho, qv, qi, qc, qr, qs, qg, w, ht, dur, e1..e5, max, mean, sd, runmax,
-        # nx, ny, nz) with every column array (nz, ny*nx): here ny = 1, nx = K.
-        self._stone(((K + 31) // 32,), (32,), (*(out[v] for v in range(11)), ht, dur, *embryos, maximum, mean, sd,
-                                                runmax, np.int32(K), np.int32(1), np.int32(nl)))
+        # nx, ny, nz[, workspace]) with every column array (nz, ny*nx): here ny = 1, nx = K.
+        if self.generation == "workspace" and self._workspace is None:
+            self._workspace = stone_workspace(cp, self.generation, nl, self.n_fine)
+        launch_stone(self.stone_model, self.generation, tuple(out[v] for v in range(11)), ht, dur,
+                     (*embryos, maximum, mean, sd, runmax), K, nl, self._workspace)
         if os.environ.get("WOOF_HEX_HAILCAST_DEBUG") and self.integrations % 15 == 0:
             j = 0
             print(f"hailcast debug K={K} cell={int(idx[j])} max_out={float(maximum.max()):.2f} landed={int((maximum > 0).sum())} "
@@ -476,7 +538,8 @@ class Hailcast:
         return taken
 
     def receipt(self) -> dict[str, Any]:
-        return {"stone_model": self.stone_model, "psd": self.psd, "fine_cells": self.n_fine, "cells": self.n,
+        return {"stone_model": self.stone_model, "kernel_generation": self.generation, "psd": self.psd,
+                "fine_cells": self.n_fine, "cells": self.n,
                 "updates": self.updates, "integrations": self.integrations, "columns_integrated": self.columns,
                 "frames": self.frames, "fields": list(HAILCAST_FIELDS) + (list(PSD_FIELDS) if self.psd else []),
                 "halo_exchanges": self.exchanges, "resumed_from_seal": self.resumed, "error": self.error}
@@ -557,7 +620,7 @@ def _prepare_mpas(diagnostics, output, *, halo=None, suite_mp=None):
     """Everything up to arming: this session's Hailcast, and a call that wires it into the writer."""
     if diagnostics is None or not hasattr(output, "streams"):
         return {"enabled": False, "reason": "this route has no resident output diagnostics"}
-    check_shared()
+    generation = check_shared()
     stone_model = version()
     cp = diagnostics.cp
     dims = diagnostics.session.layout.dimensions
@@ -588,7 +651,7 @@ def _prepare_mpas(diagnostics, output, *, halo=None, suite_mp=None):
             psd, row = "arwen", PSD_ROWS[scheme]
     hail = Hailcast(cp, n_cells=n_solve, n_levels=nl, cells_on_cell=coc, n_edges_on_cell=host["nEdgesOnCell"],
                     fine=fine, n_out=n_cells, stone_model=stone_model, psd=psd, psd_row=row,
-                    n_ext=n_ext, halo=halo)
+                    n_ext=n_ext, halo=halo, generation=generation)
 
     def arm():
         _arm_mpas(diagnostics, output, hail, execution=execution, indices=indices, psd=psd)

@@ -9,6 +9,11 @@ def before_compose(driver, atmosphere, state, cfg):
     if shcu == 5:
         from woof.core.deng import step
         return step(driver, atmosphere, state, cfg)
+    if shcu == 6:
+        from woof.core.samf_shallow import step_wrf_slot
+        step_wrf_slot(driver, atmosphere, state, cfg)
+        driver.call_counts['shallow_cumulus'] = driver.call_counts.get('shallow_cumulus', 0) + 1
+        return
     if shcu not in (3, 4):
         return
     from woof.core.cam5_runtime import workspace

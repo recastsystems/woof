@@ -170,7 +170,9 @@ def test_hashes_overlap_handoff_and_finish_before_publication(tmp_path, fake_wri
 
     monkeypatch.setattr(history_spool, "dump_payload", handoff)
     records, hashes = {}, {}
-    writer = samehost._AsyncHistoryWriter(fake_writer.write_snapshot_netcdf, sha, records, hashes)
+    # The per-frame child's spool (WOOF_HEX_HISTORY_PIPELINE=off); the frame pipeline has no spool, and its hashes
+    # overlap the encoder instead (tests/test_history_pipeline.py).
+    writer = samehost._AsyncHistoryWriter(fake_writer.write_snapshot_netcdf, sha, records, hashes, pipeline=False)
     writer.submit(0, tmp_path / "h0.nc", lambda: ({"arrays": {"a": np.ones(3)}}, {}))
     writer.close()
     assert hashes == {"0": {"a": "3.0"}} and records["0"]["n_cells"] == 11

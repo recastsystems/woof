@@ -267,6 +267,19 @@ def estimate_devices(exp, *, options=None, max_map_factor=1.0,
                 # an itemization-gap row raised the headroom for
                 # (rank_cap is None: pf.rank_pool_residue_cap_bytes).
                 pool_residue_cap_bytes=(None if loader else rank_cap))
+        # A ranked frame never reaches the writer's device snapshot
+        # (woof.io.wrfout _history_snapshot_budget): each rank copies its
+        # history members into its own frame-snapshot buffers and gathers
+        # them into the pinned host store (tilestream.ranks), and those
+        # buffers are priced below as frame_snapshot_bytes, fitted to what
+        # the card leaves.  The single-domain estimate's history snapshot
+        # (pf.borrowed_history_snapshot_bytes, a whole frame where the
+        # transient-block credit applies) is therefore not a rank's, and
+        # priced here it was a second, unfitted copy of the frame: 4.15 GiB
+        # on each rank of full HRRR split 1x4, which refused the run on four
+        # 32 GB cards and kept the MYNN workspace at its narrowest width.
+        if getattr(estimate, "history_snapshot_bytes", 0):
+            estimate = replace(estimate, history_snapshot_bytes=0)
         if loader:
             # The store loader never attaches device lateral boundaries:
             # its slabs only restore and initialize the cached analysis.

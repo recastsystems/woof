@@ -100,7 +100,7 @@ pub const OZONE_IR: Anchors = &[
     (320.0, [12, 12, 12]),
 ];
 
-/// C13 clean window IR (188..328 K): the canonical IR look.
+/// C13 clean window IR (188..328 K) — the canonical IR look.
 pub const CLEAN_WINDOW_IR: Anchors = &[
     (188.0, [255, 255, 255]),
     (202.0, [218, 239, 254]),

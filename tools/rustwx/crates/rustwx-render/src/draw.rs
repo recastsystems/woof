@@ -248,7 +248,7 @@ pub fn draw_polyline_aa_clipped(
 
 /// Fill a polygon (optionally with holes) using an even-odd scanline rule.
 ///
-/// `rings` is a list of closed rings in pixel coordinates: the first ring is
+/// `rings` is a list of closed rings in pixel coordinates — the first ring is
 /// the outer boundary, any additional rings punch holes out of it. Rings are
 /// auto-closed (the last vertex does not need to repeat the first).
 ///

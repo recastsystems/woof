@@ -1,0 +1,137 @@
+<VRTDataset rasterXSize="159246" rasterYSize="58034">
+  <SRS>PROJCS["Interrupted_Goode_Homolosine",GEOGCS["GCS_WGS_1984 ellipse",DATUM["D_WGS_1984",SPHEROID["WGS_1984",6378137,298.257223563]],PRIMEM["Greenwich",0],UNIT["Degree",0.017453292519943295]],PROJECTION["Interrupted_Goode_Homolosine"],UNIT["Meter",1]]</SRS>
+  <GeoTransform> -1.9949750000000000e+07,  2.5000000000000000e+02,  0.0000000000000000e+00,  8.3610000000000000e+06,  0.0000000000000000e+00, -2.5000000000000000e+02</GeoTransform>
+  <Metadata>
+    <MDI key="Code_version">v2.0.0</MDI>
+    <MDI key="Covariates">ALR1:clm_wcl_srdyrsum,clm_wcl_s07rad,clm_wcl_bio07,clm_wcl_srdyrstd,clm_wcl_s08rad,clm_wcl_p05tot,mor_mrg_vbf,clm_wcl_s04rad,mor_env_demm,clm_mod_lstd02std,depth,clm_wcl_bio18,mor_mrg_vdp,clm_wcl_p04tot,clm_wcl_p09tot,clm_mod_lstd12std,clm_mod_lstd05std,clm_mod_lstd11std,clm_wcl_bio16,clm_wcl_bio17,clm_wcl_p10tot,clm_mod_lstd04std,clm_mod_lstd01std,clm_wcl_bio19,clm_wcl_p12tot,ALR2:depth,clm_wcl_s07rad,clm_wcl_srdyrsum,clm_wcl_p05tot,clm_wcl_s08rad,mor_mrg_vbf,mor_env_demm,clm_wcl_srdyrstd,clm_wcl_s04rad,clm_mod_lstd02std,clm_wcl_p04tot,mor_mrg_vdp,clm_wcl_bio18,clm_mod_lstd12std,clm_mod_lstd11std,clm_mod_lstd04std,clm_mod_lstd05std,clm_wcl_bio16,clm_mod_lstd01std,clm_wcl_p09tot,clm_wcl_bio19,clm_wcl_p10tot,clm_wcl_bio17,clm_wcl_bio07,clm_wcl_p12tot,clm_wcl_bio15,clm_wcl_bio08</MDI>
+    <MDI key="Depth_interval"></MDI>
+    <MDI key="Litter_layers">FALSE</MDI>
+    <MDI key="Mapped_units"></MDI>
+    <MDI key="Model">Quantile Regression Forests</MDI>
+    <MDI key="Model_type">ranger</MDI>
+    <MDI key="Mtry">10,10</MDI>
+    <MDI key="Number_trees">150,150</MDI>
+    <MDI key="Other_synth_profiles"></MDI>
+    <MDI key="Outputs_abstract">no WISE, March 2020 snapshot, NZ and Siberia gaps</MDI>
+    <MDI key="Outputs_version">RUN10</MDI>
+    <MDI key="Quantile"></MDI>
+    <MDI key="Transformation">alr</MDI>
+    <MDI key="WoSIS_version">Data stream 7</MDI>
+  </Metadata>
+  <VRTRasterBand dataType="Int16" band="1">
+    <NoDataValue>-32768</NoDataValue>
+    <ColorInterp>Gray</ColorInterp>
+    <ComplexSource>
+      <SourceFilename relativeToVRT="1">./clay_0-5cm_Q0.5/tileSG-007-015/tileSG-007-015_4-3.tif</SourceFilename>
+      <SourceBand>1</SourceBand>
+      <SourceProperties RasterXSize="450" RasterYSize="450" DataType="Int16" BlockXSize="450" BlockYSize="9" />
+      <SrcRect xOff="0" yOff="0" xSize="450" ySize="450" />
+      <DstRect xOff="27549" yOff="12991" xSize="450" ySize="450" />
+      <NODATA>-32768</NODATA>
+    </ComplexSource>
+    <ComplexSource>
+      <SourceFilename relativeToVRT="1">./clay_0-5cm_Q0.5/tileSG-007-015/tileSG-007-015_4-2.tif</SourceFilename>
+      <SourceBand>1</SourceBand>
+      <SourceProperties RasterXSize="36" RasterYSize="117" DataType="Int16" BlockXSize="36" BlockYSize="113" />
+      <SrcRect xOff="0" yOff="0" xSize="36" ySize="117" />
+      <DstRect xOff="27513" yOff="13324" xSize="36" ySize="117" />
+      <NODATA>-32768</NODATA>
+    </ComplexSource>
+    <ComplexSource>
+      <SourceFilename relativeToVRT="1">./clay_0-5cm_Q0.5/tileSG-007-015/tileSG-007-015_3-3.tif</SourceFilename>
+      <SourceBand>1</SourceBand>
+      <SourceProperties RasterXSize="396" RasterYSize="450" DataType="Int16" BlockXSize="396" BlockYSize="10" />
+      <SrcRect xOff="0" yOff="0" xSize="396" ySize="450" />
+      <DstRect xOff="27603" yOff="12541" xSize="396" ySize="450" />
+      <NODATA>-32768</NODATA>
+    </ComplexSource>
+    <ComplexSource>
+      <SourceFilename relativeToVRT="1">./clay_0-5cm_Q0.5/tileSG-007-015/tileSG-007-015_1-3.tif</SourceFilename>
+      <SourceBand>1</SourceBand>
+      <SourceProperties RasterXSize="450" RasterYSize="450" DataType="Int16" BlockXSize="450" BlockYSize="9" />
+      <SrcRect xOff="0" yOff="0" xSize="450" ySize="450" />
+      <DstRect xOff="27549" yOff="11641" xSize="450" ySize="450" />
+      <NODATA>-32768</NODATA>
+    </ComplexSource>
+    <ComplexSource>
+      <SourceFilename relativeToVRT="1">./clay_0-5cm_Q0.5/tileSG-007-015/tileSG-007-015_2-4.tif</SourceFilename>
+      <SourceBand>1</SourceBand>
+      <SourceProperties RasterXSize="450" RasterYSize="450" DataType="Int16" BlockXSize="450" BlockYSize="9" />
+      <SrcRect xOff="0" yOff="0" xSize="450" ySize="450" />
+      <DstRect xOff="27999" yOff="12091" xSize="450" ySize="450" />
+      <NODATA>-32768</NODATA>
+    </ComplexSource>
+    <ComplexSource>
+      <SourceFilename relativeToVRT="1">./clay_0-5cm_Q0.5/tileSG-007-015/tileSG-007-015_2-3.tif</SourceFilename>
+      <SourceBand>1</SourceBand>
+      <SourceProperties RasterXSize="430" RasterYSize="450" DataType="Int16" BlockXSize="430" BlockYSize="9" />
+      <SrcRect xOff="0" yOff="0" xSize="430" ySize="450" />
+      <DstRect xOff="27569" yOff="12091" xSize="430" ySize="450" />
+      <NODATA>-32768</NODATA>
+    </ComplexSource>
+    <ComplexSource>
+      <SourceFilename relativeToVRT="1">./clay_0-5cm_Q0.5/tileSG-007-015/tileSG-007-015_1-2.tif</SourceFilename>
+      <SourceBand>1</SourceBand>
+      <SourceProperties RasterXSize="293" RasterYSize="203" DataType="Int16" BlockXSize="293" BlockYSize="13" />
+      <SrcRect xOff="0" yOff="0" xSize="293" ySize="203" />
+      <DstRect xOff="27256" yOff="11641" xSize="293" ySize="203" />
+      <NODATA>-32768</NODATA>
+    </ComplexSource>
+    <ComplexSource>
+      <SourceFilename relativeToVRT="1">./clay_0-5cm_Q0.5/tileSG-007-015/tileSG-007-015_3-4.tif</SourceFilename>
+      <SourceBand>1</SourceBand>
+      <SourceProperties RasterXSize="450" RasterYSize="450" DataType="Int16" BlockXSize="450" BlockYSize="9" />
+      <SrcRect xOff="0" yOff="0" xSize="450" ySize="450" />
+      <DstRect xOff="27999" yOff="12541" xSize="450" ySize="450" />
+      <NODATA>-32768</NODATA>
+    </ComplexSource>
+    <ComplexSource>
+      <SourceFilename relativeToVRT="1">./clay_0-5cm_Q0.5/tileSG-007-015/tileSG-007-015_1-4.tif</SourceFilename>
+      <SourceBand>1</SourceBand>
+      <SourceProperties RasterXSize="450" RasterYSize="450" DataType="Int16" BlockXSize="450" BlockYSize="9" />
+      <SrcRect xOff="0" yOff="0" xSize="450" ySize="450" />
+      <DstRect xOff="27999" yOff="11641" xSize="450" ySize="450" />
+      <NODATA>-32768</NODATA>
+    </ComplexSource>
+    <ComplexSource>
+      <SourceFilename relativeToVRT="1">./clay_0-5cm_Q0.5/tileSG-007-015/tileSG-007-015_4-4.tif</SourceFilename>
+      <SourceBand>1</SourceBand>
+      <SourceProperties RasterXSize="450" RasterYSize="450" DataType="Int16" BlockXSize="450" BlockYSize="9" />
+      <SrcRect xOff="0" yOff="0" xSize="450" ySize="450" />
+      <DstRect xOff="27999" yOff="12991" xSize="450" ySize="450" />
+      <NODATA>-32768</NODATA>
+    </ComplexSource>
+    <ComplexSource>
+      <SourceFilename relativeToVRT="1">./clay_0-5cm_Q0.5/tileSG-007-016/tileSG-007-016_1-1.tif</SourceFilename>
+      <SourceBand>1</SourceBand>
+      <SourceProperties RasterXSize="450" RasterYSize="450" DataType="Int16" BlockXSize="450" BlockYSize="9" />
+      <SrcRect xOff="0" yOff="0" xSize="450" ySize="450" />
+      <DstRect xOff="28449" yOff="11641" xSize="450" ySize="450" />
+      <NODATA>-32768</NODATA>
+    </ComplexSource>
+    <ComplexSource>
+      <SourceFilename relativeToVRT="1">./clay_0-5cm_Q0.5/tileSG-007-016/tileSG-007-016_4-1.tif</SourceFilename>
+      <SourceBand>1</SourceBand>
+      <SourceProperties RasterXSize="450" RasterYSize="450" DataType="Int16" BlockXSize="450" BlockYSize="9" />
+      <SrcRect xOff="0" yOff="0" xSize="450" ySize="450" />
+      <DstRect xOff="28449" yOff="12991" xSize="450" ySize="450" />
+      <NODATA>-32768</NODATA>
+    </ComplexSource>
+    <ComplexSource>
+      <SourceFilename relativeToVRT="1">./clay_0-5cm_Q0.5/tileSG-007-016/tileSG-007-016_2-1.tif</SourceFilename>
+      <SourceBand>1</SourceBand>
+      <SourceProperties RasterXSize="450" RasterYSize="450" DataType="Int16" BlockXSize="450" BlockYSize="9" />
+      <SrcRect xOff="0" yOff="0" xSize="450" ySize="450" />
+      <DstRect xOff="28449" yOff="12091" xSize="450" ySize="450" />
+      <NODATA>-32768</NODATA>
+    </ComplexSource>
+    <ComplexSource>
+      <SourceFilename relativeToVRT="1">./clay_0-5cm_Q0.5/tileSG-007-016/tileSG-007-016_3-1.tif</SourceFilename>
+      <SourceBand>1</SourceBand>
+      <SourceProperties RasterXSize="450" RasterYSize="450" DataType="Int16" BlockXSize="450" BlockYSize="9" />
+      <SrcRect xOff="0" yOff="0" xSize="450" ySize="450" />
+      <DstRect xOff="28449" yOff="12541" xSize="450" ySize="450" />
+      <NODATA>-32768</NODATA>
+    </ComplexSource>
+  </VRTRasterBand>
+</VRTDataset>

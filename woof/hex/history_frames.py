@@ -20,6 +20,9 @@ class ProcessHistoryFrames:
         # Snapshot views must not follow later device/host state mutations.
         payload = {"arrays": private_arrays(snapshot["arrays"]),
                    "receipt": {"step": step}}
+        # The frame's own clock goes with it: the child wrote no xtime, and its frame's hour was its name alone.
+        if snapshot.get("valid_time") is not None:
+            payload["valid_time"] = snapshot["valid_time"]
         self.pending[step] = (path, self.writer.submit(path, payload, static))
 
     def drain(self, *, until_step=None, ready_only=False):

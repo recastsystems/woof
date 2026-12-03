@@ -40,6 +40,12 @@ DEVICE_ORACLE_IMPORTS = {
     "tests/test_constant_diffusion_wrf471_parity.py": "woof.verify.diffusion_oracle",
     "tests/test_deformation_wrf471_parity.py": "deformation_compare",
     "tests/test_horizontal_diffusion_wrf471_parity.py": "horizontal_compare",
+    # gfs_v17 (3.0.8): the device members run the engine module on the card against the pinned
+    # ccpp-physics Fortran; the module imports cupy at module scope.
+    "tests/test_gfs_radiation.py": "woof.core.gfs_radiation",
+    "tests/test_satmedmf_gfsv17.py": "woof.core.satmedmf",
+    # the gfs_v17 whole-step twins on real columns (WOOF_GFS_V17_POOL): run_columns opens the card.
+    "tests/test_ad_gfs_v17_step.py": "woof.ad.gfs_v17.columns",
 }
 
 

@@ -39,8 +39,8 @@ def declaration() -> dict:
 # ---------------------------------------------------------------------------
 def test_the_version_is_stated_in_exactly_one_place(declaration: dict) -> None:
     declared = declaration["project"]["version"]
-    assert declared == "0.6.2", (
-        "0.6.2 is the defect release of 0.6.1 (paired with woof 3.0); "
+    assert declared == "0.7.0", (
+        "0.7.0 follows 0.6.2 (paired with woof 3.0, from 3.0.8); "
         "moving it is a release decision, not an edit"
     )
 
@@ -272,43 +272,63 @@ def test_the_import_namespace_carries_no_other_project_name() -> None:
 # else in the package imports it, so `import woof.hex` and every other module still import without the extra (held by
 # test_extra_subpackages_are_imported_only_by_themselves).  THE BREAKAGE the plain rule would cause (2026-11-19): the
 # torch bridge, opt-in by design, could only be written with its imports hidden inside functions.
-_EXTRA_SUBPACKAGES = {"torch_bridge": {"torch"}}
+# The compiled reverse (woof.hex.ad.compiled, experimental, opt-in) is the GPU extras' own code (gpu-cu12, gpu-cu13,
+# rocm): its engine, tape and rule modules import CuPy at module scope; the adjoint doors import only its entry
+# modules, which do not.  THE BREAKAGE the plain rule caused (0.7.0 merge of the compiled reverse): seven of its
+# modules read as an undeclared cupy dependency of the whole package.
+#: dotted subpackage under hexcore -> (the extra's distributions it may import at module scope, the modules of it that
+#: other hexcore modules may import; "" is its __init__; none of them imports the extra at module scope)
+_EXTRA_SUBPACKAGES: dict[str, tuple[set[str], frozenset[str]]] = {
+    "torch_bridge": ({"torch"}, frozenset()),
+    "ad.compiled": ({"cupy", "cupyx"}, frozenset({"", "door", "forward_forms"})),
+}
+
+
+def _dotted(path: Path) -> str:
+    parts = path.relative_to(PACKAGE).with_suffix("").parts
+    return ".".join(parts[:-1] if parts[-1] == "__init__" else parts)
+
+
+def _inside(dotted: str, sub: str) -> bool:
+    return dotted == sub or dotted.startswith(sub + ".")
+
+
+def _module_scope_names(tree: ast.Module) -> list[str]:
+    names: list[str] = []
+    for node in tree.body:
+        if isinstance(node, ast.Import):
+            names += [alias.name for alias in node.names]
+        elif isinstance(node, ast.ImportFrom) and not node.level:  # relative imports are always our own package
+            names.append(node.module or "")
+    return names
 
 
 def _module_scope_third_party_imports() -> set[str]:
     found: set[str] = set()
     for path in sorted(PACKAGE.rglob("*.py")):
-        rel = path.relative_to(PACKAGE).parts
-        allowed = _EXTRA_SUBPACKAGES.get(rel[0], set()) if len(rel) > 1 else set()
+        dotted = _dotted(path)
+        allowed = set().union(*(extra for sub, (extra, _) in _EXTRA_SUBPACKAGES.items() if _inside(dotted, sub)))
         tree = ast.parse(path.read_text(encoding="utf-8"))
-        for node in tree.body:
-            names: list[str] = []
-            if isinstance(node, ast.Import):
-                names = [alias.name for alias in node.names]
-            elif isinstance(node, ast.ImportFrom):
-                if node.level:  # relative import, always our own package
-                    continue
-                names = [node.module or ""]
-            for name in names:
-                top = name.split(".")[0]
-                if not top or top in sys.stdlib_module_names or top == "hexcore":
-                    continue
-                # A script directory importing its own sibling by bare name (scripts that run with their own
-                # directory on sys.path) is our own file, not a distribution.  THE BREAKAGE (2026-11-09): 66 such
-                # imports read as undeclared dependencies.
-                if (path.parent / f"{top}.py").is_file():
-                    continue
-                if top in allowed:
-                    continue
-                found.add(top)
+        for name in _module_scope_names(tree):
+            top = name.split(".")[0]
+            if not top or top in sys.stdlib_module_names or top == "hexcore":
+                continue
+            # A script directory importing its own sibling by bare name (scripts that run with their own
+            # directory on sys.path) is our own file, not a distribution.  THE BREAKAGE (2026-11-09): 66 such
+            # imports read as undeclared dependencies.
+            if (path.parent / f"{top}.py").is_file():
+                continue
+            if top in allowed:
+                continue
+            found.add(top)
     return found
 
 
 def test_extra_subpackages_are_imported_only_by_themselves() -> None:
     for path in sorted(PACKAGE.rglob("*.py")):
-        rel = path.relative_to(PACKAGE).parts
-        for sub in _EXTRA_SUBPACKAGES:
-            if rel[0] == sub:
+        dotted = _dotted(path)
+        for sub, (_, entries) in _EXTRA_SUBPACKAGES.items():
+            if _inside(dotted, sub):
                 continue
             for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
                 names = []
@@ -318,10 +338,22 @@ def test_extra_subpackages_are_imported_only_by_themselves() -> None:
                     names = [node.module or ""] + [f"{node.module}.{a.name}" for a in node.names]
                 elif isinstance(node, ast.ImportFrom) and node.level == 1 and path.parent == PACKAGE:
                     names = [f"hexcore.{node.module or ''}"] + [f"hexcore.{a.name}" for a in node.names]
-                assert not any(n == f"hexcore.{sub}" or n.startswith(f"hexcore.{sub}.") for n in names), (
-                    f"{path.relative_to(ROOT)} imports hexcore.{sub}, an optional extra's subpackage: the package "
-                    "would then need that extra to import"
-                )
+                for n in names:
+                    if n == f"hexcore.{sub}" or n.startswith(f"hexcore.{sub}."):
+                        assert n[len(f"hexcore.{sub}"):].lstrip(".") in entries, (
+                            f"{path.relative_to(ROOT)} imports {n}, an optional extra's code: the package would then "
+                            f"need that extra to import (its importable modules: {sorted(entries) or 'none'})"
+                        )
+
+
+@pytest.mark.parametrize("sub", sorted(_EXTRA_SUBPACKAGES))
+def test_an_extra_subpackages_entry_modules_import_without_the_extra(sub: str) -> None:
+    extra, entries = _EXTRA_SUBPACKAGES[sub]
+    base = PACKAGE.joinpath(*sub.split("."))
+    for entry in sorted(entries):
+        path = base / "__init__.py" if entry == "" else base / f"{entry}.py"
+        tops = {name.split(".")[0] for name in _module_scope_names(ast.parse(path.read_text(encoding="utf-8")))}
+        assert not tops & extra, f"{path.relative_to(ROOT)} is imported from outside {sub} but imports {tops & extra}"
 
 
 def test_every_module_scope_import_is_a_declared_dependency(

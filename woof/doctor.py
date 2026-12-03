@@ -1627,6 +1627,12 @@ _IMPORT_NAME = {
     "cuda-toolkit": "nvidia",
     "nvidia-cuda-cupti": "nvidia",
     "nvidia-cuda-crt": "nvidia",
+    # (WOOF 1.2.0) gpuwm-hex 0.7.0's [nccl-cu12] / [nccl-cu13] / [multihost]: the NCCL wheel woof/hex/nccl_runtime.py
+    # loads libnccl.so.2 from (the nvidia namespace), for multi-card and multi-host WOOF-HEX-A forecasts
+    "nvidia-nccl-cu12": "nvidia",
+    "nvidia-nccl-cu13": "nvidia",
+    # The PyTorch front for the adjoints ([regional-torch] and [regional-torch-cu12], experimental, docs/ad-torch.md).
+    "torch": "torch",
     # The kernel-image companions (3.0 size split): the AOT images and
     # the startup subset, imported by the kernel loader when present.
     "gpuwm-kernels": "gpuwm_kernels",
@@ -1899,6 +1905,21 @@ _EXTRA_FACTS: dict[str, _ExtraFacts] = {
         blocking=False, severity=SEVERITY_DEGRADED,
         deferred_to="py7zr (7z decoder)",
         expected_absent=True),
+    # The experimental PyTorch front for the native adjoints, one extra per CUDA major (PyTorch must be a
+    # build for CuPy's CUDA major; a mismatched pair is refused by name, woof.nvrtc_pairing).  Absent is
+    # the normal state: no forecast door imports PyTorch.
+    "regional-torch": _ExtraFacts(
+        doors=("EngineModel of the PyTorch front beside [gpu-cu13]", "python -m woof.ad.torch.example",
+               "python -m woof.ad.torch.check"),
+        still_works="every forecast door and the native adjoints themselves (woof adjoint-test, "
+                    "woof sensitivity, woof.ad.regional)",
+        blocking=False, severity=SEVERITY_DEGRADED, expected_absent=True),
+    "regional-torch-cu12": _ExtraFacts(
+        doors=("EngineModel of the PyTorch front beside [gpu-cu12]", "python -m woof.ad.torch.example",
+               "python -m woof.ad.torch.check"),
+        still_works="every forecast door and the native adjoints themselves (woof adjoint-test, "
+                    "woof sensitivity, woof.ad.regional)",
+        blocking=False, severity=SEVERITY_DEGRADED, expected_absent=True),
     "gpu-cu12": _ExtraFacts(
         doors=_GPU_DOORS, still_works=_GPU_STILL_WORKS,
         blocking=True, severity=SEVERITY_UNREACHABLE,
@@ -1924,6 +1945,20 @@ _EXTRA_FACTS: dict[str, _ExtraFacts] = {
                "woof hex param-grad"),
         still_works="every forecast door of both engines; only the derivative "
                     "commands need it",
+        blocking=False, severity=SEVERITY_OPT_IN, expected_absent=True),
+    # (WOOF 1.2.0) gpuwm-hex 0.7.0's NCCL extras.  Absent is the normal state: a forecast on one machine never loads
+    # NCCL, and a run with ranks on several hosts is refused by name without it before any other host starts.
+    "nccl-cu12": _ExtraFacts(
+        doors=("woof hex forecast --hosts ... (ranks on several machines, CUDA 12 driver)",),
+        still_works="every forecast door of both engines on one machine",
+        blocking=False, severity=SEVERITY_OPT_IN, expected_absent=True),
+    "nccl-cu13": _ExtraFacts(
+        doors=("woof hex forecast --hosts ... (ranks on several machines, CUDA 13 driver)",),
+        still_works="every forecast door of both engines on one machine",
+        blocking=False, severity=SEVERITY_OPT_IN, expected_absent=True),
+    "multihost": _ExtraFacts(
+        doors=("woof hex forecast --hosts ... (ranks on several machines)",),
+        still_works="every single-machine forecast door of both engines",
         blocking=False, severity=SEVERITY_OPT_IN, expected_absent=True),
     "rocm": _ExtraFacts(
         doors=("woof --backend amd (experimental AMD forecasts)",),
@@ -3256,7 +3291,8 @@ def _staged_estate_check() -> Check:
         return Check(
             _STAGED_ESTATE_NAME, "info",
             f"no pinned artifact is staged at {staged_dir}; each one's own "
-            "line above names what it costs and how to get it",
+            "line above names what it costs and how to get it; "
+            + bridges.bridge_dir_override_note(),
             brief="nothing staged to compare", group=_GROUP_BRIDGES,
             blocking=False)
     return Check(

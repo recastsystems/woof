@@ -22,7 +22,7 @@ skill against observations or equality of whole forecast trajectories.
 
 Permanent inputs, reference outputs, native executable/configuration,
 commands, hashes, sizes and replay scripts are under
-`~/weather/data/datasets/paper/wrf-ports/port-misc-schemes/` in
+`datasets/paper/wrf-ports/port-misc-schemes/` in
 `mp95-pbl0-cu0/MANIFEST.md` and `sf89-valid/MANIFEST.md`. Set
 `GPUWM_WRF_EXACT=1`, then run each directory's
 `python replay.py captures replay-current.json` with the installed engine.

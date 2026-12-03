@@ -19,7 +19,7 @@
 //!   holder crashes or is killed, the kernel drops the lock. There is no
 //!   stale-lock cleanup to get wrong.
 //! - **The lock file persists.** `.rw-lock` is created on demand, stays
-//!   zero-length, and is **never deleted**: deleting it would be racy
+//!   zero-length, and is **never deleted** — deleting it would be racy
 //!   (another process could be mid-`open`/`lock` on the same path while we
 //!   unlink it, and the two would then lock different inodes). Its presence
 //!   on disk is normal and is *not itself* the lock; the lock is the kernel
@@ -136,7 +136,7 @@ impl Drop for RunLock {
     fn drop(&mut self) {
         // Best-effort prompt release. The OS would release it on close/exit
         // anyway, so a failure here is not actionable; we never delete the
-        // lock file (racy: see module docs).
+        // lock file (racy — see module docs).
         let _ = FileExt::unlock(&self.file);
     }
 }
@@ -157,7 +157,7 @@ mod tests {
         let dir = test_dir("held");
         // fs4 file locks are per-handle on both Windows (LockFileEx) and Unix
         // (flock on a fresh fd), so two handles opened in *this same process*
-        // contend exactly like two separate processes would: that's what
+        // contend exactly like two separate processes would — that's what
         // lets us exercise the contention path without forking.
         let first = RunLock::try_acquire(&dir).unwrap();
         assert!(first.is_some(), "first acquire takes the lock");

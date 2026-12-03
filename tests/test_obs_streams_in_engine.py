@@ -33,12 +33,36 @@ def _imports(path: Path) -> list[str]:
     return names
 
 
+#: Engine modules that may import woof global, each with its reason.  The breakage above was engine features
+#: that went silently unavailable without it; an entry here must refuse by name when it is absent.
+OPT_IN_GLOBAL_IMPORTERS = {
+    "woof/core/gfs_v17_ocean_coupler.py": (
+        "the opt-in coupled ocean and sea ice of a gfs_v17 run (WOOF_GFS_V17_OCEAN_GRID, experimental) are "
+        "woof global's arwen_global.ocean_dyn models; imported only when a run asks for them, and refused by "
+        "name when woof global is not installed (tests/test_gfs_v17_ocean_couple.py)"),
+}
+
+
 def test_no_engine_module_imports_the_global_package():
     offenders = []
     for path in sorted(PACKAGE.rglob("*.py")):
+        if str(path.relative_to(ROOT).as_posix()) in OPT_IN_GLOBAL_IMPORTERS:
+            continue
         if any(name == "arwen_global" or name.startswith("arwen_global.") for name in _imports(path)):
             offenders.append(str(path.relative_to(ROOT)))
     assert offenders == [], f"engine modules import woof global: {offenders}"
+
+
+def test_each_named_global_importer_still_imports_it_behind_a_refusal():
+    for rel in OPT_IN_GLOBAL_IMPORTERS:
+        path = ROOT / rel
+        assert any(name.startswith("arwen_global") for name in _imports(path)), f"{rel} no longer imports it; drop it"
+        tree = ast.parse(path.read_text(encoding="utf-8"))
+        guarded = [node for node in ast.walk(tree) if isinstance(node, ast.Try)
+                   and any(isinstance(sub, ast.ImportFrom) and (sub.module or "").startswith("arwen_global")
+                           for sub in ast.walk(node) if sub not in node.handlers)
+                   and any(getattr(h.type, "id", "") == "ImportError" for h in node.handlers)]
+        assert guarded, f"{rel} imports woof global outside a try/except ImportError refusal"
 
 
 def test_every_stream_door_is_an_engine_row():

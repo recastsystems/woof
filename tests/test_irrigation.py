@@ -104,8 +104,12 @@ def test_calendar_casts_day_one_before_subtracting_it():
     from woof.core.swint import calendar_scalars
     jul,_,_=irrigation_calendar_scalars(datetime(2024,1,1,2,24),0)
     assert jul==np.float32(0.10000002384185791)
-    old,_,_=calendar_scalars(datetime(2024,1,1,2,24),0)
+    # WRF 4.6.1's solar order rounds differently; since 2ca9175051 the wrf_480 default reads
+    # WRF's frame calendar, the same cast, so the two calendars agree there.
+    old,_,_=calendar_scalars(datetime(2024,1,1,2,24),0,generation="wrf_461")
     assert jul.view(np.uint32)!=old.view(np.uint32)
+    frame,_,_=calendar_scalars(datetime(2024,1,1,2,24),0)
+    assert jul.view(np.uint32)==frame.view(np.uint32)
 
 
 def test_calendar_matches_the_public_wrf_date_leaf_fixture():

@@ -86,9 +86,20 @@ def test_kfcup_radiation_one_bit_mutation_is_caught():
     print('RADIATION_ONE_BIT_MUTATION',np.count_nonzero(xor))
 
 
-def test_kfcup_default_compile_options_preserve_wrf_operations():
-    from woof.core.kernels import module_options
+def test_kfcup_compile_options_keep_strict_replay_and_subnormals(monkeypatch):
+    """Strict replay keeps WRF's operation order (no contraction) and every
+    mode keeps subnormals (the history kernel's tie rounding below needs
+    them).  Since 17f06c397b the default forecast image is REAL32 CUDA
+    arithmetic (contraction on, rounded operators aliased to plain ones);
+    the captured-word gates above grade the strict arm."""
+    import woof.wrf_exact as wrf_exact
+    from woof.core.kernels import module_options, _extra_header_text
+    monkeypatch.setattr(wrf_exact, 'ENABLED', True)
     assert module_options('kfcup') == ('-std=c++17','--fmad=false','--ftz=false')
+    assert '#define __fadd_rn' not in _extra_header_text('kfcup')
+    monkeypatch.setattr(wrf_exact, 'ENABLED', False)
+    assert module_options('kfcup') == ('-std=c++17','--fmad=true','--ftz=false')
+    assert '#define __fadd_rn' in _extra_header_text('kfcup')
     assert module_options('kf') == ('-std=c++17',)
 
 

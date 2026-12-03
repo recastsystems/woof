@@ -142,7 +142,10 @@ def test_diagnostic_registry_row_is_implemented():
     spec = physics_registry()['parameters']['kf_edrates']
     assert spec.get('implemented') is not False
     assert spec['enum'] == [0, 1]
-    assert spec['read_when'] == {'cu_physics': [11, 99]}
+    # Read under either reader: a read_when row is an AND of exact values,
+    # so {'cu_physics': [11, 99]} held for no configuration.
+    assert 'read_when' not in spec
+    assert spec['read_when_any'] == [{'cu_physics': 11}, {'cu_physics': 99}]
 
 
 @requires_gpu

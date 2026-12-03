@@ -1,0 +1,151 @@
+{
+ "schema": "gpuwm-hex.kernel-shapes/v1",
+ "about": "The shape-specialised modules (hexcore.cuda_shape) each documented row's forecast asks for, by kernel and dimension values. hexcore.cuda_backend.aot_build.shape_inventory specialises each from the CURRENT source, so the pack carries the module the run will request; tests/test_kernel_pack_documented_rows.py fails when a row the README or the manual names has no entry, when an entry disagrees with its mesh or levels, or when the pack builder's inventory lacks one of its modules. THE BREAKAGE: gpuwm-hex 0.6.2's kernel-packs-v0.6.2 carried no shape module at all (the recipe merge drops them as specific to the recording mesh), so the README's own global-120km forecast compiled six dycore modules on the card on first use (6.2 s, RTX 5070 Ti). The values below are what that run requested: the six keys of its timeline (shape_7a95d431, shape_8d1e059a, shape_27bc3df2, shape_cbd5bd6f, shape_20f939e6, shape_a15f8a5b) and of a 1 h run of the row on an RTX 4090, are these requests specialised from the 0.6.2 sources. max_edges2 and max_edges are the mesh's maxEdges (10 on NCAR's x1 meshes) as the launches pass it; ntracers is the transport pass width (2 and 3 on the row's suite). A mesh the door generates (regional, zoom, moving) has its own shapes and compiles them on first use; it is not a documented row here.",
+ "rows": [
+  {
+   "row": "global-120km",
+   "door": "gpuwm-hex global --row global-120km",
+   "mesh": "x1.40962",
+   "levels": 55,
+   "max_edges": 10,
+   "requests": [
+    {
+     "module": "woof.hex.cuda_horizontal_v841",
+     "kernel": "vertex_diagnostics_v841_f32",
+     "dimensions": [
+      [
+       "nlev",
+       55
+      ],
+      [
+       "nedges",
+       122880
+      ],
+      [
+       "nvertices",
+       81920
+      ],
+      [
+       "vertex_degree",
+       3
+      ]
+     ]
+    },
+    {
+     "module": "woof.hex.cuda_dynamics_v841",
+     "kernel": "vector_momentum_hoist_v841_f32",
+     "dimensions": [
+      [
+       "nlev",
+       55
+      ],
+      [
+       "ncells",
+       40962
+      ],
+      [
+       "nedges",
+       122880
+      ],
+      [
+       "max_edges2",
+       10
+      ]
+     ]
+    },
+    {
+     "module": "woof.hex.cuda_acoustic_v841",
+     "kernel": "acoustic_ru_v841",
+     "dimensions": [
+      [
+       "nlev",
+       55
+      ],
+      [
+       "nedges",
+       122880
+      ],
+      [
+       "ncells",
+       40962
+      ]
+     ]
+    },
+    {
+     "module": "woof.hex.cuda_acoustic_v841",
+     "kernel": "acoustic_rs_ts_chunk_v841",
+     "dimensions": [
+      [
+       "nlev",
+       55
+      ],
+      [
+       "ncells",
+       40962
+      ],
+      [
+       "nedges",
+       122880
+      ],
+      [
+       "max_edges",
+       10
+      ]
+     ]
+    },
+    {
+     "module": "woof.hex.cuda_transport_v841",
+     "kernel": "transport_edge_values_hoist_v841",
+     "dimensions": [
+      [
+       "ntracers",
+       2
+      ],
+      [
+       "nlev",
+       55
+      ],
+      [
+       "ncells",
+       40962
+      ],
+      [
+       "nedges",
+       122880
+      ],
+      [
+       "width",
+       10
+      ]
+     ]
+    },
+    {
+     "module": "woof.hex.cuda_transport_v841",
+     "kernel": "transport_edge_values_hoist_v841",
+     "dimensions": [
+      [
+       "ntracers",
+       3
+      ],
+      [
+       "nlev",
+       55
+      ],
+      [
+       "ncells",
+       40962
+      ],
+      [
+       "nedges",
+       122880
+      ],
+      [
+       "width",
+       10
+      ]
+     ]
+    }
+   ]
+  }
+ ]
+}

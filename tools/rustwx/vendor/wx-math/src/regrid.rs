@@ -1,4 +1,4 @@
-/// Grid interpolation and regridding: matching wgrib2's regridding capabilities.
+/// Grid interpolation and regridding — matching wgrib2's regridding capabilities.
 ///
 /// Supports nearest neighbor, bilinear, bicubic, and budget (area-weighted
 /// conservative) interpolation for regridding between arbitrary source grids
@@ -9,7 +9,7 @@ const DEG_TO_RAD: f64 = PI / 180.0;
 const EARTH_RADIUS_KM: f64 = 6371.0;
 
 // ============================================================
-// GridSpec: target grid specification
+// GridSpec — target grid specification
 // ============================================================
 
 /// Target grid specification for regridding.
@@ -134,13 +134,13 @@ impl GridSpec {
 /// Interpolation method for regridding.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum InterpMethod {
-    /// Nearest neighbor: assigns the value of the closest source point.
+    /// Nearest neighbor — assigns the value of the closest source point.
     NearestNeighbor,
-    /// Bilinear: weighted average of the 4 surrounding points.
+    /// Bilinear — weighted average of the 4 surrounding points.
     Bilinear,
-    /// Bicubic: 4x4 stencil Catmull-Rom for smooth fields.
+    /// Bicubic — 4x4 stencil Catmull-Rom for smooth fields.
     Bicubic,
-    /// Budget/Conservative: area-weighted averaging that conserves totals
+    /// Budget/Conservative — area-weighted averaging that conserves totals
     /// (use for precipitation, radiation fluxes).
     Budget,
 }
@@ -190,7 +190,7 @@ fn find_enclosing_cell(
         return find_cell_regular_1d(src_lats, src_lons, target_lat, target_lon);
     }
 
-    // 2D coordinate arrays: search for enclosing cell
+    // 2D coordinate arrays — search for enclosing cell
     find_cell_2d(src_lats, src_lons, src_nx, src_ny, target_lat, target_lon)
 }
 
@@ -209,7 +209,7 @@ fn is_regular_grid(lats: &[f64], lons: &[f64], nx: usize, ny: usize) -> bool {
     // Check first two columns have same latitude pattern
     for j in 0..ny.min(5) {
         if (lats[j * nx] - lats[j * nx + 1]).abs() > tol {
-            // Lat varies with i, not regular
+            // Lat varies with i — not regular
             // Actually for lat/lon grids lat should NOT vary with i
             return false;
         }
@@ -600,7 +600,7 @@ fn bicubic_at(
 
     // Need a 4x4 stencil centered on the cell: indices [i0-1..i0+2] x [j0-1..j0+2]
     if i0 < 1 || j0 < 1 || i0 + 2 >= src_nx || j0 + 2 >= src_ny {
-        // Not enough room for 4x4 stencil, fall back to bilinear
+        // Not enough room for 4x4 stencil — fall back to bilinear
         return bilinear_at(
             values, src_lats, src_lons, src_nx, src_ny, target_lat, target_lon,
         );
@@ -709,7 +709,7 @@ fn budget_at(
     if total_weight > 0.0 {
         weighted_sum / total_weight
     } else {
-        // No source points in cell: fall back to bilinear
+        // No source points in cell — fall back to bilinear
         bilinear_at(
             values, src_lats, src_lons, src_nx, src_ny, target_lat, target_lon,
         )
@@ -724,12 +724,12 @@ fn budget_at(
 ///
 /// # Arguments
 ///
-/// * `src_values`: flattened source data `[ny][nx]`, row-major.
-/// * `src_lats`: source latitudes. Either 1D `[ny]` or 2D `[ny*nx]`.
-/// * `src_lons`: source longitudes. Either 1D `[nx]` or 2D `[ny*nx]`.
-/// * `src_nx`, `src_ny`: source grid dimensions.
-/// * `target`: target grid specification.
-/// * `method`: interpolation method.
+/// * `src_values` — flattened source data `[ny][nx]`, row-major.
+/// * `src_lats` — source latitudes. Either 1D `[ny]` or 2D `[ny*nx]`.
+/// * `src_lons` — source longitudes. Either 1D `[nx]` or 2D `[ny*nx]`.
+/// * `src_nx`, `src_ny` — source grid dimensions.
+/// * `target` — target grid specification.
+/// * `method` — interpolation method.
 ///
 /// # Returns
 ///
@@ -789,12 +789,12 @@ pub fn regrid(
 ///
 /// # Arguments
 ///
-/// * `values`: flattened grid data `[ny][nx]`.
-/// * `lats`: latitudes (1D `[ny]` or 2D `[ny*nx]`).
-/// * `lons`: longitudes (1D `[nx]` or 2D `[ny*nx]`).
-/// * `nx`, `ny`: grid dimensions.
-/// * `target_lat`, `target_lon`: point to interpolate to.
-/// * `method`: interpolation method (Budget falls back to bilinear for single points).
+/// * `values` — flattened grid data `[ny][nx]`.
+/// * `lats` — latitudes (1D `[ny]` or 2D `[ny*nx]`).
+/// * `lons` — longitudes (1D `[nx]` or 2D `[ny*nx]`).
+/// * `nx`, `ny` — grid dimensions.
+/// * `target_lat`, `target_lon` — point to interpolate to.
+/// * `method` — interpolation method (Budget falls back to bilinear for single points).
 pub fn interpolate_point(
     values: &[f64],
     lats: &[f64],
@@ -924,13 +924,13 @@ pub fn cross_section_data(
 ///
 /// # Arguments
 ///
-/// * `values_3d`: flattened `[nz][ny][nx]` data (level 0 first).
-/// * `levels`: the vertical coordinate at each level (e.g., pressure in hPa
+/// * `values_3d` — flattened `[nz][ny][nx]` data (level 0 first).
+/// * `levels` — the vertical coordinate at each level (e.g., pressure in hPa
 ///   or height in m). Must be length `nz`. Values should be monotonically
 ///   increasing or decreasing.
-/// * `target_level`: the level to interpolate to.
-/// * `nx`, `ny`, `nz`: grid dimensions.
-/// * `log_interp`, if `true`, use log-linear interpolation (appropriate for
+/// * `target_level` — the level to interpolate to.
+/// * `nx`, `ny`, `nz` — grid dimensions.
+/// * `log_interp` — if `true`, use log-linear interpolation (appropriate for
 ///   pressure coordinates). If `false`, use linear interpolation (appropriate
 ///   for height coordinates).
 ///
@@ -972,7 +972,7 @@ pub fn interpolate_vertical(
     // Compute interpolation weight
     let w = if log_interp {
         if l0 <= 0.0 || l1 <= 0.0 || target_level <= 0.0 {
-            // Can't take log of non-positive: fall back to linear
+            // Can't take log of non-positive — fall back to linear
             (target_level - l0) / (l1 - l0)
         } else {
             (target_level.ln() - l0.ln()) / (l1.ln() - l0.ln())

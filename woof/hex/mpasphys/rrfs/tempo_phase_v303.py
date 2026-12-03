@@ -79,7 +79,7 @@ def _float_shim(source: str) -> str:
 
 
 @lru_cache(maxsize=None)
-def _fast_column(tiny: str, corrections: tuple = ()) -> str:
+def _fast_column(tiny: str, corrections: tuple = (), mixed: bool = False) -> str:
     from woof.hex.mpasphys.rrfs import tempo_v303 as t
     return t._column_source("fast", corrections)
 
@@ -90,7 +90,8 @@ def fast_column(corrections: tuple = ()) -> str:
     graupel absent). The all-float layer already holds the blob in binary32, so the phase split's own blob and
     shim edits (_float_blob, _float_shim) are not applied over it."""
     import os
-    return _fast_column(os.environ.get("WOOF_HEX_TEMPO_TINY_MASS", "graupel").strip().lower(), tuple(corrections))
+    from woof.hex.mpasphys.rrfs import tempo_math as _tempo_math
+    return _fast_column(os.environ.get("WOOF_HEX_TEMPO_TINY_MASS", "graupel").strip().lower(), tuple(corrections), _tempo_math.mixed_selected())
 
 
 _SHAPE_OLD_START = "#ifndef TEMPO_WARP\n#define TEMPO_WARP 0\n#endif"
@@ -985,7 +986,7 @@ def _options():
 
 
 @lru_cache(maxsize=None)
-def _modules(device: int, device_math_source: str, max_levels: int, inline: str = "", corrections: tuple = ()):
+def _modules(device: int, device_math_source: str, max_levels: int, inline: str = "", corrections: tuple = (), mixed: bool = False):
     import cupy as cp
     from cupy.cuda import compiler, driver, function, runtime
     from woof.hex.cuda_backend.aot import direct_image
@@ -1070,7 +1071,8 @@ def launch_steps(*, device, nz, cells, steps, dt, f, bl, s, profiles, tables, fl
     """
     import cupy as cp
     from woof.hex.mpasphys.rrfs import tempo_v303 as t
-    mp, ms, sizes, resident, words = _modules(device, device_math_source, nz, inline_mode(), tuple(corrections))
+    from woof.hex.mpasphys.rrfs import tempo_math as _tempo_math
+    mp, ms, sizes, resident, words = _modules(device, device_math_source, nz, inline_mode(), tuple(corrections), _tempo_math.mixed_selected())
     blob = float_blob(tables)
     aero, hail, ml_bl, melt = (int(bool(v)) for v in flags)
     tiles = -(-cells // 32)

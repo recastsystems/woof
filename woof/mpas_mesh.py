@@ -147,10 +147,16 @@ INIT_ABI_MARKER = (
 #: plus the flags callers pass that an older build refuses (``--remap`` and
 #: its REMAP/BUDGET lines, ``--jobs``).  Without them a pre-2.9.0 converter
 #: matched, passed ``woof doctor``, and the woof hex product stage died
-#: on ``unknown flag --remap``.
+#: on ``unknown flag --remap``.  The flags added since are in it for the
+#: same reason: ``--window`` (woof.tc_tracks passes it), ``--terrain-
+#: authority``, ``--field-set`` and the store plan's ``--views``/``--plan``
+#: (768aba25ad); a converter predating them passed doctor on the shorter
+#: marker and then refused the flag mid-run.
 CONVERT_ABI_MARKER = (
     "gpuwm-rw-mpas-convert-v1\tCONVERTED\tWINDOW\tWEIGHTS\tFINISHED"
-    "\tREMAP\tBUDGET\t--remap nearest|product\t--jobs N")
+    "\tREMAP\tBUDGET\t--remap nearest|product\t--jobs N"
+    "\t--terrain-authority FILE\t--window latlon:S,N,W,E,SPACING"
+    "\t--field-set record\t--views all|NAME,...\t--plan FILE")
 
 #: ``rw_mpas_lbc``'s contract, its first usage line through the
 #: physics-mode switch.  The crate's literal is four usage lines with

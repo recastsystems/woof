@@ -53,6 +53,8 @@ pub mod postproc_severe;
 pub mod wrf_process;
 #[path = "wrf_volumes.rs"]
 pub mod wrf_volumes;
+/// Keep profiles (`--keep-profile globe|all`): which planes a store keep computes.
+pub mod keep_profile;
 
 pub mod obs_grid;
 pub mod scales;

@@ -14,6 +14,7 @@ use sharprs::profile::{comp2vec, vec2comp};
 
 use crate::Profile;
 use crate::derived::DerivedParams;
+use crate::labels::{Label, LabelBook, measure};
 use crate::skewt::SkewTStyle;
 use crate::utils::{int2str, qc};
 
@@ -24,7 +25,7 @@ use super::basemap;
 const ISOTACH_COLOR: Color32 = Color32::from_rgb(0x55, 0x55, 0x55);
 /// Height-band trace colors: 0-500 m (SHARPpy-Reimagined `HODO_0_500_COLOR`),
 /// then the config defaults for 0-3 / 3-6 / 6-9 / 9-12 km.
-const TRACE_COLORS: [Color32; 5] = [
+pub const TRACE_COLORS: [Color32; 5] = [
     Color32::from_rgb(0xFF, 0x00, 0xFF),
     Color32::from_rgb(0xFF, 0x00, 0x00),
     Color32::from_rgb(0x00, 0xFF, 0x00),
@@ -146,8 +147,23 @@ pub(crate) fn draw_zoomed(
     let fonts = Fonts::new(g.hgt, style);
 
     p.rect_filled(rect, 0.0, style.bg_color);
-    draw_background(&p, &g, &fonts, style);
-    draw_data(&p, &g, &fonts, prof, dv, style);
+    // Every label of this picture is placed through one book, so none is
+    // written on another (see `crate::labels`). What names the data comes
+    // first; the rings' numbers are written last, where there is room left.
+    let mut book = LabelBook::new();
+    // The two axes are kept clear as a label is: no label is struck
+    // through by one.
+    book.take(Rect::from_min_max(
+        g.pt(g.centerx - 1.5, 0.0),
+        g.pt(g.centerx + 1.5, g.hgt),
+    ));
+    book.take(Rect::from_min_max(
+        g.pt(0.0, g.centery - 1.5),
+        g.pt(g.wid, g.centery + 1.5),
+    ));
+    draw_background(&p, &g, style);
+    draw_data(&p, &g, &fonts, prof, dv, style, &mut book);
+    draw_ring_labels(&p, &g, &fonts, style, &mut book);
     // The locator map now lives in its own panel (see panels::locator);
     // keep the hodograph corner clear like upstream SHARPpy.
     let _ = draw_locator;
@@ -156,12 +172,12 @@ pub(crate) fn draw_zoomed(
 // ----------------------------------------------------------------------
 // Background pass (port of backgroundHodo.plotBackground)
 // ----------------------------------------------------------------------
-fn draw_background(p: &Painter, g: &Geom, fonts: &Fonts, style: &SkewTStyle) {
+fn draw_background(p: &Painter, g: &Geom, style: &SkewTStyle) {
     // Speed rings out to the bottom-right corner, every 10 kt.
     let max_uv = (g.centerx.hypot(g.centery) / g.scale) as i64;
     let mut spd = 10i64;
     while spd <= max_uv + 10 {
-        draw_ring(p, g, fonts, style, spd as f64);
+        draw_ring(p, g, spd as f64);
         spd += 10;
     }
     // Axes + frame (fg white, 2 px).
@@ -174,9 +190,9 @@ fn draw_background(p: &Painter, g: &Geom, fonts: &Fonts, style: &SkewTStyle) {
     p.line_segment([g.pt(0.0, g.hgt), g.pt(0.0, 0.0)], stroke);
 }
 
-/// Port of `backgroundHodo.draw_ring`: dashed isotach circle + the four
-/// speed labels sitting on the axes.
-fn draw_ring(p: &Painter, g: &Geom, fonts: &Fonts, style: &SkewTStyle, spd: f64) {
+/// Port of `backgroundHodo.draw_ring`: the dashed isotach circle. Its four
+/// speed labels on the axes are written by `draw_ring_labels`.
+fn draw_ring(p: &Painter, g: &Geom, spd: f64) {
     let r = spd * g.scale;
     // Qt drawEllipse with a DashLine pen (dash 4, gap 2 at width 1).
     let n = (r as usize).clamp(64, 512);
@@ -191,25 +207,139 @@ fn draw_ring(p: &Painter, g: &Geom, fonts: &Fonts, style: &SkewTStyle, spd: f64)
         4.0,
         2.0,
     ));
+}
 
-    // Labels: AlignCenter in 15x15 rects offset 5 px from the axes
-    // (centers at +/- ring radius, nudged +12.5 / +2.5 like the original).
-    let text = int2str(spd);
-    let centers = [
-        (g.centerx + 12.5, g.centery - r + 2.5),
-        (g.centerx + 12.5, g.centery + r + 2.5),
-        (g.centerx - r + 2.5, g.centery + 12.5),
-        (g.centerx + r + 2.5, g.centery + 12.5),
-    ];
-    for (x, y) in centers {
-        p.text(
-            g.pt(x, y),
-            Align2::CENTER_CENTER,
-            text.clone(),
-            fonts.label.clone(),
-            style.fg_color,
-        );
+/// The rings' speeds, four to a ring, on the axes: AlignCenter in 15x15
+/// rects offset 5 px from the axes (centers at +/- ring radius, nudged
+/// +12.5 / +2.5 like the original). Written from the middle outward, after
+/// the labels of the data: a number is left out where a label already
+/// stands, or where the number of the ring inside it does.
+/// THE BREAKAGE THIS PREVENTS: in a small frame with large type the rings
+/// are closer together than their numbers are wide, and the storm-motion
+/// and Corfidi labels were written across them.
+fn draw_ring_labels(
+    p: &Painter,
+    g: &Geom,
+    fonts: &Fonts,
+    style: &SkewTStyle,
+    book: &mut LabelBook,
+) {
+    let max_uv = (g.centerx.hypot(g.centery) / g.scale) as i64;
+    let within = g.rect.shrink(1.0);
+    let mut spd = 10i64;
+    while spd <= max_uv + 10 {
+        let r = spd as f64 * g.scale;
+        let text = int2str(spd as f64);
+        let centers = [
+            (g.centerx + 12.5, g.centery - r + 2.5),
+            (g.centerx + 12.5, g.centery + r + 2.5),
+            (g.centerx - r + 2.5, g.centery + 12.5),
+            (g.centerx + r + 2.5, g.centery + 12.5),
+        ];
+        // Clear of the two axes: a number wider than the original's box is
+        // moved off the axis it stands beside, not written across it.
+        let size = measure(p, &text, &fonts.label);
+        let off_x = (size.x as f64 / 2.0 + 5.0).max(12.5);
+        let off_y = (size.y as f64 / 2.0 + 3.0).max(12.5);
+        for (i, (x, y)) in centers.into_iter().enumerate() {
+            let pos = if i < 2 {
+                g.pt(g.centerx + off_x, y)
+            } else {
+                g.pt(x, g.centery + off_y)
+            };
+            book.put(
+                p,
+                within,
+                Label {
+                    pos,
+                    anchor: Align2::CENTER_CENTER,
+                    text: &text,
+                    font: &fonts.label,
+                    color: style.fg_color,
+                    slides: &[],
+                    must: false,
+                    backing: None,
+                },
+            );
+        }
+        spd += 10;
     }
+}
+
+/// The markers' own footprints (the storm motions' circles, the Corfidi
+/// circles, the LCL-EL mean wind's square), taken before any label is
+/// placed: a label is not written across another marker either.
+fn reserve_markers(g: &Geom, prof: &Profile, dv: &DerivedParams, book: &mut LabelBook) {
+    let mut mark = |u: f64, v: f64, half: f32, down: f64| {
+        if qc(u) && qc(v) {
+            let (x, y) = g.uv_to_pix(u, v);
+            book.take(Rect::from_center_size(
+                g.pt(x, y + down),
+                Vec2::splat(2.0 * half),
+            ));
+        }
+    };
+    let (rstu, rstv, lstu, lstv) = prof.srwind;
+    if qc(rstu) && qc(lstu) {
+        mark(rstu, rstv, 7.0, 0.0);
+        mark(lstu, lstv, 7.0, 0.0);
+    }
+    let ((up_u, up_v), (dn_u, dn_v)) = (dv.corfidi_up, dv.corfidi_dn);
+    if qc(up_u) && qc(up_v) && qc(dn_u) && qc(dn_v) {
+        mark(up_u, up_v, 5.0, 0.0);
+        mark(dn_u, dn_v, 5.0, 0.0);
+    }
+    let (mw_dir, mw_spd) = dv.mean_lcl_el;
+    if qc(mw_dir) && qc(mw_spd) {
+        let (mu, mv) = vec2comp(mw_dir, mw_spd);
+        mark(mu, mv, 6.0, 8.0);
+    }
+}
+
+/// The label of a marker (a storm motion, a Corfidi vector, the LCL-EL mean
+/// wind): below and to the right of it, as the original has it, in a box of
+/// the words' own size; where that place is taken, on another side of the
+/// marker, and then a row further off.
+/// THE BREAKAGE THIS PREVENTS: markers a few knots apart with their labels
+/// on each other ("301/16 RM" on "UP=312/10" on "DN=280/33").
+fn marker_label(
+    p: &Painter,
+    g: &Geom,
+    fonts: &Fonts,
+    book: &mut LabelBook,
+    (x, y): (f64, f64),
+    text: &str,
+    color: Color32,
+) {
+    let size = measure(p, text, &fonts.label);
+    let (w, h) = (size.x, size.y);
+    let slides = [
+        Vec2::new(0.0, -(h + 14.0)),
+        Vec2::new(-(w + 18.0), 0.0),
+        Vec2::new(-(w + 18.0), -(h + 14.0)),
+        Vec2::new(0.0, h + 2.0),
+        Vec2::new(0.0, -(2.0 * h + 16.0)),
+        Vec2::new(-(w + 18.0), h + 2.0),
+        Vec2::new(-(w + 18.0), -(2.0 * h + 16.0)),
+        Vec2::new(8.0, -(h / 2.0 + 7.0)),
+        Vec2::new(-(w + 26.0), -(h / 2.0 + 7.0)),
+        Vec2::new(0.0, 2.0 * (h + 2.0)),
+        Vec2::new(0.0, -(3.0 * h + 18.0)),
+    ];
+    book.put(
+        p,
+        g.rect.shrink(2.0),
+        Label {
+            pos: g.pt(x + 9.0, y + 7.0),
+            anchor: Align2::LEFT_TOP,
+            text,
+            font: &fonts.label,
+            color,
+            slides: &slides,
+            must: true,
+            backing: None,
+        },
+    );
 }
 
 // ----------------------------------------------------------------------
@@ -222,15 +352,17 @@ fn draw_data(
     prof: &Profile,
     dv: &DerivedParams,
     style: &SkewTStyle,
+    book: &mut LabelBook,
 ) {
     // ONLY DRAW A HODOGRAPH IF THERE'S WIND DATA (prof.wdir.count() > 1).
     if !draw_hodo_trace(p, g, prof) {
         return;
     }
-    draw_smv(p, g, fonts, prof, style);
-    draw_corfidi(p, g, fonts, dv);
-    draw_lcl_to_el_mw(p, g, fonts, dv);
-    draw_critical_angle(p, g, fonts, prof, dv, style);
+    reserve_markers(g, prof, dv, book);
+    draw_smv(p, g, fonts, prof, style, book);
+    draw_corfidi(p, g, fonts, dv, book);
+    draw_lcl_to_el_mw(p, g, fonts, dv, book);
+    draw_critical_angle(p, g, fonts, prof, dv, style, book);
 }
 
 /// Linear interpolation of `f` at `zt` over ascending `z`
@@ -312,7 +444,14 @@ fn draw_hodo_trace(p: &Painter, g: &Geom, prof: &Profile) -> bool {
 
 /// Port of `plotHodo.drawSMV`: Bunkers +'s and circles, effective-inflow
 /// lines to the right mover, and the "259/48 RM" / "237/68 LM" labels.
-fn draw_smv(p: &Painter, g: &Geom, fonts: &Fonts, prof: &Profile, style: &SkewTStyle) {
+fn draw_smv(
+    p: &Painter,
+    g: &Geom,
+    fonts: &Fonts,
+    prof: &Profile,
+    style: &SkewTStyle,
+    book: &mut LabelBook,
+) {
     let (rstu, rstv, lstu, lstv) = prof.srwind;
     if !qc(rstu) || !qc(lstu) {
         return;
@@ -348,24 +487,14 @@ fn draw_smv(p: &Painter, g: &Geom, fonts: &Fonts, prof: &Profile, style: &SkewTS
     // Labels in 55x12 rects offset (+2, +5) from the markers.
     let (rm_dir, rm_spd) = comp2vec(rstu, rstv);
     let (lm_dir, lm_spd) = comp2vec(lstu, lstv);
-    p.text(
-        g.pt(rx + 2.0 + 27.5, ry + 5.0 + 6.0),
-        Align2::CENTER_CENTER,
-        format!("{}/{} RM", int2str(rm_dir), int2str(rm_spd)),
-        fonts.label.clone(),
-        style.fg_color,
-    );
-    p.text(
-        g.pt(lx + 2.0 + 27.5, ly + 5.0 + 6.0),
-        Align2::CENTER_CENTER,
-        format!("{}/{} LM", int2str(lm_dir), int2str(lm_spd)),
-        fonts.label.clone(),
-        style.fg_color,
-    );
+    let rm = format!("{}/{} RM", int2str(rm_dir), int2str(rm_spd));
+    let lm = format!("{}/{} LM", int2str(lm_dir), int2str(lm_spd));
+    marker_label(p, g, fonts, book, (rx, ry), &rm, style.fg_color);
+    marker_label(p, g, fonts, book, (lx, ly), &lm, style.fg_color);
 }
 
 /// Port of `plotHodo.drawCorfidi`: upshear/downshear circles + labels.
-fn draw_corfidi(p: &Painter, g: &Geom, fonts: &Fonts, dv: &DerivedParams) {
+fn draw_corfidi(p: &Painter, g: &Geom, fonts: &Fonts, dv: &DerivedParams, book: &mut LabelBook) {
     let (up_u, up_v) = dv.corfidi_up;
     let (dn_u, dn_v) = dv.corfidi_dn;
     if !qc(up_u) || !qc(up_v) || !qc(dn_u) || !qc(dn_v) {
@@ -380,24 +509,20 @@ fn draw_corfidi(p: &Painter, g: &Geom, fonts: &Fonts, dv: &DerivedParams) {
     // Labels in 60x10 rects offset (+1, +3).
     let (up_dir, up_spd) = comp2vec(up_u, up_v);
     let (dn_dir, dn_spd) = comp2vec(dn_u, dn_v);
-    p.text(
-        g.pt(ux + 1.0 + 30.0, uy + 3.0 + 5.0),
-        Align2::CENTER_CENTER,
-        format!("UP={}/{}", int2str(up_dir), int2str(up_spd)),
-        fonts.label.clone(),
-        CORFIDI_COLOR,
-    );
-    p.text(
-        g.pt(dx + 1.0 + 30.0, dy + 3.0 + 5.0),
-        Align2::CENTER_CENTER,
-        format!("DN={}/{}", int2str(dn_dir), int2str(dn_spd)),
-        fonts.label.clone(),
-        CORFIDI_COLOR,
-    );
+    let up = format!("UP={}/{}", int2str(up_dir), int2str(up_spd));
+    let dn = format!("DN={}/{}", int2str(dn_dir), int2str(dn_spd));
+    marker_label(p, g, fonts, book, (ux, uy), &up, CORFIDI_COLOR);
+    marker_label(p, g, fonts, book, (dx, dy), &dn, CORFIDI_COLOR);
 }
 
 /// Port of `plotHodo.drawLCLtoEL_MW`: the LCL-EL mean wind square + label.
-fn draw_lcl_to_el_mw(p: &Painter, g: &Geom, fonts: &Fonts, dv: &DerivedParams) {
+fn draw_lcl_to_el_mw(
+    p: &Painter,
+    g: &Geom,
+    fonts: &Fonts,
+    dv: &DerivedParams,
+    book: &mut LabelBook,
+) {
     let (mw_dir, mw_spd) = dv.mean_lcl_el;
     if !qc(mw_dir) || !qc(mw_spd) {
         return;
@@ -411,14 +536,9 @@ fn draw_lcl_to_el_mw(p: &Painter, g: &Geom, fonts: &Fonts, dv: &DerivedParams) {
         Stroke::new(2.0, MEAN_LCL_EL_COLOR),
         StrokeKind::Middle,
     );
-    // Label in a 40x12 rect offset (+1, +5).
-    p.text(
-        g.pt(mx + 1.0 + 20.0, my + 5.0 + 6.0),
-        Align2::CENTER_CENTER,
-        format!("{}/{}", int2str(mw_dir), int2str(mw_spd)),
-        fonts.label.clone(),
-        MEAN_LCL_EL_COLOR,
-    );
+    // The square hangs below its point (y + 4 .. y + 12): the label starts under it.
+    let mw = format!("{}/{}", int2str(mw_dir), int2str(mw_spd));
+    marker_label(p, g, fonts, book, (mx, my + 8.0), &mw, MEAN_LCL_EL_COLOR);
 }
 
 /// Port of `plotHodo.drawCriticalAngle`: the sfc -> 500 m AGL line plus the
@@ -430,6 +550,7 @@ fn draw_critical_angle(
     prof: &Profile,
     dv: &DerivedParams,
     style: &SkewTStyle,
+    book: &mut LabelBook,
 ) {
     let inner = &prof.inner;
     let sfc_pres = inner.pres[inner.sfc];
@@ -460,25 +581,37 @@ fn draw_critical_angle(
 
     let (rstu, _, lstu, _) = prof.srwind;
     if qc(rstu) && qc(lstu) && qc(dv.right_critical_angle) {
-        // Half-alpha bg blank behind the text (setBlackPen), then the readout.
+        // Half-alpha bg blank behind the text (setBlackPen), then the readout:
+        // in the bottom left corner, whole inside the frame, and a row up
+        // where a marker's label has that corner.
         let bg = style.bg_color;
-        p.rect_filled(
-            Rect::from_min_size(
-                g.pt(15.0, g.hgt - 36.0),
-                Vec2::new(100.0, (fonts.critical_height + 5.0) as f32),
-            ),
-            0.0,
-            Color32::from_rgba_unmultiplied(bg.r(), bg.g(), bg.b(), 128),
+        let text = format!(
+            "Critical Angle = {}\u{00B0}",
+            int2str(dv.right_critical_angle)
         );
-        p.text(
-            g.pt(15.0, g.hgt - 36.0),
-            Align2::LEFT_TOP,
-            format!(
-                "Critical Angle = {}\u{00B0}",
-                int2str(dv.right_critical_angle)
-            ),
-            fonts.critical.clone(),
-            CRIT_TEXT_COLOR,
+        let size = measure(p, &text, &fonts.critical);
+        let row = size.y + 4.0;
+        let _ = fonts.critical_height;
+        book.put(
+            p,
+            g.rect.shrink(2.0),
+            Label {
+                pos: g.pt(15.0, (g.hgt - 36.0).min(g.hgt - 8.0 - size.y as f64)),
+                anchor: Align2::LEFT_TOP,
+                text: &text,
+                font: &fonts.critical,
+                color: CRIT_TEXT_COLOR,
+                slides: &[
+                    Vec2::new(0.0, -row),
+                    Vec2::new(0.0, -2.0 * row),
+                    Vec2::new(0.0, -3.0 * row),
+                ],
+                must: true,
+                backing: Some((
+                    Color32::from_rgba_unmultiplied(bg.r(), bg.g(), bg.b(), 128),
+                    Vec2::new(2.0, 2.0),
+                )),
+            },
         );
     }
 }

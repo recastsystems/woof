@@ -582,6 +582,8 @@ class RankProcesses:
         self.step_links: dict[int, Link] = {}
         self.output_links: dict[int, Link] = {}
         self.halo_sockets: dict[int, socket.socket] = {}   # rank 0's ends, by peer
+        #: Rank 0's end of each same-host child's frame data link (woof.hex.frame_transport), by rank.
+        self.data_sockets: dict[int, socket.socket] = {}
         self.halo_flags: dict[int, int] = {}                # rank 0's flag fds, by peer
         #: A SharedObjects memfd every child inherits (set before start()), or None.
         self.shared_fd: int | None = None
@@ -645,7 +647,14 @@ class RankProcesses:
                 specs[rank][kind] = child_end.fileno()
                 child_fds[rank].append(child_end.fileno())
                 closers.append(child_end)
-        pairs = sorted({(min(rank, peer), max(rank, peer)) for rank, peers in self.neighbours.items() for peer in peers})
+            if self.connect is None:
+                # The frame data link: segment descriptors one way, returned leases the other (frame_transport).
+                parent_end, child_end = socket.socketpair(socket.AF_UNIX, socket.SOCK_STREAM)
+                self.data_sockets[rank] = parent_end
+                specs[rank]["data"] = child_end.fileno()
+                child_fds[rank].append(child_end.fileno())
+                closers.append(child_end)
+        pairs =sorted({(min(rank, peer), max(rank, peer)) for rank, peers in self.neighbours.items() for peer in peers})
         for low, high in pairs:
             low_end, high_end = socket.socketpair(socket.AF_UNIX, socket.SOCK_STREAM)
             flags = memfd(f"hex-halo-flags-{low}-{high}", 4096)
@@ -749,7 +758,7 @@ class RankProcesses:
     def close(self) -> None:
         for link in (*self.step_links.values(), *self.output_links.values(), *self.request_links.values()):
             link.close()
-        for sock in self.halo_sockets.values():
+        for sock in (*self.halo_sockets.values(), *self.data_sockets.values()):
             try:
                 sock.close()
             except OSError:

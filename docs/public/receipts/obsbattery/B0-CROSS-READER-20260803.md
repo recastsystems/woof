@@ -5,7 +5,7 @@
 - scope: `reader-qualification` (no registered battery case named; this receipt qualifies the reader on the writers it was given and claims nothing about a battery case)
 - registration sha256: `44b0fddbb4e4964c01317d60f9c052ccd57fe2e1b1d3ef41f4a5f988cabb5c26`
 - science core: `wrf-rust==0.2.35` (pin 0.2.35, pinned)
-- science core module: `~/wrf-rust-diamomd/python/wrf/__init__.py`
+- science core module: `<wrf-rust checkout>/python/wrf/__init__.py`
 - pairing: paired
 - verdict: **PASS**
 

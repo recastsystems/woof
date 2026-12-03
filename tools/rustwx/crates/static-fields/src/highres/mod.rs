@@ -11,7 +11,7 @@
 //! and the 1x1-degree tile-id enumeration the fetch driver consumes.
 //!
 //! What stays Python (and why): the network fetch driver
-//! (`highres_fetch.py` URL/cache/retry/sidecar loops: the bytes it
+//! (`highres_fetch.py` URL/cache/retry/sidecar loops — the bytes it
 //! moves are opaque payloads written verbatim to disk and EVERY byte
 //! is decoded, mosaicked and warped here), and the policy shell
 //! (`highres_production.py` TOML parsing, refusal routing, receipts,
@@ -22,7 +22,7 @@
 //! [`crate::raster`]).  Refusal DECISIONS (which gate fires) must be
 //! identical; on inputs with several simultaneous defects the field
 //! NAMED may differ (this side reports in deterministic alphabetical
-//! field order, the Python in dict insertion order): same decision,
+//! field order, the Python in dict insertion order) — same decision,
 //! same gate, documented divergence.
 
 use std::collections::BTreeMap;
@@ -705,7 +705,7 @@ pub fn soilgrids_categories(
 /// Deterministic Manhattan-nearest donor indices (`_nearest_donors`):
 /// multi-source BFS seeded in row-major order over the valid cells,
 /// 4-neighbour expansion in the Python's (up, left, right, down) push
-/// order, the queue order IS the tie-break and is part of the byte
+/// order — the queue order IS the tie-break and is part of the byte
 /// contract.  Returns `(donor_y, donor_x)`.
 pub fn nearest_donors(valid: &[bool], ny: usize, nx: usize) -> Result<(Vec<i32>, Vec<i32>)> {
     if valid.len() != ny * nx || !valid.iter().any(|ok| *ok) {

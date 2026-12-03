@@ -268,14 +268,16 @@ def test_oversubscribed_cards_still_refuse_with_the_real_number():
 
 
 def test_one_rank_per_card_keeps_the_one_member_price():
-    from woof.hex.device_admission import MPAS_RANK_CARD_ROWS, model_for_card, route_required_free_bytes
+    from woof.hex.device_admission import model_for_card, route_required_free_bytes
     from woof.hex.mpasphys.memory_admission import rank_requirements
+    from woof.hex.mpasphys.rank_ledger import rank_card_bytes
     model = model_for_card(_card(), "global", levels=59)
     one = route_required_free_bytes(40_962, model, route="mpas")
     assert rank_requirements([40_962], [0], {0: _card()}, 59)[0] == one
-    # One rank alone on each of 8 cards (59 levels: no measured rank row): the one-member price of its columns,
-    # raised by the largest measured rank-to-member ratio, never lowered.
-    spread = rank_requirements(_R8_CELLS, list(range(8)), dict.fromkeys(range(8), _card()), 59)
+    # One rank alone on each of 8 cards: the rank ledger's price of its columns (woof.hex.mpasphys.rank_ledger), under
+    # the whole mesh on one card and above the fixed part every rank process holds.
+    basis = {}
+    spread = rank_requirements(_R8_CELLS, list(range(8)), dict.fromkeys(range(8), _card()), 59, basis=basis)
     for d, c in enumerate(_R8_CELLS):
-        member = route_required_free_bytes(c, model, route="mpas")
-        assert member <= spread[d] <= 1.3 * member
+        assert spread[d] == rank_card_bytes(c, 59) and basis[d]["method"] == "rank ledger"
+        assert 5_500 * (1 << 20) < spread[d] < one

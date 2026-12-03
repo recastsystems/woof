@@ -4464,10 +4464,15 @@ LW_SCRATCH_SLOTS = {
 
 
 class LWBatchScratch:
-    """Call-owned march slots reused across chunks, including a short tail."""
+    """Call-owned march slots reused across chunks, including a short tail.
+
+    Inside a legacy radiation call the slots are borrowed from the calling
+    domain's transient block (:mod:`woof.core.transient_block`, which MYNN's
+    workspace borrows between radiation calls); :meth:`close` ends it."""
     def __init__(self, cp):
         self.cp = cp
         self.buffers = {}
+        self._lease = None
 
     def take(self, name, shape, dtype):
         if name not in LW_SCRATCH_SLOTS:
@@ -4476,9 +4481,21 @@ class LWBatchScratch:
         key = (name, np.dtype(dtype).str)
         buf = self.buffers.get(key)
         if buf is None or buf.size < size:
-            buf = self.cp.empty(size, dtype=dtype)
+            if self._lease is None and getattr(self.cp, "__name__", "") == "cupy":
+                from woof.core.transient_block import scratch_lease
+                self._lease, self._lease_owned = scratch_lease("rrtmg_lw")
+            if self._lease is not None:
+                buf = self._lease.array((size,), dtype)
+            else:
+                buf = self.cp.empty(size, dtype=dtype)
             self.buffers[key] = buf
         return buf[:size].reshape(shape)
+
+    def close(self):
+        self.buffers.clear()
+        lease, self._lease = self._lease, None
+        if lease is not None and getattr(self, "_lease_owned", True):
+            lease.close()
 
 
 _LW_CONST_CACHE = {}
@@ -4839,6 +4856,8 @@ def gpu_rrtmg_lw_batched_device(ncol, nlay, icld, play, plev, tlay, tlev,
             raise ValueError(f"rlw_cldprmc device abort, code {err} "
                              "(bounds violation, mirrors the Fortran stop)")
 
+    # The march slots are dead: every chunk's fluxes are in the outputs.
+    scratch.close()
     # Read now, or once per radiation call (woof.core.deferred_device_checks).
     from woof.core.deferred_device_checks import check
     check(err_flags, _cldprmc_verdict)

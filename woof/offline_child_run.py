@@ -675,9 +675,11 @@ class _ChildProgress:
         if columns is not None:
             try:
                 s = columns.halt() if halt else columns.stop()
+                #: Read by the finished child (:func:`_finish_child_render`): an hour still missing fails it.
+                self.columns_summary = None if halt else s
                 self.emit("columns_written", files=s["files"], bytes=s["bytes"], seconds=s["seconds"],
-                          failed=len(s["failed"]), out=s["out"])
-            except Exception as error:  # noqa: BLE001 - a store never fails the child
+                          failed=len(s["failed"]), out=s["out"], missing=s.get("missing"))
+            except Exception as error:  # noqa: BLE001 - the store's own failure is said; the child goes on
                 self.warn("columns_not_written", str(error))
 
     def _column_frame(self, fields) -> None:
@@ -2993,8 +2995,12 @@ def _finish_child_render(progress: "_ChildProgress", *,
     a ``products`` block in the report so the two documents agree.
     """
 
+    from woof.live_columns import require_complete
+
     if progress.render_plan is None:
         progress.stop_columns()
+        # An hour without its sounding after two tries fails the finished child, its one line the message.
+        require_complete(getattr(progress, "columns_summary", None))
         return
     from woof.go_cli import GoStageFailed
     from woof.runplan import _finish_render
@@ -3070,6 +3076,8 @@ def _finish_child_render(progress: "_ChildProgress", *,
         render_products=str(progress.render_plan.get("render_products")),
         render_summary=progress._render_summary,
         render_command=_render_command_text(progress.render_plan))
+    progress.stop_columns()
+    require_complete(getattr(progress, "columns_summary", None))
 
 
 #: Two-dimensional-looking names that start with Q and are not species.

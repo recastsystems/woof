@@ -9,10 +9,13 @@
 // - Buoyancy from virtual temperature of parcel and environment, Wea.
 //   Forecasting 9 (1994) 625-629; the parcel carries its saturation mixing
 //   ratio above the LCL and no condensate (pseudoadiabatic).
-// - CAPE and CIN as in the AMS Glossary of Meteorology:
-//   CAPE = Rd sum (Tv,p - Tv,e) d ln p over the positively buoyant parts from
-//   the LFC to the EL, CIN the same sum over the negatively buoyant parts from
-//   the parcel origin to the LFC (negative).  No LFC: CAPE 0, CIN 0 (D12).
+// - CAPE and CIN as in the AMS Glossary of Meteorology, for the parcel's
+//   DOMINANT positively buoyant layer (the one holding the most positive area;
+//   the lowest of equals): CAPE = Rd sum (Tv,p - Tv,e) d ln p over that layer,
+//   from its LFC to its EL; CIN the same sum over every negatively buoyant part
+//   from the parcel origin to that LFC (negative).  No LFC: CAPE 0, CIN missing
+//   (NaN): CIN is the work needed to reach an LFC the parcel does not have.  The
+//   same definition as the soundings and the map planes (WOOF engine 3.0.8).
 // - Parcels: surface-based from 2 m T and q at shelter pressure (SPC, D10);
 //   mixed-layer mean theta and mixing ratio of the lowest 90 hPa lifted from
 //   the ground (Wea. Forecasting 17 (2002) 885-890, D11); most-unstable model
@@ -23,11 +26,12 @@
 // taken as piecewise linear in ln p between profile points (the parcel origin,
 // the LCL when it falls between levels, then every model level above the
 // origin), and each layer's positive and negative parts are integrated
-// exactly, splitting a layer at its zero crossing.  The LFC is the first point
-// at or above the LCL where the parcel is positively buoyant, extended down
-// through the positively buoyant run that contains it; CAPE then sums every
-// positive part from there to the model top (which is everything up to the
-// highest EL), CIN every negative part below it.
+// exactly, splitting a layer at its zero crossing.  A layer's LFC is a point
+// at or above the LCL where the parcel turns positively buoyant, extended down
+// through the positively buoyant run that contains it; the layer ends at the
+// next zero crossing (its EL) or the model top.  Each layer's positive area and
+// the negative area below its LFC are kept, and the dominant layer's are the
+// parcel's CAPE and CIN.
 
 use crate::math as m;
 
@@ -119,58 +123,85 @@ fn layer_parts(xa: f64, ba: f64, xb: f64, bb: f64) -> (f64, f64) {
     }
 }
 
-/// CAPE/CIN bookkeeping across layers (see the module header).
+/// CAPE/CIN bookkeeping across layers (see the module header): every positively
+/// buoyant layer that reaches the LCL is a candidate, and the parcel's CAPE and
+/// CIN are those of the dominant one.
 #[derive(Default)]
 struct Accumulator {
-    lfc: bool,
-    neg_below: f64,
+    neg_total: f64,
     run_pos: f64,
-    cape: f64,
-    cin: f64,
+    in_layer: bool,
+    cur_cape: f64,
+    cur_cin: f64,
+    have_best: bool,
+    best_cape: f64,
+    best_cin: f64,
 }
 
 impl Accumulator {
     #[inline]
+    fn open(&mut self, cin: f64, cape: f64) {
+        self.in_layer = true;
+        self.cur_cin = cin;
+        self.cur_cape = cape;
+    }
+
+    /// End the open layer; it becomes the dominant one if it holds more
+    /// positive area than every layer below it.
+    #[inline]
+    fn close(&mut self) {
+        if self.in_layer {
+            if !self.have_best || self.cur_cape > self.best_cape {
+                self.have_best = true;
+                self.best_cape = self.cur_cape;
+                self.best_cin = self.cur_cin;
+            }
+            self.in_layer = false;
+        }
+    }
+
+    #[inline]
     fn add(&mut self, xa: f64, ba: f64, xb: f64, bb: f64, above_lcl: bool) {
         let (pos, neg) = layer_parts(xa, ba, xb, bb);
-        if self.lfc {
-            self.cape += pos;
-            return;
-        }
         let pos_a = ba > 0.0;
         let pos_b = bb > 0.0;
         if pos_a && pos_b {
-            if above_lcl {
-                self.lfc = true;
-                self.cin = self.neg_below;
-                self.cape = self.run_pos + pos;
+            if self.in_layer {
+                self.cur_cape += pos;
+            } else if above_lcl {
+                self.open(self.neg_total, self.run_pos + pos);
             } else {
                 self.run_pos += pos;
             }
         } else if !pos_a && !pos_b {
-            self.neg_below += neg;
+            self.close();
+            self.neg_total += neg;
             self.run_pos = 0.0;
         } else if pos_a {
-            if above_lcl {
-                self.lfc = true;
-                self.cin = self.neg_below;
-                self.cape = self.run_pos + pos;
-            } else {
-                self.run_pos = 0.0;
-                self.neg_below += neg;
+            if self.in_layer {
+                self.cur_cape += pos;
+                self.close();
+            } else if above_lcl {
+                self.open(self.neg_total, self.run_pos + pos);
+                self.close();
             }
-        } else if above_lcl {
-            self.lfc = true;
-            self.cin = self.neg_below + neg;
-            self.cape = pos;
+            self.run_pos = 0.0;
+            self.neg_total += neg;
         } else {
-            self.neg_below += neg;
-            self.run_pos = pos;
+            self.close();
+            self.neg_total += neg;
+            if above_lcl {
+                self.open(self.neg_total, pos);
+            } else {
+                self.run_pos = pos;
+            }
         }
     }
 
-    fn finish(&self) -> (f64, f64) {
-        if self.lfc { (RD * self.cape, RD * self.cin) } else { (0.0, 0.0) }
+    /// (CAPE, CIN) of the dominant layer; no layer: CAPE 0, CIN missing.
+    fn finish(mut self) -> (f64, f64) {
+        self.close();
+        if self.have_best { (RD * self.best_cape, RD * self.best_cin) } else { (0.0, f64::NAN) }
     }
 }
 
@@ -324,6 +355,83 @@ pub fn parcels(col: &Column) -> [f64; 10] {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A column whose environment is set against the parcel's own ascent: at each level the environment's virtual
+    /// temperature is the parcel's plus `d(p_hPa)` K, so d > 0 is a parcel colder than its surroundings (dry
+    /// environment, so Tv = T). Returns the column and the
+    /// surface parcel (p, T, r).
+    fn column_against_parcel(d: impl Fn(f64) -> f64) -> (Column, (f64, f64, f64)) {
+        let (p_o, t_o, r_o) = (100_000.0, 298.15, 0.017);
+        let (t_l, p_lcl) = lcl(p_o, t_o, r_o);
+        let th_o = theta(t_o, p_o);
+        let ln_te = m::ln(theta_e(t_o, p_o, r_o, t_l));
+        let mut col = Column::default();
+        let mut t_moist = t_l;
+        let mut p = p_o;
+        while p > 10_000.0 {
+            let tvp = if p >= p_lcl {
+                virtual_temperature(temperature_from_theta(th_o, p), r_o)
+            } else {
+                t_moist = pseudoadiabat_temperature(ln_te, p, t_moist);
+                virtual_temperature(t_moist, rsat(t_moist, p))
+            };
+            col.p.push(p);
+            col.tk.push(tvp + d(p / 100.0));
+            col.r.push(0.0);
+            p -= 1_000.0;
+        }
+        (col, (p_o, t_o, r_o))
+    }
+
+    fn lift_surface(col: &Column, o: (f64, f64, f64)) -> (f64, f64) {
+        lift(col, o.0, o.1, o.2, virtual_temperature(o.1, o.2))
+    }
+
+    /// A thin buoyant layer just above the LCL, a 3 K cap from 900 to 800 hPa, then a deep buoyant layer: the deep
+    /// layer is dominant, so CAPE is its area alone and CIN is everything negative below ITS LFC, the cap included
+    /// (Rd x 3 K x ln(900/800) is about -100 J/kg). The first-LFC rule gave a CIN of a few J/kg here.
+    #[test]
+    fn cin_counts_the_cap_under_the_dominant_layer() {
+        let d = |p: f64| {
+            if p > 960.0 {
+                0.2
+            } else if p > 905.0 {
+                -0.3
+            } else if p > 795.0 {
+                3.0
+            } else if p > 300.0 {
+                -4.0
+            } else {
+                6.0
+            }
+        };
+        let (col, o) = column_against_parcel(d);
+        let (cape, cin) = lift_surface(&col, o);
+        assert!(cape > 1000.0, "the deep layer's CAPE, got {cape}");
+        assert!(cin < -90.0 && cin > -160.0, "CIN includes the cap, got {cin}");
+        // CAPE is the deep layer's area only, not the thin layer's added to it.
+        let (cape_deep_only, _) = lift_surface(&column_against_parcel(|p| if p > 905.0 { d(p).abs() } else { d(p) }).0, o);
+        assert!((cape - cape_deep_only).abs() < 1e-9 * cape, "{cape} vs {cape_deep_only}");
+    }
+
+    /// A shallow cloud: free just above the LCL, stopped at 850 hPa by a warm layer, far colder than its surroundings
+    /// to the top. CIN is the few J/kg below the LFC, not the stable air above the EL.
+    #[test]
+    fn shallow_cloud_cin_is_below_its_lfc() {
+        let (col, o) = column_against_parcel(|p| if p > 960.0 { 0.2 } else if p > 850.0 { -0.5 } else { 8.0 });
+        let (cape, cin) = lift_surface(&col, o);
+        assert!(cape > 1.0 && cape < 100.0, "shallow CAPE, got {cape}");
+        assert!(cin <= 0.0 && cin > -20.0, "CIN below the LFC only, got {cin}");
+    }
+
+    /// No positively buoyant layer: no LFC, so CAPE 0 and CIN missing (it was 0).
+    #[test]
+    fn no_lfc_gives_cin_missing() {
+        let (col, o) = column_against_parcel(|_| 2.0);
+        let (cape, cin) = lift_surface(&col, o);
+        assert_eq!(cape, 0.0);
+        assert!(cin.is_nan(), "CIN without an LFC, got {cin}");
+    }
 
     #[test]
     fn layer_parts_split_at_zero() {

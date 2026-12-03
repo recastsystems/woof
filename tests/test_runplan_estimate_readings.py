@@ -59,9 +59,12 @@ from test_runplan_tiles import (_config, _estimate, moist_specified_config,
 GIB = 1024 ** 3
 
 #: What this build's probe ships for a card: its census, no sample.
+#: The census the probe ships; ``backend`` joined it with the HIP backend
+#: (989f759589), and this fixture is a CUDA card.
 _CARD = {"name": "fixture 68-SM card", "multiprocessor_count": 68,
          "max_threads_per_multiprocessor": 1536,
-         "default_stack_limit_bytes": 1024, "compile_platform": None}
+         "default_stack_limit_bytes": 1024, "compile_platform": None,
+         "backend": "cuda"}
 
 
 def _payload(free_bytes: int, *, total_bytes: int = 10 * GIB,
@@ -169,11 +172,23 @@ def test_the_document_prices_the_cadence_the_check_prices(tmp_path, monkeypatch)
     # document prices as the check does (A92): the cadence is the
     # question here, and both sides of it carry the same tables.
     species = source_boundary_species("hrrr")
+    # The card holds the chained run's one forcing slot, as the check and the
+    # go gate price it (chained_resident_forcing_slots), and the document says so.
+    retained = document["vram"]["retained_forcing_intervals"]
+    assert retained == 1
     at_published = pf.estimate_experiment(exp, forcing_interval_seconds=published,
+                                          forcing_intervals=retained,
                                           boundary_species=species)
-    at_default = pf.estimate_experiment(exp, boundary_species=species)
-    assert at_published.peak_envelope_bytes != at_default.peak_envelope_bytes
     assert document["vram"]["peak_envelope_bytes"] == at_published.peak_envelope_bytes
+    # Holding the whole schedule (WOOF_CHAINED_PREP=0, a sealed restore), the
+    # cadence is what moves the figure, and the document follows it there too.
+    monkeypatch.setenv("WOOF_CHAINED_PREP", "0")
+    sealed = _estimate(tmp_path, config)
+    whole_published = pf.estimate_experiment(exp, forcing_interval_seconds=published,
+                                             boundary_species=species)
+    whole_default = pf.estimate_experiment(exp, boundary_species=species)
+    assert whole_published.peak_envelope_bytes != whole_default.peak_envelope_bytes
+    assert sealed["vram"]["peak_envelope_bytes"] == whole_published.peak_envelope_bytes
 
 
 @pytest.mark.parametrize("raw, expected", [
@@ -382,7 +397,10 @@ def test_the_cpu_only_check_route_prices_a_declared_card_that_is_elsewhere_on_th
     code, out = _check_cpu_only(capsys, config, "--json", "--vram-gib", "48")
     elsewhere = json.loads(out)["required_memory"]
     assert elsewhere["device_read"] is False
-    assert elsewhere["local_memory_profile"] == pf.MEASURED_LOCAL_MEMORY_PROFILE.name
+    # The reference for a declared card that is not here: above 32 GiB the
+    # large-card census (pf.card_local_memory_profile, the RTX PRO 6000's).
+    assert elsewhere["local_memory_profile"] == pf.card_local_memory_profile(48.0).name
+    assert pf.card_local_memory_profile(48.0) is pf.LARGE_CARD_LOCAL_MEMORY_PROFILE
     assert elsewhere["device_basis"].startswith(
         "conservative reference; local device unmeasured (--vram-gib 48 names "
         f"a card that is not the one read in this machine ({_CARD['name']})")
@@ -393,6 +411,7 @@ def test_the_cpu_only_check_route_prices_a_declared_card_that_is_elsewhere_on_th
     assert elsewhere["resident_forecast_peak_envelope_bytes"] == pf.estimate_experiment(
         load_experiment(config), vram_gib=48.0,
         forcing_interval_seconds=document["vram"]["forcing_interval_seconds"],
+        forcing_intervals=document["vram"]["retained_forcing_intervals"],
         boundary_species=source_boundary_species("hrrr")).peak_envelope_bytes
     code, out = _check_cpu_only(capsys, config, "--json", "--vram-gib", "10")
     same = json.loads(out)["required_memory"]
@@ -474,6 +493,10 @@ def test_a_declared_capacity_names_the_card_whose_total_it_is(declared, total, e
 
 
 class _Runtime:
+    #: CuPy's own flag (cupy.cuda.runtime.is_hip); the profile reads it
+    #: since the HIP backend (989f759589).  This fixture is a CUDA card.
+    is_hip = False
+
     @staticmethod
     def memGetInfo():
         return 8 * GIB, 10 * GIB
@@ -530,6 +553,8 @@ def test_the_probe_ships_the_census_and_no_sample(tmp_path):
     (shadow / "cupy").mkdir(parents=True)
     (shadow / "cupy" / "__init__.py").write_text(textwrap.dedent("""\
         class _Runtime:
+            is_hip = False
+
             @staticmethod
             def deviceGetPCIBusId(device):
                 return "0000:01:00.0"
@@ -542,7 +567,8 @@ def test_the_probe_ships_the_census_and_no_sample(tmp_path):
             def getDeviceProperties(device):
                 return {"name": b"fixture 68-SM card",
                         "multiProcessorCount": 68,
-                        "maxThreadsPerMultiProcessor": 1536}
+                        "maxThreadsPerMultiProcessor": 1536,
+                        "regsPerMultiprocessor": 65536, "warpSize": 32}
 
             @staticmethod
             def deviceGetLimit(limit):
@@ -573,8 +599,12 @@ def test_the_probe_ships_the_census_and_no_sample(tmp_path):
         assert done.returncode == 0, done.stderr
         payloads.append(json.loads(done.stdout.strip().splitlines()[-1]))
     payload = payloads[0]
-    assert payload["profile"] == _CARD
-    assert payloads[1]["profile"] == _CARD
+    # The probe also carries the register file and warp width, so a process
+    # that must not open the card (the run supervisor) can derive the MYNN
+    # column chunk from it (mynn_pbl_scratch.card_from_device_probe).
+    card = {**_CARD, "registers_per_multiprocessor": 65536, "warp_size": 32}
+    assert payload["profile"] == card
+    assert payloads[1]["profile"] == card
     assert "bare_context_bytes" not in payload["profile"]
     assert payload["free_bytes_memgetinfo"] == 8 * GIB
     assert payload["total_bytes"] == 10 * GIB == payloads[1]["total_bytes"]

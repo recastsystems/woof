@@ -171,6 +171,52 @@ def test_fused_scalar_update_is_bit_identical(has_msf, has_physics,
 
 @pytest.mark.gpu
 @requires_gpu
+@pytest.mark.parametrize("mask", range(8))
+@pytest.mark.parametrize("dt", [20.0 / 3.0, np.float32(20.0 / 3.0),
+                                np.float64(20.0 / 3.0)])
+def test_pd_fold_matches_eager_uint32(mask, dt):
+    """``_pd_fold_sources`` against the separate ufuncs, as raw 32-bit words.
+
+    Every subset of the three sources (fixed, physics, held lateral) goes
+    through the routing, over the hostile word pool, with a step FP32 cannot
+    hold exactly.  With no source the input itself comes back.  The joined
+    fold takes the step as one FP32 number whatever scalar type it is handed
+    (WRF's ``dt`` is REAL); the separate expression would promote a NumPy
+    float64 step to FP64, so for that type the reference rounds the step to
+    FP32 first.  A fold that fuses any multiply into an add fails here.
+    """
+    from types import SimpleNamespace
+
+    import cupy as cp
+
+    from woof.core.moist import _pd_fold_sources
+
+    rng = np.random.default_rng(20261128)
+    shape = (7, 5, 11)
+
+    def field():
+        return cp.asarray(_hostile_f32(rng, int(np.prod(shape))).reshape(shape))
+
+    q0, chm0 = field(), field()
+    sources = tuple(field() if mask & (1 << i) else None for i in range(3))
+    physics = SimpleNamespace(scalar_for=lambda name: sources[1])
+    scratch = cp.empty_like(q0)
+    state = SimpleNamespace(scratch=lambda shape, name: scratch)
+    step = np.float32(dt) if isinstance(dt, np.float64) else dt
+    expected = q0.copy()
+    for source in sources:
+        if source is not None:
+            expected += step * source / chm0
+
+    actual = _pd_fold_sources(state, None, "qv", q0, chm0, dt, physics,
+                              fixed_tendency=sources[0], lbc_held=sources[2])
+    assert actual is (scratch if mask else q0)
+    np.testing.assert_array_equal(cp.asnumpy(actual).view(np.uint32),
+                                  cp.asnumpy(expected).view(np.uint32))
+
+
+@pytest.mark.gpu
+@requires_gpu
 def test_fused_scalar_update_leaves_the_tendency_scratch_alone():
     """``dt_eff*tend`` is not written back, so ``tend`` survives the call.
 

@@ -119,6 +119,18 @@ EXPECTED_SITE_COUNT = 30
 #: anywhere else fails the census below until it is either made a site or
 #: explained here.
 RAWMODULE_CONSTRUCTORS_OUTSIDE_THE_MANIFEST = {
+    "woof/core/gfs_v17_ocean_coupler.py": (
+        "the opt-in coupled ocean's one RawKernel (WOOF_GFS_V17_OCEAN_GRID, experimental): a binary64 sparse matrix-vector product in a fixed summation order that remaps fluxes and surface fields between the mesh and the tripolar ocean, with default options and no defines; it runs only in a coupled run and its books are checked by tests/test_gfs_v17_ocean_couple.py"),
+    "woof/ad/gfs_v17/radiation/twin.py": (
+        "the gfs_v17 derivative twins' own compile site (experimental, opt-in): tangent-linear and adjoint kernels generated from or pinned to the forward source they differentiate, run only by `woof adjoint-test --suite gfs_v17` and the column gates; no forecast imports it and it computes no forecast field"),
+    "woof/ad/gfs_v17/radiation/step.py": (
+        "the gfs_v17 radiation step twin's own compile site (experimental, opt-in): the forward's gfs_radiation_inputs.cu with its real type set to a dual number, one substitution in the forward's own text, for the tangent of the surface albedo and emissivity, the aerosol interpolation and the aerosol optics; run only by `woof adjoint-test --suite gfs_v17` and the column gates; no forecast imports it and it computes no forecast field"),
+    "woof/ad/gfsv17/surface.py": (
+        "the gfs_v17 derivative twins' own compile site (experimental, opt-in): tangent-linear and adjoint kernels generated from or pinned to the forward source they differentiate, run only by `woof adjoint-test --suite gfs_v17` and the column gates; no forecast imports it and it computes no forecast field"),
+    "woof/ad/samf_twin.py": (
+        "the gfs_v17 derivative twins' own compile site (experimental, opt-in): tangent-linear and adjoint kernels generated from or pinned to the forward source they differentiate, run only by `woof adjoint-test --suite gfs_v17` and the column gates; no forecast imports it and it computes no forecast field"),
+    "woof/ad/tempo_gfs/runtime.py": (
+        "the gfs_v17 derivative twins' own compile site (experimental, opt-in): tangent-linear and adjoint kernels generated from or pinned to the forward source they differentiate, run only by `woof adjoint-test --suite gfs_v17` and the column gates; no forecast imports it and it computes no forecast field"),
     "woof/ensemble/device_digest.py": (
         "an integer XXH64 tree checksum over an ensemble member bank's bytes "
         "for integrity receipts; it does no floating arithmetic, computes no "

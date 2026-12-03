@@ -211,6 +211,14 @@ def validate_table(table: Mapping[str, Any]) -> Mapping[str, Any]:
         for gen in row.get("generation", {}):
             if gen not in generation:
                 raise PhysicsTableError(f"suite {name} names generation selector {gen!r} with no row")
+        # A suite's ``settings`` are engine settings beyond the table's spellings.  THE BREAKAGE
+        # THIS PREVENTS: a selector, generation selector or sea-ice switch named there as well
+        # would give one run two sources for one choice, and the receipt would show the row's.
+        spelled = set(keys) | set(generation) | {"config_frac_seaice"}
+        for setting in row.get("settings", {}):
+            if setting in spelled:
+                raise PhysicsTableError(
+                    f"suite {name} names {setting!r} under settings; it has its own place in the row")
         if row.get("shaped_after") and not row.get("differences_from_shaped_after"):
             raise PhysicsTableError(
                 f"suite {name} is shaped after {row['shaped_after']!r} and lists no "
@@ -303,6 +311,46 @@ def suite_row(name: str) -> Mapping[str, Any]:
         if row["name"] == name:
             return row
     raise KeyError(name)
+
+
+def suite_gfs_history(name: str | None) -> bool:
+    """Whether the named suite row arms the GFS history stream (gfs_history key in mpas-physics-suites.v1.json)."""
+    if not name:
+        return False
+    try:
+        return bool(suite_row(str(name)).get("gfs_history", False))
+    except KeyError:
+        return False
+
+
+def suite_physics_order(name: str | None) -> str | None:
+    """The physics order a suite row hands the engine's column seam (``settings.physics_order`` in
+    mpas-physics-suites.v1.json; gfs_v17: ``gfs_v17_group``, GFS's own physics group and call order); None for a row
+    that sets none (the engine's ordinary schemes in its own order)."""
+    if not name:
+        return None
+    try:
+        settings = suite_row(str(name)).get("settings") or {}
+    except KeyError:
+        return None
+    value = settings.get("physics_order") if hasattr(settings, "get") else None
+    return None if value is None else str(value)
+
+
+def suite_radiation_seconds(name: str | None) -> float | None:
+    """The radiation interval a suite row declares (``radiation_seconds`` in mpas-physics-suites.v1.json), the doors'
+    default for that suite when no interval is named; None for a row that declares none (the doors' own default).
+
+    THE BREAKAGE THIS PREVENTS (woof hex 0.7.0, 1 Dec 2026): ``--physics-suite gfs_v17`` ran its radiation group every
+    1800 s (the door's MPAS default) unless ``--radiation-seconds 3600`` was also given, while the row, the plan and the
+    docs say GFS v17's radiation runs every hour (fhswr = fhlwr = 3600); at 120 km the plan took 600 s, not 720 s."""
+    if not name:
+        return None
+    try:
+        value = suite_row(str(name)).get("radiation_seconds")
+    except KeyError:
+        return None
+    return None if value is None else float(value)
 
 
 def suite_selectors(name: str, mesh: str | None = None) -> Mapping[str, Any]:
@@ -511,6 +559,45 @@ def _starting_point(suite: str | None, mesh: str | None) -> tuple[str, str, dict
     )
 
 
+_REFUSED = object()
+
+
+def _engine_setting(key: str, value: Any, table: Mapping[str, Any], engine_checkout: Any,
+                    keys: tuple[str, ...], refusals: list) -> Any:
+    """One engine setting, typed by WOOF's registry, or ``_REFUSED`` with the refusal appended.
+
+    Typed and bounded by the registry's own parameter row when it has one; otherwise handed to
+    the engine, whose plan refuses a key that is not a RunConfig field by name."""
+
+    from . import engine_registry
+
+    try:
+        # THE BREAKAGE THIS REFUSES: an ARW dycore setting (km_opt,
+        # diff_6th_opt, epssm) resolved, moved the run onto the
+        # generic seam and was recorded in its receipt; hex runs the
+        # MPAS-A dycore, so nothing ever read it (2026-10-11).
+        dycore = table["engine_selectors"]["dycore_owned"]
+        component, reader = engine_registry.setting_reader(key, engine_checkout)
+        if component in dycore["components"] or reader in dycore["consuming_reads"]:
+            refusals.append(OptionRefusal(
+                key, value,
+                f"{dycore['reason']} (WOOF reads it in "
+                f"{reader or 'its ' + str(component) + ' component'})",
+                str(dycore["follow_up"])))
+            return _REFUSED
+        return engine_registry.setting_value(key, value, engine_checkout)
+    except engine_registry.EngineValueRefusal as error:
+        refusals.append(OptionRefusal(key, value, error.reason, error.remedy))
+    except engine_registry.EngineRegistryUnavailable as error:
+        refusals.append(OptionRefusal(
+            key, value,
+            "it is not one of hex's selector keys, and WOOF's physics "
+            f"registry could not be read to say what it is ({error})",
+            f"one of {list(keys) + list(table['generation_selectors'])}, "
+            "or an engine setting with --gpuwm-checkout naming the engine"))
+    return _REFUSED
+
+
 def resolve_physics(
     suite: str | None = None,
     overrides: Mapping[str, Any] | Iterable[tuple[str, Any]] | None = None,
@@ -550,6 +637,16 @@ def resolve_physics(
     recorded: dict[str, Any] = {}
     settings: dict[str, Any] = {}
 
+    # Engine settings the suite row itself names (``settings``): typed and judged exactly as a
+    # ``--physics`` override of the same key, and kept out of ``overrides`` because the caller
+    # did not ask for them.  An override of the same key is the caller's and wins.
+    for key, value in (row.get("settings", {}) if row is not None else {}).items():
+        if key in given:
+            continue
+        typed = _engine_setting(key, value, table, engine_checkout, keys, refusals)
+        if typed is not _REFUSED:
+            settings[key] = typed
+
     for key, value in given.items():
         if key in keys or key in aliases:
             target = key if key in keys else aliases[key]
@@ -577,6 +674,29 @@ def resolve_physics(
                                               f"{key}=true or false"))
             else:
                 recorded[key] = value
+        elif table["namelist"]["options"].get(key, {}).get("kind") == "gfs_v17_drag":
+            # The opt-in GFS v17 drag (woof.hex.arwen_gfs_drag).  Off is the default and is not recorded.
+            from .arwen_gfs_drag import SCHEME_KEY as _GFS_KEY, typed_value as _gfs_typed
+            try:
+                typed = _gfs_typed(key, value)
+            except ConfigurationRefusal as error:
+                refusals.append(OptionRefusal(key, value, error.reason, error.declaration))
+                continue
+            if key == _GFS_KEY and typed is False:
+                continue
+            recorded[key] = typed
+        elif table["namelist"]["options"].get(key, {}).get("kind") == "ngw":
+            # The opt-in non-stationary drag (woof.hex.arwen_ngw).  Off is the default and is not recorded, so a
+            # run that spells it off resolves exactly as one that does not name it.
+            from .arwen_ngw import SCHEME_KEY, typed_value
+            try:
+                typed = typed_value(key, value)
+            except ConfigurationRefusal as error:
+                refusals.append(OptionRefusal(key, value, error.reason, error.declaration))
+                continue
+            if key == SCHEME_KEY and typed is False:
+                continue
+            recorded[key] = typed
         elif key in owned:
             refusals.append(OptionRefusal(
                 key, value, str(table["engine_selectors"]["seam_owned_reason"]),
@@ -586,37 +706,18 @@ def resolve_physics(
             row_ = table["refused_settings"]["settings"][key]
             refusals.append(OptionRefusal(key, value, str(row_["reason"]), str(row_["follow_up"])))
         else:
-            # An engine setting: typed and bounded by the registry's own
-            # parameter row when it has one; otherwise handed to the engine,
-            # whose plan refuses a key that is not a RunConfig field by name.
-            try:
-                # THE BREAKAGE THIS REFUSES: an ARW dycore setting (km_opt,
-                # diff_6th_opt, epssm) resolved, moved the run onto the
-                # generic seam and was recorded in its receipt; hex runs the
-                # MPAS-A dycore, so nothing ever read it (2026-10-11).
-                dycore = table["engine_selectors"]["dycore_owned"]
-                component, reader = engine_registry.setting_reader(key, engine_checkout)
-                if component in dycore["components"] or reader in dycore["consuming_reads"]:
-                    refusals.append(OptionRefusal(
-                        key, value,
-                        f"{dycore['reason']} (WOOF reads it in "
-                        f"{reader or 'its ' + str(component) + ' component'})",
-                        str(dycore["follow_up"])))
-                    continue
-                typed = engine_registry.setting_value(key, value, engine_checkout)
-            except engine_registry.EngineValueRefusal as error:
-                refusals.append(OptionRefusal(key, value, error.reason, error.remedy))
-                continue
-            except engine_registry.EngineRegistryUnavailable as error:
-                refusals.append(OptionRefusal(
-                    key, value,
-                    "it is not one of hex's selector keys, and WOOF's physics "
-                    f"registry could not be read to say what it is ({error})",
-                    f"one of {list(keys) + list(table['generation_selectors'])}, "
-                    "or an engine setting with --gpuwm-checkout naming the engine"))
+            typed = _engine_setting(key, value, table, engine_checkout, keys, refusals)
+            if typed is _REFUSED:
                 continue
             settings[key] = typed
             recorded[key] = typed
+
+    from .arwen_ngw import SCHEME_KEY as _NGW_KEY, TAUAMP_KEY as _NGW_TAUAMP
+    if _NGW_TAUAMP in recorded and _NGW_KEY not in recorded:
+        refusals.append(OptionRefusal(
+            _NGW_TAUAMP, recorded[_NGW_TAUAMP],
+            f"it sets the non-stationary drag's launch flux and {_NGW_KEY} is off, so it would be recorded "
+            "and never read", f"{_NGW_KEY}=true with it, or leave it out"))
 
     # Each selector: a table spelling, else an option of WOOF's registry.
     rows: dict[str, Mapping[str, Any]] = {}
@@ -790,6 +891,13 @@ def resolve_physics(
             if profile is not None:
                 backend = profile["backend_row"]
                 notes.extend(engine_notes)
+
+    if not refusals and _NGW_KEY in recorded and str(backend) == "wsm6_column":
+        refusals.append(OptionRefusal(
+            _NGW_KEY, True,
+            "the frozen backend row wsm6_column (arwen_mpas_column) composes hex's own YSU drag and carries no "
+            "non-stationary drag binding; it is wired on the engine-seam suites of the WOOF-ArWen route",
+            "--physics-suite tempo_edmf (or another WOOF-ArWen-route suite) with it"))
 
     if refusals:
         raise PhysicsSelectionRefusal(refusals, context=name)
@@ -1028,8 +1136,12 @@ def _engine_profile(*, table, selectors, rows, settings, generation, frac_seaice
         "n_soil_levels": n_soil,
         "soil_level_depths_m": None if depths is None else list(depths),
         "fractional_seaice": physics.get("fractional_seaice"),
+        # The microphysics selector the run's configuration carries is the species row's name: the declared row's
+        # (the selector itself) or, when the engine plan transports more than it, the derived row's (``mp_tempo@900``
+        # for TEMPO under SA-TKE-EDMF), so the configuration, its species row and this profile name one row.
         "mpas_selectors": {
-            k: selectors[k] for k in keys if k != "config_convection_scheme"},
+            k: (declared.scheme_name if k == "config_microp_scheme" else selectors[k])
+            for k in keys if k != "config_convection_scheme"},
         "generation": dict(generation),
         "orographic_statistics": oro,
         "differences_from_shaped_after": differences,

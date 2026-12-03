@@ -1,3 +1,9 @@
+#ifndef AD_WIDE
+#define AD_WIDE double
+#define AD_WIDEN(x) ((double)(x))
+#define AD_NARROW(x) ((float)(x))
+#define AD_PASSIVE_VAL(x) (x)
+#endif
 // sf_gfs.cu -- the GFS surface layer, WRF v4.6.1 sf_sfclay_physics = 3
 // (phys/module_sf_gfs.F: SF_GFS over PROGTM, and module_gfs_funcphys.F's
 // FPVS table).  WOOF's own work, Apache-2.0.
@@ -47,36 +53,36 @@
 #define __fsqrt_rn sqrtf
 #endif
 
-#define D(x) ((double)(x))
+#define D(x) AD_WIDEN(x)
 #define F(x) ((double)(float)(x))
 
 #ifdef GPUWM_WRF_EXACT
-__device__ __forceinline__ double gd_add(double a, double b) { return __dadd_rn(a, b); }
+__device__ __forceinline__ AD_WIDE gd_add(AD_WIDE a, AD_WIDE b) { return __dadd_rn(a, b); }
 #else
-__device__ __forceinline__ double gd_add(double a, double b) { return a + b; }
+__device__ __forceinline__ AD_WIDE gd_add(AD_WIDE a, AD_WIDE b) { return a + b; }
 #endif
 #ifdef GPUWM_WRF_EXACT
-__device__ __forceinline__ double gd_sub(double a, double b) { return __dsub_rn(a, b); }
+__device__ __forceinline__ AD_WIDE gd_sub(AD_WIDE a, AD_WIDE b) { return __dsub_rn(a, b); }
 #else
-__device__ __forceinline__ double gd_sub(double a, double b) { return a - b; }
+__device__ __forceinline__ AD_WIDE gd_sub(AD_WIDE a, AD_WIDE b) { return a - b; }
 #endif
 #ifdef GPUWM_WRF_EXACT
-__device__ __forceinline__ double gd_mul(double a, double b) { return __dmul_rn(a, b); }
+__device__ __forceinline__ AD_WIDE gd_mul(AD_WIDE a, AD_WIDE b) { return __dmul_rn(a, b); }
 #else
-__device__ __forceinline__ double gd_mul(double a, double b) { return a * b; }
+__device__ __forceinline__ AD_WIDE gd_mul(AD_WIDE a, AD_WIDE b) { return a * b; }
 #endif
 #ifdef GPUWM_WRF_EXACT
-__device__ __forceinline__ double gd_div(double a, double b) { return __ddiv_rn(a, b); }
+__device__ __forceinline__ AD_WIDE gd_div(AD_WIDE a, AD_WIDE b) { return __ddiv_rn(a, b); }
 #else
-__device__ __forceinline__ double gd_div(double a, double b) {
+__device__ __forceinline__ AD_WIDE gd_div(AD_WIDE a, AD_WIDE b) {
     // A shared, correctly rounded binary64 reciprocal lets NVRTC reuse
     // denominators (notably z1, fm and fh) across the stability equations.
     return a * __drcp_rn(b);
 }
 #endif
-__device__ __forceinline__ double gd_sqrt(double a) { return __dsqrt_rn(a); }
-__device__ __forceinline__ double gd_max(double a, double b) { return (a > b) ? a : b; }
-__device__ __forceinline__ double gd_min(double a, double b) { return (a < b) ? a : b; }
+__device__ __forceinline__ AD_WIDE gd_sqrt(AD_WIDE a) { return __dsqrt_rn(a); }
+__device__ __forceinline__ AD_WIDE gd_max(AD_WIDE a, AD_WIDE b) { return (a > b) ? a : b; }
+__device__ __forceinline__ AD_WIDE gd_min(AD_WIDE a, AD_WIDE b) { return (a < b) ? a : b; }
 #ifdef GPUWM_WRF_EXACT
 __device__ __forceinline__ float gf_add(float a, float b) { return __fadd_rn(a, b); }
 #else
@@ -98,26 +104,30 @@ __device__ __forceinline__ float gf_div(float a, float b) { return __fdiv_rn(a, 
 __device__ __forceinline__ float gf_div(float a, float b) { return a / b; }
 #endif
 __device__ __forceinline__ float gf_max(float a, float b) { return (a > b) ? a : b; }
-__device__ __forceinline__ float gd_narrow(double a) { return __double2float_rn(a); }
+#ifdef GPUWM_AD_MODE
+__device__ __forceinline__ float gd_narrow(AD_WIDE a) { return AD_NARROW(a); }
+#else
+__device__ __forceinline__ float gd_narrow(AD_WIDE a) { return __double2float_rn(a); }
+#endif
 
 // The fast arm keeps binary64 but reduces fixed powers to roots. The
 // native pow implementation remains the strict replay referee, including
 // its own rounding. Nonpositive/special arguments keep CUDA pow semantics.
-__device__ __forceinline__ double gfs_quarter(double x) {
+__device__ __forceinline__ AD_WIDE gfs_quarter(AD_WIDE x) {
 #ifdef GPUWM_WRF_EXACT
     return glibc_pow(x, F(.25f));
 #else
     return x > 0.0 ? sqrt(sqrt(x)) : pow(x, F(.25f));
 #endif
 }
-__device__ __forceinline__ double gfs_neg_quarter(double x) {
+__device__ __forceinline__ AD_WIDE gfs_neg_quarter(AD_WIDE x) {
 #ifdef GPUWM_WRF_EXACT
     return glibc_pow(x, F(-.25f));
 #else
     return x > 0.0 ? rsqrt(sqrt(x)) : pow(x, F(-.25f));
 #endif
 }
-__device__ __forceinline__ double gfs_neg_half(double x) {
+__device__ __forceinline__ AD_WIDE gfs_neg_half(AD_WIDE x) {
 #ifdef GPUWM_WRF_EXACT
     return glibc_pow(x, F(-.5f));
 #else
@@ -141,21 +151,21 @@ __device__ __forceinline__ double gfs_neg_half(double x) {
 #define GFS_NXPVS 7501
 
 // ---- module_gfs_funcphys.F FPVSX (:? fpvsx), binary64 ------------------------
-__device__ double gfs_fpvsx(double t) {
-    const double tliq = CON_TTP;
-    const double tice = gd_sub(CON_TTP, F(20.0f));
-    const double dldtl = gd_sub(CON_CVAP, CON_CLIQ);
-    const double heatl = CON_HVAP;
-    const double xponal = gd_div(-dldtl, CON_RV);
-    const double xponbl = gd_add(gd_div(-dldtl, CON_RV),
+__device__ AD_WIDE gfs_fpvsx(AD_WIDE t) {
+    const AD_WIDE tliq = CON_TTP;
+    const AD_WIDE tice = gd_sub(CON_TTP, F(20.0f));
+    const AD_WIDE dldtl = gd_sub(CON_CVAP, CON_CLIQ);
+    const AD_WIDE heatl = CON_HVAP;
+    const AD_WIDE xponal = gd_div(-dldtl, CON_RV);
+    const AD_WIDE xponbl = gd_add(gd_div(-dldtl, CON_RV),
                                  gd_div(heatl, gd_mul(CON_RV, CON_TTP)));
-    const double dldti = gd_sub(CON_CVAP, CON_CSOL);
-    const double heati = gd_add(CON_HVAP, CON_HFUS);
-    const double xponai = gd_div(-dldti, CON_RV);
-    const double xponbi = gd_add(gd_div(-dldti, CON_RV),
+    const AD_WIDE dldti = gd_sub(CON_CVAP, CON_CSOL);
+    const AD_WIDE heati = gd_add(CON_HVAP, CON_HFUS);
+    const AD_WIDE xponai = gd_div(-dldti, CON_RV);
+    const AD_WIDE xponbi = gd_add(gd_div(-dldti, CON_RV),
                                  gd_div(heati, gd_mul(CON_RV, CON_TTP)));
-    const double tr = gd_div(CON_TTP, t);
-    const double omtr = gd_sub(1.0, tr);
+    const AD_WIDE tr = gd_div(CON_TTP, t);
+    const AD_WIDE omtr = gd_sub(1.0, tr);
     if (t >= tliq) {
         return gd_mul(gd_mul(CON_PSAT, glibc_pow(tr, xponal)),
                       glibc_exp(gd_mul(xponbl, omtr)));
@@ -163,10 +173,10 @@ __device__ double gfs_fpvsx(double t) {
         return gd_mul(gd_mul(CON_PSAT, glibc_pow(tr, xponai)),
                       glibc_exp(gd_mul(xponbi, omtr)));
     }
-    const double w = gd_div(gd_sub(t, tice), gd_sub(tliq, tice));
-    const double pvl = gd_mul(gd_mul(CON_PSAT, glibc_pow(tr, xponal)),
+    const AD_WIDE w = gd_div(gd_sub(t, tice), gd_sub(tliq, tice));
+    const AD_WIDE pvl = gd_mul(gd_mul(CON_PSAT, glibc_pow(tr, xponal)),
                               glibc_exp(gd_mul(xponbl, omtr)));
-    const double pvi = gd_mul(gd_mul(CON_PSAT, glibc_pow(tr, xponai)),
+    const AD_WIDE pvi = gd_mul(gd_mul(CON_PSAT, glibc_pow(tr, xponai)),
                               glibc_exp(gd_mul(xponbi, omtr)));
     return gd_add(gd_mul(w, pvl), gd_mul(gd_sub(1.0, w), pvi));
 }
@@ -177,28 +187,28 @@ __device__ double gfs_fpvsx(double t) {
 // [GFS_NXPVS + 1].
 extern "C" __global__ void gfs_fpvs_table(double* __restrict__ table) {
     const int j0 = blockIdx.x * blockDim.x + threadIdx.x;   // jx - 1
-    const double xmin = 180.0, xmax = 330.0;
-    const double xinc = gd_div(gd_sub(xmax, xmin), (double)(GFS_NXPVS - 1));
+    const AD_WIDE xmin = 180.0, xmax = 330.0;
+    const AD_WIDE xinc = gd_div(gd_sub(xmax, xmin), (AD_WIDE)(GFS_NXPVS - 1));
     if (j0 < GFS_NXPVS) {
-        const double x = gd_add(xmin, gd_mul((double)j0, xinc));
-        table[j0] = gfs_fpvsx(x);
+        const AD_WIDE x = gd_add(xmin, gd_mul((AD_WIDE)j0, xinc));
+        table[j0] = AD_PASSIVE_VAL(gfs_fpvsx(x));
     }
     if (j0 == 0) {
-        const double c2 = gd_div(1.0, xinc);
-        table[GFS_NXPVS] = gd_sub(1.0, gd_mul(xmin, c2));
-        table[GFS_NXPVS + 1] = c2;
+        const AD_WIDE c2 = gd_div(1.0, xinc);
+        table[GFS_NXPVS] = AD_PASSIVE_VAL(gd_sub(1.0, gd_mul(xmin, c2)));
+        table[GFS_NXPVS + 1] = AD_PASSIVE_VAL(c2);
     }
 }
 
 // FPVS: linear interpolation in the table (module_gfs_funcphys.F fpvs).
-__device__ __forceinline__ double gfs_fpvs(const double* __restrict__ tb,
-                                           double t) {
-    const double c1 = tb[GFS_NXPVS], c2 = tb[GFS_NXPVS + 1];
-    const double xj = gd_min(gd_max(gd_add(c1, gd_mul(c2, t)), 1.0),
-                             (double)GFS_NXPVS);
-    const int jx = (int)gd_min(xj, (double)(GFS_NXPVS - 1));   // INT() truncates
-    const double lo = tb[jx - 1], hi = tb[jx];
-    return gd_add(lo, gd_mul(gd_sub(xj, (double)jx), gd_sub(hi, lo)));
+__device__ __forceinline__ AD_WIDE gfs_fpvs(const double* __restrict__ tb,
+                                           AD_WIDE t) {
+    const AD_WIDE c1 = tb[GFS_NXPVS], c2 = tb[GFS_NXPVS + 1];
+    const AD_WIDE xj = gd_min(gd_max(gd_add(c1, gd_mul(c2, t)), 1.0),
+                             (AD_WIDE)GFS_NXPVS);
+    const int jx = (int)gd_min(xj, (AD_WIDE)(GFS_NXPVS - 1));   // INT() truncates
+    const AD_WIDE lo = tb[jx - 1], hi = tb[jx];
+    return gd_add(lo, gd_mul(gd_sub(xj, (AD_WIDE)jx), gd_sub(hi, lo)));
 }
 
 struct GfsIn {
@@ -219,157 +229,157 @@ __device__ void gfs_sfclay_one(const GfsIn& in, float& znt, float& ust,
                                GfsOut& o, const GfsConst& k,
                                const double* __restrict__ tb) {
     // ---- SF_GFS :191-215 ----------------------------------------------------
-    const double prsl1 = D(gf_mul(in.p1, .001f));          // REAL*REAL
-    const double ps = D(gf_mul(in.psfc, .001f));
-    double q1 = D(in.qv1);
-    const double slimsk = D(fabsf(gf_sub(in.xland, 2.f)));
-    const double tskin = D(in.tsk);
-    const double t1 = D(in.t1);
-    const double u1 = D(in.u1);
-    double ustar = D(ust);
-    const double v1 = D(in.v1);
-    double z0rl = D(gf_mul(znt, 100.f));
-    const double rovcp = D(k.rovcp);
+    const AD_WIDE prsl1 = D(gf_mul(in.p1, .001f));          // REAL*REAL
+    const AD_WIDE ps = D(gf_mul(in.psfc, .001f));
+    AD_WIDE q1 = D(in.qv1);
+    const AD_WIDE slimsk = D(fabsf(gf_sub(in.xland, 2.f)));
+    const AD_WIDE tskin = D(in.tsk);
+    const AD_WIDE t1 = D(in.t1);
+    const AD_WIDE u1 = D(in.u1);
+    AD_WIDE ustar = D(ust);
+    const AD_WIDE v1 = D(in.v1);
+    AD_WIDE z0rl = D(gf_mul(znt, 100.f));
+    const AD_WIDE rovcp = D(k.rovcp);
 #ifdef GPUWM_WRF_EXACT
-    const double prslki = glibc_pow(gd_div(ps, prsl1), rovcp);
+    const AD_WIDE prslki = glibc_pow(gd_div(ps, prsl1), rovcp);
 #else
     // The hydrostatic height and pressure power use this same logarithm.
     // Keep both transcendental evaluations and their operands binary64.
-    const double log_pressure_ratio = log(gd_div(prsl1, ps));
-    const double prslki = exp(-rovcp * log_pressure_ratio);
+    const AD_WIDE log_pressure_ratio = log(gd_div(prsl1, ps));
+    const AD_WIDE prslki = exp(-rovcp * log_pressure_ratio);
 #endif
 #ifdef GPUWM_WRF_EXACT
-    const double surface_exner = glibc_pow(gd_div(F(100.f), ps), rovcp);
+    const AD_WIDE surface_exner = glibc_pow(gd_div(F(100.f), ps), rovcp);
 #else
-    const double surface_exner = exp(rovcp * log(gd_div(F(100.f), ps)));
+    const AD_WIDE surface_exner = exp(rovcp * log(gd_div(F(100.f), ps)));
 #endif
-    const double thgb = gd_mul(tskin, surface_exner);
+    const AD_WIDE thgb = gd_mul(tskin, surface_exner);
 #ifdef GPUWM_WRF_EXACT
-    const double thx = gd_mul(t1, glibc_pow(gd_div(F(100.f), prsl1), rovcp));
+    const AD_WIDE thx = gd_mul(t1, glibc_pow(gd_div(F(100.f), prsl1), rovcp));
 #else
     // (100/prsl1)^rovcp = (100/ps)^rovcp * (ps/prsl1)^rovcp.
     // Both factors are already required by the native surface equations.
-    const double thx = gd_mul(t1, gd_mul(surface_exner, prslki));
+    const AD_WIDE thx = gd_mul(t1, gd_mul(surface_exner, prslki));
 #endif
-    const double rho1 = gd_div(gd_mul(prsl1, F(1000.f)),
+    const AD_WIDE rho1 = gd_div(gd_mul(prsl1, F(1000.f)),
                                gd_mul(gd_mul(D(k.r), t1),
                                       gd_add(1.0, gd_mul(D(k.ep1), q1))));
     q1 = gd_div(q1, gd_add(1.0, q1));
 
     // ---- PROGTM :453-487 (RCL = 1, DDVEL = 0) --------------------------------
-    const double xrcl = gd_sqrt(1.0);
-    const double psurf = gd_mul(F(1000.f), ps);
-    const double ps1 = gd_mul(F(1000.f), prsl1);
-    double wind = gd_add(gd_mul(xrcl, gd_sqrt(gd_add(gd_mul(u1, u1),
+    const AD_WIDE xrcl = gd_sqrt(1.0);
+    const AD_WIDE psurf = gd_mul(F(1000.f), ps);
+    const AD_WIDE ps1 = gd_mul(F(1000.f), prsl1);
+    AD_WIDE wind = gd_add(gd_mul(xrcl, gd_sqrt(gd_add(gd_mul(u1, u1),
                                                      gd_mul(v1, v1)))),
                          gd_max(0.0, gd_min(0.0, 30.0)));
     wind = gd_max(wind, 1.0);
-    const double q0 = gd_max(q1, 1.e-8);                     // 1.E-8_kind_phys
-    const double tsurf = tskin;
-    const double theta1 = gd_mul(t1, prslki);
-    const double rvrdm1 = gd_sub(gd_div(CON_RV, CON_RD), F(1.f));
-    const double eps = gd_div(CON_RD, CON_RV);
-    const double epsm1 = gd_sub(gd_div(CON_RD, CON_RV), F(1.f));
-    const double tv1 = gd_mul(t1, gd_add(F(1.f), gd_mul(rvrdm1, q0)));
-    const double thv1 = gd_mul(theta1, gd_add(F(1.f), gd_mul(rvrdm1, q0)));
-    const double tvs = gd_mul(tsurf, gd_add(F(1.f), gd_mul(rvrdm1, q0)));
+    const AD_WIDE q0 = gd_max(q1, 1.e-8);                     // 1.E-8_kind_phys
+    const AD_WIDE tsurf = tskin;
+    const AD_WIDE theta1 = gd_mul(t1, prslki);
+    const AD_WIDE rvrdm1 = gd_sub(gd_div(CON_RV, CON_RD), F(1.f));
+    const AD_WIDE eps = gd_div(CON_RD, CON_RV);
+    const AD_WIDE epsm1 = gd_sub(gd_div(CON_RD, CON_RV), F(1.f));
+    const AD_WIDE tv1 = gd_mul(t1, gd_add(F(1.f), gd_mul(rvrdm1, q0)));
+    const AD_WIDE thv1 = gd_mul(theta1, gd_add(F(1.f), gd_mul(rvrdm1, q0)));
+    const AD_WIDE tvs = gd_mul(tsurf, gd_add(F(1.f), gd_mul(rvrdm1, q0)));
     // QS1 and the MIN(QS1,Q0) clip feed only the skipped soil model.
-    double qss = gfs_fpvs(tb, tskin);
+    AD_WIDE qss = gfs_fpvs(tb, tskin);
     qss = gd_div(gd_mul(eps, qss), gd_add(psurf, gd_mul(epsm1, qss)));
-    double z0 = gd_mul(F(.01f), z0rl);
+    AD_WIDE z0 = gd_mul(F(.01f), z0rl);
 
     // ---- :543-546 ------------------------------------------------------------
-    const double g = CON_G;
+    const AD_WIDE g = CON_G;
 #ifdef GPUWM_WRF_EXACT
-    const double log_pressure_height = glibc_log(gd_div(ps1, psurf));
+    const AD_WIDE log_pressure_height = glibc_log(gd_div(ps1, psurf));
 #else
-    const double log_pressure_height = log_pressure_ratio;
+    const AD_WIDE log_pressure_height = log_pressure_ratio;
 #endif
-    const double z1 = gd_div(gd_mul(gd_mul(-CON_RD, tv1),
+    const AD_WIDE z1 = gd_div(gd_mul(gd_mul(-CON_RD, tv1),
                                     log_pressure_height), g);
 
     // ---- :577-601 ------------------------------------------------------------
-    const double charnock = F(.014f), ca = F(.4f), vis = F(1.4e-5f);
+    const AD_WIDE charnock = F(.014f), ca = F(.4f), vis = F(1.4e-5f);
     if (slimsk == 0.0) {
         ustar = gd_sqrt(gd_div(gd_mul(g, z0), charnock));
     }
-    const double z0max = gd_min(z0, gd_mul(F(0.1f), z1));
-    double ztmax = z0max;
+    const AD_WIDE z0max = gd_min(z0, gd_mul(F(0.1f), z1));
+    AD_WIDE ztmax = z0max;
     if (slimsk == 0.0) {
-        double restar = gd_div(gd_mul(ustar, z0max), vis);
+        AD_WIDE restar = gd_div(gd_mul(ustar, z0max), vis);
         restar = gd_max(restar, .000001);                     // _kind_phys
-        double rat = gd_sub(gd_mul(F(2.67f), gfs_quarter(restar)),
+        AD_WIDE rat = gd_sub(gd_mul(F(2.67f), gfs_quarter(restar)),
                             F(2.57f));
         rat = gd_min(rat, 7.0);
         ztmax = gd_mul(z0max, glibc_exp(-rat));
     }
 
     // ---- :607-622 ------------------------------------------------------------
-    double dtv = gd_sub(thv1, tvs);
-    double adtv = fabs(dtv);
+    AD_WIDE dtv = gd_sub(thv1, tvs);
+    AD_WIDE adtv = fabs(dtv);
     adtv = gd_max(adtv, .001);                                // _kind_phys
     dtv = gd_mul(copysign(1.0, dtv), adtv);
-    double rb = gd_div(gd_mul(gd_mul(g, dtv), z1),
+    AD_WIDE rb = gd_div(gd_mul(gd_mul(g, dtv), z1),
                        gd_mul(gd_mul(gd_mul(F(.5f), gd_add(thv1, tvs)), wind),
                               wind));
     rb = gd_max(rb, -5000.0);
     // Equal roughness gives bit-identical arguments in the native
     // expressions. Share their logarithms and stable corrections without
     // instantiating the complete divergent column twice.
-    const double log_z1_z0 = glibc_log(gd_div(z1, z0));
-    double fm = (z0max == z0) ? log_z1_z0 : glibc_log(gd_div(z1, z0max));
-    double fh = (ztmax == z0max) ? fm : glibc_log(gd_div(z1, ztmax));
-    double hlinf = gd_div(gd_mul(gd_mul(rb, fm), fm), fh);
-    double fm10 = glibc_log(gd_div(gd_add(z0max, F(10.f)), z0max));
-    double fh2 = glibc_log(gd_div(gd_add(ztmax, F(2.f)), ztmax));
+    const AD_WIDE log_z1_z0 = glibc_log(gd_div(z1, z0));
+    AD_WIDE fm = (z0max == z0) ? log_z1_z0 : glibc_log(gd_div(z1, z0max));
+    AD_WIDE fh = (ztmax == z0max) ? fm : glibc_log(gd_div(z1, ztmax));
+    AD_WIDE hlinf = gd_div(gd_mul(gd_mul(rb, fm), fm), fh);
+    AD_WIDE fm10 = glibc_log(gd_div(gd_add(z0max, F(10.f)), z0max));
+    AD_WIDE fh2 = glibc_log(gd_div(gd_add(ztmax, F(2.f)), ztmax));
 
-    const double four_alpha = gd_mul(F(4.f), F(5.f));          // 4.*ALPHA
-    double pm = 0.0, ph = 0.0, pm10 = 0.0, ph2 = 0.0, hl1 = 0.0;
+    const AD_WIDE four_alpha = gd_mul(F(4.f), F(5.f));          // 4.*ALPHA
+    AD_WIDE pm = 0.0, ph = 0.0, pm10 = 0.0, ph2 = 0.0, hl1 = 0.0;
     if (dtv >= 0.0) {
         // ---- stable, :630-669 ------------------------------------------------
         hl1 = hlinf;
         if (hlinf > F(.25f)) {
-            const double hl0inf = gd_div(gd_mul(z0max, hlinf), z1);
-            const double hltinf = gd_div(gd_mul(ztmax, hlinf), z1);
-            const double aa = gd_sqrt(gd_add(1.0, gd_mul(four_alpha, hlinf)));
-            const double aa0 = gd_sqrt(gd_add(1.0, gd_mul(four_alpha, hl0inf)));
-            const double bb = aa;
-            const double bb0 = (ztmax == z0max) ? aa0 : gd_sqrt(gd_add(1.0, gd_mul(four_alpha, hltinf)));
+            const AD_WIDE hl0inf = gd_div(gd_mul(z0max, hlinf), z1);
+            const AD_WIDE hltinf = gd_div(gd_mul(ztmax, hlinf), z1);
+            const AD_WIDE aa = gd_sqrt(gd_add(1.0, gd_mul(four_alpha, hlinf)));
+            const AD_WIDE aa0 = gd_sqrt(gd_add(1.0, gd_mul(four_alpha, hl0inf)));
+            const AD_WIDE bb = aa;
+            const AD_WIDE bb0 = (ztmax == z0max) ? aa0 : gd_sqrt(gd_add(1.0, gd_mul(four_alpha, hltinf)));
             pm = gd_add(gd_sub(aa0, aa), glibc_log(gd_div(gd_add(aa, 1.0),
                                                           gd_add(aa0, 1.0))));
             ph = (ztmax == z0max) ? pm : gd_add(gd_sub(bb0, bb), glibc_log(gd_div(gd_add(bb, 1.0),
                                                           gd_add(bb0, 1.0))));
-            const double fms = gd_sub(fm, pm);
-            const double fhs = gd_sub(fh, ph);
+            const AD_WIDE fms = gd_sub(fm, pm);
+            const AD_WIDE fhs = gd_sub(fh, ph);
             hl1 = gd_div(gd_mul(gd_mul(fms, fms), rb), fhs);
         }
-        const double hl0 = gd_div(gd_mul(z0max, hl1), z1);
-        const double hlt = gd_div(gd_mul(ztmax, hl1), z1);
-        double aa = gd_sqrt(gd_add(1.0, gd_mul(four_alpha, hl1)));
-        const double aa0 = gd_sqrt(gd_add(1.0, gd_mul(four_alpha, hl0)));
-        double bb = aa;
-        const double bb0 = (ztmax == z0max) ? aa0 : gd_sqrt(gd_add(1.0, gd_mul(four_alpha, hlt)));
+        const AD_WIDE hl0 = gd_div(gd_mul(z0max, hl1), z1);
+        const AD_WIDE hlt = gd_div(gd_mul(ztmax, hl1), z1);
+        AD_WIDE aa = gd_sqrt(gd_add(1.0, gd_mul(four_alpha, hl1)));
+        const AD_WIDE aa0 = gd_sqrt(gd_add(1.0, gd_mul(four_alpha, hl0)));
+        AD_WIDE bb = aa;
+        const AD_WIDE bb0 = (ztmax == z0max) ? aa0 : gd_sqrt(gd_add(1.0, gd_mul(four_alpha, hlt)));
         pm = gd_add(gd_sub(aa0, aa), glibc_log(gd_div(gd_add(aa, 1.0),
                                                       gd_add(aa0, 1.0))));
         ph = (ztmax == z0max) ? pm : gd_add(gd_sub(bb0, bb), glibc_log(gd_div(gd_add(bb, 1.0),
                                                       gd_add(bb0, 1.0))));
-        const double hl110 = gd_div(gd_mul(hl1, F(10.f)), z1);
+        const AD_WIDE hl110 = gd_div(gd_mul(hl1, F(10.f)), z1);
         aa = gd_sqrt(gd_add(1.0, gd_mul(four_alpha, hl110)));
         pm10 = gd_add(gd_sub(aa0, aa), glibc_log(gd_div(gd_add(aa, 1.0),
                                                         gd_add(aa0, 1.0))));
-        const double hl12 = gd_div(gd_mul(hl1, F(2.f)), z1);
+        const AD_WIDE hl12 = gd_div(gd_mul(hl1, F(2.f)), z1);
         bb = gd_sqrt(gd_add(1.0, gd_mul(four_alpha, hl12)));
         ph2 = gd_add(gd_sub(bb0, bb), glibc_log(gd_div(gd_add(bb, 1.0),
                                                        gd_add(bb0, 1.0))));
     } else {
         // ---- unstable, :681-715 ----------------------------------------------
-        const double olinf = gd_div(z1, hlinf);
+        const AD_WIDE olinf = gd_div(z1, hlinf);
         if (fabs(olinf) <= gd_mul(F(50.f), z0max)) {
             hlinf = gd_div(-z1, gd_mul(F(50.f), z0max));
         }
-        const double a0 = F(-3.975f), a1 = F(12.32f), b1 = F(-7.755f),
+        const AD_WIDE a0 = F(-3.975f), a1 = F(12.32f), b1 = F(-7.755f),
                      b2 = F(6.041f);
-        const double a0p = F(-7.941f), a1p = F(24.75f), b1p = F(-8.705f),
+        const AD_WIDE a0p = F(-7.941f), a1p = F(24.75f), b1p = F(-8.705f),
                      b2p = F(7.899f);
         if (hlinf >= F(-.5f)) {
             hl1 = hlinf;
@@ -379,11 +389,11 @@ __device__ void gfs_sfclay_one(const GfsIn& in, float& znt, float& ust,
             ph = gd_div(gd_mul(gd_add(a0p, gd_mul(a1p, hl1)), hl1),
                         gd_add(gd_add(1.0, gd_mul(b1p, hl1)),
                                gd_mul(gd_mul(b2p, hl1), hl1)));
-            const double hl110 = gd_div(gd_mul(hl1, F(10.f)), z1);
+            const AD_WIDE hl110 = gd_div(gd_mul(hl1, F(10.f)), z1);
             pm10 = gd_div(gd_mul(gd_add(a0, gd_mul(a1, hl110)), hl110),
                           gd_add(gd_add(1.0, gd_mul(b1, hl110)),
                                  gd_mul(gd_mul(b2, hl110), hl110)));
-            const double hl12 = gd_div(gd_mul(hl1, F(2.f)), z1);
+            const AD_WIDE hl12 = gd_div(gd_mul(hl1, F(2.f)), z1);
             ph2 = gd_div(gd_mul(gd_add(a0p, gd_mul(a1p, hl12)), hl12),
                          gd_add(gd_add(1.0, gd_mul(b1p, hl12)),
                                 gd_mul(gd_mul(b2p, hl12), hl12)));
@@ -396,11 +406,11 @@ __device__ void gfs_sfclay_one(const GfsIn& in, float& znt, float& ust,
             ph = gd_add(gd_add(glibc_log(hl1),
                                gd_mul(F(.5f), gfs_neg_half(hl1))),
                         F(1.386f));
-            const double hl110 = gd_div(gd_mul(hl1, F(10.f)), z1);
+            const AD_WIDE hl110 = gd_div(gd_mul(hl1, F(10.f)), z1);
             pm10 = gd_sub(gd_add(glibc_log(hl110),
                                  gd_mul(F(2.f), gfs_neg_quarter(hl110))),
                           F(.8776f));
-            const double hl12 = gd_div(gd_mul(hl1, F(2.f)), z1);
+            const AD_WIDE hl12 = gd_div(gd_mul(hl1, F(2.f)), z1);
             ph2 = gd_add(gd_add(glibc_log(hl12),
                                 gd_mul(F(.5f), gfs_neg_half(hl12))),
                          F(1.386f));
@@ -412,18 +422,18 @@ __device__ void gfs_sfclay_one(const GfsIn& in, float& znt, float& ust,
     fh = gd_sub(fh, ph);
     fm10 = gd_sub(fm10, pm10);
     fh2 = gd_sub(fh2, ph2);
-    const double ca2 = gd_mul(ca, ca);
+    const AD_WIDE ca2 = gd_mul(ca, ca);
 #ifdef GPUWM_WRF_EXACT
-    const double cm = gd_div(ca2, gd_mul(fm, fm));
-    const double ch = gd_div(ca2, gd_mul(fm, fh));
-    const double stress = gd_mul(gd_mul(cm, wind), wind);
+    const AD_WIDE cm = gd_div(ca2, gd_mul(fm, fm));
+    const AD_WIDE ch = gd_div(ca2, gd_mul(fm, fh));
+    const AD_WIDE stress = gd_mul(gd_mul(cm, wind), wind);
     ustar = gd_sqrt(stress);
 #else
     // cm = (ca/fm)^2 and sqrt(cm*wind^2) = abs(ca*wind/fm).
     // Share the momentum reciprocal with the 10 m wind below; retain the
     // native expression and every rounding in the replay arm.
-    const double inv_fm = __drcp_rn(fm);
-    const double ch = ca2 * inv_fm * __drcp_rn(fh);
+    const AD_WIDE inv_fm = __drcp_rn(fm);
+    const AD_WIDE ch = ca2 * inv_fm * __drcp_rn(fh);
     ustar = fabs(ca * wind * inv_fm);
 #endif
     if (slimsk == 0.0) {
@@ -434,10 +444,10 @@ __device__ void gfs_sfclay_one(const GfsIn& in, float& znt, float& ust,
     }
 
     // ---- :1453-1457 ----------------------------------------------------------
-    double f10m = gd_div(fm10, fm);
+    AD_WIDE f10m = gd_div(fm10, fm);
     f10m = gd_min(f10m, 1.0);
-    const double u10m = gd_mul(gd_mul(f10m, xrcl), u1);
-    const double v10m = gd_mul(gd_mul(f10m, xrcl), v1);
+    const AD_WIDE u10m = gd_mul(gd_mul(f10m, xrcl), u1);
+    const AD_WIDE v10m = gd_mul(gd_mul(f10m, xrcl), v1);
 
     // ---- SF_GFS :234-276 -----------------------------------------------------
     o.u10 = gd_narrow(u10m);

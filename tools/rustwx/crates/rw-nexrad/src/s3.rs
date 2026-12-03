@@ -24,7 +24,7 @@ use chrono::{DateTime, Datelike, NaiveDate, NaiveDateTime, TimeZone, Timelike, U
 use rw_store::atomic::atomic_write_bytes;
 
 /// The NOAA open-data bucket that is the *archive of record* for WSR-88D
-/// Level-II: nominally complete, and not the default.
+/// Level-II — nominally complete, and not the default.
 ///
 /// It is not the default because it does not currently work anonymously.
 /// Probed twice on 2026-07-30, hours apart, from a host on which
@@ -50,8 +50,8 @@ pub const ARCHIVE_OF_RECORD_BUCKET: &str = "noaa-nexrad-level2";
 /// The default is chosen by capability, checked at the endpoint rather
 /// than assumed from which organisation runs it: on 2026-07-30 this bucket
 /// answered anonymous `ListObjectsV2` with 200 and an anonymous ranged
-/// `GET` with 206, over the whole span the pipeline reads (a 2011 `.gz`
-/// key, a 2013 `.gz` key, and 2017 through 2026 plain keys) while
+/// `GET` with 206, over the whole span the pipeline reads — a 2011 `.gz`
+/// key, a 2013 `.gz` key, and 2017 through 2026 plain keys — while
 /// [`ARCHIVE_OF_RECORD_BUCKET`] answered 403 to both.
 ///
 /// It is the same layout and the same objects, so this is a `--bucket`
@@ -65,7 +65,7 @@ pub const DEFAULT_BUCKET: &str = "unidata-nexrad-level2";
 /// Archive-II file per finished volume.
 ///
 /// This is a different key space, not a different `--bucket` value for the
-/// same one, `{SITE}/{VOLUME_ID}/{YYYYMMDD}-{HHMMSS}-{NNN}-{S|I|E}`, so
+/// same one — `{SITE}/{VOLUME_ID}/{YYYYMMDD}-{HHMMSS}-{NNN}-{S|I|E}` — so
 /// it is the default for the `live-list`/`live-fetch` subcommands and is
 /// never the default for `list`/`fetch`.  Measured against the S3 `Date`
 /// header on 2026-08-05: the newest chunk was 0–4 s old on every poll,
@@ -133,7 +133,7 @@ pub struct DownloadedVolume {
 }
 
 /// Reject anything that is not a four-character alphanumeric ICAO-style id.
-/// Site ids are *data* (the bin never branches on a particular one) but a
+/// Site ids are *data* — the bin never branches on a particular one — but a
 /// malformed id would silently list an empty prefix, so it fails closed.
 pub fn normalize_site(site: &str) -> Result<String, Box<dyn Error>> {
     let upper = site.trim().to_ascii_uppercase();
@@ -146,7 +146,7 @@ pub fn normalize_site(site: &str) -> Result<String, Box<dyn Error>> {
     }
 }
 
-/// `{YYYY}/{MM}/{DD}/{SITE}/`: the day directory prefix for one site.
+/// `{YYYY}/{MM}/{DD}/{SITE}/` — the day directory prefix for one site.
 pub fn day_prefix(site: &str, day: NaiveDate) -> String {
     format!(
         "{:04}/{:02}/{:02}/{}/",
@@ -320,7 +320,7 @@ pub fn list_volumes_observed(
 /// Hard ceiling on pages followed for one prefix.
 ///
 /// At the 1000 keys per page this client asks for, that is ten million
-/// objects under a single day directory for one radar: six orders of
+/// objects under a single day directory for one radar — six orders of
 /// magnitude past the ~290 a busy site actually writes.  It is not a
 /// pagination policy, it is the guarantee that a bucket which keeps handing
 /// back fresh tokens forever cannot hang the CLI in a loop that looks like
@@ -498,7 +498,7 @@ fn describe_request_failure(
 /// Split out from [`list_s3_objects`] so the pagination rules can be tested
 /// without a socket.  Three of them:
 ///
-/// * a page that is not truncated ends the walk, [`parse_s3_list_xml`] has
+/// * a page that is not truncated ends the walk — [`parse_s3_list_xml`] has
 ///   already refused the contradictory combinations, so `is_truncated` and
 ///   the presence of a token agree by the time this sees them;
 /// * the token must **advance**.  Handing back the token the request was
@@ -685,7 +685,7 @@ pub struct CachedObject {
 ///
 /// Split out from [`download_volume`] because the real-time feed's unit of
 /// acquisition is a chunk rather than a volume, and a chunk that is quietly
-/// short is a hole in the middle of an assembled volume: the one failure
+/// short is a hole in the middle of an assembled volume — the one failure
 /// the assembler cannot see afterwards, because a concatenation of the wrong
 /// bytes is still a concatenation.
 pub fn download_object(
@@ -775,7 +775,7 @@ pub fn hex_sha256(bytes: &[u8]) -> String {
     out
 }
 
-/// RFC3339 with a literal `Z` and no fractional seconds: the one time
+/// RFC3339 with a literal `Z` and no fractional seconds — the one time
 /// spelling every receipt and the NetCDF `valid_time` attribute share.
 pub fn iso8601(when: DateTime<Utc>) -> String {
     format!(
@@ -2008,19 +2008,19 @@ fn list_objects_v2_content(name: &str) -> Option<&'static Content> {
 ///   roster it produced;
 /// * the body is not a `<ListBucketResult>` for the bucket and prefix that
 ///   were asked for;
-/// * `<IsTruncated>` is absent or is not exactly `true`/`false`, without
+/// * `<IsTruncated>` is absent or is not exactly `true`/`false` — without
 ///   it "no continuation token" cannot be distinguished from "the
 ///   continuation token was lost", which is the whole finding;
 /// * the page says it is truncated and carries no usable
 ///   `<NextContinuationToken>`, or says it is not and carries one anyway;
 /// * `<KeyCount>` is absent, unparseable, larger than `<MaxKeys>`, or does
-///   not equal the number of `<Contents>` entries actually parsed: this is
+///   not equal the number of `<Contents>` entries actually parsed — this is
 ///   the bucket's own count of what it put in the page, and it is the check
 ///   that catches a body cut short by a dropped connection;
 /// * any `<Contents>` element is unterminated, or is missing its `<Key>`,
 ///   `<Size>` or `<LastModified>`.  A missing size used to default to `0`,
 ///   which silently disarms the byte-count check in
-///   [`download_volume`]: a truncated download would then pass;
+///   [`download_volume`] — a truncated download would then pass;
 /// * a key outside the requested prefix, or a key ending in `/`, which is a
 ///   directory placeholder rather than an object;
 /// * a key that cannot be localized -- one carrying a `..` or `.` or empty
@@ -2478,7 +2478,7 @@ mod tests {
         "</ListBucketResult>"
     );
 
-    /// What `noaa-nexrad-level2` (the archive of record) actually answers
+    /// What `noaa-nexrad-level2` — the archive of record — actually answers
     /// anonymous `ListObjectsV2` with, verbatim, HTTP 403.
     const REAL_ACCESS_DENIED: &str = concat!(
         "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n",

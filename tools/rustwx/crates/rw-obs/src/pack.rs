@@ -1,8 +1,8 @@
 //! The observation pack: header, JSON metadata, one contiguous payload.
 //!
-//! Deliberately the same dull shape as the radar sweep pack: 8-byte magic,
+//! Deliberately the same dull shape as the radar sweep pack — 8-byte magic,
 //! `u32` version, `u32` metadata length, `u64` payload length, zero-padded to
-//! 64 bytes, then the JSON, then the arrays, with two differences that earn
+//! 64 bytes, then the JSON, then the arrays — with two differences that earn
 //! their keep:
 //!
 //! * the magic is `GPWMOBS1`, so a sweep pack handed to an observation
@@ -14,8 +14,8 @@
 //!
 //! Arrays are little-endian and self-describing (`dtype`, `shape`, `offset`,
 //! `bytes`). Gridded values are `<f8`: the scorer's contract pins float64 at
-//! the seam, and a pack that stores `<f4` moves a conversion, and the chance
-//! of getting it wrong: into every consumer.
+//! the seam, and a pack that stores `<f4` moves a conversion — and the chance
+//! of getting it wrong — into every consumer.
 
 use std::collections::BTreeMap;
 use std::error::Error;
@@ -26,7 +26,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::{err, hex_sha256};
 
-/// Pack file magic: eight bytes, versioned by the `u32` that follows.
+/// Pack file magic — eight bytes, versioned by the `u32` that follows.
 pub const PACK_MAGIC: &[u8; 8] = b"GPWMOBS1";
 pub const PACK_VERSION: u32 = 1;
 pub const PACK_HEADER_BYTES: usize = 64;

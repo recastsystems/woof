@@ -39,6 +39,17 @@ def _grib2_stream(messages: int) -> bytes:
     return one * messages
 
 
+@pytest.fixture(autouse=True)
+def synthetic_runtime_surface(monkeypatch):
+    """Every HRRR fetch takes its runtime surface records (VEGFRA) through the
+    Rust backbone; these cells stub only the atmosphere and soil transports,
+    so they asked the AWS archive for them until tests/conftest.py's backbone
+    guard refused it.  They meet test_fetch's synthetic surface transport."""
+
+    from test_fetch import _install_runtime_surface_inputs
+    _install_runtime_surface_inputs(monkeypatch)
+
+
 def _fake_hrrr_product(request, *, workers, retries, expected_count=-1):
     """The real record cardinalities, so the completeness bar passes."""
 

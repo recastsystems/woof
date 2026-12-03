@@ -23,7 +23,13 @@ the domain footprint + halo (`woof.static.highres_fetch`), cached under
 `cache_root`, whole published artifacts only (complete 1x1-degree terrain
 tiles, the one CGLC-MODIS-LCZ GeoTIFF pinned by size, MD5 and SHA-256, the
 complete Annual NLCD year bundle), with the SHA-256 of every fetched byte
-recorded into a per-domain receipt at fetch time.  Land-cover sources are
+recorded into a per-domain receipt at fetch time.  SoilGrids windows are
+read from ISRIC's file server (each layer's VRT, its tile index, cached
+whole, about 5.9 MB a layer once; then HTTP range reads of only the rows
+of the tiles the window covers), with ISRIC's WCS as the second source
+(`SOILGRIDS_SOURCES`); the receipt's `soilgrids_fetch` names the source of
+each layer, and when every source refuses the refusal names each one and
+what it answered.  Land-cover sources are
 rows of `LANDCOVER_SOURCES` (fetch kind, crosswalk into MODIS 21, water
 rule, years, licence), so another collection is a row, not a code path.
 CGLC-MODIS-LCZ's Local Climate Zones (51 to 61, WRF's numbering since
@@ -79,7 +85,7 @@ pilot manifest.
 | --- | --- | ---: | --- | --- |
 | Bare-earth terrain | [USGS 3DEP](https://www.usgs.gov/3d-elevation-program/about-3dep-products-services) | 1/3 arc-second, about 10 m | US public domain | Area-average to the WRF spherical-earth projected cells, then one WPS smooth/desmooth pass |
 | Land cover and inland water | [Annual NLCD Collection 1.2](https://www.usgs.gov/centers/eros/science/usgs-eros-archive-land-cover-annual-nlcd-collection-12-land-cover) | 30 m | US public domain | Area fractions, explicit NLCD-to-WRF-MODIS-21 crosswalk; open water becomes ocean category 17 where the 30s baseline water field says ocean and lake category 21 elsewhere |
-| Sand, silt, clay | [SoilGrids v2](https://docs.isric.org/globaldata/soilgrids/wcs.html) | 250 m | [CC BY 4.0](https://docs.isric.org/globaldata/soilgrids/SoilGrids_faqs_02.html) | Thickness-weighted 0--30 cm and 30--100 cm medians, normalized and classified with the USDA texture triangle |
+| Sand, silt, clay | [SoilGrids v2](https://files.isric.org/soilgrids/latest/data/) (ISRIC) | 250 m | [CC BY 4.0](https://docs.isric.org/globaldata/soilgrids/SoilGrids_faqs_02.html) | Thickness-weighted 0--30 cm and 30--100 cm medians, normalized and classified with the USDA texture triangle |
 
 The crosswalk has one open water class and cannot tell a lake from the sea,
 so the ocean/lake split is made against the domain's own 30-arc-second

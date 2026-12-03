@@ -137,7 +137,10 @@ _NX, _NY, _NZ = 3, 2, 8
 # Batch004 measured all admitted surface/PBL routes, including slab and new PBLs.
 # Batch007 full routed surface/PBL sweep: 247 accepted inventories.
 # Measured in the batch007 estimator-inventory receipt; seven integer names unchanged.
-_ROUTED_COMBINATIONS = 247
+# 248 since the WRF 4.7.1 prescribed SCM surface layer (af5ca0c3d5) and its
+# PBL-off authority (d48ad17c59) admitted (sfclay 89, lsm 0, pbl 0); measured
+# on the rel308 sweep, the other 247 triples unchanged.
+_ROUTED_COMBINATIONS = 248
 
 #: Every int32 descriptor the routed cross-product actually produces.
 _INT32_DESCRIPTORS = frozenset({

@@ -1,0 +1,16 @@
+{
+  "upstream": "https://github.com/ufs-community/ccpp-physics",
+  "commit": "8b1a00854f8355ce8860c5081c7e1e3bd5370834",
+  "license": "Apache-2.0",
+  "default_real": 8,
+  "source_sha256": {
+    "LICENSE": "9b5dc915a61e4dd5d5723c989c22a6c6be37cb8d94f1c6b1919693730f2f9d5c",
+    "physics/hooks/physcons.F90": "eecb5c021dcdda942eb02aea1982d18e981c97ce3a267e2f58f9c622dfee7b62",
+    "physics/tools/funcphys.f90": "d9f9a3dcb84eb94862b49a349c73521a6e57ce6a7e0a165e94f2fd0ba8fd0283",
+    "physics/MP/calpreciptype.f90": "a3d43a28cf79c736e21d6ece03a95170c66cd418f7536c912702877b7311009f",
+    "physics/Interstitials/UFS_SCM_NEPTUNE/GFS_MP_generic_post.F90": "25b3c2dd60b07f838a5e72fd857c1c47cacfd14124d02dc38f249c8200118f1b",
+    "physics/Interstitials/UFS_SCM_NEPTUNE/GFS_MP_generic_post.meta": "ce41b685642d37f097800f3c7b41a24774f7df35ce119dfdd93b4c77fd78418f",
+    "physics/Interstitials/UFS_SCM_NEPTUNE/maximum_hourly_diagnostics.F90": "1d2b5c46045a86c1bce160019ee4770cdde625ef2c485114f278f96faae7c09e",
+    "physics/Interstitials/UFS_SCM_NEPTUNE/maximum_hourly_diagnostics.meta": "30299af6c1eb184dc7ef44dd7c097d43cb0189334466b80b08bcfa02f7cdfb63"
+  }
+}

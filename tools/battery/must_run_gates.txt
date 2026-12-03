@@ -111,6 +111,8 @@ tests/test_verify_release_build_tree.py  needs Git on PATH; it checks real track
 # their device or native preparation library is absent.
 tests/test_ensemble_batch_bookkeeping_gpu.py  needs a CUDA device; it is skipped when GPUWM_NO_LOCAL_GPU is set, and a GPU leg with the device runs its member bookkeeping word comparisons.
 tests/test_ensemble_recentered_gpu.py  needs a CUDA device and CuPy; it is skipped when GPUWM_NO_LOCAL_GPU is set, and a GPU leg with the device runs its recentered member field comparisons.
+# The PyTorch front on the card (woof.ad.torch, the opt-in [torch] / [torch-cu12] extras).
+tests/test_ad_torch_gpu.py  needs PyTorch, CuPy and a CUDA card; it is skipped without them, and a GPU leg with the [torch] extra installed runs the front's checks on storm32 and the kernel compile with PyTorch loaded.
 tests/test_ensemble_physical_preparation.py  needs WOOF_ENSEMBLE_PREPARATION_BRIDGE bound to the built tools/grib1_bridge preparation library; a leg that builds the bridge and sets the variable runs it.
 tests/test_ensemble_recipe_door_gpu.py  needs a CUDA device, the live provider network (WOOF_NETWORK_TESTS=1) and the WPS geography tree; a card leg that sets the variable runs both front-door recipe ensembles.
 tests/test_ensemble_go_door_gpu.py  needs a CUDA device, the live provider network (WOOF_NETWORK_TESTS=1) and the WPS geography tree; a card leg that sets the variable runs `woof go CONFIG --members N` for real and stops it with Ctrl-C.
@@ -241,3 +243,5 @@ tests/test_version_byte_proof.py  needs the built Rust history writer (woof.io.n
 tests/test_shinhong480_replay_gpu.py  needs GPUWM_WRF_EXACT=1 set before import: it grades the WRF 4.8.0 Shin-Hong replay under the opt-in strict arithmetic only, which a default process never installs; the strict GPU leg runs it (0e7c9c9310).
 tests/test_seal_check.py  needs the release cut tooling (tools/release/cut/drivers/seal_check.py) and RELEASE-EXCLUDE.txt, which the public snapshot does not carry; every leg on the private tree runs it.
 tests/test_build_drops_release_excluded.py  needs RELEASE-EXCLUDE.txt, which the public snapshot does not carry (and with it nothing to drop); every leg on the private tree runs it.
+# 3.0.6 shared-host card lock folder (fix/306-shared-host-global-hints).
+tests/test_card_lock_folder_shared.py  needs POSIX folder modes and an account that is not root: on Windows there are no such modes, and root writes any folder, so the refusal it checks cannot happen; the Linux CPU leg (a non-root runner) runs it.

@@ -50,7 +50,9 @@ ENGINE_BYTES_PER_VALID_TIME = {
     "hrrr-prs": 6_980_436_624 + 1_905_141 * 8,
     "rrfs": 4_557_097_272,
     "rap": 233_561_968,
-    "icon-eu": 1_483_689_960,
+    # icon-eu's 1,483,689,960-byte stream was the retired regular 1377 x 657
+    # product's; since 9aa9e87b51 (DWD's v1 tree, native grid 62 only) it is
+    # composed on the window its normalization sizes, as icon-d2 is.
 }
 
 #: The canonical atmospheric fields the window crops, the engine's own list

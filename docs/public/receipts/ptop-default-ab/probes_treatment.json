@@ -3774,6 +3774,6 @@
       "w_min_ms": -3.0891551971435547
     }
   ],
-  "run_directory": "~/ptop-ab-20260824/run/treatment/run-20260825-223112Z_i202608241800Z/wrfout",
+  "run_directory": "ptop-ab-20260824/run/treatment/run-20260825-223112Z_i202608241800Z/wrfout",
   "zdamp_m": 5000.0
 }

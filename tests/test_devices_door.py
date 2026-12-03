@@ -243,7 +243,10 @@ def test_rank_admission_uses_tile_mynn_workspace(exp, rank_api, monkeypatch):
         tile = pf.estimate_experiment(local, vram_gib=96, tile_buffer=True,
                                       forcing_intervals=1)
         resident = pf.estimate_experiment(local, vram_gib=96)
-        assert rank["resident_bytes"] == tile.peak_envelope_bytes
+        # A rank holds no writer-side history snapshot: its frame goes through
+        # its own frame-snapshot buffers (devices_memory, 83ae7b97e1).
+        assert rank["resident_bytes"] == replace(
+            tile, history_snapshot_bytes=0).peak_envelope_bytes
         assert resident.peak_envelope_bytes > tile.peak_envelope_bytes
         assert pf.mynn_pbl_column_chunk(local.root.run, tile_buffer=True) == 8192
         assert pf.mynn_pbl_column_chunk(local.root.run) == 98304
@@ -1024,11 +1027,11 @@ def test_posted_chain_keeps_split_table_and_count_override(tmp_path, monkeypatch
         output = Path(arguments[arguments.index("--out") + 1])
         if posted:
             _schedule(output)
-        _handoff(output, ["--source", "icon-eu", "--input-list", "inputs.txt",
+        _handoff(output, ["--source", "gem-gdps", "--input-list", "inputs.txt",
                           "--author-input-manifest", "inputs.json"], posted=posted)
         if posted:
             overlapped.append(prepared.wait(20))
-        return {"source": "icon-eu"}
+        return {"source": "gem-gdps"}
 
     def prep(arguments):
         prepared.set()

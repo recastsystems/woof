@@ -23,7 +23,7 @@ Layout is resident FP32 C [level, column], bottom to top; climate ABSMF is
 C [day, latitude] (Fortran [latitude, day]). Indices in CUDA local scratch
 remain one based to preserve the pristine solver's loop boundaries.
 
-The launcher loads the pinned engine shared glibc device mathematics header
+The launcher loads the engine's pinned shared float32 device mathematics header (our own implementation)
 defining ngw_exp/log/pow/sin/cos. An explicit header supports seam integration.
 Native module knobs are fixed controls, not MPAS namelist options. Conv/front/okw initialization spectra are preserved in the initialization
 diagnostic state. Compile-time disabled RMS diagnostics do not affect the
@@ -1501,7 +1501,7 @@ class NgwResult:
 def shared_math_header() -> str:
     """Maths for cires_ugwpv1_solv2.F:17-1018 and cires_ugwpv1_initialize.F:65-675.
 
-    Shared pinned engine float and glibc 2.43 trigonometric device headers.
+    The engine's pinned shared float32 and trigonometric device headers (our own implementation).
 
     These are reused unchanged; the port introduces no elementary function
     implementation. Header bytes belong to the existing engine pin.
@@ -1537,7 +1537,7 @@ def _module(nlev: int, math_header: str, device_id: int):
     import cupy as cp
 
     if not math_header.strip():
-        raise RuntimeError("UGWP needs the shared glibc device math header; "
+        raise RuntimeError("UGWP needs the shared float32 device math header; "
                            "the base rkind_libm.py has host hooks only")
     source = cuda_source(nlev, math_header)
     with cp.cuda.Device(device_id):

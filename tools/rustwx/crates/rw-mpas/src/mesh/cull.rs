@@ -65,7 +65,7 @@ use crate::mesh::density::Shape;
 use crate::mesh::geom::{cross as cross3, dot as dot3, norm as norm3};
 
 use rw_store::netcdf_classic::{
-    NcAttr, NcAttrValue, NcClassicWriter, NcData, NcDim, NcFormat, NcType, NcVarDef,
+    NcAttr, NcAttrValue, NcClassicWriter, NcData, NcDim, NcFormat, NcOwned, NcSlab, NcType, NcVarDef,
 };
 
 /// Boundary layers the native tool grows outward, spelled from its source
@@ -169,8 +169,27 @@ mod raw {
         pub slab_stride: u64,
     }
 
+    /// A parent's bytes: mapped read-only, so a cut reads the pages of the rows it keeps and
+    /// nothing else.  THE COST THIS REMOVES (North America 3 km blend, 30 Nov 2026): the whole
+    /// file was read into memory first (`std::fs::read`), 188 GB resident for a 190 GB start of
+    /// which the cut kept 12 %.
+    pub enum RawBytes {
+        Mapped(memmap2::Mmap),
+        Owned(Vec<u8>),
+    }
+
+    impl std::ops::Deref for RawBytes {
+        type Target = [u8];
+        fn deref(&self) -> &[u8] {
+            match self {
+                RawBytes::Mapped(m) => m,
+                RawBytes::Owned(v) => v,
+            }
+        }
+    }
+
     pub struct RawNc {
-        pub bytes: Vec<u8>,
+        pub bytes: RawBytes,
         pub version: u8,
         pub numrecs: u64,
         pub dims: Vec<RawDim>,
@@ -262,7 +281,13 @@ mod raw {
 
     impl RawNc {
         pub fn open(path: &std::path::Path) -> MpasResult<Self> {
-            let bytes = std::fs::read(path)?;
+            let file = std::fs::File::open(path)?;
+            // SAFETY: the parent is an input this process only reads; a writer truncating it
+            // underneath a cut is the same fault it was when the bytes were read whole.
+            let bytes = match unsafe { memmap2::Mmap::map(&file) } {
+                Ok(map) => RawBytes::Mapped(map),
+                Err(_) => RawBytes::Owned(std::fs::read(path)?),
+            };
             if bytes.len() < 8 || &bytes[0..3] != b"CDF" {
                 return Err(MpasError::Refusal(format!(
                     "{} is not a classic netCDF file (no CDF magic); the culler \
@@ -1786,6 +1811,9 @@ fn cull_file_inner(
     )
     .map_err(wr)?;
 
+    // Plan every slab first, raising the copy loop's refusals in its order, then
+    // copy the slabs on rayon threads (see `copy_slabs`).
+    let mut plans: Vec<SlabPlan> = Vec::new();
     for v in &copied {
         // Which element family does this variable subset over? The native
         // tool tests for nCells first, then nEdges, then nVertices, at ANY
@@ -1813,8 +1841,8 @@ fn cull_file_inner(
         let records = if v.is_record { parent.numrecs } else { 1 };
         for r in 0..records {
             let slab = parent.slab(v, r)?;
-            let out_bytes: Vec<u8> = match (class, reindex_with) {
-                (None, None) => slab.to_vec(),
+            let rows = match (class, reindex_with) {
+                (None, None) => None,
                 (None, Some(_)) => {
                     return Err(MpasError::Refusal(format!(
                         "variable {} is an indexing field with no element \
@@ -1849,39 +1877,35 @@ fn cull_file_inner(
                         )));
                     }
                     let row_bytes = v.slab_bytes / n_lead;
-                    match maybe_map {
-                        None => {
-                            let mut out = Vec::with_capacity(ids.len() * row_bytes);
-                            for &i in ids.iter() {
-                                out.extend_from_slice(&slab[i * row_bytes..(i + 1) * row_bytes]);
-                            }
-                            out
-                        }
-                        Some(map) => {
-                            if v.nc_type != raw::NC_INT {
-                                return Err(MpasError::Refusal(format!(
-                                    "indexing field {} is not NC_INT", v.name
-                                )));
-                            }
-                            let row_vals = row_bytes / 4;
-                            let mut out = Vec::with_capacity(ids.len() * row_bytes);
-                            for &i in ids.iter() {
-                                let row = &slab[i * row_bytes..(i + 1) * row_bytes];
-                                for c in row.chunks_exact(4) {
-                                    let old = i32::from_be_bytes(c.try_into().unwrap());
-                                    let new = remap(old, map, &v.name)?;
-                                    out.extend_from_slice(&new.to_be_bytes());
-                                }
-                            }
-                            debug_assert_eq!(out.len(), ids.len() * row_vals * 4);
-                            out
-                        }
+                    if maybe_map.is_some() && v.nc_type != raw::NC_INT {
+                        return Err(MpasError::Refusal(format!(
+                            "indexing field {} is not NC_INT", v.name
+                        )));
                     }
+                    Some(SlabRows {
+                        ids: ids.as_slice(),
+                        row_bytes,
+                        map: maybe_map.map(|m| m.as_slice()),
+                    })
                 }
             };
-            put_raw(&mut w, v, r, &out_bytes)?;
+            plans.push(SlabPlan { var: v, record: r, slab, rows });
         }
     }
+
+    // The parent's digest (for the receipt) is read on its own thread while the
+    // slabs are copied: the copy reads only the pages of the rows it keeps.  A
+    // digest the caller declared for this parent (`declare_parent_sha256`) is
+    // taken instead of reading the file again.
+    let parent_digest = {
+        let path = parent_path.to_path_buf();
+        let declared = declared_parent_sha256(parent_path);
+        std::thread::spawn(move || match declared {
+            Some(digest) => Ok(digest),
+            None => crate::sha256_file(&path),
+        })
+    };
+    copy_slabs(&mut w, &plans)?;
 
     w.finish().map_err(wr)?;
 
@@ -1901,6 +1925,10 @@ fn cull_file_inner(
         graph_sha256 = Some(crate::sha256_file(gp)?);
     }
 
+    let parent_sha256 = parent_digest.join().map_err(|_| {
+        MpasError::Refusal("the parent digest thread panicked".to_string())
+    })??;
+
     let region_cells = cell_ids.len();
     let region_edges = edge_ids.len();
     let region_vertices = vertex_ids.len();
@@ -1916,7 +1944,7 @@ fn cull_file_inner(
     Ok(CullReceipt {
         engine: concat!("rw-mpas ", env!("CARGO_PKG_VERSION"), " (rust)").to_string(),
         parent_file: parent_path.display().to_string(),
-        parent_sha256: crate::sha256_file(parent_path)?,
+        parent_sha256,
         region: shape.clone(),
         parent_cells: n_cells,
         parent_edges: n_edges,
@@ -2026,6 +2054,246 @@ fn remap(old: i32, map: &[i32], name: &str) -> MpasResult<i32> {
 }
 
 /// Push one slab of raw big-endian bytes through the typed writer.
+/// A parent digest declared by the caller: (canonical path, lowercase sha256).
+static DECLARED_PARENT_SHA256: std::sync::Mutex<Option<(std::path::PathBuf, String)>> =
+    std::sync::Mutex::new(None);
+
+/// Declare the SHA-256 of a parent the caller already holds for this file
+/// version, so a cut of that parent writes it to its receipt without reading
+/// the file again.
+///
+/// THE COST THIS REMOVES (North America 3 km blend, 30 Nov 2026): the receipt's
+/// parent digest of a 190 GB start is one SHA-256 stream, about 100 s on one
+/// core, while the start's own producer had hashed the same file minutes
+/// earlier.  The caller (gpuwm-hex's cull door) declares only a digest its
+/// version-keyed cache holds for the file as it is now (device, inode, size,
+/// mtime, ctime: `hexcore.file_digest`); the receipt's value is the same.
+pub fn declare_parent_sha256(path: &Path, sha256: &str) -> MpasResult<()> {
+    let digest = sha256.trim().to_ascii_lowercase();
+    if digest.len() != 64 || !digest.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return Err(MpasError::Refusal(format!(
+            "--cull-parent-sha256 {sha256:?} is not a 64-digit hexadecimal SHA-256"
+        )));
+    }
+    let canonical = path.canonicalize()?;
+    *DECLARED_PARENT_SHA256.lock().unwrap_or_else(|e| e.into_inner()) = Some((canonical, digest));
+    Ok(())
+}
+
+fn declared_parent_sha256(path: &Path) -> Option<String> {
+    let canonical = path.canonicalize().ok()?;
+    let held = DECLARED_PARENT_SHA256.lock().unwrap_or_else(|e| e.into_inner());
+    held.as_ref().filter(|(p, _)| *p == canonical).map(|(_, d)| d.clone())
+}
+
+/// The rows of one parent slab a cut keeps: positions `ids` of `row_bytes`
+/// each, renumbered through `map` for an indexing field.
+#[derive(Clone, Copy)]
+struct SlabRows<'p> {
+    ids: &'p [usize],
+    row_bytes: usize,
+    map: Option<&'p [i32]>,
+}
+
+/// One slab of the output: a parent variable's record, whole or by rows.
+struct SlabPlan<'p> {
+    var: &'p RawVar,
+    record: u64,
+    slab: &'p [u8],
+    rows: Option<SlabRows<'p>>,
+}
+
+impl SlabPlan<'_> {
+    fn out_bytes(&self) -> usize {
+        match &self.rows {
+            None => self.slab.len(),
+            Some(rows) => rows.ids.len() * rows.row_bytes,
+        }
+    }
+}
+
+/// Bytes of slab buffers the copy holds at once (each slab is held decoded and
+/// encoded, so twice its size), unless one slab alone needs more.
+/// `RW_MPAS_CULL_BUFFER_GIB` changes it.
+fn cull_buffer_bytes() -> usize {
+    std::env::var("RW_MPAS_CULL_BUFFER_GIB")
+        .ok()
+        .and_then(|text| text.trim().parse::<f64>().ok())
+        .filter(|gib| *gib > 0.0)
+        .map(|gib| (gib * (1u64 << 30) as f64) as usize)
+        .unwrap_or(8 << 30)
+}
+
+/// Copy every planned slab into the writer, on rayon threads.
+///
+/// THE COST THIS REMOVES (North America 3 km blend, 13.4 M-cell parent, 190 GB
+/// start, 30 Nov 2026): every variable was gathered row by row, decoded and
+/// re-encoded on one thread, then written, one variable after another, while
+/// the machine's other cores waited.  Here the slabs are written by
+/// `NcClassicWriter::put_parallel` (each at its own offset; the file holds the
+/// same bytes as `put`/`put_record` in turn) and each slab's rows are gathered
+/// on rayon threads, in batches whose buffers stay within `cull_buffer_bytes`.
+/// The words are the parent's: decoded from big-endian and encoded back, exactly
+/// as `put_raw` did, renumbered through the same `remap`.
+fn copy_slabs(w: &mut NcClassicWriter, plans: &[SlabPlan<'_>]) -> MpasResult<()> {
+    #[cfg(test)]
+    if SERIAL_REFERENCE.load(std::sync::atomic::Ordering::SeqCst) {
+        return copy_slabs_serial(w, plans);
+    }
+    #[allow(unused_mut)]
+    let mut budget = cull_buffer_bytes();
+    #[cfg(test)]
+    if TEST_BUFFER_BYTES.load(std::sync::atomic::Ordering::SeqCst) > 0 {
+        budget = TEST_BUFFER_BYTES.load(std::sync::atomic::Ordering::SeqCst);
+    }
+    let failure: std::sync::Mutex<Option<MpasError>> = std::sync::Mutex::new(None);
+    let mut start = 0;
+    while start < plans.len() {
+        let mut end = start;
+        let mut held = 0usize;
+        while end < plans.len() && (end == start || held + 2 * plans[end].out_bytes() <= budget) {
+            held += 2 * plans[end].out_bytes();
+            end += 1;
+        }
+        let batch = &plans[start..end];
+        let jobs: Vec<(&str, Option<u64>)> = batch
+            .iter()
+            .map(|p| (p.var.name.as_str(), p.var.is_record.then_some(p.record)))
+            .collect();
+        let result = w.put_parallel(&jobs, |i| match gather_slab(&batch[i]) {
+            Ok(owned) => Ok(NcSlab::Owned(owned)),
+            Err(error) => {
+                let text = error.to_string();
+                failure.lock().unwrap_or_else(|e| e.into_inner()).get_or_insert(error);
+                Err(rw_store::error::RwStoreError::Format(text))
+            }
+        });
+        if let Err(error) = result {
+            if let Some(first) = failure.lock().unwrap_or_else(|e| e.into_inner()).take() {
+                return Err(first);
+            }
+            return Err(wr(error));
+        }
+        start = end;
+    }
+    Ok(())
+}
+
+/// The copy as it was before `copy_slabs`: one slab after another on one thread,
+/// rows gathered as bytes and handed to `put_raw`.  Tests hold the parallel copy
+/// to its bytes.
+#[cfg(test)]
+static SERIAL_REFERENCE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+/// A buffer bound for tests (0: `cull_buffer_bytes`).
+#[cfg(test)]
+static TEST_BUFFER_BYTES: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+#[cfg(test)]
+fn copy_slabs_serial(w: &mut NcClassicWriter, plans: &[SlabPlan<'_>]) -> MpasResult<()> {
+    for plan in plans {
+        let out_bytes: Vec<u8> = match &plan.rows {
+            None => plan.slab.to_vec(),
+            Some(SlabRows { ids, row_bytes, map: None }) => {
+                let mut out = Vec::with_capacity(ids.len() * row_bytes);
+                for &i in ids.iter() {
+                    out.extend_from_slice(&plan.slab[i * row_bytes..(i + 1) * row_bytes]);
+                }
+                out
+            }
+            Some(SlabRows { ids, row_bytes, map: Some(map) }) => {
+                let mut out = Vec::with_capacity(ids.len() * row_bytes);
+                for &i in ids.iter() {
+                    let row = &plan.slab[i * row_bytes..(i + 1) * row_bytes];
+                    for c in row.chunks_exact(4) {
+                        let new = remap(i32::from_be_bytes(c.try_into().unwrap()), map, &plan.var.name)?;
+                        out.extend_from_slice(&new.to_be_bytes());
+                    }
+                }
+                out
+            }
+        };
+        put_raw(w, plan.var, plan.record, &out_bytes)?;
+    }
+    Ok(())
+}
+
+/// Rows of big-endian words gathered from `slab` (all of it when `ids` is None),
+/// decoded by `decode`, on rayon threads in blocks of about 64 Ki words.
+fn gather_words<T, F>(slab: &[u8], rows: Option<&SlabRows<'_>>, width: usize, decode: F) -> Vec<T>
+where
+    T: Copy + Default + Send + Sync,
+    F: Fn(&[u8]) -> T + Sync,
+{
+    use rayon::prelude::*;
+    let (ids, row_bytes) = match rows {
+        Some(rows) => (Some(rows.ids), rows.row_bytes),
+        None => (None, slab.len()),
+    };
+    let row_words = row_bytes / width;
+    let count = ids.map(|ids| ids.len()).unwrap_or(if row_bytes == 0 { 0 } else { 1 });
+    let mut out = vec![T::default(); count * row_words];
+    if row_words == 0 {
+        return out;
+    }
+    let rows_per_block = ((1usize << 16) / row_words).max(1);
+    out.par_chunks_mut(rows_per_block * row_words)
+        .enumerate()
+        .for_each(|(block, dst)| {
+            let first = block * rows_per_block;
+            for (k, row) in dst.chunks_mut(row_words).enumerate() {
+                let i = ids.map(|ids| ids[first + k]).unwrap_or(first + k);
+                let src = &slab[i * row_bytes..i * row_bytes + row_words * width];
+                for (d, c) in row.iter_mut().zip(src.chunks_exact(width)) {
+                    *d = decode(c);
+                }
+            }
+        });
+    out
+}
+
+/// One output slab, decoded to the writer's typed form (the words `put_raw` hands it).
+fn gather_slab(plan: &SlabPlan<'_>) -> MpasResult<NcOwned> {
+    use rayon::prelude::*;
+    let rows = plan.rows.as_ref();
+    if let Some(SlabRows { map: Some(map), ids, row_bytes }) = rows {
+        let row_words = row_bytes / 4;
+        let mut out = vec![0i32; ids.len() * row_words];
+        if row_words > 0 {
+            let rows_per_block = ((1usize << 16) / row_words).max(1);
+            out.par_chunks_mut(rows_per_block * row_words)
+                .enumerate()
+                .try_for_each(|(block, dst)| -> MpasResult<()> {
+                    let first = block * rows_per_block;
+                    for (k, row) in dst.chunks_mut(row_words).enumerate() {
+                        let i = ids[first + k];
+                        let src = &plan.slab[i * row_bytes..(i + 1) * row_bytes];
+                        for (d, c) in row.iter_mut().zip(src.chunks_exact(4)) {
+                            *d = remap(i32::from_be_bytes(c.try_into().unwrap()), map, &plan.var.name)?;
+                        }
+                    }
+                    Ok(())
+                })?;
+        }
+        return Ok(NcOwned::Ints(out));
+    }
+    let slab = plan.slab;
+    Ok(match plan.var.nc_type {
+        raw::NC_CHAR => NcOwned::Chars(gather_words(slab, rows, 1, |c| c[0])),
+        raw::NC_SHORT => NcOwned::Shorts(gather_words(slab, rows, 2, |c| i16::from_be_bytes(c.try_into().unwrap()))),
+        raw::NC_INT => NcOwned::Ints(gather_words(slab, rows, 4, |c| i32::from_be_bytes(c.try_into().unwrap()))),
+        raw::NC_FLOAT => NcOwned::Floats(gather_words(slab, rows, 4, |c| f32::from_be_bytes(c.try_into().unwrap()))),
+        raw::NC_DOUBLE => NcOwned::Doubles(gather_words(slab, rows, 8, |c| f64::from_be_bytes(c.try_into().unwrap()))),
+        other => {
+            return Err(MpasError::Refusal(format!(
+                "parent variable {} is nc_type {other}, which the classic \
+                 writer does not carry; the cull cannot reproduce its bytes",
+                plan.var.name
+            )))
+        }
+    })
+}
+
+#[cfg(test)]
 fn put_raw(
     w: &mut NcClassicWriter,
     v: &RawVar,
@@ -2240,5 +2508,132 @@ mod same_scaled_word_tests {
             assert!(same_scaled_word(unit * radius, unit, radius, false));
         }
         assert!(native_only > 0, "the two routes never differed, so nothing was tested");
+    }
+}
+
+
+#[cfg(test)]
+mod parallel_copy_tests {
+    //! The parallel copy writes the serial copy's bytes, on a grid parent and on
+    //! a start-like parent (record variables over two records, characters,
+    //! shorts, floats, doubles, renumbered connectivity), whatever the buffer.
+    use super::{attr_value, cull_file, cull_file_marked_on, declare_parent_sha256, put_raw, RawNc, SERIAL_REFERENCE, TEST_BUFFER_BYTES};
+    use crate::mesh::density::{MeshSpec, Shape};
+    use crate::mesh::emit::{write_grid, Provenance};
+    use crate::mesh::{generate, GenerateRequest, LloydOptions};
+    use rw_store::netcdf_classic::{NcAttr, NcClassicWriter, NcData, NcDim, NcFormat, NcType, NcVarDef};
+    use std::path::{Path, PathBuf};
+    use std::sync::atomic::Ordering;
+
+    fn scratch(name: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("rw_mpas_cull_parallel_{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join(name);
+        let _ = std::fs::remove_file(&path);
+        path
+    }
+
+    fn grid() -> PathBuf {
+        grid_named("parent.grid.nc")
+    }
+
+    fn grid_named(name: &str) -> PathBuf {
+        let request = GenerateRequest {
+            spec: MeshSpec::uniform(480.0),
+            target_cells: Some(2562),
+            lloyd: LloydOptions { tolerance: 3e-3, max_sweeps: 200, ..Default::default() },
+            sizing_samples: 20_000,
+            ..Default::default()
+        };
+        let out = generate(&request, |_| {}).unwrap();
+        let path = scratch(name);
+        write_grid(&out.mesh, &path, &Provenance::default(), true).unwrap();
+        path
+    }
+
+    /// The grid's variables plus start-like record variables, two records.
+    fn start_like(grid: &Path) -> PathBuf {
+        let g = RawNc::open(grid).unwrap();
+        let (cells, edges) = (g.dim_len("nCells").unwrap(), g.dim_len("nEdges").unwrap());
+        let mut dims: Vec<NcDim> = g.dims.iter().map(|d| NcDim::fixed(&d.name, d.len)).collect();
+        let base = dims.len();
+        dims.push(NcDim::record("Time"));
+        dims.push(NcDim::fixed("nVertLevels", 5));
+        dims.push(NcDim::fixed("StrLen", 64));
+        let id = |name: &str| g.dims.iter().position(|d| d.name == name).unwrap();
+        let gattrs: Vec<NcAttr> = g.gattrs.iter()
+            .filter(|a| a.name == "on_a_sphere" || a.name == "sphere_radius")
+            .map(|a| NcAttr { name: a.name.clone(), value: attr_value(a).unwrap() })
+            .collect();
+        let ty = |t: u32| match t { 2 => NcType::Char, 3 => NcType::Short, 4 => NcType::Int, 5 => NcType::Float, _ => NcType::Double };
+        let mut vars: Vec<NcVarDef> = g.vars.iter().map(|v| NcVarDef::new(&v.name, ty(v.nc_type), v.dimids.clone())).collect();
+        vars.push(NcVarDef::new("xtime", NcType::Char, vec![base, base + 2]));
+        vars.push(NcVarDef::new("theta", NcType::Float, vec![base, id("nCells"), base + 1]));
+        vars.push(NcVarDef::new("u", NcType::Double, vec![base, id("nEdges"), base + 1]));
+        vars.push(NcVarDef::new("isltyp_s", NcType::Short, vec![id("nCells")]));
+        let path = scratch("parent.start.nc");
+        let mut w = NcClassicWriter::create(&path, NcFormat::Data64, dims, gattrs, vars, 2).unwrap();
+        for v in &g.vars {
+            put_raw(&mut w, v, 0, g.slab(v, 0).unwrap()).unwrap();
+        }
+        for r in 0..2u64 {
+            let mut stamp = format!("2026-11-30_{:02}:00:00", 12 + r).into_bytes();
+            stamp.resize(64, 0);
+            w.put_record("xtime", r, NcData::Chars(&stamp)).unwrap();
+            let theta: Vec<f32> = (0..cells * 5).map(|i| 290.0 + (i as f32 * 0.37 + r as f32).sin() * 9.0).collect();
+            let mut theta = theta;
+            theta[7] = -0.0;
+            theta[11] = f32::from_bits(0x7fc0_1234);
+            w.put_record("theta", r, NcData::Floats(&theta)).unwrap();
+            let u: Vec<f64> = (0..edges * 5).map(|i| ((i as f64) * 0.011 - r as f64).cos() * 20.0).collect();
+            w.put_record("u", r, NcData::Doubles(&u)).unwrap();
+        }
+        let shorts: Vec<i16> = (0..cells).map(|i| (i % 17) as i16 - 3).collect();
+        w.put("isltyp_s", NcData::Shorts(&shorts)).unwrap();
+        w.finish().unwrap();
+        path
+    }
+
+    fn cut(parent: &Path, mark: Option<&Path>, label: &str, serial: bool, buffer: usize) -> Vec<u8> {
+        SERIAL_REFERENCE.store(serial, Ordering::SeqCst);
+        TEST_BUFFER_BYTES.store(buffer, Ordering::SeqCst);
+        let out = scratch(&format!("{label}.nc"));
+        let shape = Shape::Cap { center_deg: [40.0, -100.0], radius_km: 2500.0 };
+        match mark {
+            None => cull_file(parent, &shape, &out, None).unwrap(),
+            Some(m) => cull_file_marked_on(parent, &shape, &out, None, None, Some(m)).unwrap(),
+        };
+        SERIAL_REFERENCE.store(false, Ordering::SeqCst);
+        TEST_BUFFER_BYTES.store(0, Ordering::SeqCst);
+        std::fs::read(&out).unwrap()
+    }
+
+    #[test]
+    fn the_parallel_copy_writes_the_serial_copys_bytes() {
+        let grid = grid();
+        let start = start_like(&grid);
+        for (parent, mark, label) in [(&grid, None, "grid"), (&start, Some(grid.as_path()), "start")] {
+            let serial = cut(parent, mark, &format!("{label}-serial"), true, 0);
+            let parallel = cut(parent, mark, &format!("{label}-parallel"), false, 0);
+            let one_slab_at_a_time = cut(parent, mark, &format!("{label}-tiny"), false, 1);
+            assert!(serial.len() > 1000, "{label}: the cut wrote almost nothing");
+            assert!(serial == parallel, "{label}: the parallel copy differs from the serial copy");
+            assert!(serial == one_slab_at_a_time, "{label}: a one-slab buffer changed the bytes");
+        }
+    }
+
+    #[test]
+    fn a_declared_parent_digest_is_written_for_that_parent_only() {
+        let parent = grid_named("declared.grid.nc");
+        let shape = Shape::Cap { center_deg: [10.0, 20.0], radius_km: 2000.0 };
+        let real = crate::sha256_file(&parent).unwrap();
+        let first = cull_file(&parent, &shape, &scratch("declared-a.nc"), None).unwrap();
+        assert_eq!(first.parent_sha256, real);
+        let declared = "AB".repeat(32);
+        declare_parent_sha256(&parent, &declared).unwrap();
+        let second = cull_file(&parent, &shape, &scratch("declared-b.nc"), None).unwrap();
+        assert_eq!(second.parent_sha256, "ab".repeat(32));
+        assert_eq!(second.output_sha256, first.output_sha256);
+        assert!(declare_parent_sha256(&parent, "abc").is_err());
     }
 }

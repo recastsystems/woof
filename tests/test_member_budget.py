@@ -80,7 +80,7 @@ class FakeWorkspace:
     def __init__(self):
         self.member = None
         self.events = []
-        self.scratch = object()
+        self.scratch_arena = object()
         self.rebuilt = object()
 
     @contextmanager
@@ -205,9 +205,9 @@ def test_workspace_initialization_substitutes_the_shared_arena_and_binds_the_mod
         model = SimpleNamespace(_scratch_arena=None, _dycore_state_workspace=None)
         init.after_restore(model=model, nodes={1: SimpleNamespace(state=restored.state)}, start_time=0,
                            run_seconds=1.0, restart=None)
-    assert calls[1] == (ws.scratch, ws.rebuilt)
-    assert calls[2] == ("physics", ws.scratch)
-    assert model._scratch_arena is ws.scratch and model._dycore_state_workspace is ws.rebuilt
+    assert calls[1] == (ws.scratch_arena, ws.rebuilt)
+    assert calls[2] == ("physics", ws.scratch_arena)
+    assert model._scratch_arena is ws.scratch_arena and model._dycore_state_workspace is ws.rebuilt
     assert calls[3] == ("after", ws.rebuilt)
 
 

@@ -1,14 +1,14 @@
-//! `gpuwm_mapped_engine`: the seam executable behind gpuwm's mapped prep.
+//! `gpuwm_mapped_engine` — the seam executable behind gpuwm's mapped prep.
 //!
 //! Contract (design doc §3; `gpuwm/mapped_engine_bridge.py` encodes the
 //! Python half):
 //!
-//! * `decode`: one mapping, N input files → a frameset directory.
+//! * `decode`  — one mapping, N input files → a frameset directory.
 //!   Mirrors `gpuwm.mapped_source.decode_mapped_source`.
-//! * `compose`: mapping + composition + role bindings → a frameset
+//! * `compose` — mapping + composition + role bindings → a frameset
 //!   directory plus composition evidence.  Mirrors
 //!   `gpuwm.mapped_composition.decode_composed_source`.
-//! * `inspect`: selector resolution report on real bytes, stdout JSON
+//! * `inspect` — selector resolution report on real bytes, stdout JSON
 //!   (`gpuwm-mapped-source-inspection-v1`).  Mirrors
 //!   `gpuwm.mapped_source.inspect_mapped_source`.
 //!
@@ -16,7 +16,7 @@
 //! `gpuwm-mapped-engine-progress-v1`; the LAST line is the run receipt (for
 //! `inspect`, the inspection document itself).  A refusal exits nonzero
 //! with one JSON object, schema `gpuwm-mapped-refusal-v1`, as the LAST
-//! stderr line: Python maps `class` onto the exception type it raises.
+//! stderr line — Python maps `class` onto the exception type it raises.
 //!
 //! The ABI marker is compiled in from `mapped_engine::ABI_CONTRACT` and
 //! anchored in `.rodata` by the usage text below, so a stale staged binary

@@ -2,8 +2,8 @@
 //! another run's own output, on its own mesh, on its own levels.
 //!
 //! ## What this route is for
-//! A cascade: a coarse graded global driving a limited-area run driving a
-//! small high-resolution swath: needs each level to hand the next one a
+//! A cascade — a coarse graded global driving a limited-area run driving a
+//! small high-resolution swath — needs each level to hand the next one a
 //! boundary.  Every part of that chain already existed except this: the
 //! boundary producer consumed external-model first guesses and nothing else.
 //!
@@ -17,28 +17,28 @@
 //! charged three times.  It resamples an unstructured mesh onto a regular
 //! latitude/longitude array and then samples that array back onto an
 //! unstructured mesh, so every field pays two interpolations where one would
-//! do, and the intermediate grid's spacing: a number nobody has a principled
-//! way to choose: sets how much of the parent survives.  It flattens the
+//! do, and the intermediate grid's spacing — a number nobody has a principled
+//! way to choose — sets how much of the parent survives.  It flattens the
 //! parent's terrain-following column onto whatever level set the intermediate
 //! carries, discarding the vertical structure the parent actually ran on.  And
 //! it would then rebuild the boundary state through `init_atm_case_lbc`'s
 //! first-guess pipeline: a hydrostatic rebalance that overwrites the parent's
 //! own density with a re-derived one, and a vertical velocity reconstructed
-//! from horizontal mass flux over sloping coordinate surfaces, which is the
+//! from horizontal mass flux over sloping coordinate surfaces — which is the
 //! right answer for a pressure-level first guess that has no vertical motion
 //! in it, and the wrong answer for a parent that does.  Self-nesting exists to
 //! carry the parent's convection to the child's boundary; a route that
 //! discards `w` and re-derives `rho` gives that away at the door.
 //!
-//! What the second route costs is one new geometry operator: unstructured
-//! source onto unstructured target, in [`crate::lbc::sphere`], and the
+//! What the second route costs is one new geometry operator — unstructured
+//! source onto unstructured target, in [`crate::lbc::sphere`] — and the
 //! vertical remap below.  That is the whole bill, and it buys a transfer that
 //! is exactly the identity when the child mesh is the parent mesh.
 //!
 //! ## Why no state is rebuilt
 //! Measured, not assumed.  Against the 2026-08-25 regional oracle at x1, the
 //! native case-7 initial state and the native case-9 boundary file at the same
-//! valid time agree to `0.0` on `theta` and `qv` (bit for bit) and to
+//! valid time agree to `0.0` on `theta` and `qv` — bit for bit — and to
 //! `4.9e-7` relative on `rho`.  The lbc stream's contents *are* the model's own
 //! decoupled state: `lbc_theta` is `theta`, `lbc_rho` is `rho`, `lbc_qv` is
 //! `qv`, `lbc_u` is `u`, `lbc_w` is `w`.  So the parent-native route carries
@@ -78,7 +78,7 @@ use crate::lbc::{emit, seconds_between, BoundaryInterval, LbcConfig};
 /// `config_theta_adv_order` and `config_coef_3rd_order` as the v8.4.1 registry
 /// defaults them.  This route advects nothing, so the header carries the
 /// declared defaults and `gpuwm_provenance` records that the route was
-/// parent-native: the numbers in the file came from a parent's state, not
+/// parent-native — the numbers in the file came from a parent's state, not
 /// from a first-guess pipeline with these switches in it.
 const REGISTRY_THETA_ADV_ORDER: i32 = 3;
 const REGISTRY_COEF_3RD_ORDER: f32 = 0.25;
@@ -270,7 +270,7 @@ impl RoleReader {
 
     /// Read an optional role: `None` when the row maps it but the file does
     /// not carry it.  Refuses only when the row maps nothing at all is not an
-    /// error here: an unmapped optional role is simply absent.
+    /// error here — an unmapped optional role is simply absent.
     fn read_optional(&self, row: &SourceRow, role: Role) -> Option<Vec<f64>> {
         let name = row.name_of(role)?;
         if let Ok(a) = self.state.read_array_f64_first_record_or_all(name) {
@@ -604,8 +604,8 @@ fn build_transfer(
     let cell_ops = collect_containment(cell_ops, "cell", n_cells)?;
 
     // Child edge operators: the wind fit only.  Containment is a statement
-    // about the child's CELLS (an edge between two contained cells is itself
-    // contained) and the edge's height columns come from those same cells
+    // about the child's CELLS — an edge between two contained cells is itself
+    // contained — and the edge's height columns come from those same cells
     // below, so nothing here needs to place the edge point in a triangle.
     let n_edges = child.n_edges;
     let edge_ops: Vec<MpasResult<EdgeOperator>> = (0..n_edges)
@@ -650,7 +650,7 @@ fn build_transfer(
         .collect();
 
     // An edge's source and target height columns are BOTH the mean over the
-    // child cells that edge actually has, of those cells' own columns: the
+    // child cells that edge actually has, of those cells' own columns — the
     // source one of the parent heights sampled there, the target one of the
     // child's own heights.  Building them by the same rule from the same cells
     // is what makes the vertical remap a pure shift: sample the edge point
@@ -736,7 +736,7 @@ fn build_transfer(
         return Err(MpasError::Refusal(format!(
             "{above} child column(s) reach above the parent's model top; the worst is child cell \
              {} by {worst_above:.1} m.  Above the parent's top there is no parent atmosphere, so \
-             those levels would be filled by extrapolating off the end of the parent's column: \
+             those levels would be filled by extrapolating off the end of the parent's column — \
              a boundary invented rather than driven.  Give the child a model top at or below the \
              parent's, or drive it from a parent that reaches higher",
             worst_cell + 1
@@ -976,9 +976,9 @@ fn build_one_time(
                     .collect::<Vec<f32>>()
             };
 
-            // A mixing ratio that arrives negative (the parent's own
+            // A mixing ratio that arrives negative — the parent's own
             // transport leaves a scattering of values a few parts in 1e8 below
-            // zero) is set to zero rather than carried.  Negative water is
+            // zero — is set to zero rather than carried.  Negative water is
             // not a state the child can be driven towards, and every count is
             // reported so the clamp is visible rather than quiet.
             let mut clamped = 0usize;

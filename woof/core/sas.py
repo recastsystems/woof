@@ -20,6 +20,8 @@ module_physics_addtendc.F:2141) until the next call replaces them.
 """
 from __future__ import annotations
 
+import os
+
 import numpy as np
 
 #: WRF's own number for SASSCHEME (module_cumulus_driver.F CASE (SASSCHEME)).
@@ -54,23 +56,70 @@ TABLE_SECTIONS = {
     "tlcl": (TB_TLCL, 4 + NXTLCL * NYTLCL),
 }
 
-#: Workspace slots per column (sas.cu enum S_COUNT).
-SAS_SLOTS = 54
+#: Workspace slots per column (sas.cu enum S_COUNT): 54 the scheme's, 2 the
+#: output-only convective cloud water and cover (sas_convective_cloud).
+SAS_SLOTS = 56
+def _parse_sas_tile_columns(default: int = 65536) -> int:
+    raw = os.environ.get("WOOF_SAS_TILE_COLUMNS", "").strip()
+    if not raw:
+        return default
+    return max(1, int(raw))
+
+
 #: Columns per launch at most; the workspace is SAS_SLOTS*(nz+1)*8 bytes a
-#: column (about 22 KiB at 50 levels, so 360 MiB at the cap).
-SAS_TILE_COLUMNS = 16384
+#: column (about 22 KiB at 50 levels, so 1.4 GiB at the cap).  Columns are
+#: independent, so the width changes speed and memory, never a word.
+SAS_TILE_COLUMNS = _parse_sas_tile_columns()
 _THREADS = 128
 
 _TABLES: dict = {}
+_TABLES_F32: dict = {}
 
 
-def module():
-    from woof.core.kernels import load_module
+#: RunConfig ``gfs_sas_precision``: ``"double"`` (the default) runs the
+#: kind_phys binary64 column; ``"single"`` (experimental, opt-in, fast numerics
+#: only) runs the same source in binary32 with CUDA's fast exp/pow
+#: (``SAS_FAST_F32``): it changes the forecast's values.
+PRECISIONS = ("double", "single")
+
+
+def use_single_precision(precision=None) -> bool:
+    """True when this call runs the binary32 column.
+
+    ``precision`` is the run's ``gfs_sas_precision``.  The developer word
+    ``WOOF_SAS_FAST_FLOAT=1`` selects ``"single"`` when the run named
+    nothing; strict numerics never runs it (the word is ignored there, and a
+    run that names ``"single"`` under strict numerics is refused: its proof
+    would not be of the binary64 column it claims).
+    """
+    import os
+    from woof.numerics import is_strict
+    named = precision is not None and precision != "double"
+    if precision is None or precision == "double":
+        precision = ("single" if os.environ.get("WOOF_SAS_FAST_FLOAT", "0") == "1"
+                     else "double")
+    if precision not in PRECISIONS:
+        raise ValueError(f"gfs_sas_precision must be one of {list(PRECISIONS)}, got {precision!r}")
+    if precision == "double":
+        return False
+    if is_strict():
+        if named:
+            raise ValueError(
+                "gfs_sas_precision = 'single' is a fast-numerics option; strict "
+                "numerics runs the binary64 SAS column it proves")
+        return False
+    return True
+
+
+def module(single: bool = False):
+    from woof.core.kernels import load_module, load_module_int_defines
+    if single:
+        return load_module_int_defines("gfs_sas", (("SAS_FAST_F32", 1),))
     return load_module("gfs_sas")
 
 
 def tables():
-    """The funcphys tables on the current device, built once."""
+    """The funcphys tables on the current device, built once (exact binary64)."""
     import cupy as cp
     dev = cp.cuda.Device().id
     tb = _TABLES.get(dev)
@@ -84,34 +133,64 @@ def tables():
     return tb
 
 
-def gfs_workspace_bytes(nz: int, columns: int) -> int:
+def _tables_for_mode(single: bool):
+    if not single:
+        return tables()
+    import cupy as cp
+    dev = cp.cuda.Device().id
+    tb = _TABLES_F32.get(dev)
+    if tb is None:
+        tb = cp.ascontiguousarray(tables().astype(cp.float32))
+        _TABLES_F32[dev] = tb
+    return tb
+
+
+def gfs_workspace_bytes(nz: int, columns: int, single: bool = False) -> int:
     """Device bytes of the column workspace for ``columns`` at ``nz`` levels."""
-    return int(SAS_SLOTS) * (int(nz) + 1) * int(columns) * 8
+    elem = 4 if single else 8
+    return int(SAS_SLOTS) * (int(nz) + 1) * int(columns) * elem
 
 
 def tile_columns(ncol: int) -> int:
-    return max(1, min(int(ncol), SAS_TILE_COLUMNS))
+    raw = os.environ.get("WOOF_SAS_TILE_COLUMNS", "").strip()
+    cap = max(1, int(raw)) if raw else SAS_TILE_COLUMNS
+    return max(1, min(int(ncol), cap))
 
 
 class SasWorkspace:
-    """One binary64 workspace reused by every tile of every call."""
+    """One workspace reused by every tile of every call (binary64; binary32 for gfs_sas_precision = "single").
 
-    def __init__(self, nz: int, columns: int):
-        import cupy as cp
+    Its memory is the card's shared column-scheme arena (woof.core.column_scratch), borrowed at each use and never
+    held between calls: the kernels write every slot before reading it, and SA-TKE-EDMF and NSCV borrow the same
+    bytes on the same stream.  At 127 levels the 65,536-column tile alone was 3.5 GiB held for the whole run."""
+
+    def __init__(self, nz: int, columns: int, *, single: bool = False):
         self.kw = int(nz) + 1
         self.columns = int(columns)
-        self.array = cp.empty(SAS_SLOTS * self.kw * self.columns, dtype=cp.float64)
+        self.single = bool(single)
+        self._floats = SAS_SLOTS * self.kw * self.columns
+        self._released = False
+
+    @property
+    def array(self):
+        if self._released:
+            return None
+        import cupy as cp
+        from woof.core import column_scratch
+        dtype = cp.float32 if self.single else cp.float64
+        return column_scratch.borrow(self._floats * np.dtype(dtype).itemsize).view(dtype)
 
     def release(self) -> int:
-        freed = int(self.array.nbytes)
-        self.array = None
-        return freed
+        """Stop using the arena; the arena itself is the card's (column_scratch.release frees it)."""
+        self._released = True
+        return 0
 
 
 def run_columns(*, t3d, qv, qc, qi, u, v, w, pcps, pi, rho, dz8w, p8w, xland,
                 dt, stepcu, pgcon, has_qc=True, has_qi=True, shalconv=1,
                 kmcol=None, dtcol=None, stepcucol=None, pgconcol=None,
-                workspace=None, diagnostics=False, mod=None):
+                workspace=None, diagnostics=False, mod=None, precision=None,
+                convective_cloud=False):
     """CU_SAS over every column of level-major (nz, ncol) float32 inputs.
 
     ``w`` and ``p8w`` have nz+1 rows.  Per-column ``kmcol``/``dtcol``/
@@ -119,6 +198,11 @@ def run_columns(*, t3d, qv, qc, qi, u, v, w, pcps, pi, rho, dz8w, p8w, xland,
     passes scalars.  Returns a dict of float32 outputs (and int32/float64
     diagnostics when asked).  ``mod`` replaces the compiled module (the
     verifier's planted-mutation check compiles a mutated copy).
+    ``precision`` is the run's ``gfs_sas_precision`` (None: ``"double"``).
+    ``convective_cloud`` also returns ``cnvw`` and ``cnvc`` (nz, ncol): the
+    updraft's convective cloud water (kg/kg) and cover where it rained, as
+    NOAA's SAMF diagnoses them for the radiation (gfs_sas.cu
+    sas_convective_cloud).  Output only: no other output moves a word.
     """
     import cupy as cp
     nz, ncol = int(t3d.shape[0]), int(t3d.shape[1])
@@ -132,24 +216,30 @@ def run_columns(*, t3d, qv, qc, qi, u, v, w, pcps, pi, rho, dz8w, p8w, xland,
         out[name] = allocate((nz, ncol), dtype=cp.float32)
     for name in ("raincv", "pratec", "hbot", "htop"):
         out[name] = cp.empty(ncol, dtype=cp.float32)
+    if convective_cloud:
+        out["cnvw"] = cp.zeros((nz, ncol), dtype=cp.float32)
+        out["cnvc"] = cp.zeros((nz, ncol), dtype=cp.float32)
     diag = None
     if diagnostics:
         diag = {"kbot": cp.zeros(ncol, dtype=cp.int32),
                 "ktop": cp.zeros(ncol, dtype=cp.int32),
                 "kcnv": cp.zeros(ncol, dtype=cp.int32),
                 "cldwrk": cp.zeros(ncol, dtype=cp.float64)}
+    single = (mod is None) and use_single_precision(precision)
     width = tile_columns(ncol)
-    if workspace is None or workspace.kw != nz + 1 or workspace.columns < width:
-        workspace = SasWorkspace(nz, width)
+    if (workspace is None or getattr(workspace, "array", None) is None
+            or workspace.kw != nz + 1 or workspace.columns < width
+            or getattr(workspace, "single", False) != single):
+        workspace = SasWorkspace(nz, width, single=single)
     opt = lambda a, dtype: (None if a is None
                             else cp.ascontiguousarray(cp.asarray(a, dtype=dtype)))
     kmcol, dtcol = opt(kmcol, cp.int32), opt(dtcol, cp.float32)
     stepcucol, pgconcol = opt(stepcucol, cp.int32), opt(pgconcol, cp.float32)
-    compiled = mod or module()
+    compiled = mod or module(single)
     kernels = [compiled.get_function(name) for name in
                ("sas_prepare_fields", "sas_prepare_columns", "sas_deep_prepare",
                 "sas_column", "sas_finish")]
-    tb = tables()
+    tb = _tables_for_mode(single)
     for lo in range(0, ncol, width):
         n = min(width, ncol - lo)
         args = (tb, workspace.array, np.int32(workspace.kw), np.int32(n),
@@ -168,6 +258,12 @@ def run_columns(*, t3d, qv, qc, qi, u, v, w, pcps, pi, rho, dz8w, p8w, xland,
         for index, kernel in enumerate(kernels):
             kernel(levels_grid if index in (0, 2, 4) else columns_grid,
                    (_THREADS,), args)
+        if convective_cloud:
+            compiled.get_function("sas_convective_cloud")(
+                columns_grid, (_THREADS,),
+                (workspace.array, np.int32(workspace.kw), np.int32(n),
+                 np.int32(lo), np.int64(ncol), np.int32(nz), kmcol,
+                 out["cnvw"], out["cnvc"]))
     if diag is not None:
         out.update(diag)
     return out, workspace
@@ -176,9 +272,14 @@ def run_columns(*, t3d, qv, qc, qi, u, v, w, pcps, pi, rho, dz8w, p8w, xland,
 class GfsSas:
     """The ``cu_physics = 94`` cumulus callable (see the module docstring)."""
 
+    #: Set True to have each call also leave the updraft's convective cloud
+    #: water and cover (nz, ny, nx) in ``last_convective_cloud`` (output only).
+    convective_cloud = False
+
     def __init__(self) -> None:
         self._driver = None
         self._sas_workspace = None
+        self.last_convective_cloud = None
 
     def bind_driver(self, driver) -> None:
         """Driver hook: SAS reads the driver's STEPCU (its due cadence)."""
@@ -229,11 +330,16 @@ class GfsSas:
             xland=cp.ascontiguousarray(fields["xland"], dtype=cp.float32).reshape(ncol),
             dt=dt, stepcu=stepcu, pgcon=float(cfg.sas_pgcon),
             has_qc=has_qc, has_qi=has_qi, shalconv=int(cfg.shalconv),
-            workspace=self._sas_workspace)
+            workspace=self._sas_workspace,
+            precision=getattr(cfg, "gfs_sas_precision", "double"),
+            convective_cloud=bool(self.convective_cloud))
 
         def grid(a):
             return a.reshape(nz, ny, nx)
 
+        self.last_convective_cloud = (
+            {"cnvw": grid(out["cnvw"]), "cnvc": grid(out["cnvc"])}
+            if self.convective_cloud else None)
         pratec = out["pratec"].reshape(ny, nx)
         cp.copyto(fields["sas_hbot"], out["hbot"].reshape(ny, nx))
         cp.copyto(fields["sas_htop"], out["htop"].reshape(ny, nx))

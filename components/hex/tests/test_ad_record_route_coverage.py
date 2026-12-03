@@ -165,3 +165,91 @@ def test_the_derivative_route_keeps_the_earlier_dycore_lifetimes():
         __import__("os").environ.pop("WOOF_HEX_MEM_ACOUSTIC", None)
         if old is not None:
             __import__("os").environ["WOOF_HEX_MEM_ACOUSTIC"] = old
+
+
+def test_four_fast_table_cupy_kinds_are_covered_by_rules(tmp_path):
+    four = {
+        "cupy_absolute__float32_float32": 1,
+        "cupy_copy__float64_float32": 1,
+        "cupy_copysign__float_float32_float32": 1,
+        "cupy_where__bool_float32_float32_float32": 1,
+    }
+    res = coverage.check(_plan(tmp_path / "plan.json", four))
+    assert not coverage.refuses(res), f"unexpected refusal: {res}"
+    assert res["missing"] == {}
+    assert set(res["rule_kinds"]) == set(four)
+
+
+def test_a_rank_thread_recording_covers_the_selected_damping_by_the_rank_row(tmp_path, monkeypatch):
+    """A rank-thread recording (WOOF_HEX_RECORD_RANKS=N, N >= 2) runs divergence damping as two selected passes on
+    every rank; its rank plans replay with the owner-reduced row the split door adds, so it seals. A one-card
+    recording that ran the kind is still refused by name.
+
+    THE BREAKAGE THIS PREVENTS: every rank-thread recording was refused at sealing for
+    divergence_damping_selected_f32, so --record-ranks N could make no rank plan."""
+    plan = _plan(tmp_path / "plan.json", {"divergence_damping_selected_f32": 24, "halo_copy_bytes": 2,
+                                          "acoustic_coefficients_v841": 3, "validate_density_v841": 1})
+    for one_card in (None, "", "1"):
+        if one_card is None:
+            monkeypatch.delenv("WOOF_HEX_RECORD_RANKS", raising=False)
+        else:
+            monkeypatch.setenv("WOOF_HEX_RECORD_RANKS", one_card)
+        assert chain.record_ranks() == 1
+        result = coverage.check(plan)
+        assert result["missing"] == {"divergence_damping_selected_f32": 24} and coverage.refuses(result)
+        assert "divergence_damping_selected_f32 (24 launches)" in coverage.refusal(result)
+    for ranks in ("2", "8"):
+        monkeypatch.setenv("WOOF_HEX_RECORD_RANKS", ranks)
+        assert chain.record_ranks() == int(ranks)
+        result = coverage.check(plan)
+        assert result["missing"] == {} and not coverage.refuses(result), result
+        assert result["by"]["rank-row"] == 1 and coverage.why_covered("divergence_damping_selected_f32") == "rank-row"
+    # the split door replays rank plans with the owner-reduced row: every rank split (made rows included) names it
+    splits = {k: v for k, v in d.load_table()["rank_splits"].items() if isinstance(v, dict) and "doors" in v}
+    assert "made" in splits and all(v["ownerreduce"]["selected"] for v in splits.values())
+
+
+#: kernels the 0.7.0 speed fold made the forecast's own defaults (output words unchanged), none in the derivative
+#: table, and the word whose 0 gives the form every example plan was recorded in
+SPEED_FOLD_FORMS = {
+    "acoustic_ru_chunk_v841": "WOOF_HEX_ACOUSTIC_RU_CHUNK",
+    "transport_vertical_flux_hoist": "WOOF_HEX_VERTICAL_FLUX_HOIST",
+    "acoustic_damp_and_ru_chunk_v841": "WOOF_HEX_FUSED_DAMP_RU",
+    "acoustic_damp_and_ru_regional_v841": "WOOF_HEX_FUSED_DAMP_RU",
+    "acoustic_column_solve_fused_regional_v841": "WOOF_HEX_FUSED_COL_SOLVE",
+    "transport_edge_values_regional_hoist_v841": "WOOF_HEX_REGIONAL_TRANSPORT_HOIST",
+    "transport_standard_finish_regional_hoist_v841": "WOOF_HEX_REGIONAL_TRANSPORT_HOIST",
+}
+
+
+def test_the_derivative_routes_record_the_forms_the_speed_fold_replaced():
+    # The defect (0.7.0 candidate, 2026-11-30): a 120 km 2-rank hrrrv5 recording on the derivative route was refused at
+    # sealing for acoustic_ru_chunk_v841 (48 launches) and transport_vertical_flux_hoist (16), which the fold made
+    # unconditional; the route's words reached neither, nor the fold's three switches.
+    kinds = json.loads((env.DATA / "derivative-kinds.v1.json").read_text())["kinds"]
+    for name in ("derivative", "hrrrv5-rules"):
+        words = route.words(name)
+        assert set(route.table()["routes"][name]["why"]) == set(words)
+        for kind, word in SPEED_FOLD_FORMS.items():
+            assert kind not in kinds
+            assert words.get(word) == "0", (name, kind, word)
+    assert route.words("forecast") == {}
+
+
+def test_the_two_re_tilings_take_their_ruled_kernel_at_zero_and_keep_the_default(monkeypatch):
+    from woof.hex import cuda_acoustic_v841 as acoustic, cuda_transport_v841 as transport
+    kinds = json.loads((env.DATA / "derivative-kinds.v1.json").read_text())["kinds"]
+    for word in ("WOOF_HEX_VERTICAL_FLUX_HOIST", "WOOF_HEX_ACOUSTIC_RU_CHUNK"):
+        monkeypatch.delenv(word, raising=False)
+    assert transport.vertical_flux_form(59, 40962) == ("transport_vertical_flux_hoist", 60 * 40962)
+    assert acoustic.ru_chunk_enabled()
+    for word, value in route.words("derivative").items():
+        monkeypatch.setenv(word, value)
+    kernel, threads = transport.vertical_flux_form(59, 40962)
+    assert (kernel, threads) == ("transport_vertical_flux", 40962) and kernel in kinds
+    assert not acoustic.ru_chunk_enabled() and "acoustic_ru_v841" in kinds
+    # both global launch sites of the vertical flux take the form from the one switch
+    import inspect
+    source = inspect.getsource(transport)
+    assert source.count("*vertical_flux_form(nlev, ncells)") == 2
+    assert source.count('"transport_vertical_flux_hoist",\n        (nlev + 1) * ncells') == 0

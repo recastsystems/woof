@@ -24,8 +24,11 @@ import json
 import sys
 from pathlib import Path
 
-#: hex's scalars order on the RRFS hrrrv5 route (hex's default scalar names plus the RRFS extras)
-SPECIES = ("qv", "qc", "qr", "qi", "qs", "qg", "nc", "ni", "nr", "ng", "nifa", "nwfa", "volg")
+#: The memory order of the scalars array's 13 planes on the hrrrv5 suite (the MPAS Registry order; checked byte for
+#: byte against the 12 km and the 3 km start files). THE BREAKAGE THIS PREVENTS: the list here was qv..qg, nc, ni, nr,
+#: ng, nifa, nwfa, volg, so a map named planes 6 to 12 wrongly (nc for ni, ...; 3 km storm box, 2026-11-26), and the
+#: door's species slots follow this list.
+SPECIES = ("qv", "qc", "qr", "qi", "qs", "qg", "ni", "nr", "ng", "volg", "nc", "nifa", "nwfa")
 
 
 _PLAN: dict = {}
@@ -74,7 +77,7 @@ def main(argv) -> int:
     out = {"schema": "ad-record.alloc-map/v1", "plan_sha256": plan_sha, "boundary": int(first["step"]),
            "source": "observer state.jsonl first boundary joined to catalog-a.json by recorded base; copies by equal "
                      "bytes + initial_sha256", "species_order": list(SPECIES),
-           "species_order_source": "hex's default scalar names plus the RRFS extras", "fields": {}}
+           "species_order_source": "the scalars array's memory order (MPAS Registry order of the hrrrv5 suite)", "fields": {}}
     refused = []
     for name, (group, view) in sorted(named.items()):
         base = int(view["base"])

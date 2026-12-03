@@ -1821,12 +1821,25 @@ def probe_cycle_window(source: str, cycle: datetime, leads, *,
     probe = _head_answer if probe is None else probe
     checks = []
     unheard = False
+    addressed = False
+    unaddressable = None
     for endpoint in fetch_endpoints.serving_ladder(source, cycle=cycle, now=now, pinned=transport):
         seen = set()
         complete = True
         for lead in (values[-1], *values[:-1]):
-            urls = cycle_probe_urls(source, cycle, lead, transport=endpoint.name,
-                                    cadence=cadence, start_hour=values[0], member=member, source_parameters=source_parameters)
+            try:
+                urls = cycle_probe_urls(source, cycle, lead, transport=endpoint.name,
+                                        cadence=cadence, start_hour=values[0], member=member, source_parameters=source_parameters)
+            except ValueError as error:
+                # A rung whose declared grammar cannot name this lead (an
+                # archive whose ladder is 3-hourly, asked for f001) cannot
+                # hold the set; the next rung is asked.  Raised out of the
+                # walk, it refused a cycle whose operational hosts were only
+                # not heard (the local-DA background review, GS-05).
+                unaddressable = error
+                complete = False
+                break
+            addressed = True
             for url in urls:
                 if url in seen:
                     continue
@@ -1842,6 +1855,9 @@ def probe_cycle_window(source: str, cycle: datetime, leads, *,
                 break
         if complete and seen:
             return dict(probeable=True, available=True, endpoint=endpoint.name, checks=checks)
+    if unaddressable is not None and not addressed:
+        # No rung could name the leads at all: the request, not a host.
+        raise unaddressable
     return dict(probeable=True, available=None if unheard else False, checks=checks)
 
 
@@ -2793,6 +2809,9 @@ def _fetch_out(out, **options):
     file and stays.
     """
     global _FETCH_OUT_HOLDS
+    # A folder this account cannot write is refused before the lock and
+    # the download (fetch_guard.OutputFolderRefused names the breakage).
+    fetch_guard.refuse_unwritable_output(out)
     # A second writer of this folder waits as long as the holder's bytes
     # keep arriving and refuses only a holder that stalls for the budget
     # (fetch_guard.DirectoryProgress names the breakage).
@@ -7699,7 +7718,13 @@ def _route_stream_downloader(plan, args):
         # earlier endpoint's (possibly one-stream) politeness limit.
         streams = fetch_pool.chunk_streams_per_file(args.fetch_workers,
             files=len(plan.objects), host=fetch_pool.host_key(url))
-        if opener is not None or magic != "GRIB":
+        # A host whose host_policy row says keep_alive (opendata.dwd.de) is moved by the Python transport, whose
+        # GETs reuse kept-alive connections (woof.probe_connections.kept_alive_get).  Named breakage: WOOF
+        # run_7e63dba1265397ed (ICON-D2 6 h, 26 Nov 2026) sent each of its 4,796 small DWD objects through its
+        # own object-door process on a new TLS connection, about 1.2 s each before the first useful byte: 15.5
+        # of the run's 18 minutes.
+        from woof.probe_connections import keep_alive_host
+        if opener is not None or magic != "GRIB" or keep_alive_host(fetch_pool.host_key(url)):
             return fetch_routes._download_object(url, dest, magic=magic,
                                                 opener=opener, streams=streams)
         env = dict(os.environ)

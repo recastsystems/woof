@@ -1,6 +1,6 @@
 //! Strict Level-II framing validation and the flat sweep pack.
 //!
-//! `wx_radar::level2::Level2File::parse` is forgiving by design: it is the
+//! `wx_radar::level2::Level2File::parse` is forgiving by design — it is the
 //! renderer's parser, and a renderer that draws 95% of a damaged volume
 //! beats one that draws nothing.  An observation front door has the
 //! opposite duty, so it reaches for `parse_strict` instead, and every
@@ -33,7 +33,7 @@ use wx_radar::products::RadarProduct;
 
 use crate::s3::{boxed_error, hex_sha256};
 
-/// Pack file magic: eight bytes, versioned by the `u32` that follows.
+/// Pack file magic — eight bytes, versioned by the `u32` that follows.
 pub const PACK_MAGIC: &[u8; 8] = b"GPWMRDR1";
 pub const PACK_VERSION: u32 = 1;
 pub const PACK_HEADER_BYTES: usize = 64;
@@ -62,7 +62,7 @@ pub const SWEEPS_SCHEMA_CENSOR: &str = "gpuwm-obs.radar-sweeps.v2";
 ///
 /// A third schema string rather than `v2`, for the reason `v2` is not `v1`:
 /// the censor vocabulary is genuinely wider.  ODIM distinguishes two states
-/// NEXRAD has no word for: `NODATA` (4), the radar did not measure this
+/// NEXRAD has no word for — `NODATA` (4), the radar did not measure this
 /// gate, and `SENTINEL_AMBIGUOUS` (5), the file declares its two sentinels
 /// as the same raw value so a gate holding it may be either.  A `v2` reader
 /// handed either code would be reading a plane it cannot fully account for,
@@ -540,7 +540,7 @@ pub struct SweepEntry {
     ///
     /// The fold arithmetic a dealiaser does is per radial, and a cut whose
     /// radials sit on different Nyquist lattices cannot be described by one
-    /// number: the scalar above is a floor, which is safe but is not the
+    /// number — the scalar above is a floor, which is safe but is not the
     /// lattice.  This is the array that carries the originals.
     ///
     /// Absent when not one radial in the cut reported a usable value: the
@@ -551,7 +551,7 @@ pub struct SweepEntry {
     /// it is what keeps such a pack's metadata JSON byte-identical to the
     /// one this build's predecessor wrote.
     ///
-    /// The container did not change to carry it: same magic, same header,
+    /// The container did not change to carry it — same magic, same header,
     /// same [`PACK_VERSION`], same schema string.  A reader that has never
     /// heard of the key reads exactly the pack it always read, which is why
     /// this is additive rather than a schema bump: unlike the censor planes,
@@ -710,7 +710,7 @@ pub struct AssembledMember {
     pub sha256: String,
 }
 
-/// The pack metadata block: schema, provenance, geometry, array index.
+/// The pack metadata block — schema, provenance, geometry, array index.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct PackMeta {
     pub schema: String,
@@ -1131,7 +1131,7 @@ mod tests {
 
     /// A minimal, *well-framed* Archive-II shell: 24-byte volume header
     /// then one LDM block whose payload begins with a bzip2 magic.  It is
-    /// not decodable radar data: these tests are about framing.
+    /// not decodable radar data — these tests are about framing.
     fn framed_shell(block_payload: &[u8]) -> Vec<u8> {
         let mut raw = Vec::new();
         raw.extend_from_slice(b"AR2V0006.");

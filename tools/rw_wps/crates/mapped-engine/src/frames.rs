@@ -52,7 +52,7 @@ fn complete_field(
 /// `gpuwm.source_frame.SCHEMA`.
 pub const SOURCE_FRAME_SCHEMA: &str = "gpuwm-canonical-source-frame-v1";
 
-/// One materialized frame: `mapped_source.MappedSourceFrame`.
+/// One materialized frame — `mapped_source.MappedSourceFrame`.
 pub struct MappedSourceFrame {
     pub valid_time: NaiveDateTime,
     pub member: Option<String>,
@@ -651,7 +651,7 @@ fn frame_header(
             "level_count": collection.vertical_values.len(),
             "level_values": collection.vertical_values,
             // The resolved hybrid ladder (empty on every other vertical
-            // kind), the tuples both engines used to hard-code empty,
+            // kind) — the tuples both engines used to hard-code empty,
             // which validate_source_frame rightly refused.
             "a_coefficients": collection.hybrid_a,
             "b_coefficients": collection.hybrid_b,
@@ -868,13 +868,13 @@ const POLICY_CONTROLLED_FIELDS: [&str; 9] = [
 /// block, run on the header this engine just built.
 ///
 /// The Python engine validates the header at construction, so a frame it
-/// cannot initialize WRF from is refused THERE, before the next frame is
+/// cannot initialize WRF from is refused THERE — before the next frame is
 /// even reached.  Without this the engine ran on and refused a LATER
 /// frame for a different reason, which is not the same answer: on a real
 /// staged analysis whose f00 carries the 3-D state and whose f06 carries
 /// only surface records, Python refused f00 naming the absent surface
 /// fields and this engine refused f06 naming the absent 3-D fields.  Both
-/// refuse, so nothing wrong was ever produced, but a caller reading the
+/// refuse, so nothing wrong was ever produced — but a caller reading the
 /// message would be sent to the wrong end of the source.
 fn require_wrf_initial_state(header: &Value) -> Result<()> {
     let names: BTreeSet<&str> = header

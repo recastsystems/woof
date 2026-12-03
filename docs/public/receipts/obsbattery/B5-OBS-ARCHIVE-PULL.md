@@ -6,7 +6,7 @@ file (`OBS-ARCHIVE-MANIFEST.json` and `manifests/obs-YYYYMMDD.json`) carry the
 per-object URL, SHA-256, byte count and retrieval instant that these totals sum.
 
 **The objects are not in the repository.** They live at
-`~/gpuwm/cache/obsbattery/battery` on the box that pulled them; the
+`<cache root>/obsbattery/battery` on the box that pulled them; the
 manifests are what the archive-of-record mirror is verified against, and what a
 re-fetch is compared with when an archive quietly re-issues a file. No mirror
 was attempted here and nothing was copied off this box.

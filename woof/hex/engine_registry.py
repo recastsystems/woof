@@ -143,6 +143,25 @@ def load_registry(checkout: str | Path | None = None) -> Mapping[str, Any]:
     return _load(str(path), stat.st_mtime_ns, stat.st_size)
 
 
+def prognostic_scalars(checkout: str | Path | None = None) -> dict[str, tuple[str, str]]:
+    """Each prognostic scalar an engine option declares (``components.<c>.options.<o>.extensions.prognostic_scalars``),
+    as (units, long name), so a frame labels a scheme's own advected scalar from the engine's declaration.
+
+    THE BREAKAGE THIS PREVENTS (hex 0.7.0, 60 km tempo_edmf frames, 27 Nov 2026): SA-TKE-EDMF's tke_edmf is no
+    microphysics species, so no species row declared it and every frame wrote it with empty units.
+    """
+
+    found: dict[str, tuple[str, str]] = {}
+    for component, row in (load_registry(checkout).get("components") or {}).items():
+        for option, entry in ((row or {}).get("options") or {}).items():
+            scalars = ((entry or {}).get("extensions") or {}).get("prognostic_scalars") or {}
+            for name, declaration in scalars.items():
+                units = str((declaration or {}).get("units") or "")
+                if units and name not in found:
+                    found[name] = (units, f"prognostic scalar of the {component} option {option}")
+    return found
+
+
 def implemented_options(component: str, checkout: str | Path | None = None) -> dict[str, Mapping[str, Any]]:
     """``{option id: option}`` over one component's implemented options."""
 
@@ -417,7 +436,11 @@ def describe_selection(
 
     The door resolves before the mesh and the timestep are bound, so the
     plan is asked without them; an engine whose plan requires them is handed
-    placeholders, which the species, soil and statics do not depend on.
+    placeholders, which the species, soil and statics do not depend on.  The
+    plan is then asked once more with a placeholder cadence, because the
+    seam a forecast runs always holds a positive boundary-layer cadence: a
+    rule WOOF applies at every positive cadence is judged here, not at host
+    preparation.
     """
 
     if generic_seam_problem(checkout) is not None:
@@ -438,13 +461,31 @@ def describe_selection(
     except ImportError:
         return None
     planner = getattr(module, GENERIC_SEAM_FUNCTION)
+    timed = dict(dt=60.0, radiation_seconds=600.0, surface_pbl_seconds=60.0, cumulus_seconds=None)
     try:
         plan = planner(dict(physics))
     except TypeError:
-        plan = planner(
-            dict(physics), n_levels=10, dt=60.0, radiation_seconds=600.0,
-            surface_pbl_seconds=60.0, cumulus_seconds=None)
+        return plan_mapping(planner(dict(physics), n_levels=10, **timed))
+    # The untimed plan holds the boundary-layer cadence at zero, and the seam a forecast runs
+    # always holds a positive one.  THE BREAKAGE THIS PREVENTS: a selection WOOF refuses at any
+    # positive cadence resolved cleanly and the forecast door then stopped at host preparation,
+    # exit 2 with a traceback (SA-TKE-EDMF, bl_pbl_physics=901, on gpuwm 3.0.6: "CCPP TKE-EDMF
+    # requires bldt=0").  The timed plan is judged too, so the refusal is WOOF's words at resolve.
+    # An engine whose plan takes no cadence has no cadence rule to judge. Read from the signature, not from a
+    # TypeError, so a TypeError raised inside the engine's own planner is not taken for that and hidden.
+    if _takes_cadence(planner):
+        planner(dict(physics), **timed)
     return plan_mapping(plan)
+
+
+def _takes_cadence(planner: Any) -> bool:
+    import inspect
+
+    try:
+        parameters = inspect.signature(planner).parameters.values()
+    except (TypeError, ValueError):
+        return False
+    return any(p.kind is inspect.Parameter.VAR_KEYWORD or p.name == "surface_pbl_seconds" for p in parameters)
 
 
 _PLAN_FIELDS = (

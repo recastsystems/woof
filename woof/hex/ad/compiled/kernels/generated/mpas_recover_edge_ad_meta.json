@@ -1,0 +1,25 @@
+{
+  "source": "hexcore/cuda_horizontal.py",
+  "source_sha256": "fdb63c0cab64f21e071f17bf2868f3a89b1ab4b202c9c48e87f6c4b2b36d645c",
+  "scalar_type": "float",
+  "kernels": [
+    {
+      "name": "recover_edge_f32",
+      "tl_name": "recover_edge_f32_tl",
+      "ad_name": "recover_edge_f32_ad",
+      "args": [
+        {"name": "rho", "type": "float", "role": "in", "array_id": 0},
+        {"name": "rho_u", "type": "float", "role": "in", "array_id": 1},
+        {"name": "dc_edge", "type": "float", "role": "in", "array_id": 2},
+        {"name": "dv_edge", "type": "float", "role": "in", "array_id": 3},
+        {"name": "cells_on_edge", "type": "int", "role": "passive_ptr"},
+        {"name": "nlev", "type": "int", "role": "passive_scalar"},
+        {"name": "ncells", "type": "int", "role": "passive_scalar"},
+        {"name": "nedges", "type": "int", "role": "passive_scalar"},
+        {"name": "normal_velocity", "type": "float", "role": "out"},
+        {"name": "rho_edge", "type": "float", "role": "out"},
+        {"name": "ke_edge", "type": "float", "role": "out"}
+      ]
+    }
+  ]
+}

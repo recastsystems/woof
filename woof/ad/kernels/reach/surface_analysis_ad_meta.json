@@ -1,0 +1,20 @@
+{
+  "source": "gpuwm/core/kernels/surface_analysis.cu",
+  "source_sha256": "0b211e58e3f9913ae3058949096034228924f046d3416d810a3698801ed8aed2",
+  "scalar_type": "float",
+  "kernels": [
+    {
+      "name": "load_surface_field",
+      "tl_name": "load_surface_field_tl",
+      "ad_name": "load_surface_field_ad",
+      "args": [
+        {"name": "input", "type": "float", "role": "in", "array_id": 0},
+        {"name": "water", "type": "float", "role": "in", "array_id": 1},
+        {"name": "lake", "type": "float", "role": "in", "array_id": 2},
+        {"name": "output", "type": "float", "role": "out"},
+        {"name": "mask", "type": "int", "role": "passive_scalar"},
+        {"name": "n", "type": "int", "role": "passive_scalar"}
+      ]
+    }
+  ]
+}

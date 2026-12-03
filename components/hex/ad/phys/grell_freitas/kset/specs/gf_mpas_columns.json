@@ -1,0 +1,565 @@
+{
+ "kernel": "gf_mpas_columns",
+ "engine": "hex",
+ "file": "tree/src/hexcore/mpasphys/gf_mpas_v842.py (cuda_source)",
+ "route": "generated: forward _SCHEME_SOURCE re-typed over GF_AF (TL) / GF_AR (taped reverse) by tree/ad/phys/grell_freitas/gen/gen_gf.py",
+ "mode": "exact executed-branch linearisation along the recorded path",
+ "forward_source_sha256": "3a216a4836c44480135e37c30c18929817a142891dbf31e9f510555da9553b52",
+ "upstream_pin_sha256": "b63086afc7f7213d1ec04de13a2b4a77dde718167c22304a030741da05fb5baf",
+ "license_notice": "Apache-2.0 (derivative wrapper); upstream MPAS-Model v8.4.2 physics_wrf/module_cu_gf.mpas.F under the WRF public-domain notice and MPAS-Model (LANS/UCAR) notice (see tree/NOTICE sections 1 and 3).",
+ "precision": "partials and accumulations in binary64 from binary32 primal words, rounded once on store (+0.0)",
+ "primal": "trajectory = pre-launch primal state; entries never write primal words",
+ "tape": {
+  "capacity": 120000,
+  "entry_bytes": 24
+ },
+ "args": [
+  {
+   "name": "ncols",
+   "dtype": "i32",
+   "pointer_depth": 0,
+   "role": "const",
+   "field_id": 0,
+   "shape": "[]",
+   "active": false,
+   "inactive_reason": "launch scalar",
+   "overwrite": "none",
+   "alias_group": null,
+   "weight": "none"
+  },
+  {
+   "name": "nz",
+   "dtype": "i32",
+   "pointer_depth": 0,
+   "role": "const",
+   "field_id": 0,
+   "shape": "[]",
+   "active": false,
+   "inactive_reason": "launch scalar",
+   "overwrite": "none",
+   "alias_group": null,
+   "weight": "none"
+  },
+  {
+   "name": "lev",
+   "dtype": "f32",
+   "pointer_depth": 1,
+   "role": "in",
+   "field_id": 1,
+   "shape": "[((ncols+127)/128)*15*nz*128]",
+   "active": true,
+   "inactive_reason": null,
+   "overwrite": "none",
+   "alias_group": null,
+   "weight": "none"
+  },
+  {
+   "name": "surface",
+   "dtype": "f32",
+   "pointer_depth": 1,
+   "role": "in",
+   "field_id": 2,
+   "shape": "[ncols*8]",
+   "active": true,
+   "inactive_reason": null,
+   "overwrite": "none",
+   "alias_group": null,
+   "weight": "none"
+  },
+  {
+   "name": "isurface",
+   "dtype": "i32",
+   "pointer_depth": 1,
+   "role": "in",
+   "field_id": 0,
+   "shape": "[ncols]",
+   "active": false,
+   "inactive_reason": "integer column kpbl",
+   "overwrite": "none",
+   "alias_group": null,
+   "weight": "none"
+  },
+  {
+   "name": "outlev",
+   "dtype": "f32",
+   "pointer_depth": 1,
+   "role": "out",
+   "field_id": 3,
+   "shape": "[((ncols+127)/128)*6*nz*128]",
+   "active": true,
+   "inactive_reason": null,
+   "overwrite": "full",
+   "alias_group": null,
+   "weight": "none"
+  },
+  {
+   "name": "outsurface",
+   "dtype": "f32",
+   "pointer_depth": 1,
+   "role": "out",
+   "field_id": 4,
+   "shape": "[ncols*6]",
+   "active": true,
+   "inactive_reason": null,
+   "overwrite": "full",
+   "alias_group": null,
+   "weight": "none"
+  },
+  {
+   "name": "outint",
+   "dtype": "i32",
+   "pointer_depth": 1,
+   "role": "out",
+   "field_id": 0,
+   "shape": "[ncols*3]",
+   "active": false,
+   "inactive_reason": "integer convection diagnostics",
+   "overwrite": "none",
+   "alias_group": null,
+   "weight": "none"
+  },
+  {
+   "name": "order",
+   "dtype": "i32",
+   "pointer_depth": 1,
+   "role": "in",
+   "field_id": 0,
+   "shape": "[ncols]",
+   "active": false,
+   "inactive_reason": "optional column permutation",
+   "overwrite": "none",
+   "alias_group": null,
+   "weight": "none"
+  },
+  {
+   "name": "c0",
+   "dtype": "i32",
+   "pointer_depth": 0,
+   "role": "const",
+   "field_id": 0,
+   "shape": "[]",
+   "active": false,
+   "inactive_reason": "itimestep control scalar",
+   "overwrite": "none",
+   "alias_group": null,
+   "weight": "none"
+  },
+  {
+   "name": "c1",
+   "dtype": "i32",
+   "pointer_depth": 0,
+   "role": "const",
+   "field_id": 0,
+   "shape": "[]",
+   "active": false,
+   "inactive_reason": "deep closure control scalar",
+   "overwrite": "none",
+   "alias_group": null,
+   "weight": "none"
+  },
+  {
+   "name": "c2",
+   "dtype": "i32",
+   "pointer_depth": 0,
+   "role": "const",
+   "field_id": 0,
+   "shape": "[]",
+   "active": false,
+   "inactive_reason": "shallow closure control scalar",
+   "overwrite": "none",
+   "alias_group": null,
+   "weight": "none"
+  },
+  {
+   "name": "c3",
+   "dtype": "i32",
+   "pointer_depth": 0,
+   "role": "const",
+   "field_id": 0,
+   "shape": "[]",
+   "active": false,
+   "inactive_reason": "ishallow control scalar",
+   "overwrite": "none",
+   "alias_group": null,
+   "weight": "none"
+  },
+  {
+   "name": "k0",
+   "dtype": "f32",
+   "pointer_depth": 0,
+   "role": "const",
+   "field_id": 0,
+   "shape": "[]",
+   "active": false,
+   "inactive_reason": "xlv physical constant",
+   "overwrite": "none",
+   "alias_group": null,
+   "weight": "none"
+  },
+  {
+   "name": "k1",
+   "dtype": "f32",
+   "pointer_depth": 0,
+   "role": "const",
+   "field_id": 0,
+   "shape": "[]",
+   "active": false,
+   "inactive_reason": "cp physical constant",
+   "overwrite": "none",
+   "alias_group": null,
+   "weight": "none"
+  },
+  {
+   "name": "k2",
+   "dtype": "f32",
+   "pointer_depth": 0,
+   "role": "const",
+   "field_id": 0,
+   "shape": "[]",
+   "active": false,
+   "inactive_reason": "g physical constant",
+   "overwrite": "none",
+   "alias_group": null,
+   "weight": "none"
+  },
+  {
+   "name": "k3",
+   "dtype": "f32",
+   "pointer_depth": 0,
+   "role": "const",
+   "field_id": 0,
+   "shape": "[]",
+   "active": false,
+   "inactive_reason": "r_v physical constant",
+   "overwrite": "none",
+   "alias_group": null,
+   "weight": "none"
+  },
+  {
+   "name": "scratch",
+   "dtype": "u8",
+   "pointer_depth": 1,
+   "role": "inout",
+   "field_id": 0,
+   "shape": "[1]",
+   "active": false,
+   "inactive_reason": "forward scratch buffer",
+   "overwrite": "none",
+   "alias_group": null,
+   "weight": "none"
+  },
+  {
+   "name": "scratch_bytes",
+   "dtype": "u64",
+   "pointer_depth": 0,
+   "role": "const",
+   "field_id": 0,
+   "shape": "[]",
+   "active": false,
+   "inactive_reason": "forward scratch capacity",
+   "overwrite": "none",
+   "alias_group": null,
+   "weight": "none"
+  },
+  {
+   "name": "diagnostics",
+   "dtype": "u32",
+   "pointer_depth": 1,
+   "role": "out",
+   "field_id": 0,
+   "shape": "[ncols]",
+   "active": false,
+   "inactive_reason": "forward diagnostics",
+   "overwrite": "none",
+   "alias_group": null,
+   "weight": "none"
+  },
+  {
+   "name": "highwater",
+   "dtype": "u64",
+   "pointer_depth": 1,
+   "role": "out",
+   "field_id": 0,
+   "shape": "[ncols]",
+   "active": false,
+   "inactive_reason": "forward highwater",
+   "overwrite": "none",
+   "alias_group": null,
+   "weight": "none"
+  }
+ ],
+ "branches": [],
+ "launch_abi": {
+  "schema": "ad.entry/v1",
+  "launch_order": {
+   "tl": [
+    "tl"
+   ],
+   "ad": [
+    "ad"
+   ]
+  },
+  "entries": {
+   "tl": {
+    "function": "gf_mpas_columns__tl",
+    "geometry": "forward",
+    "args": [
+     {
+      "bind": "scalar",
+      "arg": "ncols"
+     },
+     {
+      "bind": "scalar",
+      "arg": "nz"
+     },
+     {
+      "bind": "primal",
+      "arg": "lev"
+     },
+     {
+      "bind": "primal",
+      "arg": "surface"
+     },
+     {
+      "bind": "primal",
+      "arg": "isurface"
+     },
+     {
+      "bind": "primal",
+      "arg": "outlev"
+     },
+     {
+      "bind": "primal",
+      "arg": "outsurface"
+     },
+     {
+      "bind": "primal",
+      "arg": "outint"
+     },
+     {
+      "bind": "primal",
+      "arg": "order"
+     },
+     {
+      "bind": "scalar",
+      "arg": "c0"
+     },
+     {
+      "bind": "scalar",
+      "arg": "c1"
+     },
+     {
+      "bind": "scalar",
+      "arg": "c2"
+     },
+     {
+      "bind": "scalar",
+      "arg": "c3"
+     },
+     {
+      "bind": "scalar",
+      "arg": "k0"
+     },
+     {
+      "bind": "scalar",
+      "arg": "k1"
+     },
+     {
+      "bind": "scalar",
+      "arg": "k2"
+     },
+     {
+      "bind": "scalar",
+      "arg": "k3"
+     },
+     {
+      "bind": "primal",
+      "arg": "scratch"
+     },
+     {
+      "bind": "scalar",
+      "arg": "scratch_bytes"
+     },
+     {
+      "bind": "primal",
+      "arg": "diagnostics"
+     },
+     {
+      "bind": "primal",
+      "arg": "highwater"
+     },
+     {
+      "bind": "tangent",
+      "field_id": 1,
+      "io": "in",
+      "arg": "lev"
+     },
+     {
+      "bind": "tangent",
+      "field_id": 2,
+      "io": "in",
+      "arg": "surface"
+     },
+     {
+      "bind": "tangent",
+      "field_id": 3,
+      "io": "out",
+      "arg": "outlev"
+     },
+     {
+      "bind": "tangent",
+      "field_id": 4,
+      "io": "out",
+      "arg": "outsurface"
+     },
+     {
+      "bind": "workspace",
+      "name": "gf_tl_ws",
+      "bytes": "(16384*(nz+1)+262144)*(ncols)"
+     },
+     {
+      "bind": "failure",
+      "slots": 4,
+      "source_ids": [
+       "tree/ad/phys/grell_freitas/gen/gen_gf.py:gf_mpas_columns__tl:nonfinite",
+       "tree/ad/phys/grell_freitas/gen/gen_gf.py:gf_mpas_columns__tl:tape-capacity"
+      ]
+     }
+    ]
+   },
+   "ad": {
+    "function": "gf_mpas_columns__ad",
+    "geometry": "forward",
+    "args": [
+     {
+      "bind": "scalar",
+      "arg": "ncols"
+     },
+     {
+      "bind": "scalar",
+      "arg": "nz"
+     },
+     {
+      "bind": "primal",
+      "arg": "lev"
+     },
+     {
+      "bind": "primal",
+      "arg": "surface"
+     },
+     {
+      "bind": "primal",
+      "arg": "isurface"
+     },
+     {
+      "bind": "primal",
+      "arg": "outlev"
+     },
+     {
+      "bind": "primal",
+      "arg": "outsurface"
+     },
+     {
+      "bind": "primal",
+      "arg": "outint"
+     },
+     {
+      "bind": "primal",
+      "arg": "order"
+     },
+     {
+      "bind": "scalar",
+      "arg": "c0"
+     },
+     {
+      "bind": "scalar",
+      "arg": "c1"
+     },
+     {
+      "bind": "scalar",
+      "arg": "c2"
+     },
+     {
+      "bind": "scalar",
+      "arg": "c3"
+     },
+     {
+      "bind": "scalar",
+      "arg": "k0"
+     },
+     {
+      "bind": "scalar",
+      "arg": "k1"
+     },
+     {
+      "bind": "scalar",
+      "arg": "k2"
+     },
+     {
+      "bind": "scalar",
+      "arg": "k3"
+     },
+     {
+      "bind": "primal",
+      "arg": "scratch"
+     },
+     {
+      "bind": "scalar",
+      "arg": "scratch_bytes"
+     },
+     {
+      "bind": "primal",
+      "arg": "diagnostics"
+     },
+     {
+      "bind": "primal",
+      "arg": "highwater"
+     },
+     {
+      "bind": "adjoint",
+      "field_id": 3,
+      "io": "inout",
+      "arg": "outlev"
+     },
+     {
+      "bind": "adjoint",
+      "field_id": 4,
+      "io": "inout",
+      "arg": "outsurface"
+     },
+     {
+      "bind": "adjoint",
+      "field_id": 1,
+      "io": "accumulate",
+      "arg": "lev"
+     },
+     {
+      "bind": "adjoint",
+      "field_id": 2,
+      "io": "accumulate",
+      "arg": "surface"
+     },
+     {
+      "bind": "scalar",
+      "value": 120000,
+      "dtype": "<i4",
+      "name": "gf_cap"
+     },
+     {
+      "bind": "workspace",
+      "name": "gf_ad_ws",
+      "bytes": "(16384*(nz+1)+262144 + 32*120000 + 8*(15*nz+8))*(ncols)"
+     },
+     {
+      "bind": "failure",
+      "slots": 4,
+      "source_ids": [
+       "tree/ad/phys/grell_freitas/gen/gen_gf.py:gf_mpas_columns__ad:nonfinite",
+       "tree/ad/phys/grell_freitas/gen/gen_gf.py:gf_mpas_columns__ad:tape-capacity"
+      ]
+     }
+    ]
+   }
+  }
+ }
+}

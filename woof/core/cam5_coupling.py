@@ -16,7 +16,7 @@ def field_shapes(cfg):
         from woof.core.deng_contract import field_shapes as deng_shapes
         extra = deng_shapes(cfg)
     if not selected(cfg):
-        if getattr(cfg, 'shcu_physics', 0) in (3, 4):
+        if getattr(cfg, 'shcu_physics', 0) in (3, 4, 6):
             s = (cfg.ny, cfg.nx)
             return {name:s for name in ('rainsh', 'hbot', 'htop')}
         return extra
@@ -43,7 +43,7 @@ def field_shapes(cfg):
                 if name == 'icwmrdp3d':continue  # canonical alias icwmrdp
                 stagger = CAM_OUTPUT_ROWS.get(name, ('','',''))[2]
                 fields[name] = w if stagger == 'Z' else shape
-    if getattr(cfg, 'shcu_physics', 0) in (3, 4):
+    if getattr(cfg, 'shcu_physics', 0) in (3, 4, 6):
         fields.update({name:s for name in ('rainsh', 'hbot', 'htop')})
     fields.update(extra)
     return fields

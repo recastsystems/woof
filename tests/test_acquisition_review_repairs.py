@@ -160,7 +160,13 @@ def test_local_chain_stops_before_completion_binding_when_inputs_change(tmp_path
     plan = SimpleNamespace(run_options={'geog_root':str(tmp_path)}, config_intent=None)
     observer = SimpleNamespace(enter_stage=lambda *a,**k:None, finish_stage=lambda *a,**k:None)
     from woof.experiment import RelocationConfig
-    exp = SimpleNamespace(relocation=RelocationConfig(), domains=())
+    from woof.config import RunConfig
+    # One default-run domain: no chem sets for the chain's data-store
+    # chem fetch (d6be2233c9) and no WIF dataset to stage.
+    exp = SimpleNamespace(relocation=RelocationConfig(),
+                          domains=(SimpleNamespace(run=RunConfig(
+                              nx=10, ny=10, nz=10, dx=3000.0, dy=3000.0,
+                              ztop=20000.0, dt=18.0, run_seconds=3600.0)),))
     with pytest.raises(ValueError, match='changed'):
         runplan._staged_chain(plan, config_path=config, exp=exp, observer=observer, run_dir=run_dir)
     assert completed == []

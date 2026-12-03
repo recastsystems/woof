@@ -99,6 +99,9 @@ def _run_rank(rank, request, local, comm, output_comm, halo_links, devices_here,
     execution = ProcessRankExecution(comm, request['partitions'], local_inputs, request['field_indices'],
         transport=None, global_layout=request['global_layout'], devices=request['devices'])
     execution.analysis_receipt = request['analysis_receipt']
+    # The limiter width the door chose once for every rank (memory_admission.admit, speed_words.handed_width).
+    from ..speed_words import handed_width
+    execution.limiter_species_per_pass = handed_width(getattr(request['arguments'], 'native_memory_admission', None))
     execution.last_step = request.get('steps')
     execution.output_comm = output_comm
     execution.multihost_connect = request.get('multihost_connect')

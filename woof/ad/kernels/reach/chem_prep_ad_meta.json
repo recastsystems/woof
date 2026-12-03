@@ -1,0 +1,44 @@
+{
+  "source": "gpuwm/core/kernels/chem_prep.cu",
+  "source_sha256": "73a51d7c3fb935a8a02098e28ea711a5eac6624a31352d9a1f2ee6576ddce73e",
+  "scalar_type": "float",
+  "kernels": [
+    {
+      "name": "chem_prep",
+      "tl_name": "chem_prep_tl",
+      "ad_name": "chem_prep_ad",
+      "args": [
+        {"name": "p", "type": "float", "role": "in", "array_id": 0},
+        {"name": "thp", "type": "float", "role": "in", "array_id": 1},
+        {"name": "thb", "type": "float", "role": "in", "array_id": 2},
+        {"name": "alt", "type": "float", "role": "in", "array_id": 3},
+        {"name": "ph", "type": "float", "role": "in", "array_id": 4},
+        {"name": "phb", "type": "float", "role": "in", "array_id": 5},
+        {"name": "u", "type": "float", "role": "in", "array_id": 6},
+        {"name": "v", "type": "float", "role": "in", "array_id": 7},
+        {"name": "qv", "type": "float", "role": "in", "array_id": 8},
+        {"name": "fnm", "type": "float", "role": "in", "array_id": 9},
+        {"name": "fnp", "type": "float", "role": "in", "array_id": 10},
+        {"name": "th3", "type": "int", "role": "passive_scalar"},
+        {"name": "ph3", "type": "int", "role": "passive_scalar"},
+        {"name": "moist", "type": "int", "role": "passive_scalar"},
+        {"name": "nz", "type": "int", "role": "passive_scalar"},
+        {"name": "ny", "type": "int", "role": "passive_scalar"},
+        {"name": "nx", "type": "int", "role": "passive_scalar"},
+        {"name": "pp", "type": "float", "role": "inout", "array_id": 11},
+        {"name": "tt", "type": "float", "role": "inout", "array_id": 12},
+        {"name": "rho", "type": "float", "role": "out"},
+        {"name": "dryrho", "type": "float", "role": "inout", "array_id": 13},
+        {"name": "ao", "type": "float", "role": "out"},
+        {"name": "up", "type": "float", "role": "out"},
+        {"name": "vp", "type": "float", "role": "out"},
+        {"name": "zw", "type": "float", "role": "inout", "array_id": 14},
+        {"name": "dz", "type": "float", "role": "out"},
+        {"name": "z", "type": "float", "role": "inout", "array_id": 15},
+        {"name": "rh", "type": "float", "role": "out"},
+        {"name": "pw", "type": "float", "role": "out"},
+        {"name": "tw", "type": "float", "role": "out"}
+      ]
+    }
+  ]
+}

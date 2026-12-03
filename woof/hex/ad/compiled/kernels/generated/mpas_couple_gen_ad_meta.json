@@ -1,0 +1,38 @@
+{
+  "source": "mpas_couple_gen_src.cu",
+  "scalar_type": "float",
+  "kernels": [
+    {
+      "name": "project_edges_v841_f32",
+      "tl_name": "project_edges_v841_f32_tl",
+      "ad_name": "project_edges_v841_f32_ad",
+      "args": [
+        {"name": "nlev", "type": "int", "role": "passive_scalar"},
+        {"name": "ncells", "type": "int", "role": "passive_scalar"},
+        {"name": "nedges", "type": "int", "role": "passive_scalar"},
+        {"name": "cells", "type": "int", "role": "passive_ptr"},
+        {"name": "east", "type": "float", "role": "in", "array_id": 0},
+        {"name": "north", "type": "float", "role": "in", "array_id": 1},
+        {"name": "normal", "type": "float", "role": "in", "array_id": 2},
+        {"name": "du", "type": "float", "role": "in", "array_id": 3},
+        {"name": "dv", "type": "float", "role": "in", "array_id": 4},
+        {"name": "rho_edge", "type": "float", "role": "in", "array_id": 5},
+        {"name": "out_ru", "type": "float", "role": "out"},
+        {"name": "invalid", "type": "int", "role": "passive_ptr"}
+      ]
+    },
+    {
+      "name": "commit_wsm6_state_v841_f32",
+      "tl_name": "commit_wsm6_state_v841_f32_tl",
+      "ad_name": "commit_wsm6_state_v841_f32_ad",
+      "args": [
+        {"name": "count", "type": "int", "role": "passive_scalar"},
+        {"name": "nspecies", "type": "int", "role": "passive_scalar"},
+        {"name": "candidate_rho_theta", "type": "float", "role": "in", "array_id": 0},
+        {"name": "candidate_scalars", "type": "float", "role": "in", "array_id": 1},
+        {"name": "rho_theta", "type": "float", "role": "out"},
+        {"name": "scalars", "type": "float", "role": "out"}
+      ]
+    }
+  ]
+}

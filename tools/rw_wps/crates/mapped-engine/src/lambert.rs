@@ -14,7 +14,7 @@
 //! declaring them 0.05 degrees apart must take the tangent formula too.
 //! "Tidying" either test would move every rotated wind value.
 
-/// WPS `constants_module` Earth radius: the radius the projection math
+/// WPS `constants_module` Earth radius — the radius the projection math
 /// assumes, independent of the source's declared shape of Earth.
 pub const EARTH_RADIUS_M: f64 = 6_370_000.0;
 
@@ -26,7 +26,7 @@ const DEG_PER_RAD: f64 = 180.0 / std::f64::consts::PI;
 /// This is `gpuwm.static.projection._wrap180`, the comparison form the
 /// WPS transcription uses inside `ijll_lc` and inside the rotation's
 /// longitude difference.  It is NOT the wrap the mapped path applies to
-/// a DECLARED grid's corner: see [`wrap180_declared`].
+/// a DECLARED grid's corner — see [`wrap180_declared`].
 pub fn wrap180(value: f64) -> f64 {
     if value > 180.0 {
         value - 360.0
@@ -47,7 +47,7 @@ pub fn wrap180(value: f64) -> f64 {
 /// declared 3-km Lambert grid, `237.280472` wraps to -122.719528 one way
 /// and to a value two ULPs away the other, which moved `polei` by eight
 /// ULPs and every rotated wind component in the frame with it.  Taking
-/// the projection's wrap here (which is what this port originally did)
+/// the projection's wrap here — which is what this port originally did —
 /// made every grid-relative wind field differ from the Python engine's
 /// in the last two decimal digits, so the arrays hashed differently and
 /// parity failed on the one staged source that rotates winds.
@@ -183,7 +183,7 @@ impl LambertGrid {
 }
 
 /// Source-grid `(SINALPHA, COSALPHA)` over a declared Lambert grid, row
-/// major in (y, x): `mapped_source._declared_grid_rotation`.
+/// major in (y, x) — `mapped_source._declared_grid_rotation`.
 pub fn declared_grid_rotation(parameters: &crate::model::LambertParameters) -> (Vec<f64>, Vec<f64>) {
     declared_grid_rotation_within(
         parameters, [0, parameters.ny as usize], [0, parameters.nx as usize])

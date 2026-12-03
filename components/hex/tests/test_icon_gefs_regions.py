@@ -101,7 +101,7 @@ def test_a_remap_lead_other_than_the_template_is_refused():
 
 
 def test_single_stream_objects_come_several_at_once(tmp_path, monkeypatch):
-    """ICON's ~120 bz2 objects a lead came one after another (992 s for one lead on a test host)."""
+    """ICON's ~120 bz2 objects a lead came one after another (992 s for one lead on one host)."""
     import threading
     import time
 

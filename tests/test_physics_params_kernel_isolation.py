@@ -114,9 +114,20 @@ def test_case1_only_set_refuses_an_experiment_running_only_case2(name):
 def test_default_and_default_valued_sets_preserve_both_loader_source_routes():
     paths = sorted(KDIR.glob("*.cu"))
     baseline = {}
+    defined_seen = {}
+    defines = (("PHYSICS_PARAMS_SOURCE_CONTROL", 1),)
     for path in paths:
         module = path.stem
         raw = path.read_text(encoding="utf-8")
+        if module == "smag2d_wfaces":
+            # GPUWM_SMAG_W_STRESS_CACHE's unit (opt-in) is composed: smag2d's
+            # whole module source (checked above, sorted first), then the unit's
+            # own text, in both loader routes.
+            expected = baseline["smag2d"] + raw
+            baseline[module] = expected
+            assert kernels.module_source(module) == expected
+            assert kernels.module_source_int_defines(module, defines) == defined_seen["smag2d"] + raw
+            continue
         # A default process compiles the 2.9.1 unit of the exact chain's
         # default-source modules (kernels._DEFAULT_SOURCE_MODULES).
         from woof import wrf_exact
@@ -172,6 +183,7 @@ def test_default_and_default_valued_sets_preserve_both_loader_source_routes():
             defined = (kernels._preamble() + kernels._extra_header_text(module)
                        + tier + raw)
         assert kernels.module_source_int_defines(module, defines) == defined
+        defined_seen[module] = defined
     pp.declare(pp.make_set("defaults", {
         name: row.default for name, row in pp.registry().items()}), source="isolation")
     for module, expected in baseline.items():

@@ -1,5 +1,5 @@
 == node ==
-a development machine
+test host B
 24
 7.0.0-28-generic
 GNU Fortran (Ubuntu 15.2.0-16ubuntu1) 15.2.0

@@ -19,7 +19,7 @@ from woof.hex import uh_layers
 
 
 def _kernel(grid, block, args):
-    n, nl, degree, offsets, entries, kite, vort, vstride, w, wstride, z, zstride, area, acc = args
+    n, nl, degree, offsets, entries, kite, vort, vstride, w, wstride, z, zstride, area, cyc, acc = args
     n, nl, degree = int(n), int(nl), int(degree)
     bot = np.float32([2000.0, 0.0, 0.0, 0.0])
     top = np.float32([5000.0, 1000.0, 2000.0, 3000.0])
@@ -38,7 +38,7 @@ def _kernel(grid, block, args):
                 ix = int(entries[e])
                 s = np.float32(s + np.float32(kite[ix] * vort[k * int(vstride) + ix // degree]))
             wm = np.float32(0.5) * np.float32(w[k * int(wstride) + c] + w[(k + 1) * int(wstride) + c])
-            h = np.float32(max(wm, np.float32(0.0)) * max(np.float32(s / area[c]), np.float32(0.0)))
+            h = np.float32(max(wm, np.float32(0.0)) * max(np.float32(cyc[c] * np.float32(s / area[c])), np.float32(0.0)))
             for b in range(4):
                 zb, zt = max(zl, bot[b]), min(zu, top[b])
                 r[b] = np.float32(r[b] + np.float32(h * max(np.float32(0.0), np.float32(zt - zb))))
@@ -153,3 +153,28 @@ def test_every_partitioned_executor_arms_folds_and_captures_the_layers():
     assert "attach_rank(stack, local[" in ranks and "rank_update(stack)" in ranks
     capture = drivers.joinpath("samehost_forecast_v841.py").read_text()
     assert "arrays.update(rank_history_arrays(stack))" in capture
+
+
+def test_a_southern_hemisphere_updraft_turning_clockwise_has_updraft_helicity():
+    """render-anywhere item 14 (the Cape, 22 Nov 2026): MPAS's formula floors the vorticity at zero, so a
+    southern-hemisphere supercell (clockwise, negative vorticity) wrote 0 in every UH layer and showed nothing on any
+    UH map. The vorticity is now taken with the sign of latitude: cyclonic counts in both hemispheres, and a northern
+    cell's words are unchanged."""
+    kite = np.abs(KITE)
+    north = uh_layers.UpdraftHelicityLayers(_Cp(), cells_on_vertex=COV, kite_areas_on_vertex=kite,
+                                            area_cell=np.ones(4, np.float32), n_cells=4,
+                                            vertices_on_cell=VOC, n_edges_on_cell=np.full(4, 3))
+    signed = uh_layers.UpdraftHelicityLayers(_Cp(), cells_on_vertex=COV, kite_areas_on_vertex=kite,
+                                             area_cell=np.ones(4, np.float32), n_cells=4,
+                                             vertices_on_cell=VOC, n_edges_on_cell=np.full(4, 3),
+                                             lat_cell=np.radians([40.0, 35.0, -33.0, -34.0]))
+    for layers in (north, signed):
+        layers.update(vorticity=np.where(np.arange(6) < 3, 1.0, -1.0).astype(np.float32)[None].repeat(NL, 0),
+                      w=W, zgrid=ZGRID)
+    plain, cyclonic = north.take(), signed.take()
+    name = "updraft_helicity_max"
+    # the clockwise (negative) columns south of the equator: nothing before, UH now
+    assert plain[name][3] == 0.0 and cyclonic[name][3] > 0.0
+    # the northern cells are the same words either way
+    assert np.array_equal(plain[name][:2], cyclonic[name][:2])
+    assert signed.receipt()["sign"].startswith("cyclonic") and north.receipt()["sign"].startswith("northern")

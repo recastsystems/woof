@@ -230,7 +230,7 @@ pub fn compute(f: &WrfFile, path: &Path, ti: usize, g: Kept<'_>) -> Res<Surface>
         return Err(format!("T/QVAPOR hold {}/{} values for {nz} levels of {n} columns", theta.len(), qv.len()));
     }
     // wrf-core's temperature, in its order: (T + 300) * (p / P0)^kappa.
-    let tk: Vec<f64> = theta.par_iter().zip(pressure.par_iter()).map(|(th, pr)| (th + 300.0) * (pr / P0).powf(KAPPA)).collect();
+    let tk: Vec<f64> = theta.par_iter().zip(pressure.par_iter()).with_min_len(crate::CELLS_PER_TASK).map(|(th, pr)| (th + 300.0) * (pr / P0).powf(KAPPA)).collect();
     drop(theta);
     seed("temp", tk);
     seed("qvapor", qv);
@@ -244,6 +244,7 @@ pub fn compute(f: &WrfFile, path: &Path, ti: usize, g: Kept<'_>) -> Res<Surface>
             let z = f.height_msl(ti).map_err(|e| e.to_string())?;
             Ok((0..n)
                 .into_par_iter()
+                .with_min_len(crate::CELLS_PER_TASK)
                 .map(|ij| rw_mpas::mslp::shuell_mslp_pa(ps[ij], terrain[ij], tk[ij], qv[ij], z[ij]) as f32)
                 .collect())
         })()
@@ -304,6 +305,7 @@ pub fn compute(f: &WrfFile, path: &Path, ti: usize, g: Kept<'_>) -> Res<Surface>
             // wrf-core's destaggering, in its order: 0.5 * (left + right), 0.5 * (below + above).
             let ud: Vec<f64> = (0..nz * n)
                 .into_par_iter()
+                .with_min_len(crate::CELLS_PER_TASK)
                 .map(|i| {
                     let (k, j, x) = (i / n, (i % n) / nx, i % nx);
                     let a = k * ny * (nx + 1) + j * (nx + 1) + x;
@@ -313,6 +315,7 @@ pub fn compute(f: &WrfFile, path: &Path, ti: usize, g: Kept<'_>) -> Res<Surface>
             drop(us);
             let vd: Vec<f64> = (0..nz * n)
                 .into_par_iter()
+                .with_min_len(crate::CELLS_PER_TASK)
                 .map(|i| {
                     let (k, j, x) = (i / n, (i % n) / nx, i % nx);
                     let a = k * (ny + 1) * nx + j * nx + x;

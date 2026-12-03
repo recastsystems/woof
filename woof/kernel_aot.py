@@ -45,8 +45,11 @@ _WARNED: set = set()
 #: --family). A scheme whose large unit would otherwise compile on one core
 #: during the first forecast step is added here as data, not a new route:
 #: gfdleta (ra_physics 99, a 377 s cold step) and mskf (cu_physics 11, a
-#: 306 s cold step).
-UNIT_PACK_FAMILIES = ("gfdleta", "mskf")
+#: 306 s cold step). firstrun (tools/build_firstrun_pack.py) holds what the front
+#: doors' first runs request that an identity's other packs do not serve, for
+#: the compiler each extra resolves fresh: PyTorch pins its own NVRTC, so
+#: gpu-cu13,regional-torch and gpu-cu12,regional-torch-cu12 never get the general packs' compiler.
+UNIT_PACK_FAMILIES = ("gfdleta", "mskf", "firstrun")
 
 
 def unit_pack_path(family, identity):
@@ -54,7 +57,29 @@ def unit_pack_path(family, identity):
     if family not in UNIT_PACK_FAMILIES:
         raise ValueError(f"unknown kernel unit pack family {family!r}")
     from woof.kernel_pack import digest
-    return DEFAULT_PACK.parent / "kernel-packs" / (family + "-" + digest(identity) + ".json.xz")
+    return _companion_pack(family + "-" + digest(identity) + ".json.xz")
+
+
+def _companion_pack(filename):
+    """``kernel-packs/<filename>`` in gpuwm-kernels, else in gpuwm-kernels-startup.
+
+    The two companions split one set of compiler-bound files by size (each
+    wheel stays under PyPI's 100 MB file limit); which one holds a file moves
+    bytes only. Explicit/custom packs keep their own folder.
+    """
+    local = DEFAULT_PACK.parent / "kernel-packs" / filename
+    if DEFAULT_PACK != _default_pack_path() or local.is_file():
+        return local
+    try:
+        from gpuwm_kernels_startup import data_path
+    except ModuleNotFoundError as error:
+        if error.name != "gpuwm_kernels_startup":
+            raise
+        root = Path(__file__).resolve().parents[1]
+        startup = root / "gpuwm-kernels-startup" / "gpuwm_kernels_startup" / "data" / "kernel-packs" / filename
+    else:
+        startup = data_path() / "kernel-packs" / filename
+    return startup if startup.is_file() else local
 
 
 def gfdleta_pack_path(identity):
@@ -175,6 +200,10 @@ def compiler_identity():
     import cupy
     from cupy.cuda import compiler
     from woof.certify.compile_platform import nvrtc_library
+    if "torch" in sys.modules:
+        # PyTorch's NVRTC of another CUDA major would be bound here: refused by name (woof.nvrtc_pairing).
+        from woof.nvrtc_pairing import refuse_mismatched_nvrtc
+        refuse_mismatched_nvrtc(where="woof kernel compiler")
 
     # getVersion loads NVRTC without compiling a probe or using a device.
     version = list(compiler._get_nvrtc_version())
@@ -306,6 +335,12 @@ class Pack:
         if not requested:
             for family in UNIT_PACK_FAMILIES:
                 extra_path = unit_pack_path(family, measured)
+                if family == "firstrun" and identity is None:
+                    # The whole first-run pack, a pinned release asset staged
+                    # on demand (woof.kernel_images), stands in for the
+                    # wheel's trimmed one; without it the trimmed one serves.
+                    from woof.kernel_images import bundle_path
+                    extra_path = bundle_path(measured) or extra_path
                 if not extra_path.is_file():
                     continue
                 extra = Pack(extra_path, identity=measured)
@@ -577,6 +612,8 @@ def _bridge(cp, pack):
         if getattr(previous, "_gpuwm_aot_bridge", False):
             return
         previous = getattr(previous, "__wrapped__", None)
+    # Below the raw bridge (installed next) and the kernel plan's funnel.
+    _install_compile_counter(compiler)
     original = compiler._compile_with_cache_cuda
     def loading(*args, **kwargs):
         bound = dict(zip(_FIELDS, args))
@@ -776,6 +813,16 @@ def _install_recorder():
 
 
 _EVENTS = []
+#: Images served from a pack ("aot") and programs NVRTC really compiled ("jit"), per thread: the kernel plan loads
+#: modules on several threads at once, and each module's progress event counts only its own thread's requests.
+_COUNTS = threading.local()
+
+
+def _count(source):
+    counts = getattr(_COUNTS, "value", None)
+    if counts is None:
+        counts = _COUNTS.value = {"aot": 0, "jit": 0}
+    counts[source] += 1
 
 
 def mark(source, module_key, seconds, *, reason=None):
@@ -783,6 +830,51 @@ def mark(source, module_key, seconds, *, reason=None):
     with _BRIDGE_LOCK:
         _EVENTS.append({"source": source, "module_key": module_key,
                         "seconds": seconds, "reason": reason})
+    if source == "aot":
+        # A "jit" mark is the route's verdict, not a compile: its fall-through can
+        # still load CuPy's disk cache or a raw-route image.  Compiles are counted
+        # where NVRTC is called (_install_compile_counter, count_compile).
+        _count("aot")
+
+
+def count_compile():
+    """One program compiled by NVRTC for this thread (in this process or a kernel-plan compile worker)."""
+    _count("jit")
+
+
+def _install_compile_counter(compiler):
+    """Count, per thread, every call that reaches CuPy's NVRTC compile under the image bridges."""
+    previous = compiler._compile_using_nvrtc_no_warning
+    while previous is not None:
+        if getattr(previous, "_gpuwm_nvrtc_counter", False):
+            return
+        previous = getattr(previous, "__wrapped__", None)
+    original = compiler._compile_using_nvrtc_no_warning
+
+    def counted(*args, **kwargs):
+        result = original(*args, **kwargs)
+        _count("jit")
+        return result
+    counted._gpuwm_nvrtc_counter = True
+    counted.__wrapped__ = original
+    compiler._compile_using_nvrtc_no_warning = counted
+
+
+def bridge_counts():
+    """``{"aot": served, "jit": compiled}`` so far on this thread, or None while the image bridge's compile counter
+    is not on CuPy's NVRTC route.
+
+    The compile progress events (woof.kernel_compile_notice) read these: an image served from a pack is still
+    written to the kernel cache, so counting cache files said "compiling GPU kernels" for modules that compiled
+    nothing (3.0.8).
+    """
+    compiler = sys.modules.get("cupy.cuda.compiler")
+    route = getattr(compiler, "_compile_using_nvrtc_no_warning", None)
+    while route is not None and not getattr(route, "_gpuwm_nvrtc_counter", False):
+        route = getattr(route, "__wrapped__", None)
+    if route is None:
+        return None
+    return dict(getattr(_COUNTS, "value", None) or {"aot": 0, "jit": 0})
 
 
 def receipt():

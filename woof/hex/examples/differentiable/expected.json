@@ -41,7 +41,7 @@
                                        "near-ground-moisture": "INSIDE (8.51e-04 from 1)", "smooth-draw": "UNRESOLVED"},
                         "card_peak_mib": 60734, "host_peak_mib": 73994, "seconds": 271.9,
                         "note": "read on one RTX PRO 6000 Blackwell through this command on its own 1-step window (12 minutes) at eight step sizes a factor of two apart, as docs/differentiable/LIMITS.md gives it; --steps 3 ends NOT PASSED (UNRESOLVED), --steps 2 FAIL (descent OUTSIDE)"},
-      "adjoint-test --row hrrrv5-full-x1.40962": {"exit": 0, "last_line_starts": "PASS: 3 directions resolved, each inside the bar",
+      "adjoint-test --row hrrrv5-full-x1.40962": {"this_release": "offered: its cloud tangent runs in double precision and its 8-direction dot test reads no drift on this release (CHANGELOG.md); the numbers below are an earlier build's", "exit": 0, "last_line_starts": "PASS: 3 directions resolved, each inside the bar",
                         "boundary_layer": "floored (this row's default)",
                         "bump_dot": 1.830e-09, "fd": 1.266e-04, "taylor": 1.266e-04, "whole_state_dot": 1.686e-08,
                         "directions": {"bump": "INSIDE (1.27e-04 from 1)", "descent": "INSIDE (1.38e-03 from 1)",

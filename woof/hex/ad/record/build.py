@@ -68,7 +68,12 @@ def build(force: bool = False, quiet: bool = False) -> dict:
     native = env.NATIVE
     commands = [
         [cc, "-O2", "-shared", "-fPIC", "-Wall", "-Wno-unused-function", "-Wno-deprecated-declarations",
-         f"-I{cupti_include}", f"-I{root / 'include'}", str(native / "driver_trace_cupti_held.c"),
+         f"-I{cupti_include}", f"-I{root / 'include'}",
+         *([f"-I{inc}"] if not (root / "include" / "crt" / "host_defines.h").is_file()
+           and (inc := next((c for c in (Path("/usr/local/cuda/include"),
+                             Path(shutil.which("nvcc")).resolve().parent.parent / "include" if shutil.which("nvcc") else None)
+                             if c is not None and (c / "crt" / "host_defines.h").is_file()), None)) is not None else []),
+         str(native / "driver_trace_cupti_held.c"),
          "-o", str(tmp / "recorder.so"), str(libcupti), f"-Wl,-rpath,{libcupti.parent}",
          "-ldl", "-lpthread", "-lz", "-lcrypto"],
         [cc, "-O2", "-shared", "-fPIC", str(native / "observe_cublas_geam.c"), "-o", str(tmp / "cublas-observer.so"),

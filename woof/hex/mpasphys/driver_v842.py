@@ -123,6 +123,13 @@ CORRECTIONS_V842: Mapping[str, Mapping[str, Any]] = MappingProxyType({
                           "owner": _LBC_OWNER,
                           "what": "every boundary file must carry its own valid time"},
             "breakage": "a first-guess file of another valid time is accepted for a boundary time"},
+    "IN6": {"slots": {}, "owners": {},
+            "hex_route": {"route": "lbc", "slot": "lateral_boundary", "lives": "engine (rw_mpas_lbc --physics-mode)",
+                          "owner": _LBC_OWNER,
+                          "what": "first-guess relative humidity below zero read as zero before the vertical pass"},
+            "breakage": "the sixteen-point horizontal stencil returns relative humidity below zero beside air at "
+                        "0 %, and the boundary files carry negative water vapour, with the density and theta_m "
+                        "built from it"},
     # WB3 (cluster mpas-water-budget): precip_to_MPAS divides rho_p by (1+qv), but microphysics_from_MPAS
     # already made rho_p the DRY density (zz*rho_zz), so precipitable water is 0.6 % low on average.  Every
     # microphysics implementation computes the diagnostic, so every one must declare it.

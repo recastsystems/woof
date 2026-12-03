@@ -119,9 +119,12 @@ def test_a_named_shallower_ladder_is_the_deepest_one_that_fits(
     named_any = False
     # 4.6, 5 and 5.5 GiB since the 3.0.0 kernel set: its grid-independent
     # envelope (2.88 GiB + the 0.50 GiB margin) leaves a 4 or 4.5 GiB card
-    # no budget for any layout, which is a different refusal; these three
-    # still reach the minimum layout and name 12, 12 and 12-3-1.
-    for vram in ("4.6", "5", "5.5"):
+    # no budget for any layout, which is a different refusal.  4.6, 5 and 5.1
+    # since HAILCAST's column arrays left its per-thread frame
+    # (fix/308-memory-leftovers): the 0.5 km nest's backing store shrank, so
+    # the deep ladder fits from 5.2 GiB; read at 0.1 GiB steps from 4.6 to
+    # 5.5, these three reach the minimum layout and name 12, 12-3-1, 12-3-1.
+    for vram in ("4.6", "5", "5.1"):
         rc, message = _run("12-3-1-0.5", vram, tmp_path / f"deep-{vram}.toml")
         # Watched firing: the minimum-layout memory refusal on every card.
         assert rc == 2, message

@@ -14,6 +14,15 @@ from woof.nwpsuite.hardware import box_from_check
 from woof.nwpsuite.planner import plan_suite
 from woof.nwpsuite.registry import DATA, ROOT, Registries, SuiteRefusal
 from woof.nwpsuite.validator import load_suite, validate_suite
+from woof.nwpsuite import overlay
+
+
+@pytest.fixture(autouse=True)
+def shipped_tables_only(monkeypatch):
+    """These checks read the shipped tables: an overlay installed beside woof (overlay.py) adds rows the
+    numbers below do not count, so in-process planning here sees none."""
+    monkeypatch.setattr(overlay, 'installed', lambda: ())
+
 
 def example(count=2):
     return load_suite(ROOT / f'configs/suites/us-{count}box.toml')
@@ -384,3 +393,155 @@ def test_every_table_citation_resolves_inside_the_shipped_tree():
         for value in re.findall(re.escape(anchor) + r'[A-Za-z0-9.-]+', template.read_text(encoding='utf-8')):
             check(value, template.name)
     assert cited == set(receipts)
+
+
+# An overlay (woof/nwpsuite/overlay.py) is rows a separately installed package adds to the shipped tables.
+# The document below is a test fixture with made-up rows; it exercises every table an overlay may touch.
+TEST_METHOD = 'overlay-test-method'
+
+
+def _overlay_file(tmp_path, rows=None):
+    document = {
+        'schema': overlay.SCHEMA,
+        'tables': {
+            'suite.v1.schema.json': {
+                'properties': {'system': {'items': {'properties': {'da': {'properties': {'method': {'enum': [TEST_METHOD]}}}}}}},
+                '$defs': {'patch': {'properties': {'da': {'properties': {'method': {'enum': [TEST_METHOD]}}}}}}},
+            'shapes.v1.json': {'shapes': {'global-uniform': {'da_methods': [TEST_METHOD]}}},
+            'receipts.v1.json': {'receipts': {'overlay-test-receipt': {
+                'kind': 'measured', 'date': '2026-01-01', 'what': 'a test fixture', 'build': 'test',
+                'values': {'startup_s': 600, 'host_memory_mib': 1024},
+                'used_by': ['rates:overlay-test-solve', 'references:obs/overlay-test-obs']}}},
+            'rates.v1.json': {'rates': [{
+                'id': 'overlay-test-solve', 'shape': 'global-uniform', 'grid': 'x1.655362',
+                'card_model': 'NVIDIA RTX PRO 6000 Blackwell Server Edition', 'cards': 0, 'build': 'test',
+                'stepping_s_per_fh': None, 'all_in_s_per_fh': 0, 'startup_s': 600, 'peak_mib_per_card': 0,
+                'kind': 'M', 'source': 'woof/data/nwpsuite/receipts.v1.json#overlay-test-receipt',
+                'role': 'da-solve', 'host_memory_mib': 1024}]},
+            'references.v1.json': {'registries': {'obs': {'overlay-test-obs': {
+                'source': 'woof/data/nwpsuite/receipts.v1.json#overlay-test-receipt'}}}},
+            'regions.v1.json': {'regions': {'US': {'sources': {'obs_da': ['overlay-test-obs']}}}},
+        },
+        'templates': {'agency-2box': {'system': [{'id': 'global-det', 'da': {
+            'method': TEST_METHOD, 'mode': 'shadow', 'mesh': 'x1.655362', 'every': '6h', 'backend': ['cpu'],
+            'b_from': 'global-ens', 'obs': ['overlay-test-obs']}}]}},
+    }
+    document.update(rows or {})
+    path = tmp_path / 'overlay.json'
+    path.write_text(json.dumps(document), encoding='utf-8')
+    return path
+
+
+class _EntryPoint:
+    """An installed package's entry point in the overlay group, as importlib.metadata gives it."""
+
+    def __init__(self, value):
+        self.name, self.value, self._value = 'test-package', 'test_package:OVERLAY', value
+
+    def load(self):
+        return self._value
+
+
+@pytest.fixture
+def discovered(monkeypatch):
+    """Overlay discovery that sees only this test's entry points (none from the environment running the tests)."""
+    import importlib.metadata
+    monkeypatch.undo()  # the shipped-tables fixture above, lifted for these checks
+    points = []
+    monkeypatch.setattr(importlib.metadata, 'entry_points',
+                        lambda **kw: list(points) if kw.get('group') == overlay.GROUP else [])
+    monkeypatch.delenv(overlay.ENVIRONMENT, raising=False)
+    overlay.refresh()
+    yield points
+    overlay.refresh()
+
+
+@pytest.fixture
+def installed_overlay(discovered, tmp_path):
+    discovered.append(_EntryPoint(_overlay_file(tmp_path)))
+    overlay.refresh()
+
+
+def test_the_shipped_tables_name_no_method_beyond_none():
+    """The public tables are complete without any overlay: every method a shape accepts is in the schema."""
+    schema = json.loads((DATA / 'suite.v1.schema.json').read_text(encoding='utf-8'))
+    enum = schema['properties']['system']['items']['properties']['da']['properties']['method']['enum']
+    assert enum == schema['$defs']['patch']['properties']['da']['properties']['method']['enum'] == ['none']
+    assert all(row['da_methods'] == ['none'] for row in Registries().shapes.values())
+    for template in (DATA / 'templates').glob('*.toml'):
+        rows = load_suite(template)['system']
+        assert all(row.get('da', {}).get('method', 'none') == 'none' for row in rows), template.name
+    assert not [job for job in plan_suite(example())['jobs'] if job['phase'] == 'da-shadow']
+
+
+def test_an_installed_overlay_adds_rows_through_the_shared_path(installed_overlay):
+    registries = Registries()
+    assert TEST_METHOD in registries.shapes['global-uniform']['da_methods']
+    assert 'overlay-test-obs' in registries.catalog['obs']
+    assert registries.region('US')['sources']['obs_da'] == ['overlay-test-obs']
+    assert [row['id'] for row in registries.rates() if row.get('role') == 'da-solve'] == ['overlay-test-solve']
+    suite = example()
+    row = next(r for r in suite['system'] if r['id'] == 'global-det')
+    assert row['da']['method'] == TEST_METHOD
+    plan = plan_suite(suite)
+    assert plan['admitted'], plan['refusals']
+    shadows = [job for job in plan['jobs'] if job['phase'] == 'da-shadow']
+    assert shadows and all(job['cpu_solve_seconds'] == 600 for job in shadows)
+    row['da']['backend'] = ['cuda:4']
+    assert any('solve backend' in r['reason'] for r in plan_suite(suite)['refusals'])
+
+
+def test_without_the_overlay_its_method_is_refused_by_the_schema(tmp_path):
+    path = tmp_path / 'suite.toml'
+    path.write_text('schema="gpuwm.suite.v1"\nname="test"\nregion="US"\nextends="template:agency-2box"\n'
+                    '[[system]]\nid="global-det"\nda={method="' + TEST_METHOD + '"}\n')
+    with pytest.raises(SuiteRefusal, match=TEST_METHOD):
+        load_suite(path)
+
+
+def test_overlay_rows_do_not_reach_a_named_registry_copy(installed_overlay, tmp_path):
+    target = tmp_path / 'registries'
+    shutil.copytree(DATA, target)
+    assert Registries(target).shapes['global-uniform']['da_methods'] == ['none']
+    assert TEST_METHOD in Registries().shapes['global-uniform']['da_methods']
+
+
+@pytest.mark.parametrize('rows,text', [
+    ('re-price', 'would change'),
+    ({'tables': {'unknown.v1.json': {}}}, 'does not ship'),
+    ({'templates': {'no-such-template': {}}}, 'does not ship'),
+    ({'schema': 'something-else'}, 'is not a'),
+    ({'extra': 1}, 'unknown keys'),
+])
+def test_an_overlay_that_alters_or_misnames_a_shipped_row_refuses(discovered, tmp_path, monkeypatch, rows, text):
+    document = json.loads(_overlay_file(tmp_path).read_text(encoding='utf-8'))
+    if rows == 're-price':
+        # A row whose id the shipped rates carry merges into it; a different card count is a change, refused.
+        shipped = next(row for row in Registries().rates() if row.get('role') == 'da-forecast')
+        rows = {'tables': dict(document['tables'], **{'rates.v1.json': {'rates': [
+            {'id': shipped['id'], 'cards': shipped['cards'] + 1}]}})}
+    document.update(rows)
+    path = tmp_path / 'bad-overlay.json'
+    path.write_text(json.dumps(document), encoding='utf-8')
+    monkeypatch.setenv(overlay.ENVIRONMENT, str(path))
+    overlay.refresh()
+    with pytest.raises(SuiteRefusal, match=text):
+        load_suite(ROOT / 'configs/suites/us-2box.toml')
+
+
+def test_a_file_named_in_the_environment_is_read_like_an_entry_point(discovered, tmp_path, monkeypatch):
+    path = _overlay_file(tmp_path)
+    monkeypatch.setenv(overlay.ENVIRONMENT, str(path))
+    overlay.refresh()
+    assert [origin for origin, _ in overlay.installed()] == [str(path)]
+    assert TEST_METHOD in Registries().shapes['global-uniform']['da_methods']
+
+
+def test_an_entry_point_that_cannot_load_refuses_by_name(discovered):
+    class Broken(_EntryPoint):
+        def load(self):
+            raise ImportError('a half-installed package')
+    discovered.append(Broken(None))
+    overlay.refresh()
+    with pytest.raises(SuiteRefusal, match='test-package.*could not be loaded'):
+        Registries()

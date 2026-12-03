@@ -49,16 +49,17 @@ noahmp_bareflux_options.cuh, noahmp_fluxprep.cu, noahmp_leaves.cu,
 noahmp_radiation.cu, noahmp_snow.cu, noahmp_soilwater.cu, noahmp_vegeflux.cu,
 noahmp_vegprecip.cu, noahmp_water.cu, noahmp_water_options.cuh, p3_gnu239.cuh,
 rrtmg_lw.cu, rrtmg_sw.cu, rrtmgp_libm.cuh, thompson_aerosol_libm.cuh,
-tiedtke_support.cuh, vert_interp.cu. FDLIBM audited carriers (31 files):
+tiedtke_support.cuh, vert_interp.cu. FDLIBM audited carriers (32 files):
 atan_scalar_flt32.cuh, dudhia_sw.cu, flt32_log10_tanh.cuh,
 gf_wrf_normalization.cuh, km5_math.cuh, log10_flt32.cuh, mynn_libm.cuh,
 mynn_pbl.cu, mynn_surface_libm.cuh, noahmp_bareflux.cu, noahmp_energy.cu,
-noahmp_fluxprep.cu, noahmp_glacier.cu, noahmp_leaves.cu, noahmp_vegeflux.cu,
-nssl2_diagnostics.cu, nssl2_shape_diagnostics.cu, p3_gnu239.cuh,
-portable_libm64.cuh, ruc.cu, scalar_atan.cuh, sfclay.cu, sfclay_classic.cuh,
-shinhong.cu, tempo/tempo_common.cuh, tempo325/tempo_common.cuh,
-terrain_drag.cu, thompson_aerosol_libm.cuh, thompson_classic.cu,
-thompson_fork.cu, ysu_480_topo.cuh.
+noahmp_fluxprep.cu, noahmp_gfs/noahmp_gfs_gen.cuh, noahmp_glacier.cu,
+noahmp_leaves.cu, noahmp_vegeflux.cu, nssl2_diagnostics.cu,
+nssl2_shape_diagnostics.cu, p3_gnu239.cuh, portable_libm64.cuh, ruc.cu,
+scalar_atan.cuh, sfclay.cu, sfclay_classic.cuh, shinhong.cu,
+tempo/tempo_common.cuh, tempo325/tempo_common.cuh, terrain_drag.cu,
+thompson_aerosol_libm.cuh, thompson_classic.cu, thompson_fork.cu,
+ysu_480_topo.cuh.
 
 The wrf_vi_pressure_log helper in vert_interp.cu uses glibc_flt32.cuh's Arm
 logf tables and reproduces its range reduction and polynomial with fused

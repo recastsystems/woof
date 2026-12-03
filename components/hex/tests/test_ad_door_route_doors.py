@@ -151,7 +151,7 @@ def test_the_route_words_reach_every_window_and_name_the_answer_checks_key(tmp_p
 def test_the_readme_says_what_the_first_command_checks_and_what_passes():
     """The 12 km section names the default route, its needs from the table, the PASS and what the PASS does not cover."""
     from pathlib import Path
-    readme = ((Path(d.__file__).resolve().parents[2] / "components" / "hex") / "README.md").read_text(encoding="utf-8")
+    readme = ((Path(d.__file__).resolve().parents[2] / "components" / "hex") / "docs/differentiable/hrrrv5-reference.md").read_text(encoding="utf-8")
     section = readme[readme.index("**The 12 km example: first"):readme.index("**The 3 km storm example.**")]
     row = _table()["rows"][Q12]
     need = d.row_boundary_layer(row)["routes"]["tape-free"]["need_free_mib"]

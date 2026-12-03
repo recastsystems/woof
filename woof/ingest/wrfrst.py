@@ -343,6 +343,13 @@ WRFRST_DISPOSITIONS: Mapping[str, Disposition] = MappingProxyType({
                          "ALSWNIRDIF"),
             lambda c: int(c.sf_surface_physics) == 4),
     **_rows(_READ, "held aerosol optical diagnostics", ("AODTOT", "AOD5502D", "ANGEXP2D", "AERSSA2D", "AERASY2D")),
+    # The bucket counters (30e8bf8a16) lost this row in a later merge, so a
+    # native restart holding a nonzero I_RAINC was refused as unclassified
+    # and the scratch fill below found no restored field.
+    **_rows(_READ, "native integer water/energy carry counters, retained bitwise",
+            tuple('I_'+name for name in ('RAINC','RAINNC',
+                *('AC'+side+suffix for side in ('SW','LW')
+                  for suffix in ('UPT','UPTC','DNT','DNTC','UPB','UPBC','DNB','DNBC'))))),
     **_rows(_READ, "radiation flux accumulations, continued from the "
             "restart as wrf.exe continues them",
             ("ACSWUPT", "ACSWUPTC", "ACSWDNT", "ACSWDNTC", "ACSWUPB",
@@ -1173,6 +1180,11 @@ from woof.core.misc_buckets import COUNTERS as BUCKET_COUNTERS
 SCRATCH_SOURCES = MappingProxyType({
     **{k:k.upper() for k in ("afwa_hail","afwa_llws","afwa_tornado","tcoli_max","grpl_flx_max")},
     **{f"afwa_{k}":k.upper() for k in ("midrh_min_old","tornado_mask","tornado_dur")},
+    # AFWA severe (2085386361) shares the NWP history maxima; with
+    # nwp_diagnostics = 0 they had no source, so a native warm start of an
+    # afwa_severe_opt = 1 run was refused for unmapped carriers.  WRF's
+    # restart carries them (Registry.EM_COMMON:2081-2093, rh), read below.
+    **{k: k.upper() for k in ("wspd10max", "w_up_max", "w_dn_max", "w_mean")},
     **{name:name.upper() for name in BUCKET_COUNTERS},
     **{name: name.upper() for name in ('prec_acc_c','prec_acc_nc','snow_acc_nc')},
     **{name: name.upper() for name in (

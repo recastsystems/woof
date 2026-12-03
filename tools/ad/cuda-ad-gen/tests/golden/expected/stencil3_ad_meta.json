@@ -1,0 +1,18 @@
+{
+  "source": "tools/ad/cuda-ad-gen/tests/golden/stencil3.cu",
+  "source_sha256": "0000000000000000000000000000000000000000000000000000000000000000",
+  "scalar_type": "real",
+  "kernels": [
+    {
+      "name": "stencil3",
+      "tl_name": "stencil3_tl",
+      "ad_name": "stencil3_ad",
+      "args": [
+        {"name": "f", "type": "real", "role": "in", "array_id": 0},
+        {"name": "tend", "type": "real", "role": "inout", "array_id": 1},
+        {"name": "k", "type": "real", "role": "passive_scalar"},
+        {"name": "n", "type": "int", "role": "passive_scalar"}
+      ]
+    }
+  ]
+}

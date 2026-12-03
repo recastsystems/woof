@@ -18,6 +18,21 @@ pub const PRODUCTS: &[(&str, CanonicalField)] = &[
     ("snow_depth_change", CanonicalField::SnowDepthChange),
 ];
 
+/// The products of [`PRODUCTS`] that are integrated over a run's consecutive frames (every window, and the depth
+/// change from the start), so a store kept hour by hour, handed one frame a call, cannot make them. The standing
+/// snow depth (`snow_depth_total`, the land surface's SNOWH) is the frame's own and is made from one frame.
+/// THE BREAKAGE THIS PREVENTS (globe card gate, 26 Nov 2026): the standing depth was left out of every hour of a hex
+/// store with the windows, so the globe never drew snow depth.
+pub(crate) fn integrated_products() -> Vec<&'static str> {
+    PRODUCTS.iter().filter(|(_, field)| is_integrated(*field)).map(|(name, _)| *name).collect()
+}
+
+/// Whether a product of [`PRODUCTS`] reads frames other than its own (see [`integrated_products`]); an import
+/// collects the neighbouring history frames only for these.
+pub(crate) fn is_integrated(field: CanonicalField) -> bool {
+    field != CanonicalField::SnowDepth
+}
+
 /// Owned by one import, never shared between jobs or source snapshots.
 /// Retains only the latest cumulative plane and liquid counter.
 #[derive(Default)]

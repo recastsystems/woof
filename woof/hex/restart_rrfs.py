@@ -22,7 +22,10 @@ import numpy as np
 
 from .streams_rrfs import Stream, field_definition, registry_stream
 # The RRFS fork keeps the init's initial_time exactly as v8.4.2 does (MPAS-Model-rrfs mpas_atm_core.F:283-295).
-from .restart_v842 import initial_time_or_blank, time_units
+from time import perf_counter
+
+from .restart_v842 import (initial_time_or_blank, time_units, RawHandoff, _handoff_root, _HANDOFF_PREFIX,
+                           _publish_stream, _stage, require_asked_codec)
 from .engines import EngineSpec, resolve
 from . import history_compression
 
@@ -85,6 +88,10 @@ def _call(request: dict, directory: Path) -> dict:
     response = json.loads(result.stdout)
     if response.get('schema') != 'mpas-native-stream/v1':
         raise ValueError('stream bridge ABI mismatch')
+    # THE BREAKAGE THIS PREVENTS (hex 0.7.0, 30 Nov 2026): this fork's writer (hrrrv5 and the RRFS suites) never asked
+    # the bridge which codec it wrote, so --history-codec deflate-fast on a bridge without the codec was written as
+    # zlib level 1 with no word (LA 937 m hrrrv5: history files 10 % larger than the default's, run rc 0).
+    require_asked_codec(request, response)
     return response
 
 
@@ -105,7 +112,8 @@ def write_stream(path: str | Path, stream: Stream | str, mesh: object,
                  update_global_attrs: bool = True,
                  field_attrs: Mapping[str, Mapping[str, Any]] | None = None,
                  registry_attributes: bool = True,
-                 extra_fields: Mapping[str, Any] | None = None) -> Path:
+                 extra_fields: Mapping[str, Any] | None = None,
+                 omit_fields=()) -> Path:
     """RRFS MPAS-Model-rrfs/src/core_atmosphere/Registry.xml:498-1332, strict stream snapshot.
 
     Every active field is required. Arrays are handed over in their named
@@ -118,12 +126,20 @@ def write_stream(path: str | Path, stream: Stream | str, mesh: object,
     drives either contract: input-file attributes after the Registry's, the Registry attributes
     themselves, and variables the Registry does not declare (name -> (float32 array, axes without
     Time, units)) after the stream's own.
+
+    ``omit_fields``: fields without a Time axis that this file leaves out because the stream's first file holds
+    them (mpasphys.history_static, "static once"); a field with a Time axis is refused.
     """
     from .output import HistoryField
     if isinstance(stream, str): stream = registry_stream(stream, physics=physics)
     if 'output' not in stream.options['type'].split(';'):
         raise ValueError(f'{stream.name}: not an output stream')
     names = stream.fields(active_packages, physics=physics, streams=streams)
+    if omit_fields:
+        from .mpasphys.history_static import check
+        for name in omit_fields:
+            check(stream.name, name, stream.field_definition(name, physics=physics))
+        names = [n for n in names if n not in omit_fields]
     if not names:
         raise ValueError(f'{stream.name}: stream is inactive or has no fields')
     path = Path(path).expanduser().resolve()
@@ -148,8 +164,13 @@ def write_stream(path: str | Path, stream: Stream | str, mesh: object,
     if missing: raise ValueError(f'{stream.name}: missing active native fields: {", ".join(missing)}')
     scratch_root = Path(scratch) if scratch else path.parent
     scratch_root.mkdir(parents=True,exist_ok=True)
-    with tempfile.TemporaryDirectory(prefix='.mpas-stream-',dir=scratch_root) as temporary:
-        stage=Path(temporary); variables=[]
+    # The raw words wait in memory, placed on several cores (restart_v842.RawHandoff names the cost): this
+    # contract wrote them one after another to the output disk, where the bridge read them back.
+    handoff_root = _handoff_root(fields, scratch_root)
+    with tempfile.TemporaryDirectory(prefix='.mpas-stream-',dir=scratch_root) as temporary, \
+         tempfile.TemporaryDirectory(prefix=f'{_HANDOFF_PREFIX}p{os.getpid()}-',dir=handoff_root) as raw:
+        stage=Path(temporary); handoff_dir=Path(raw); variables=[]
+        words=RawHandoff(); began=perf_counter()
         for index,name in enumerate(names):
             definition=stream.field_definition(name,physics=physics)
             logical_dims=tuple(definition['dimensions'])
@@ -199,6 +220,11 @@ def write_stream(path: str | Path, stream: Stream | str, mesh: object,
                     dims=tuple(dims)
                     if len(dims)!=array.ndim or len(set(dims))!=len(dims):
                         raise ValueError(f'{name}: supply explicit HistoryField dimensions for shape {array.shape}')
+                    if array.ndim>1 and array.flags.f_contiguous and not array.flags.c_contiguous:
+                        # A column-major array is handed over as it lies in memory, under its axes reversed:
+                        # the bridge permutes named axes, so the file is the one its row-major copy gives
+                        # (restart_v842.RawHandoff: no transposing copy on the writer thread).
+                        array=array.T; dims=tuple(reversed(dims))
                     if set(dims)-set(logical_dims) or set(logical_dims)-{'Time'}-set(dims):
                         raise ValueError(f'{name}: input axes {dims} disagree with Registry {logical_dims}')
                     for dim,size in zip(dims,array.shape):
@@ -206,9 +232,8 @@ def write_stream(path: str | Path, stream: Stream | str, mesh: object,
                             raise ValueError(f'{name}: {dim}={size} differs from authority {sizes[dim]}')
                         sizes[dim]=int(size)
                     # Raw contiguous host handoff; native file encoding is Rust.
-                    handoff=stage/f'field-{index}.raw'
-                    array.tofile(handoff)
-                    variable.update(filename=str(handoff),shape=array.shape,input_dimensions=dims,input_dtype=input_dtype,
+                    handoff=words.place(array,handoff_dir/f'field-{index}.raw')
+                    variable.update(filename=handoff,shape=array.shape,input_dimensions=dims,input_dtype=input_dtype,
                                     connectivity_offset=1 if name in converted else 0)
             variables.append(variable)
         for offset,(name,(array,dims,units)) in enumerate((extra_fields or {}).items()):
@@ -223,12 +248,11 @@ def write_stream(path: str | Path, stream: Stream | str, mesh: object,
                 sizes[dim]=int(size)
             order=('nVertLevels','nVertLevelsP1','nSoilLevels','nCells')
             logical=tuple(sorted(dims,key=lambda d:order.index(d) if d in order else 9))+('Time',)
-            handoff=stage/f'extra-{offset}.raw'
-            array.tofile(handoff)
+            handoff=words.place(array,stage/f'extra-{offset}.raw')
             variables.append({'name':name,'dtype':'f8' if precision=='double' else 'f4',
                               'dimensions':tuple(reversed(logical)),
                               'attrs':_json_attrs({'units':str(units),'long_name':name}),
-                              'filename':str(handoff),'shape':array.shape,'input_dimensions':dims,
+                              'filename':handoff,'shape':array.shape,'input_dimensions':dims,
                               'input_dtype':'f4','connectivity_offset':0})
         used={d for v in variables for d in v['dimensions']}
         absent=used-set(sizes)
@@ -264,23 +288,17 @@ def write_stream(path: str | Path, stream: Stream | str, mesh: object,
         compression=history_compression.for_stream(stream.name,stream.options,append=append,record_index=record_index)
         if compression is not None:
             request['compression']=compression
+        # Every raw file is complete before the bridge starts (it maps them).
+        words.flush()
+        _stage('prepare_seconds',perf_counter()-began); began=perf_counter()
         _call(request,stage)
+        _stage('bridge_seconds',perf_counter()-began); began=perf_counter()
         with staged.open('rb') as handle: os.fsync(handle.fileno())
-        # Publish on the destination filesystem even when scratch is elsewhere.
-        with tempfile.NamedTemporaryFile(prefix=f'.{path.name}.',dir=path.parent,delete=False) as publish:
-            publish_path=Path(publish.name)
-            with staged.open('rb') as handle: shutil.copyfileobj(handle,publish)
-            publish.flush(); os.fsync(publish.fileno())
-        try:
-            if mode=='never_modify':
-                os.link(publish_path,path)
-                publish_path.unlink()
-            else: os.replace(publish_path,path)
-            directory_fd=os.open(path.parent,os.O_RDONLY)
-            try: os.fsync(directory_fd)
-            finally: os.close(directory_fd)
-        finally:
-            publish_path.unlink(missing_ok=True)
+        # The durable staged file takes its name on the destination filesystem; it is copied only when the
+        # scratch is on another device (restart_v842._publish_stream).  THE COST THIS REMOVES: every frame of
+        # this contract was read back and written a second time beside its target, then synced again.
+        _publish_stream(staged, path, mode)
+        _stage('publish_seconds',perf_counter()-began)
     if done_marker_enabled(stream): write_done_marker(path)
     return path
 

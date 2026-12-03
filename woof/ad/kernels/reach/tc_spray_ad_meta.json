@@ -1,0 +1,67 @@
+{
+  "source": "gpuwm/core/kernels/tc_spray.cu",
+  "source_sha256": "6cb7aaa9a5b813becb9b93856d2318f665b29f377c74fea39eda374295c12f9f",
+  "scalar_type": "float",
+  "kernels": [
+    {
+      "name": "tc_barr",
+      "tl_name": "tc_barr_tl",
+      "ad_name": "tc_barr_ad",
+      "args": [
+        {"name": "t", "type": "float", "role": "in", "array_id": 0},
+        {"name": "q", "type": "float", "role": "in", "array_id": 1},
+        {"name": "p", "type": "float", "role": "in", "array_id": 2},
+        {"name": "ts", "type": "float", "role": "in", "array_id": 3},
+        {"name": "u", "type": "float", "role": "in", "array_id": 4},
+        {"name": "v", "type": "float", "role": "in", "array_id": 5},
+        {"name": "land", "type": "float", "role": "in", "array_id": 6},
+        {"name": "lake", "type": "float", "role": "in", "array_id": 7},
+        {"name": "ice", "type": "float", "role": "in", "array_id": 8},
+        {"name": "pars", "type": "float", "role": "in", "array_id": 9},
+        {"name": "dz", "type": "float", "role": "in", "array_id": 10},
+        {"name": "ust", "type": "float", "role": "in", "array_id": 11},
+        {"name": "z0", "type": "float", "role": "in", "array_id": 12},
+        {"name": "invl", "type": "float", "role": "in", "array_id": 13},
+        {"name": "flhc", "type": "float", "role": "in", "array_id": 14},
+        {"name": "flqc", "type": "float", "role": "in", "array_id": 15},
+        {"name": "qs", "type": "float", "role": "in", "array_id": 16},
+        {"name": "hs", "type": "float", "role": "in", "array_id": 17},
+        {"name": "phase", "type": "float", "role": "in", "array_id": 18},
+        {"name": "diss", "type": "float", "role": "in", "array_id": 19},
+        {"name": "slope", "type": "float", "role": "in", "array_id": 20},
+        {"name": "hfx", "type": "float", "role": "inout", "array_id": 21},
+        {"name": "qfx", "type": "float", "role": "out"},
+        {"name": "lh", "type": "float", "role": "inout", "array_id": 22},
+        {"name": "ds", "type": "float", "role": "inout", "array_id": 23},
+        {"name": "dl", "type": "float", "role": "inout", "array_id": 24},
+        {"name": "flags", "type": "float", "role": "out"},
+        {"name": "n", "type": "int", "role": "passive_scalar"}
+      ]
+    },
+    {
+      "name": "tc_bao",
+      "tl_name": "tc_bao_tl",
+      "ad_name": "tc_bao_ad",
+      "args": [
+        {"name": "t", "type": "float", "role": "in", "array_id": 0},
+        {"name": "q", "type": "float", "role": "in", "array_id": 1},
+        {"name": "p", "type": "float", "role": "in", "array_id": 2},
+        {"name": "ts", "type": "float", "role": "in", "array_id": 3},
+        {"name": "u", "type": "float", "role": "in", "array_id": 4},
+        {"name": "v", "type": "float", "role": "in", "array_id": 5},
+        {"name": "land", "type": "float", "role": "in", "array_id": 6},
+        {"name": "lake", "type": "float", "role": "in", "array_id": 7},
+        {"name": "ice", "type": "float", "role": "in", "array_id": 8},
+        {"name": "pars", "type": "float", "role": "in", "array_id": 9},
+        {"name": "partition", "type": "float", "role": "passive_scalar"},
+        {"name": "hfx", "type": "float", "role": "inout", "array_id": 10},
+        {"name": "qfx", "type": "float", "role": "out"},
+        {"name": "lh", "type": "float", "role": "inout", "array_id": 11},
+        {"name": "ds", "type": "float", "role": "inout", "array_id": 12},
+        {"name": "dl", "type": "float", "role": "inout", "array_id": 13},
+        {"name": "flags", "type": "float", "role": "out"},
+        {"name": "n", "type": "int", "role": "passive_scalar"}
+      ]
+    }
+  ]
+}

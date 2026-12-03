@@ -129,6 +129,7 @@ def test_prepared_route_warms_in_forecast_not_detached_child(monkeypatch, tmp_pa
     events = []
     monkeypatch.setattr(kernel_plan, "enabled", lambda: True)
     monkeypatch.setattr(local_gpu, "no_local_gpu", lambda: False)
+    monkeypatch.setattr(go_cli, "_local_card_gap", lambda: None)
     monkeypatch.setattr(go_cli, "explain_enabled", lambda args: False)
     monkeypatch.setattr(go_cli, "_kernel_prewarm_status",
                         lambda *args, **kwargs: events.append((args, kwargs)))

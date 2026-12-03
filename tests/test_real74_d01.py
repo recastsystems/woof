@@ -91,10 +91,20 @@ def test_monthly_interp_to_date_pins_wrf_midmonth_weights():
 
     monthly = np.arange(12, dtype=np.float64)[:, None, None] * np.ones((1, 2, 3))
 
+    def real_exe(parts_a, month_a, parts_b, month_b, span):
+        # real.exe holds the field in REAL and rounds each multiply, the sum
+        # and the division to float32 (909d479fad, F22); the words must match.
+        f32 = np.float32
+        return ((monthly[month_a].astype(f32) * f32(parts_a)
+                 + monthly[month_b].astype(f32) * f32(parts_b)) / f32(span))
+
+    def assert_words(actual, expected):
+        assert actual.dtype == np.float32
+        np.testing.assert_array_equal(actual.view(np.uint32),
+                                      expected.astype(np.float32).view(np.uint32))
+
     april3 = monthly_interp_to_date(monthly, datetime(1974, 4, 3, 12))
-    np.testing.assert_allclose(
-        april3, (12.0 * monthly[2] + 19.0 * monthly[3]) / 31.0,
-        rtol=0.0, atol=1e-15)
+    assert_words(april3, real_exe(19, 3, 12, 2, 31))
     # The clock time is discarded (get_julgmt whole days, :8065-8066).
     np.testing.assert_array_equal(
         april3, monthly_interp_to_date(monthly, datetime(1974, 4, 3, 23)))
@@ -104,18 +114,15 @@ def test_monthly_interp_to_date_pins_wrf_midmonth_weights():
         monthly_interp_to_date(monthly, datetime(1974, 4, 15)), monthly[3])
     # January wrap: middle(0) = Jan15 - 31 (:8060), so Jan 10 blends
     # (target-middle(0)) = 26 parts January with (15-10) = 5 parts December.
-    np.testing.assert_allclose(
-        monthly_interp_to_date(monthly, datetime(1974, 1, 10)),
-        (26.0 * monthly[0] + 5.0 * monthly[11]) / 31.0, rtol=0.0, atol=1e-15)
+    assert_words(monthly_interp_to_date(monthly, datetime(1974, 1, 10)),
+                 real_exe(26, 0, 5, 11, 31))
     # December wrap: middle(13) = Dec15 + 31 (:8063); Dec 20 (day 354 vs
     # Dec 15 = day 349) blends 5 parts January with 26 parts December.
-    np.testing.assert_allclose(
-        monthly_interp_to_date(monthly, datetime(1974, 12, 20)),
-        (5.0 * monthly[0] + 26.0 * monthly[11]) / 31.0, rtol=0.0, atol=1e-15)
+    assert_words(monthly_interp_to_date(monthly, datetime(1974, 12, 20)),
+                 real_exe(5, 0, 26, 11, 31))
     # Leap year: 1976 Mar 1 = day 61, Feb 15 = day 46, Mar 15 = day 75.
-    np.testing.assert_allclose(
-        monthly_interp_to_date(monthly, datetime(1976, 3, 1)),
-        (14.0 * monthly[1] + 15.0 * monthly[2]) / 29.0, rtol=0.0, atol=1e-15)
+    assert_words(monthly_interp_to_date(monthly, datetime(1976, 3, 1)),
+                 real_exe(15, 2, 14, 1, 29))
 
 
 @requires_bundle

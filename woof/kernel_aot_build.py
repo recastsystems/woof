@@ -66,10 +66,22 @@ def compile_entry(row, arch):
                 raise ValueError("AOT filename target changed")
             return "-arch=sm_" + target, "cubin"
         compiler._get_arch_for_options_for_nvrtc = explicit
+        # A unit marked to keep subnormals (woof.cuda_subnormals) is named as
+        # the hooked run-time route names it: CuPy's key preprocesses an empty
+        # program with the same options, which NVRTC 12 refuses unhooked
+        # ("--ftz (-ftz) defined more than once").
+        from woof.cuda_subnormals import install, retained
+        install(compiler)
         try:
-            filename = cached_program_filename(row, options, target)
+            with retained(row["source"]):
+                filename = cached_program_filename(row, options, target)
         finally:
             compiler._get_arch_for_options_for_nvrtc = selector
+    # The final options NVRTC gets at run time: a marked unit has CuPy's appended
+    # -ftz=true replaced there, as the compile plan's workers do; without it no
+    # image of the regional adjoint's diff6/Smagorinsky units could be built.
+    from woof.kernel_plan import _retain_subnormals
+    options = _retain_subnormals(row["source"], options)
     arguments = dict(source=row["source"], options=options, arch=target, filename=filename,
                      name_expressions=metadata.get("name_expressions"),
                      cache_in_memory=False, method=None)
@@ -92,6 +104,10 @@ def compile_entry(row, arch):
 
 def _compile_job(job):
     return compile_entry(*job)
+
+
+def _request_identity(row):
+    return (row["module_key"], tuple(row["options"]), row["arch"], str(row.get("compile_request")))
 
 
 def build(output, recipes, *, architectures=ARCHITECTURES, workers=None, base_pack=None):
@@ -117,7 +133,10 @@ def build(output, recipes, *, architectures=ARCHITECTURES, workers=None, base_pa
         for arch in architectures:
             existing = None
             if selected is not None:
-                existing, _ = selected.select(row["module_key"], row["source"], row["options"],
+                # As the run asks: the recipe's options are portable (@SITE@), and a header tree is read
+                # under the local roots.  With the portable spelling every request with include roots
+                # missed its base image and compiled again beside it (3.0.8: 264 duplicate rows).
+                existing, _ = selected.select(row["module_key"], row["source"], local_options(row["options"]),
                                               arch, metadata=row.get("compile_request"))
             if existing is None:
                 jobs.append((row, arch))
@@ -138,6 +157,9 @@ def build(output, recipes, *, architectures=ARCHITECTURES, workers=None, base_pa
         with concurrent.futures.ProcessPoolExecutor(
                 count, mp_context=multiprocessing.get_context("spawn")) as pool:
             compiled = list(pool.map(_compile_job, jobs, chunksize=1))
+    # A request compiled here replaces any base row of the same request (its image no longer selects).
+    fresh = {_request_identity(row) for row in compiled}
+    retained = [row for row in retained if _request_identity(row) not in fresh]
     write(output, identity, [*retained, *compiled])
     return {"modules": len(rows), "entries": len(retained) + len(compiled),
             "compiled": len(compiled), "reused": reused, "architectures": list(architectures),

@@ -7,7 +7,7 @@
 //! Measured on real GOES-19 CONUS granules for scan `s20262161801170`:
 //! COD, CPS and ACTP are the 2 km fixed grid, 2500 x 1500.  ACHA and CTP
 //! are the 10 km fixed grid, 500 x 300.  Same satellite, same sector, same
-//! scan start, same geostationary projection: a different grid.
+//! scan start, same geostationary projection — a different grid.
 //!
 //! The `GPWMGOES` format's whole promise is "every plane in this pack is
 //! bit-identically on the grid this pack states".  Upsampling cloud-top
@@ -45,7 +45,7 @@ use crate::pack::{
 /// checks before it touches a payload byte.
 ///
 /// **v2 (2026-08-06)** adds the per-pixel `<product>_dqf` planes, in step
-/// with `gpuwm-obs.goes-cwp.v2`: the two families move together so that
+/// with `gpuwm-obs.goes-cwp.v2` — the two families move together so that
 /// "v2" means the same thing to a reader of either.  See `pack::CWP_SCHEMA`
 /// for what the counts alone could not answer.
 pub const CLOUDTOP_SCHEMA: &str = "gpuwm-obs.goes-cloudtop.v2";
@@ -67,7 +67,7 @@ pub struct SiblingEntry {
     pub schema: String,
     pub filename: String,
     pub content_sha256: String,
-    /// The sibling's grid, which is NOT this pack's grid, that is the
+    /// The sibling's grid, which is NOT this pack's grid — that is the
     /// whole reason there are two packs.
     pub nx: usize,
     pub ny: usize,

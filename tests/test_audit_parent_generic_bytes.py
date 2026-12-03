@@ -134,7 +134,6 @@ def assert_old_recipe_bytes(parent, pins, source, candidate):
     """The parent's recipe bytes, plus exactly the fork-generation lines,
     on RUC land the RUC air cold-start line, and on the GFS route the
     lake-ice table."""
-    candidate = without_lake_ice_table(source, candidate)
     lines = candidate.splitlines(keepends=True)
     shared = tomllib.loads(candidate)["shared"]
     for line in FORK_GENERATION_LINES.get(source, ()):
@@ -142,6 +141,19 @@ def assert_old_recipe_bytes(parent, pins, source, candidate):
         key = line.split(" = ")[0]
         assert shared[key] == tomllib.loads(line)[key], line
         lines.remove(line)
+    assert_old_bytes(parent, pins, "recipe/" + source,
+                     without_recipe_capability_lines(source, "".join(lines)))
+
+
+def without_recipe_capability_lines(source, candidate):
+    """A recipe emission without exactly the lines every wizard recipe
+    gained after these parents were pinned, whatever the source row adds:
+    on RUC land the RUC air cold-start line, the UH-layers line, and on the
+    GFS route the lake-ice table.  Byte controls pinned by other parents of
+    the same era take out the same lines (and nothing more)."""
+    candidate = without_lake_ice_table(source, candidate)
+    lines = candidate.splitlines(keepends=True)
+    shared = tomllib.loads(candidate)["shared"]
     if shared.get("sf_surface_physics") == 3:
         assert lines.count(RUC_AUTHORING_LINE) == 1
         assert shared["ruc_qvg_cold_start"] == "air"
@@ -152,7 +164,7 @@ def assert_old_recipe_bytes(parent, pins, source, candidate):
     assert lines.count(uh_line) == 1, uh_line
     assert shared["uh_layers"] == shared["nwp_diagnostics"]
     lines.remove(uh_line)
-    assert_old_bytes(parent, pins, "recipe/" + source, "".join(lines))
+    return "".join(lines)
 
 
 @pytest.mark.parametrize("parent", PARENTS)

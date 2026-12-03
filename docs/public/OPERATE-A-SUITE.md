@@ -23,6 +23,13 @@ ships `US` and `PH`; adding a region is a table row). With no `--boxes`, `init`
 writes the template's boxes and the plan prices them from the shipped rate
 table; plan against your own `woof check --json` receipts before launch.
 
+A package installed beside woof can add rows to the shipped tables (a method a
+shape accepts, a rate and its receipt, a field of a template row) through an
+entry point in the `woof.nwpsuite.overlays` group, or a file named in
+`WOOF_NWPSUITE_OVERLAYS`; `woof/nwpsuite/overlay.py` gives the format. An
+overlay only adds: one that would change a shipped value is refused. With none
+installed the tables read as shipped.
+
 Regional CAM rows (`regional-cam`, `regional-cam-ensemble`, `regional-nest`)
 prepare themselves. For each cycle the controller launches a zero-card prepare
 stage, `ROW.prepare`, ahead of the forecast reservation: it derives that

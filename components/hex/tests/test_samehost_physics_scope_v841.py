@@ -175,6 +175,14 @@ def _kernel(defines, shared_bytes):
     return get_kernel_int_defines('jacobi', 'eigh', defines)
 """, get_kernel_int_defines=modules["kernels"].get_kernel_int_defines,
         lru_cache=functools.lru_cache)
+    modules["tempo"] = _module("gpuwm.test_tempo", """
+_RUNTIME = {}
+def _runtime(cfg, nz):
+    key = ("tables", nz)
+    if key not in _RUNTIME:
+        _RUNTIME[key] = create_handle()
+    return _RUNTIME[key]
+""", create_handle=create_handle)
     modules["mynn_flags"] = _module("gpuwm.test_mynn_flags", """
 _VALIDITY_FLAGS = {}
 def _validity_flags():

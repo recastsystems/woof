@@ -229,8 +229,20 @@ def test_variable_length_text_is_not_truncated_to_characters(tmp_path):
     with netCDF4.Dataset(path, "w") as ds:
         ds.createDimension("record", 2)
         ds.createVariable("labels", str, ("record",))[:] = np.array(["long text", "more text"], dtype=object)
+    # Since 1cd0878485 (2.9.2) the bridge reads NC_STRING text, one text per
+    # element padded to the widest, instead of refusing it (RFMIP's
+    # expt_label failed every read beside it).  Either way no text is cut.
     with netcdf_bridge.open_dataset(path, executable=bridge) as ds:
-        with pytest.raises(netcdf_bridge.NetcdfDecodeError, match="fixed-width ASCII"):
+        got = ds.variables["labels"][:]
+        assert got.dtype == np.dtype("S1") and got.shape == (2, 9)
+        assert [row.tobytes().rstrip(b"\0") for row in got] == [b"long text", b"more text"]
+    # Text that is not ASCII still refuses by name rather than being mangled.
+    other = tmp_path / "unicode.nc"
+    with netCDF4.Dataset(other, "w") as ds:
+        ds.createDimension("record", 1)
+        ds.createVariable("labels", str, ("record",))[:] = np.array(["déjà vu"], dtype=object)
+    with netcdf_bridge.open_dataset(other, executable=bridge) as ds:
+        with pytest.raises(netcdf_bridge.NetcdfDecodeError, match="ASCII"):
             ds.variables["labels"][:]
 
 

@@ -105,14 +105,127 @@ def test_a_frame_the_live_loop_stored_is_kept_not_written_again(monkeypatch, tmp
     assert calls == ["wrfout_d01_2025-05-19_18_00_00"]
 
 
-def test_a_frame_that_fails_is_named_and_the_door_goes_on(monkeypatch):
+def test_an_hour_that_fails_once_is_written_again(monkeypatch):
+    """THE BREAKAGE (a live cycle, 2026-11-23: 17 of 164 whole-globe writes aborted "has overflowed its stack", and
+    every one worked when run again): an hour that failed once was given up on."""
+    import woof.soundings as soundings
+
+    calls = []
+
+    def flaky(frame, out):
+        calls.append(Path(frame).name)
+        if len(calls) == 1:
+            raise RuntimeError("column store not written: soundings: thread '<unknown>' has overflowed its stack")
+        return [{"path": "x.wcol", "bytes": 7}]
+    monkeypatch.setattr(soundings, "write_columns", flaky)
+    said = []
+    receipt = column_store.write([Path("/x/wrfout_d01_2024-04-26_12_00_00")], Path("/o"),
+                                 say=lambda line, **k: said.append(line))
+    assert calls == ["wrfout_d01_2024-04-26_12_00_00"] * 2
+    assert receipt["files"] == 1 and receipt["failed"] == [] and receipt["missing"] is None
+    assert [r["hour"] for r in receipt["retried"]] == ["2024-04-26 12:00Z"]
+    assert any(line.startswith("COLUMNS retry 2024-04-26 12:00Z: RuntimeError") for line in said)
+
+
+def test_an_hour_that_fails_twice_is_named_in_one_line(monkeypatch):
     import woof.soundings as soundings
 
     def boom(frame, out):
         raise RuntimeError("column store not written: no PH")
     monkeypatch.setattr(soundings, "write_columns", boom)
-    receipt = column_store.write([Path("/x/wrfout_d01_2024-04-26_12_00_00")], Path("/o"), say=lambda *a, **k: None)
-    assert receipt["files"] == 0 and "no PH" in receipt["failed"][0]["error"]
+    said = []
+    receipt = column_store.write([Path("/x/wrfout_d01_2024-04-26_12_00_00"), Path("/x/wrfout_d01_2024-04-26_13_00_00")],
+                                 Path("/o"), say=lambda line, **k: said.append(line))
+    assert receipt["files"] == 0 and len(receipt["failed"]) == 2
+    assert receipt["missing"] == ("soundings missing for 2 hour(s): 2024-04-26 12:00Z: RuntimeError: column store not "
+                                  "written: no PH; 2024-04-26 13:00Z: RuntimeError: column store not written: no PH")
+    assert f"COLUMNS {receipt['missing']}" in said
+    assert column_store.missing_line({"files": 0, "skipped": "WOOF_COLUMNS=off"}) is None
+
+
+def _export(tmp_path, monkeypatch, writer, columns_off=False):
+    """The export door over two hours, the converter a stand-in and the column writer ``writer``."""
+    import argparse
+    import json
+
+    import woof.soundings as soundings
+
+    from woof.hex import export_door, render_door
+
+    def convert(convert_exe, *, histories, scratch, window, **_kwargs):
+        frames = Path(scratch) / "frames"
+        frames.mkdir(parents=True, exist_ok=True)
+        rows = []
+        for history in histories:
+            valid = export_door.history_valid_time(Path(history))
+            out = frames / f"wrfout_d01_{valid:%Y-%m-%d_%H_%M_%S}"
+            out.write_bytes(b"frame")
+            rows.append({"output": str(out), "output_sha256": "x" * 64, "valid_time": f"{valid:%Y-%m-%dT%H:%M:%S}"})
+        return {"frames": rows}, ["fake"]
+
+    monkeypatch.setattr(render_door, "convert_frames", convert)
+    monkeypatch.setattr(render_door, "resolve_convert_exe", lambda value: Path("fake"))
+    monkeypatch.setattr(soundings, "write_columns", writer)
+    monkeypatch.setattr(soundings, "write_series", lambda out, threads=None: [], raising=False)
+    if columns_off:
+        monkeypatch.setenv("WOOF_COLUMNS", "off")
+    else:
+        monkeypatch.delenv("WOOF_COLUMNS", raising=False)
+    run = tmp_path / "run"
+    forecast = run / "forecast"
+    forecast.mkdir(parents=True)
+    for h in (0, 1):
+        (forecast / f"history.2026-11-24_{h:02d}.00.00.nc").write_bytes(b"h")
+    (run / "grid.nc").write_bytes(b"g")
+    (run / "init.nc").write_bytes(b"i")
+    args = argparse.Namespace(
+        forecast_dir=str(forecast), history=None, mesh=str(run / "grid.nc"), init=str(run / "init.nc"),
+        simulation_start="2026-11-24_00:00:00", out=str(tmp_path / "export"), scratch=None,
+        window="region-latlon:35.5,-97.5,1300,1300", view="nest", field_set="full", remap="product",
+        nc_format="cdf5", model_label="hex", jobs=1, keep_scratch=False, overwrite=False, convert_exe=None,
+        follow=False, follow_frames=None, follow_timeout_minutes=1.0, follow_poll_seconds=0.01, follow_from=None,
+        follow_every_minutes=None)
+    rc = export_door.run_export(args)
+    receipt = json.loads((tmp_path / "export" / export_door.RECEIPT_NAME).read_text(encoding="utf-8"))
+    return rc, receipt
+
+
+def test_the_export_door_retries_an_hour_and_succeeds(tmp_path, monkeypatch, capsys):
+    calls = []
+
+    def flaky(frame, out):
+        calls.append(Path(frame).name)
+        if calls.count(Path(frame).name) == 1 and "01_00_00" in Path(frame).name:
+            raise RuntimeError("column store not written: soundings: stack overflow")
+        return [{"path": str(Path(out) / "d01" / Path(frame).name), "bytes": 3}]
+
+    rc, receipt = _export(tmp_path, monkeypatch, flaky)
+    assert rc == 0
+    assert receipt["columns"]["files"] == 2 and receipt["columns"]["missing"] is None
+    assert [r["hour"] for r in receipt["columns"]["retried"]] == ["2026-11-24 01:00Z"]
+    assert "soundings missing" not in capsys.readouterr().out
+
+
+def test_the_export_door_fails_and_names_an_hour_that_fails_twice(tmp_path, monkeypatch, capsys):
+    def broken_at_one(frame, out):
+        if "01_00_00" in Path(frame).name:
+            raise RuntimeError("column store not written: soundings: stack overflow")
+        return [{"path": str(Path(out) / "d01" / Path(frame).name), "bytes": 3}]
+
+    rc, receipt = _export(tmp_path, monkeypatch, broken_at_one)
+    line = ("soundings missing for 1 hour(s): 2026-11-24 01:00Z: RuntimeError: column store not written: soundings: "
+            "stack overflow")
+    assert rc == 1
+    assert receipt["columns"]["missing"] == line and receipt["columns"]["files"] == 1
+    assert f"EXPORT {line}" in capsys.readouterr().out.splitlines()
+
+
+def test_soundings_switched_off_by_name_never_fail_the_export(tmp_path, monkeypatch):
+    def never(frame, out):
+        raise AssertionError("WOOF_COLUMNS=off writes no store")
+
+    rc, receipt = _export(tmp_path, monkeypatch, never, columns_off=True)
+    assert rc == 0 and receipt["columns"]["skipped"] == "WOOF_COLUMNS=off"
 
 
 def test_a_finished_view_folds_its_store_into_the_point_series(monkeypatch, tmp_path):

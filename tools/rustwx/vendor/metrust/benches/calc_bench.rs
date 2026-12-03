@@ -21,14 +21,14 @@ use wx_math::thermo as wx_thermo;
 // Deterministic data generators
 // ---------------------------------------------------------------------------
 
-/// Sinusoidal 1D array: no RNG needed.
+/// Sinusoidal 1D array — no RNG needed.
 fn synthetic_1d(n: usize, base: f64, scale: f64) -> Vec<f64> {
     (0..n)
         .map(|i| base + scale * (i as f64 * 0.1).sin())
         .collect()
 }
 
-/// Smooth 2D field: sinusoidal in x and y.
+/// Smooth 2D field — sinusoidal in x and y.
 fn synthetic_grid(nx: usize, ny: usize, base: f64, scale: f64) -> Vec<f64> {
     (0..ny * nx)
         .map(|idx| {

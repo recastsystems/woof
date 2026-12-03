@@ -19,10 +19,11 @@ def read_json(path):
 
 class Registries:
     def __init__(self, directory=None):
+        from .overlay import read_table  # rows an installed package adds (overlay.py); none by default
         self.directory = Path(directory or DATA)
-        self.regions = read_json(self.directory / "regions.v1.json")["regions"]
-        self.shapes = read_json(self.directory / "shapes.v1.json")["shapes"]
-        self.catalog = read_json(self.directory / "references.v1.json")["registries"]
+        self.regions = read_table(self.directory, "regions.v1.json")["regions"]
+        self.shapes = read_table(self.directory, "shapes.v1.json")["shapes"]
+        self.catalog = read_table(self.directory, "references.v1.json")["registries"]
 
     def require(self, registry, name, context):
         if registry == 'recipes':
@@ -76,7 +77,10 @@ class Registries:
                 target = Path(base or ".") / target
         else:
             target = self.directory / "rates.v1.json"
-        rows = read_json(target)["rates"]
+        from .overlay import apply_table
+        data = read_json(target)
+        rows = (apply_table(self.directory, "rates.v1.json", data) if target == self.directory / "rates.v1.json"
+                else data)["rates"]
         required = {"id", "shape", "grid", "card_model", "cards", "build", "stepping_s_per_fh", "all_in_s_per_fh", "startup_s", "peak_mib_per_card", "kind", "source"}
         for row in rows:
             if not required <= row.keys() or row["kind"] not in ("M", "P"):

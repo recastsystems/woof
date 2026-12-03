@@ -36,6 +36,59 @@ def _args(geog, **given):
     return argparse.Namespace(geog=geog, static=None, **given)
 
 
+@pytest.fixture(autouse=True)
+def offline_geography(monkeypatch):
+    """No network: the pinned fetch the door now makes (render-anywhere item 2) stages nothing here, so what a root
+    cannot be given is still refused by name. ``fetched`` records each call."""
+    from woof import geog_assets
+
+    calls = []
+    monkeypatch.setattr(geog_assets, "fetch_geog", lambda **given: calls.append(given) or 0)
+    return calls
+
+
+def test_the_door_fetches_the_land_use_a_stock_root_lacks_from_its_pinned_source(tmp_path, monkeypatch):
+    """render-anywhere item 2 (hex 0.6.2, all five places): a stock root lacks modis_landuse_20class_15s (fetch-geog's
+    default set leaves it out and the mirror does not carry it), and every hrrrv5 start stopped on it. The door now
+    stages it from the source woof's table pins for it, then reads the root again."""
+    from woof import geog_assets
+
+    geog = _geog(tmp_path, leave_out=("modis_landuse_20class_15s",))
+    calls = []
+
+    def fetch(**given):
+        calls.append(given)
+        for name in given["datasets"]:
+            (given["root"] / name).mkdir()
+        return len(given["datasets"])
+
+    monkeypatch.setattr(geog_assets, "fetch_geog", fetch)
+    door.refuse_producer_geog_missing(_args(geog), {"commands": {"producer_init": list(INIT)}})
+    assert [(c["root"], c["datasets"]) for c in calls] == [(geog, ("modis_landuse_20class_15s",))]
+    pin = geog_assets.archive_for("modis_landuse_20class_15s")
+    assert pin.archive_sha256 and pin.available_sources == ("ncar",)   # NCAR's own bytes, checked by sha256
+    assert (geog / "modis_landuse_20class_15s").is_dir()
+
+
+def test_init_source_stages_the_suite_geography_before_it_fetches_the_source(tmp_path, monkeypatch):
+    """render-anywhere item 2: init-source fetched GFS (about 1.5 minutes) and only then refused for want of the
+    15 s land use. It now reads the stock root (no --geog given), fetches what the fork static adds, and hands the
+    root to the init, before any source byte moves."""
+    from woof import geog_assets
+    from woof.hex import init_sources
+
+    root = _geog(tmp_path, leave_out=("modis_landuse_20class_15s",))
+    monkeypatch.setattr(cold, "default_static_geog", lambda: root)
+    staged = []
+    monkeypatch.setattr(geog_assets, "fetch_geog", lambda **given: staged.append(given["datasets"])
+                        or [(given["root"] / name).mkdir() for name in given["datasets"]])
+    args = argparse.Namespace(physics_suite=SUITE, grid=tmp_path / "mesh.grid.nc", static=None, geog=None)
+    assert init_sources.prepare_producer_geog(args) == root and args.geog == root
+    assert staged == [("modis_landuse_20class_15s",)]
+    plain = argparse.Namespace(physics_suite=None, grid=tmp_path / "mesh.grid.nc", static=None, geog=None)
+    assert init_sources.prepare_producer_geog(plain) is None and plain.geog is None   # the door's own init
+
+
 def test_the_fork_static_names_its_datasets():
     names = cold.static_geog_datasets(_row())
     assert "modis_landuse_20class_15s" in names.values() and names["soil_temperature"] == "soiltemp_era5_1deg"

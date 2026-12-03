@@ -127,7 +127,10 @@ def test_the_loader_is_the_exact_route():
     from woof.core import pxsfclay
     from woof.core.kernels import module_options
     from woof.wrf_exact import ENABLED
-    assert pxsfclay.MODULE_OPTIONS == ("-std=c++17",)
+    # No FTZ in either mode (A146, 2fe8903a99: IEEE division); strict alone
+    # turns contraction off.
+    assert pxsfclay.MODULE_OPTIONS == ("-std=c++17", "--ftz=false")
+    assert "--ftz=false" in module_options("pxsfclay")
     assert ("--fmad=false" in module_options("pxsfclay")) is ENABLED
     source = pxsfclay.module_source()
     assert "pxsfclay_column" in source and "pxsfclay_seaice_column" in source

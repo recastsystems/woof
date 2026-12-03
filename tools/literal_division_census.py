@@ -338,6 +338,9 @@ def production_units(root) -> list[Unit]:
         if name in noahmp_parts:
             continue
         extra = headers(name)
+        if name == "smag2d_wfaces":
+            # K.module_source composes smag2d's whole unit before this one.
+            extra = headers("smag2d") + unit_piece("smag2d")
         from woof.cuda_subnormals import MARKER
         prefix = [("<GPUWM_RETAIN_SUBNORMALS>", MARKER)] if name in K._URBAN_NO_FTZ_MODULES else []
         # module_source's own prefixes, in its order (K.module_source).

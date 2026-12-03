@@ -126,7 +126,45 @@ def source_absent_fill(names, mp_physics, assignments=None):
         _, values = source_absent_microphysics(SimpleNamespace(**settings))
     except ValueError:
         return {}
+    values = dict(values)
+    # A boundary layer that advects its own scalar (SA-TKE-EDMF's tke_edmf) starts it where the engine's own state
+    # does (woof.core.physics_inventory.PBL_ADVECTED_SCALARS).  THE BREAKAGE: started at the allocation zero, the
+    # column would open on no turbulence at all, a start the engine never makes.  Only a name the run's block
+    # carries is filled, so a selection without such a PBL is unchanged.
+    try:
+        from woof.core.physics_inventory import PBL_ADVECTED_SCALARS
+    except ImportError:
+        PBL_ADVECTED_SCALARS = {}
+    for name, start in PBL_ADVECTED_SCALARS.get(int(settings.get("bl_pbl_physics", 0) or 0), ()):
+        values.setdefault(name, start)
     return {name: float(value) for name, value in values.items() if name in names and float(value) != 0.0}
+
+
+def _forecast_row(physics, selectors):
+    """The species row the forecast's column seam checks its scalar block against.
+
+    The resolved column profile names it (column_profile['microphysics']): a declared row by the microphysics
+    selector, or the row derived from the engine's plan when the selection transports more than the declared row
+    (a boundary layer's own scalar).  THE BREAKAGE: the block was sized from the microphysics selector's declared
+    row, so a selection whose plan adds a scalar stopped at its first step ("the selection's species row
+    'mp_tempo@900' carries [...] not the scalar block [...]").  Without a column profile, the selector's row.
+    """
+    from .species_row import species_row_for_scheme
+    profile = physics.get("column_profile") if isinstance(physics, dict) else None
+    if isinstance(profile, str):
+        # The resolution receipt names the profile by id; the profile itself is registered in this process.
+        try:
+            from .cuda_suite_physics_v841 import physics_suite
+            profile = physics_suite(profile)
+        except Exception:
+            profile = None
+    name = (profile or {}).get("microphysics") if hasattr(profile, "get") else None
+    if name:
+        try:
+            return species_row_for_scheme(str(name))
+        except Exception:
+            pass
+    return species_row_for_scheme(selectors["config_microp_scheme"])
 
 
 def _scheme_start(selectors, engine_physics=None):
@@ -273,9 +311,12 @@ def initialize_species(engine, output, selection, arguments):
                     lon = column("longitude", cells).reshape(1, cells)
                     pressure = column("pressure", cells * levels).reshape(cells, levels).T[:, None, :]
                     phb = column("phb", cells * (levels + 1)).reshape(cells, levels + 1).T[:, None, :]
+                    # A level above the climatology's top (a lid above about 70 km) takes the column's
+                    # top-level value, as levels below its bottom take the bottom value; a grid inside it is
+                    # interpolated as before.  The GFS v17 127-level grid's top layer sits at 1.2 Pa.
                     fields, _ = wif_fields_for_grid(load_wif_climatology(resolution.path), lat, lon,
                         arguments.start_time, np.ascontiguousarray(pressure), np.ascontiguousarray(phb),
-                        backend="rust")
+                        backend="rust", above_top="constant")
                     for name in ("nwfa", "nifa"):
                         values = np.ascontiguousarray(np.asarray(fields[name], dtype=np.float32)[:, 0, :].T)
                         if values.shape != (cells, levels):
@@ -309,15 +350,29 @@ def initialize_species(engine, output, selection, arguments):
     return receipt
 
 
-def prepare_forecast_init(init, destination, physics, start_time):
+def prepare_forecast_init(init, destination, physics, start_time, mesh=None):
     """Complete selected physics from source analysis before opening the driver.
 
     The point chain selects physics at forecast time. A legacy four-layer
     initializer therefore needs replay from its recorded MET, not padding.
     The caller's input stays intact; the derived file has its own receipt.
+    ``mesh`` is the forecast's mesh name; the gfs_v17 start reads the drag statistics its forecast reads.
     """
     if physics is None:
         return init, None
+    from .gfs_v17_start import is_gfs_v17
+    if is_gfs_v17(physics):
+        # gfs_v17 (experimental, opt-in): the GFS v17 start and fixed fields beside the ordinary physics init,
+        # which the suite's species row needs as every suite does (tke_edmf, o3mr planes).  No other suite
+        # reaches this line, so every other start is unchanged.
+        from .gfs_v17_start import prepare_gfs_v17_init
+        return prepare_gfs_v17_init(init, destination, physics, start_time, ordinary=_prepare_ordinary_init,
+                                    mesh=mesh)
+    return _prepare_ordinary_init(init, destination, physics, start_time)
+
+
+def _prepare_ordinary_init(init, destination, physics, start_time):
+    """prepare_forecast_init's body for every suite (gfs_v17 calls it after its own start)."""
     from netCDF4 import Dataset
     from .physics_suites import load_table
     from .species_row import species_row_for_scheme
@@ -334,7 +389,7 @@ def prepare_forecast_init(init, destination, physics, start_time):
     land = options["config_lsm_scheme"].get(selectors["config_lsm_scheme"], {}).get("carried")
     if land is None:
         return init, None
-    names = species_row_for_scheme(selectors["config_microp_scheme"]).names()
+    names = _forecast_row(physics, selectors).names()
     # Engine-only rows (including non-aerosol Thompson) have no legacy
     # carried block. Aerosol requirements remain explicit metadata, as for TEMPO.
     required = (options["config_microp_scheme"].get(selectors["config_microp_scheme"], {})
@@ -348,6 +403,13 @@ def prepare_forecast_init(init, destination, physics, start_time):
                 start_time = str(ds.getncattr("config_start_time"))
             elif "xtime" in ds.variables:
                 start_time = ds.variables["xtime"][0].tobytes().decode("ascii").strip(" \0")
+    if "o3mr" in missing:
+        # THE BREAKAGE THIS PREVENTS: oz_phys_2015's prognostic ozone started at the allocation zero gives the
+        # radiation an ozone-free stratosphere (the tracer replaces the climatology) and leaves the photochemistry
+        # to build the layer up from nothing over weeks.  The start is the analysis ozone or nothing.
+        raise ValueError(
+            f"oz_phys_2015 carries the prognostic ozone o3mr, which starts from the analysis; {init} has no o3mr. "
+            "Put the GFS O3MR analysis on the init first (python -m woof.hex.ozone_start INIT O3MR.nc)")
     soil_change = soil != land["n_soil_levels"]
     engine = None
     aerosol_change = False
@@ -423,7 +485,7 @@ def prepare_forecast_init(init, destination, physics, start_time):
     selection = {"land_surface": land["land_surface_scheme"], "scalar_names": names, "requires_climatology": required,
                  "force_climatology": synthetic_source,
                  "scalar_fill": source_absent_fill(
-                     names, species_row_for_scheme(selectors["config_microp_scheme"]).mp_physics,
+                     names, _forecast_row(physics, selectors).mp_physics,
                      physics.get("engine_physics"))}
     receipt = initialize_species(engine, destination, selection,
         Namespace(start_time=start_time, wif_climatology=None))

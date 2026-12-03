@@ -207,7 +207,7 @@ pub fn write_grid(
 }
 
 /// Build the exact `.rwg` byte image [`write_grid`] would write, plus its
-/// sha256 hex hash, without touching disk, for writers that need the grid
+/// sha256 hex hash, without touching disk — for writers that need the grid
 /// hash up front but want to defer the file write to their commit point.
 pub fn encode_grid_bytes(
     grid: &LatLonGrid,
@@ -294,7 +294,7 @@ impl GridFile {
     /// Whether stored row 0 is the NORTHERNMOST row, i.e. latitude decreases
     /// as the row index grows. Derived from the data, never assumed: scan
     /// down each column for the first pair of distinct finite latitudes
-    /// (NaN-safe, masked grids can have whole NaN rows/corners). `None`
+    /// (NaN-safe — masked grids can have whole NaN rows/corners). `None`
     /// when nothing decides (all-NaN or constant latitude).
     ///
     /// Display code should flip rows only when this is `Some(false)` /
@@ -319,7 +319,7 @@ impl GridFile {
     }
 
     /// Open and fully validate a `.rwg` file (magic, version, lengths, all
-    /// with checked math: trust nothing on disk).
+    /// with checked math — trust nothing on disk).
     pub fn open(path: &Path) -> RwResult<Self> {
         let (data, layout) = read_grid_bytes(path)?;
         let meta: RwsGridMeta = serde_json::from_slice(&data[HEADER_LEN..layout.meta_end])
@@ -536,7 +536,7 @@ impl GridLocator {
         let (best_d2, si, sj) = best?;
 
         // Sanity gate: reject queries farther than a few coarse-cell
-        // diagonals from every sample, they are outside the grid.
+        // diagonals from every sample — they are outside the grid.
         let diag2 = self.coarse_diag2(si, sj, lon_weight);
         let threshold2 = if diag2 > 0.0 {
             MAX_COARSE_DIAGONALS * MAX_COARSE_DIAGONALS * diag2

@@ -3,9 +3,9 @@
 //! Port of `mapped_source._decode_netcdf` and the helpers above it
 //! (`_match_nc_variables`, `_read_nc_values`, `_nc_coordinate_values`,
 //! `_require_geographic_horizontal`).  The Python engine reached the same
-//! bytes through the `rw_netcdf` exe; the CF decode that exe performs:
+//! bytes through the `rw_netcdf` exe; the CF decode that exe performs —
 //! mask against the STORED representation first, then
-//! `scale_factor`/`add_offset`: is transcribed here so the numbers are
+//! `scale_factor`/`add_offset` — is transcribed here so the numbers are
 //! identical, and the time decode is the same
 //! `"<unit> since <timestamp>"` grammar with the same UTC-offset
 //! handling: a well-formed offset designator folds into the epoch, a
@@ -24,7 +24,7 @@ use crate::model::{Mapping, GridDeclaration};
 use crate::node::Node;
 use crate::refusal::{decode_failed, frame_invalid, mapping_invalid, missing_input, Result};
 
-/// How a selector was satisfied: `mapped_source.NC_EVIDENCE_*`.
+/// How a selector was satisfied — `mapped_source.NC_EVIDENCE_*`.
 pub const EVIDENCE_NAME: &str = "name";
 pub const EVIDENCE_STANDARD_NAME: &str = "standard_name";
 
@@ -69,8 +69,8 @@ const SUPPORTED_GRID_MAPPING_NAMES: [&str; 1] = ["latitude_longitude"];
 /// CF string attributes probed by name on a recovered dimension scale.
 ///
 /// `rw_netcdf`'s list, kept identical on purpose: the raw-HDF5 escape
-/// hatch reads ONE named string attribute at a time (there is no
-/// enumeration) so the set has to be written down, and a set that
+/// hatch reads ONE named string attribute at a time — there is no
+/// enumeration — so the set has to be written down, and a set that
 /// differed from the shipped bridge's would resolve selectors
 /// differently from the Python engine reading the same file.
 const RECOVERED_ATTRIBUTES: [&str; 5] =
@@ -103,8 +103,8 @@ enum NcSource {
 /// This exists because `netcrust::File::variables()` reports the NetCDF-4
 /// variable index, and in NetCDF-4 a coordinate variable is stored as an
 /// HDF5 *dimension scale* which that index omits.  An ERA5 or CM1 file
-/// therefore offers every field and NONE of its axes (`latitude`,
-/// `longitude`, `level`, `time` are simply absent) which are exactly the
+/// therefore offers every field and NONE of its axes — `latitude`,
+/// `longitude`, `level`, `time` are simply absent — which are exactly the
 /// variables the coordinate contract resolves against.  The shipped
 /// `rw_netcdf` bridge, which is how the Python engine reaches these same
 /// bytes, recovers them; an engine that did not would refuse files the
@@ -300,7 +300,7 @@ fn node_repr(value: &Node) -> String {
 
 /// `mapped_source._nc_selector_text`: what the mapping asked for.
 ///
-/// The attribute and layer clauses are not decoration: they are how a
+/// The attribute and layer clauses are not decoration — they are how a
 /// reader tells four soil selectors apart in a refusal that would
 /// otherwise print the same variable name four times.
 fn selector_text(selector: &Node) -> String {
@@ -367,7 +367,7 @@ fn resolve_variable<'a>(
     // Naming only the count made a mapping/producer mismatch read as a
     // data fault.  Both vocabularies go in the message: what the mapping
     // asked for, and what this file actually contains.  Two matches never
-    // collapse to a guess, both are named.
+    // collapse to a guess — both are named.
     let ambiguous = if matched.len() < 2 {
         String::new()
     } else {
@@ -463,7 +463,7 @@ fn read_values_masked(variable: &NcVariable) -> Result<(Vec<usize>, Vec<f64>, Ve
     // produces a confusing type error from several layers down.  netcrust
     // promotes numeric variables to f64 and exposes no character or
     // string read at all, so a mapping that selects WRF's `Times` or
-    // ERA5's `expver` as a field cannot be served, and the Python engine
+    // ERA5's `expver` as a field cannot be served — and the Python engine
     // reaches the same wall one layer later, as numpy's "could not
     // convert string to float", which names neither the variable nor the
     // reason.  Same refusal class, better sentence.
@@ -608,8 +608,8 @@ fn python_format_g(value: f64) -> String {
 /// `mapped_source._cf_grid_mapping_names`: declared projections, and the
 /// variables that claim each one.
 ///
-/// A container is discovered two ways (a data variable naming it through
-/// `grid_mapping`, and a variable carrying `grid_mapping_name` directly)
+/// A container is discovered two ways — a data variable naming it through
+/// `grid_mapping`, and a variable carrying `grid_mapping_name` directly —
 /// and both are reported so a refusal can name the projection AND the
 /// variables that claim it.  Naming only the projection left a reader
 /// hunting through a 200-variable file for which field brought it in.
@@ -618,7 +618,7 @@ fn cf_grid_mapping_names(variables: &[NcVariable]) -> BTreeMap<String, Vec<Strin
     for variable in variables {
         if let Some(container_name) = attribute_string(variable, "grid_mapping")
             && !container_name.trim().is_empty() {
-                // CF-1.7 extended syntax: "crs: x y", the container is
+                // CF-1.7 extended syntax: "crs: x y" — the container is
                 // token 0, and the colon is a separator rather than part
                 // of the name.
                 let token = container_name
@@ -825,16 +825,16 @@ struct CfReference {
     epoch: DateTime<Utc>,
 }
 
-/// `rw_netcdf::parse_cf_units`: strict about the unit, forgiving about
+/// `rw_netcdf::parse_cf_units` — strict about the unit, forgiving about
 /// the timestamp spelling, because that is where real files vary:
 /// `1970-01-01`, `1970-01-01 00:00:0.0`, `1970-01-01T00:00:00Z`, and a
 /// trailing `+05:30` or ` UTC` all appear in published archives.  A
-/// well-formed UTC offset is APPLIED (the epoch converts to UTC) so
+/// well-formed UTC offset is APPLIED — the epoch converts to UTC — so
 /// the decoded instants land where the equivalent UTC-spelled units
 /// would put them.
 ///
 /// `Ok(None)` when the units string is not a CF reference time at all
-/// (the common case: `K`, `m s-1`); `Err` when it plainly is one but
+/// (the common case — `K`, `m s-1`); `Err` when it plainly is one but
 /// its UTC-offset designator is malformed, because decoding such a
 /// source with the designator ignored would silently move every
 /// instant read off the time axis.
@@ -1101,8 +1101,8 @@ fn selector_level_refusal(
 ///
 /// `(axis, index)` in the variable's own dimension order, or `None` when
 /// the selector addresses the whole variable.  The index is found by
-/// matching the declared value on the layer coordinate VARIABLE (never
-/// by position) so a producer that reorders its layers between cycles
+/// matching the declared value on the layer coordinate VARIABLE — never
+/// by position — so a producer that reorders its layers between cycles
 /// cannot silently swap two of them under a mapping that names depths.
 fn layer_slice_position(
     variables: &[NcVariable],
@@ -1218,7 +1218,7 @@ fn json_number_str(value: &Node) -> String {
 ///
 /// This ladder is not a nicety: the Python engine reaches these bytes
 /// through `rw_netcdf`, which has exactly this fallback, so an engine
-/// without it would refuse files the Python engine reads, a parity
+/// without it would refuse files the Python engine reads — a parity
 /// difference that is entirely about the open path and not about the data.
 fn open_dataset(source: &str) -> Result<Vec<NcVariable>> {
     let strict_error = match NcFile::open(source) {
@@ -1303,7 +1303,7 @@ fn inventory(file: &NcFile, indexed: Vec<Variable>) -> Vec<NcVariable> {
 ///
 /// Grafted from `rw_netcdf` (`tools/rustwx/crates/rw-netcdf/src/main.rs`,
 /// `recover_dimension_scales`), which is the bridge the Python engine
-/// reads these same bytes through, so this is the reference
+/// reads these same bytes through — so this is the reference
 /// implementation, not a reinvention.  Recovery uses only public netcrust
 /// API: `hdf5_root_datasets` for the names and shapes,
 /// `hdf5_dataset_attribute_string` for the CF string attributes, and
@@ -1314,7 +1314,7 @@ fn inventory(file: &NcFile, indexed: Vec<Variable>) -> Vec<NcVariable> {
 /// dimension.  Ambiguity is not guessed at: a dataset whose own name is a
 /// dimension takes that dimension (the CF coordinate-variable
 /// convention), and anything still ambiguous gets an empty dimension list
-/// rather than a plausible-looking wrong one, which the coordinate
+/// rather than a plausible-looking wrong one — which the coordinate
 /// contract then refuses by name instead of silently mis-naming an axis.
 fn recover_dimension_scales(file: &NcFile, variables: &mut Vec<NcVariable>) {
     let (Ok(datasets), Ok(dimensions)) = (file.hdf5_root_datasets(), file.dimensions()) else {
@@ -1330,7 +1330,7 @@ fn recover_dimension_scales(file: &NcFile, variables: &mut Vec<NcVariable>) {
         // stored as an HDF5 dimension scale, and netCDF-4 marks it with
         // the sentence above.  netCDF4-python hides exactly those, so
         // recovering them would invent variables the C library does not
-        // report, which is the convention's own answer, not a heuristic.
+        // report — which is the convention's own answer, not a heuristic.
         if file
             .hdf5_dataset_attribute_string(&name, "NAME")
             .is_some_and(|value| value.starts_with(PHONY_DIMENSION_PREFIX))
@@ -1869,7 +1869,7 @@ pub fn decode_netcdf(mapping: &Mapping, files: &[String]) -> Result<DecodedColle
                         let mut shape = shape;
                         // The layer slice goes FIRST and drops its axis, so the
                         // vertical take below indexes the dimension order that
-                        // survives it: the order `_read_nc_values` documents.
+                        // survives it — the order `_read_nc_values` documents.
                         if let Some((axis, index)) = layer {
                             let (taken_shape, taken) = take_layer(&shape, &values, axis, index);
                             shape = taken_shape;
@@ -2113,8 +2113,8 @@ pub fn decode_netcdf(mapping: &Mapping, files: &[String]) -> Result<DecodedColle
     let (vertical_values, grid_fingerprint) = match (reference_vertical, grid_fingerprint) {
         (Some(levels), Some(fingerprint)) => (levels, fingerprint),
         _ => (
-            // Nothing here has a vertical axis (the composition's
-            // terrain-only partition is exactly this shape) so the grid
+            // Nothing here has a vertical axis — the composition's
+            // terrain-only partition is exactly this shape — so the grid
             // identity is the horizontal one.  A field that DID declare a
             // vertical axis was already refused with the coordinate's own
             // error, so this is never a quiet substitution.

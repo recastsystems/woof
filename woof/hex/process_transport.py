@@ -26,8 +26,15 @@ def broadcast_tree(tables):
     return parents
 
 
-def process_halo_transport(tables, devices, rank, links, *, xp, timeout=1800., **options):
-    requested = os.environ.get('WOOF_HEX_PROCESS_TRANSPORT', 'auto').lower()
+def process_halo_transport(tables, devices, rank, links, *, xp, timeout=1800., requested=None, nccl_uid=None,
+                           **options):
+    # requested: the word every rank of the run was given by the launching process
+    # (woof.hex.samehost_auto.process_transport_word); unset, the environment knob as before.
+    requested = (requested or os.environ.get('WOOF_HEX_PROCESS_TRANSPORT', 'auto')).lower()
+    if nccl_uid is not None:
+        # Several hosts (woof.hex.multihost): rank 0 made the id and sent it in each rank's request; the halo
+        # data path is NCCL's, whatever the word says, because host memory is not shared between hosts.
+        requested = 'nccl'
     if requested not in ('auto', 'shared', 'nccl', 'rccl'):
         raise ValueError(f'unknown WOOF_HEX_PROCESS_TRANSPORT {requested!r}')
     amd = bool(xp.cuda.runtime.is_hip)
@@ -42,7 +49,9 @@ def process_halo_transport(tables, devices, rank, links, *, xp, timeout=1800., *
     try:
         for sock, _fd in links.values():
             sock.settimeout(timeout)
-        if rank == 0:
+        if nccl_uid is not None:
+            uid = bytes(nccl_uid)
+        elif rank == 0:
             uid = nccl_runtime.unique_id()
         else:
             sock = links[parents[rank]][0]
@@ -54,7 +63,7 @@ def process_halo_transport(tables, devices, rank, links, *, xp, timeout=1800., *
                 uid.extend(chunk)
             uid = bytes(uid)
         for child, parent in parents.items():
-            if parent == rank:
+            if parent == rank and nccl_uid is None:
                 links[child][0].sendall(uid)
         with xp.cuda.Device(devices[rank]):
             communicator = nccl_runtime.NcclCommunicator(len(tables), uid, rank, timeout=timeout)

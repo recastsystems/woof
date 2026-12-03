@@ -97,7 +97,13 @@ class _Renderer:
     """
 
     def __init__(self, *, hold=(), hold_seconds=5.0, fail=()):
+        #: Frames each full-set render drew, in order.
         self.frames: list[str] = []
+        #: Frames each headline render drew first.  A request for the whole
+        #: set draws product_publish.PRIORITY_PRODUCTS in a small render of
+        #: its own before the full one (26f6084357), so the headline maps
+        #: are visible while the expensive set still draws.
+        self.priority: list[str] = []
         self.gate = threading.Event()
         self.hold = set(hold)
         self.fail = set(fail)
@@ -105,9 +111,16 @@ class _Renderer:
         self._lock = threading.Lock()
 
     def __call__(self, command, **_options):
+        from woof.product_publish import PRIORITY_PRODUCTS
+
         frame = Path(command[command.index("--series") - 1])
+        products = (command[command.index("--products") + 1]
+                    if "--products" in command else None)
         with self._lock:
-            self.frames.append(frame.name)
+            if products == ",".join(PRIORITY_PRODUCTS):
+                self.priority.append(frame.name)
+            else:
+                self.frames.append(frame.name)
         if frame.name in self.fail:
             return subprocess.CompletedProcess(list(command), 1, "", "boom")
         out = Path(command[command.index("--out") + 1])
@@ -181,8 +194,10 @@ def test_every_boundary_the_cycle_keeps_is_drawn(tmp_path, renderer):
     assert [Path(event["frame"]).name for event in ready] == frames
     assert all(event["pictures"] == 1 and event["domain"] == 1
                for event in ready)
-    # Each drawn as it landed: the finalize stage had nothing left.
+    # Each drawn as it landed, headline maps first: the finalize stage had
+    # nothing left.
     assert renderer.frames == frames
+    assert renderer.priority == frames
     pngs = sorted((root / "png").rglob("*.png"))
     assert len(pngs) == 3
 
@@ -422,6 +437,7 @@ def _finalize_on_an_hourly_cycle(tmp_path, monkeypatch, *, window_status):
                  root=root)
     assert cycle_main(args) == 0
     assert renderer.frames == [_hour_name(k) for k in (1, 2, 3)]
+    assert renderer.priority == [_hour_name(k) for k in (1, 2, 3)]
     return staged, asked
 
 
@@ -490,7 +506,9 @@ def test_a_stopped_cycle_draws_nothing_more(tmp_path, monkeypatch):
 
     def advance_parent(cycle_index, anchor_in):
         if cycle_index == 3:
-            assert _wait_for(lambda: _frame_name(2) in renderer.frames)
+            # Boundary 2 is being drawn: its first (headline) render is the
+            # one held in flight.
+            assert _wait_for(lambda: _frame_name(2) in renderer.priority)
             raise KeyboardInterrupt
         ticks = clock.boundary_ticks(cycle_index)
         return {"kind": "replay", "parent_ticks": ticks,

@@ -3,14 +3,14 @@
 //! links on this box), spherical/ellipsoidal branches exactly as PROJ
 //! selects them for the CRS strings the overlay path constructs:
 //!
-//! * `+proj=lcc +lat_0=lat_1 +R=6370000`: `lcc.cpp` sphere branch;
-//! * `+proj=merc +lat_ts +R=6370000`: `merc.cpp` sphere branch;
-//! * `+proj=stere +lat_0=±90 +lat_ts +R=6370000`: `stere.cpp` sphere
+//! * `+proj=lcc +lat_0=lat_1 +R=6370000` — `lcc.cpp` sphere branch;
+//! * `+proj=merc +lat_ts +R=6370000` — `merc.cpp` sphere branch;
+//! * `+proj=stere +lat_0=±90 +lat_ts +R=6370000` — `stere.cpp` sphere
 //!   polar modes;
-//! * `+proj=igh +datum=WGS84`: `igh.cpp` (which forces `es = 0`, so
+//! * `+proj=igh +datum=WGS84` — `igh.cpp` (which forces `es = 0`, so
 //!   the twelve sinusoidal/Mollweide zones run SPHERICAL on
 //!   a = 6 378 137 m, WGS84's semimajor axis);
-//! * the CONUS land-cover Albers: `aea.cpp` ellipsoidal branch on
+//! * the CONUS land-cover Albers — `aea.cpp` ellipsoidal branch on
 //!   GRS80/NAD83.
 //!
 //! These are NOT the WPS `module_llxy` grid transforms (lane 1 owns

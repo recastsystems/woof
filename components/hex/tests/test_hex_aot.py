@@ -566,8 +566,8 @@ def test_recorded_direct_units_are_held_under_both_numerics(catalog):
     tools/record_hex_aot_recipes.py --merge (CUDA 12 catalog: --routes direct-nvrtc)."""
     from pathlib import Path
     import woof.hex
-    from woof.hex.cuda_backend.aot_build import catalog_numerics_gaps
-    rows = json.loads((Path(woof.hex.__file__).parent / "data" / catalog).read_text())
+    from woof.hex.cuda_backend.aot_build import catalog_numerics_gaps, catalog_path, read_catalog
+    rows = read_catalog(catalog_path(Path(woof.hex.__file__).parent / "data", catalog))
     assert not catalog_numerics_gaps(rows)
 
 
@@ -593,6 +593,28 @@ def test_numerics_gaps_pair_units_by_file_and_entry_point():
     assert numerics_gaps([direct(sw, fast)], fast_only={unit}) == []
     assert numerics_gaps([direct(sw, fast), direct(gw, fast)], fast_only={unit}) == [
         ("strict", "kern.cu", ("gwdo",))]
+
+
+def test_xz_catalogs_read_as_their_json(tmp_path):
+    """The wheel carries each recipe catalog as .json.xz (setup.py BuildHex): the same rows, the same inventory."""
+    import lzma
+    from woof.hex.cuda_backend.aot_build import catalog_path, inventory, read_catalog, recipe_catalogs
+    plain, packed = tmp_path / "plain" / "data", tmp_path / "packed" / "data"
+    plain.mkdir(parents=True)
+    packed.mkdir(parents=True)
+    source = 'extern "C" __global__ void xz_catalog_probe(){}'
+    for family, include in [(12, "cuda_runtime"), (13, "cu13")]:
+        text = json.dumps([dict(source=source, options=[f"-I@SITE@/nvidia/{include}/include"])])
+        (plain / f"compiler-recipes-cuda{family}.json").write_text(text)
+        (packed / f"compiler-recipes-cuda{family}.json.xz").write_bytes(lzma.compress(text.encode()))
+    assert [p.name for p in recipe_catalogs(packed)] == ["compiler-recipes-cuda12.json.xz",
+                                                          "compiler-recipes-cuda13.json.xz"]
+    assert read_catalog(catalog_path(packed, "compiler-recipes-cuda13.json")) == read_catalog(
+        catalog_path(plain, "compiler-recipes-cuda13.json"))
+    for family in (None, 12, 13):
+        rows = lambda root: sorted(json.dumps(r, sort_keys=True) for r in inventory(root, compiler_family=family)
+                                   if r["source_sha256"] == source_hash(source))
+        assert rows(tmp_path / "packed") == rows(tmp_path / "plain") != []
 
 
 def test_inventory_keeps_compiler_family_options_exact(tmp_path):

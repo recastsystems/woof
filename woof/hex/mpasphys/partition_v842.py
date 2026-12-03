@@ -31,6 +31,32 @@ _REFERENCES = {
 }
 
 
+def _projection_workers(count, workers=None):
+    """One worker per field, up to the CPUs this process may use (affinity and the container's quota,
+    woof.hex.cpu_budget), not the host's core count.
+
+    THE BREAKAGE THIS PREVENTS (15 km globe, a job held to 8 of 192 cores, 26 Nov 2026): the host's core count
+    opened a worker for every field at once, some 150 threads on 8 cores, all taking turns at the interpreter
+    lock with the main thread's own preparation.  The records are gathered in field order whatever the worker
+    count, so the bytes and manifests are the same.
+    """
+    from ..cpu_budget import available_cpus
+    return max(1, min(int(count), int(workers or available_cpus())))
+
+
+def _repeats(ids, total):
+    """Whether an id occurs twice: ``len(np.unique(ids)) != len(ids)`` for ids already known to lie in [0, total).
+
+    np.unique sorts, and NumPy's sort keeps the interpreter lock (2.5.5), so the four ranks' twelve id lists were
+    sorted one at a time while every thread of the start waited (15 km globe, 26 Nov 2026: 24 thread-seconds
+    here).  Marking each id in a table of ``total`` flags and counting the marks answers the same question in
+    one pass with the lock released: n distinct in-range ids set exactly n flags.
+    """
+    seen = np.zeros(total, dtype=np.bool_)
+    seen[ids] = True
+    return int(np.count_nonzero(seen)) != len(ids)
+
+
 def _maps(layout, partition):
     maps = {}
     for entity, (ids_name, owned_name) in _ENTITIES.items():
@@ -41,7 +67,7 @@ def _maps(layout, partition):
             raise ValueError(f'invalid {entity} partition map')
         ids = np.asarray(raw_ids, dtype=np.int64)
         if (not 0 <= owned <= len(ids) or np.any(ids < 0) or
-                np.any(ids >= total) or len(np.unique(ids)) != len(ids)):
+                np.any(ids >= total) or _repeats(ids, total)):
             raise ValueError(f'invalid {entity} partition map')
         inv_dtype = np.int64 if len(ids) + 1 >= (1 << 31) else np.int32
         inverse = np.full(total + 2, len(ids) + 1, dtype=inv_dtype)
@@ -256,7 +282,7 @@ def project_payloads(layout: RegistryLayout, payload: Path, partitions, outputs,
         return [one(item) for item in items]
 
     count = len(layout.fields)
-    workers = max(1, min(count, workers or os.cpu_count() or 1))
+    workers = _projection_workers(count, workers)
     with ThreadPoolExecutor(max_workers=workers, thread_name_prefix='hex-project-payload') as pool:
         per_field = list(pool.map(field, range(count)))
     for which, (local, output) in enumerate(zip(locals_, outputs)):

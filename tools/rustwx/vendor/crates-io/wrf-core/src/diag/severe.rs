@@ -458,14 +458,14 @@ fn compute_tornadic_low_level_components(
     ml_opts.top_p = None;
 
     let mlcape = crate::diag::cape::compute_mlcape(f, t, &ml_opts)?;
-    let mlcin = crate::diag::cape::compute_mlcin(f, t, &ml_opts)?;
+    let mlcin = crate::diag::cape::compute_mlcin_for_composites(f, t, &ml_opts)?;
     let mllcl = crate::diag::cape::compute_lcl(f, t, &ml_opts)?;
 
     let mut ml3cape_opts = ml_opts.clone();
     ml3cape_opts.top_m = Some(3000.0);
     let ml3cape = crate::diag::cape::compute_mlcape(f, t, &ml3cape_opts)?;
 
-    let sbcin = crate::diag::cape::compute_sbcin(f, t, opts)?;
+    let sbcin = crate::diag::cape::compute_sbcin_for_composites(f, t, opts)?;
     let srh1 = crate::diag::srh::compute_srh_field(
         f,
         t,
@@ -660,7 +660,7 @@ pub fn compute_vtp_mod(f: &WrfFile, t: usize, opts: &ComputeOpts) -> WrfResult<V
     ml_opts.top_p = None;
 
     let mlcape = crate::diag::cape::compute_mlcape(f, t, &ml_opts)?;
-    let mlcin = crate::diag::cape::compute_mlcin(f, t, &ml_opts)?;
+    let mlcin = crate::diag::cape::compute_mlcin_for_composites(f, t, &ml_opts)?;
     let mllcl = crate::diag::cape::compute_lcl(f, t, &ml_opts)?;
 
     let mut ml3cape_opts = ml_opts.clone();

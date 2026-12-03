@@ -194,6 +194,18 @@ python -m woof.hex.nest_boundary --source-grid G --source-static S --analysis PA
 The series' interval is the parent's history interval (15-minute histories force the nest every
 15 minutes); `--lbc-dir LBC_DIR` then starts the nest.
 
+The vertical map samples each target interface at its own physical height, extends each donor
+below its ground with its lowest theta held (hydrostatic), and reconciles the global totals
+(`--remap-height absolute`, the default; `python -m woof.hex.analysis_remap --height-remap`).
+`--remap-height terrain` keeps the previous map, which stretched each donor column from its ground
+to the target's: a column moved under ground 800 m higher or lower kept its old column mass, and
+the start stood about 100 hPa off at that cell. The transfer's receipt carries
+`surface_pressure_step` (RMS, 99th percentile, largest, and the five worst cells with their
+ground change), measured against the donors' own surface pressures moved hydrostatically to the
+target ground. The same transfer moves a cycled global state onto the next storm-following mesh:
+`woof.hex.parent_state.analysis_at` turns the run's history frame into an analysis file of its own
+mesh, and the transfer moves it onto the next mesh's init.
+
 ## IAU routes
 
 Both routes add their tendencies at the slot MPAS-A's `atm_add_tend_anal_incr` uses: onto the

@@ -2,7 +2,7 @@
 //!
 //! Module hierarchy:
 //!   sharprs
-//!   ├── Profile          (pyclass: wraps profile::Profile)
+//!   ├── Profile          (pyclass — wraps profile::Profile)
 //!   ├── params            (sub-module: CAPE/CIN, STP, SCP, SHIP, EIL)
 //!   ├── thermo            (sub-module: theta, thetae, wetbulb, mixing_ratio)
 //!   ├── winds             (sub-module: bunkers_motion, helicity, mean_wind, wind_shear)
@@ -19,7 +19,7 @@ use crate::constants::*;
 use crate::profile as prof;
 
 // ============================================================================
-// PyProfile: Python wrapper around profile::Profile
+// PyProfile — Python wrapper around profile::Profile
 // ============================================================================
 
 /// A vertical atmospheric sounding profile.

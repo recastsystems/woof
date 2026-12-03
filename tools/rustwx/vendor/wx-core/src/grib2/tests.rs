@@ -561,7 +561,7 @@ mod tests {
         );
 
         eprintln!(
-            "HRRR TMP:2m, grid {}x{}, values: {}, range: [{:.1}, {:.1}] K",
+            "HRRR TMP:2m — grid {}x{}, values: {}, range: [{:.1}, {:.1}] K",
             nx,
             ny,
             values.len(),

@@ -96,6 +96,43 @@ def test_a_source_with_land_names_no_cell():
     assert np.all(np.asarray(met.fields["SM000007"])[island] == np.float32(0.3))
 
 
+def test_a_far_near_ocean_land_fraction_is_no_soil_donor():
+    """A source cell ungrib rounds to ocean holds no land state to give.
+
+    ungrib binarizes an ECMWF LANDSEA at 0.5 (rrpr.F:869-876) and metgrid
+    searches soil only among the cells left land, so an island whose source
+    area holds none takes METGRID.TBL fill_missing, which the soil
+    initializer then replaces with the island column. ERA5 keeps fractions of
+    a few thousandths on near-ocean cells, with soil water about 0 there.
+    Taken as soil donors, one such cell 300 km from Kiritimati (2026-09-27
+    18Z, 600 km domain) gave the atoll's 12 land cells soil water 0.000.
+    """
+    grid = _grid()
+    shape = grid.latlon_mass()[0].shape
+    island = _island(shape)
+    snapshot = _sea_snapshot()
+    fields = dict(snapshot.fields)
+    source_shape = (_LATITUDE.size, _LONGITUDE.size)
+    landsea = np.zeros(source_shape)
+    landsea[0, 0] = 0.003
+    fields["LANDSEA"] = landsea
+    for name in _MOISTURES:
+        fields[name] = np.array(fields[name], copy=True)
+        fields[name][0, 0] = 0.0
+    snapshot = type(snapshot)(
+        valid_time=snapshot.valid_time, levels_hpa=snapshot.levels_hpa,
+        latitude=snapshot.latitude, longitude=snapshot.longitude,
+        fields=fields)
+    met = interpolate_era5_to_lambert(
+        snapshot, grid, target_landmask=island, backend=_NumpyBackend())
+    np.testing.assert_array_equal(met.soil_no_source_land, island)
+    for name in _MOISTURES:
+        assert np.all(np.asarray(met.fields[name])[island] == 1.0)
+        assert met.masked_field_repairs[name]["no_source_land"] == 4
+    for name in _TEMPERATURES:
+        assert np.all(np.asarray(met.fields[name])[island] == 285.0)
+
+
 def _noah(met, island, soil_type, **extra):
     shape = island.shape
     return preprocess_land_surface_soil(
@@ -104,16 +141,37 @@ def _noah(met, island, soil_type, **extra):
         landmask=island.astype(np.float64), **extra)
 
 
-def test_the_noah_column_is_the_skin_temperature_at_field_capacity(capsys):
+def test_the_noah_column_is_the_skin_temperature_at_field_capacity(
+        capsys, monkeypatch):
     met, island = _mapped()
     soil_type = np.full(island.shape, 14.0)        # water, off the island
     soil_type[island] = 1.0                        # sand
     soil_type[15, 16] = 14.0                       # a land cell with water soil
-    refsmc = load_tables().refsmc
+    tables = load_tables()
+    refsmc = tables.refsmc
 
+    # Without the column the fill reaches the forecast saturated. Stock
+    # real.exe copies the 1.0 (the soil-moisture remap's opt-out) ...
+    monkeypatch.setenv("WOOF_SOIL_LAND_STATE", "off")
+    stock = _noah(met, island, soil_type)
+    monkeypatch.delenv("WOOF_SOIL_LAND_STATE")
+    # The fill's 285 K reaches each layer as real.exe's float32 blend of the
+    # constant column (909d479fad, F22): 284.99997 at the 0.70000005 m centre.
+    zsource = np.concatenate(([0.0], soil_module.ERA5_LAYER_MIDPOINTS_M, [3.0]))
+    fill_kelvin = soil_module._interp_nodes(
+        np.full((6, 1), 285.0), zsource, soil_module.NOAH_LAYER_MIDPOINTS_M)
+    fill_kelvin = np.broadcast_to(fill_kelvin, (4, 4)).astype(np.float64)
+    assert np.all(stock.soil_moisture[:, island] == 1.0)
+    np.testing.assert_array_equal(stock.soil_temperature[:, island], fill_kelvin)
+    # ... and the default remap of ERA5 water into Noah's soil (0faee0fce0)
+    # bounds it at the soil's saturation; the water category has no row and
+    # keeps the 1.0.
     before = _noah(met, island, soil_type)
-    assert np.all(before.soil_moisture[:, island] == 1.0)
-    assert np.all(before.soil_temperature[:, island] == 285.0)
+    saturated = np.where(soil_type[island] == 1.0,
+                         float(np.float32(tables.maxsmc[0])), 1.0)
+    np.testing.assert_array_equal(
+        before.soil_moisture[:, island], np.broadcast_to(saturated, (4, 4)))
+    np.testing.assert_array_equal(before.soil_temperature[:, island], fill_kelvin)
 
     state = _noah(met, island, soil_type,
                   soil_no_source_land=met.soil_no_source_land)

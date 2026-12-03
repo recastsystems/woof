@@ -3,7 +3,7 @@ import hashlib
 import json
 from pathlib import Path
 
-SOURCE_EXTENSION_SHA = '6e364433336d7d7a5f0dbb726ff451000b286a8ec3ddbe5f83b980c16bbc8af0'
+SOURCE_EXTENSION_SHA = '646f32c08241e190e0f04d784f1118d07570e1192260476960a0311d50871b30'
 DIFFUSION_CACHE_EXTENSION_SHA = "6e6ee83679ba768bd94668fdbecd9a8fe14202a7ce8cf9045c51cde885f1bac6"
 
 PROOF_SHAS = {
@@ -210,7 +210,20 @@ def _source_extension(root, name, before, after, schema=None):
         # option moved the loader): base dc3753350b (public 2.9.13) against
         # 5f81efef03, zero differing words in all three families on an RTX 5090
         # (sm_120), NVRTC 13.4.92. Previously 93a5e7e316.
-        assert replay["base"] == "dc3753350b907007cefa558b69095efde070d3c7"
+        # Re-measured for the 3.0.5 fold (the frame update over the ring, jacobbieker/woof PR 522, moved
+        # acoustic.py and acoustic.cu; the folds moved the loader): base 6137973e1f (public 3.0.4) against
+        # bf2a9fd6b6, zero differing words in all three families on an RTX 5070 Ti (sm_120), CuPy 14.2.0,
+        # NVRTC 13.4.92; acoustic.cu admitted as a moved kernel. Previously dc3753350b.
+        # Re-measured for 3.0.7 (woof.ad: the loaders pass each handle through the empty launch-observer
+        # slot): base f599e9f388 (public 3.0.6) against 8e8dc19034, zero differing words in all three
+        # families on an RTX 5090 (sm_120), CuPy 14.2.0, NVRTC 13.4.92. Previously 6137973e1f.
+        # Re-measured for 3.0.8 (the recorder holds YSU to its tests/test_mp8_frozen.py pin, so its own bytes moved):
+        # base f599e9f388 (public 3.0.6) against d749ee37cf, zero differing words in all three families on an
+        # RTX 5070 Ti (sm_120), CuPy 14.2.0, NVRTC 13.4; no pin changes. Base unchanged.
+        # Re-measured for the GFS v17 fold (1 Dec 2026; the loader gained new-module entries only):
+        # base f599e9f388 against 69d7120511, zero differing words in all three families on an RTX 5090
+        # (sm_120), CuPy 14.2.0, NVRTC 13.4, GPUWM_NUMERICS=strict; no pin changes. Base unchanged.
+        assert replay["base"] == "f599e9f3883aa7dd7ed22b64ccf232030498916b"
         assert replay["measurements"] == measured["measurements"]
         assert replay["numerics"] == "strict"
         assert replay["generator"] == "tools/assembled_legacy_replay.py"

@@ -271,8 +271,8 @@ pub fn read_statics(path: &Path, n_cells: usize) -> MpasResult<Statics> {
 ///
 /// `ter` is **not** the raw static field once `init_atm_case_gfs` has run: the
 /// vertical-grid block smooths it (`config_nsmterrain`, `config_smooth_surfaces`)
-/// and writes it back in place, and every later consumer (the skin-temperature
-/// and deep-soil terrain corrections above all) sees the smoothed field.
+/// and writes it back in place, and every later consumer — the skin-temperature
+/// and deep-soil terrain corrections above all — sees the smoothed field.
 ///
 /// This lane defers the vertical-grid block, so the smoothed terrain comes from
 /// the capsule with the metrics it belongs to.  Reading the raw static terrain

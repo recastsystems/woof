@@ -1,0 +1,147 @@
+diff --git a/tools/rustwx/vendor/sharprs/src/params/cape.rs b/tools/rustwx/vendor/sharprs/src/params/cape.rs
+index e20eb87723..84e4cd19fd 100644
+--- a/tools/rustwx/vendor/sharprs/src/params/cape.rs
++++ b/tools/rustwx/vendor/sharprs/src/params/cape.rs
+@@ -443,59 +443,47 @@ fn mean_theta(prof: &Profile, pbot: f64, ptop: f64) -> f64 {
+     }
+ }
+ 
+-/// SHARPpy-style "exact" mean mixing ratio (g/kg).
++/// The pressure-weighted (mass-weighted) mean of `f(p, t, td)` over the layer from `pbot` to `ptop` (hPa): the
++/// trapezoid rule in pressure over the layer's own levels, with both ends interpolated, so every hPa of air weighs
++/// the same however the levels are spaced.
+ ///
+-/// This mirrors `mean_mixratio(..., exact=True)`: interpolate endpoint
+-/// pressure/dewpoint values, duplicate native levels inside the layer, then
+-/// convert the averaged pressure/dewpoint back to a mixing ratio.
+-fn mean_mixratio_exact(prof: &Profile, pbot: f64, ptop: f64) -> f64 {
+-    let td_bot = interp_dwpt(prof, pbot);
+-    let td_top = interp_dwpt(prof, ptop);
+-    if !td_bot.is_finite() || !td_top.is_finite() || !pbot.is_finite() || !ptop.is_finite() {
++/// THE DEFECT THIS FIXES: SHARPpy's "exact" mean, ported here before, averaged the level VALUES (each native level
++/// counted twice, the ends once), so a layer's mean was the mean of its levels. On the 127-level globe the lowest
++/// 100 hPa holds a median of 16 levels and the lowest are about 30 m thick, so the near-surface air counted many
++/// times over: mixed-layer CAPE read about 1.16 times a mass-weighted 100 hPa parcel lifted the same way (round 3
++/// values check, finding 3), and its mixing ratio 0.22 g/kg high where ML CAPE was over 500.
++fn layer_mean(prof: &Profile, pbot: f64, ptop: f64, f: impl Fn(f64, f64, f64) -> f64) -> f64 {
++    if !(pbot.is_finite() && ptop.is_finite() && pbot > ptop) {
+         return f64::NAN;
+     }
+-
+-    let mut p_sum = pbot + ptop;
+-    let mut td_sum = td_bot + td_top;
+-    let mut weight = 2.0;
+-
++    let ends = |p: f64| f(p, interp_temp(prof, p), interp_dwpt(prof, p));
++    let mut pts: Vec<(f64, f64)> = vec![(pbot, ends(pbot))];
+     for i in 0..prof.nlevels() {
+         let p = prof.pres[i];
+-        let td = prof.dwpc[i];
+-        if p.is_finite() && td.is_finite() && p < pbot && p > ptop {
+-            p_sum += 2.0 * p;
+-            td_sum += 2.0 * td;
+-            weight += 2.0;
++        if p.is_finite() && p < pbot && p > ptop {
++            pts.push((p, f(p, prof.tmpc[i], prof.dwpc[i])));
+         }
+     }
+-
+-    mixratio(p_sum / weight, td_sum / weight)
+-}
+-
+-/// SHARPpy-style "exact" mean potential temperature (C).
+-///
+-/// Endpoint values are interpolated, while native levels inside the layer are
+-/// duplicated before averaging, matching SHARPpy's exact mixed-layer parcel.
+-fn mean_theta_exact(prof: &Profile, pbot: f64, ptop: f64) -> f64 {
+-    let t_bot = interp_temp(prof, pbot);
+-    let t_top = interp_temp(prof, ptop);
+-    if !t_bot.is_finite() || !t_top.is_finite() || !pbot.is_finite() || !ptop.is_finite() {
++    pts.push((ptop, ends(ptop)));
++    pts.sort_by(|a, b| b.0.partial_cmp(&a.0).unwrap_or(std::cmp::Ordering::Equal));
++    if pts.iter().any(|(_, v)| !v.is_finite()) {
+         return f64::NAN;
+     }
+-
+-    let mut sum = theta(pbot, t_bot, 1000.0) + theta(ptop, t_top, 1000.0);
+-    let mut weight = 2.0;
+-
+-    for i in 0..prof.nlevels() {
+-        let p = prof.pres[i];
+-        let t = prof.tmpc[i];
+-        if p.is_finite() && t.is_finite() && p < pbot && p > ptop {
+-            sum += 2.0 * theta(p, t, 1000.0);
+-            weight += 2.0;
+-        }
++    let mut sum = 0.0;
++    for w in pts.windows(2) {
++        sum += 0.5 * (w[0].1 + w[1].1) * (w[0].0 - w[1].0);
+     }
++    sum / (pbot - ptop)
++}
+ 
+-    sum / weight
++/// Mean mixing ratio (g/kg) of the layer, pressure-weighted ([`layer_mean`]).
++fn mean_mixratio_exact(prof: &Profile, pbot: f64, ptop: f64) -> f64 {
++    layer_mean(prof, pbot, ptop, |p, _t, td| mixratio(p, td))
++}
++
++/// Mean potential temperature (C) of the layer, pressure-weighted ([`layer_mean`]).
++fn mean_theta_exact(prof: &Profile, pbot: f64, ptop: f64) -> f64 {
++    layer_mean(prof, pbot, ptop, |p, t, _td| theta(p, t, 1000.0))
+ }
+ 
+ /// Mean theta-e (C) in the layer from `pbot` to `ptop` (hPa).
+@@ -1977,21 +1965,38 @@ mod tests {
+     }
+ 
+     #[test]
+-    fn test_exact_mixed_layer_native_weighting() {
++    fn test_mixed_layer_means_are_pressure_weighted() {
++        // Evenly spaced levels: the trapezoid in pressure.
+         let prof = make_test_profile();
+-        let pbot = 1000.0;
+-        let ptop = 900.0;
+-
+-        let expected_theta = (theta(1000.0, 30.0, 1000.0)
+-            + 2.0 * theta(975.0, 27.0, 1000.0)
+-            + 2.0 * theta(950.0, 24.0, 1000.0)
+-            + 2.0 * theta(925.0, 21.0, 1000.0)
+-            + theta(900.0, 18.0, 1000.0))
+-            / 8.0;
+-        let expected_mixratio = mixratio(950.0, 19.5);
+-
+-        assert!((mean_theta_exact(&prof, pbot, ptop) - expected_theta).abs() < 1e-10);
+-        assert!((mean_mixratio_exact(&prof, pbot, ptop) - expected_mixratio).abs() < 1e-10);
++        let th = |p: f64, t: f64| theta(p, t, 1000.0);
++        let expected_theta = (0.5 * th(1000.0, 30.0) + th(975.0, 27.0) + th(950.0, 24.0) + th(925.0, 21.0)
++            + 0.5 * th(900.0, 18.0))
++            / 4.0;
++        let expected_mixratio = (0.5 * mixratio(1000.0, 22.0) + mixratio(975.0, 21.0) + mixratio(950.0, 20.0)
++            + mixratio(925.0, 18.0) + 0.5 * mixratio(900.0, 16.0))
++            / 4.0;
++        assert!((mean_theta_exact(&prof, 1000.0, 900.0) - expected_theta).abs() < 1e-9);
++        assert!((mean_mixratio_exact(&prof, 1000.0, 900.0) - expected_mixratio).abs() < 1e-9);
++
++        // A model column: nine thin moist levels in the lowest 8 hPa, then dry air from 990 hPa. Each hPa of the
++        // layer weighs the same, so the moist air is about a tenth of the mean; a mean of the level values gave the
++        // moist levels 17 of 22 votes.
++        let mut pres = vec![1000.0, 999.0, 998.0, 997.0, 996.0, 995.0, 994.0, 993.0, 992.0];
++        let mut tmpc = vec![25.0; 9];
++        let mut dwpc = vec![20.0; 9];
++        let mut hght: Vec<f64> = (0..9).map(|k| 10.0 * k as f64).collect();
++        for (p, z) in [(990.0, 90.0), (950.0, 450.0), (900.0, 900.0), (850.0, 1400.0), (700.0, 3000.0), (500.0, 5600.0)] {
++            pres.push(p);
++            hght.push(z);
++            tmpc.push(25.0 - 0.0098 * z);
++            dwpc.push(0.0);
++        }
++        let col = Profile::new(pres, hght, tmpc, dwpc, 0);
++        let w = mean_mixratio_exact(&col, 1000.0, 900.0);
++        let (wet, dry) = (mixratio(1000.0, 20.0), mixratio(925.0, 0.0));
++        assert!(w < dry + 0.2 * (wet - dry), "a few thin moist levels decide the mean: {w} (wet {wet}, dry {dry})");
++        let ml = define_parcel(&col, ParcelType::MixedLayer { depth_hpa: 100.0 });
++        assert!(ml.dwpc < 6.0, "the mixed-layer dewpoint is the layer's, not the lowest levels': {}", ml.dwpc);
+     }
+ 
+     #[test]

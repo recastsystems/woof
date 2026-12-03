@@ -1255,7 +1255,11 @@ def test_list_products_reports_the_full_catalog(wrfout, tmp_path, capsys):
     # 414 + 10 = 424.
     # The u and v wind-component maps (471e0eccf5: 10m_u_wind, 10m_v_wind and
     # 850/700/500mb_u_wind and _v_wind) add eight direct recipes: 424 + 8 = 432.
-    assert "total=432" in out
+    # The globe folds (3.0.8) add ten direct recipes: six chart rows drawn only
+    # when named (mslp_10m_wind_speed, 500/300/250mb_height_wind_speed,
+    # 500mb_cyclonic_vorticity_height_winds, 2m_temperature_mslp_isobars) and
+    # the store's cape, cin, nc (grid-scale snow) and olr: 432 + 10 = 442.
+    assert "total=442" in out
     for slug in ("uh_0to1km", "uh_0to2km", "uh_0to3km",
                  "composite_reflectivity_uh0to1km",
                  "composite_reflectivity_uh0to2km",

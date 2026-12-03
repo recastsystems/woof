@@ -352,8 +352,9 @@ def add_mesh_plan_parser(commands: argparse._SubParsersAction) -> None:
                               help="with --global-mesh --generate: init-source, forecast and Rust products")
     global_group.add_argument("--cards", type=int, default=None, metavar="N",
                               help="same-host cards the forecast runs on, one rank per card (default: the "
-                                   "--forecast-arg=--samehost-devices count, else 1); the plan prices one card's "
-                                   "share and lists every count up to 8; with --run it passes --samehost-devices "
+                                   "--forecast-arg=--samehost-devices count, else 1); the plan prices the largest "
+                                   "rank (on the MPAS route from the rank ledger the forecast door admits it "
+                                   "with) and lists every count up to 8; with --run it passes --samehost-devices "
                                    "0..N-1 when --forecast-arg names none")
     global_group.add_argument("--source", default=None, help="an init-source table row")
     global_group.add_argument("--cycle", default=None, help="YYYY-MM-DDTHH")
@@ -376,6 +377,10 @@ def add_mesh_plan_parser(commands: argparse._SubParsersAction) -> None:
     global_group.add_argument("--forecast-arg", action="append", default=[], metavar="ARG",
                               help="with --run: a flag for the forecast door, e.g. "
                                    "--forecast-arg=--physics-suite=convection_permitting; repeat for several")
+    global_group.add_argument("--physics-suite", default=None, metavar="SUITE",
+                              help="the physics suite the forecast will run (hrrrv5, convection_permitting, ...): the "
+                                   "plan prices its card memory and time on it, and --run forecasts with it. The "
+                                   "same as --forecast-arg=--physics-suite=SUITE. Default: the hex default physics")
     parser.set_defaults(handler=run_mesh_plan)
 
 
@@ -537,6 +542,46 @@ def finish_orographic_statistics(job, forecast_flags: Sequence[str], root: Path)
     return None
 
 
+def flag_value(flags: Sequence[str], name: str) -> str | None:
+    """The last value ``flags`` give ``name`` (``NAME VALUE`` or ``NAME=VALUE``), else None."""
+    value = None
+    items = [str(item) for item in flags]
+    for index, item in enumerate(items):
+        if item == name and index + 1 < len(items):
+            value = items[index + 1]
+        elif item.startswith(name + "="):
+            value = item.split("=", 1)[1]
+    return value
+
+
+def fullstep_lts_mode(flags: Sequence[str]) -> str | None:
+    """The full-step LTS mode the forecast arguments ask (``shadow`` unless ``--fullstep-lts-mode`` names another),
+    or None when they leave it off (the last of ``--fullstep-local-timestep`` / ``--no-fullstep-local-timestep``)."""
+    switch = [str(item) for item in flags
+              if str(item) in ("--fullstep-local-timestep", "--no-fullstep-local-timestep")]
+    if not switch or switch[-1] != "--fullstep-local-timestep":
+        return None
+    return flag_value(flags, "--fullstep-lts-mode") or "shadow"
+
+
+def suite_forecast_args(arguments: argparse.Namespace) -> list[str]:
+    """``--forecast-arg`` with ``--physics-suite SUITE`` folded in, so the plan prices and --run forecasts that suite.
+
+    THE BREAKAGE THIS PREVENTS (render-anywhere items 5 and 12, hex 0.6.2, 22 Nov 2026, four places): the plan had
+    no suite word, so `mesh-plan --global-mesh --card rtx-5090` priced the default suite (15.3 GB, "fits" a 16 GB
+    card) for runs that then forecast hrrrv5, whose admission asked 24.5-27.0 GB after the mesh, static and init were
+    paid for. Named, the plan prices hrrrv5 (29.7 GB required on the Singapore-Sabah mesh)."""
+    named = [str(item) for item in getattr(arguments, "forecast_arg", None) or ()]
+    suite = getattr(arguments, "physics_suite", None)
+    if not suite:
+        return named
+    word = f"--physics-suite={suite}"
+    if any(item.split("=", 1)[0] == "--physics-suite" for item in named) and word not in named:
+        raise MpasPortError(f"--physics-suite {suite} and a different --forecast-arg=--physics-suite were both "
+                            "given; name the suite once")
+    return named if word in named else [*named, word]
+
+
 def run_global_mesh(arguments: argparse.Namespace) -> int:
     """A generated spec to a bound global forecast through existing doors.
 
@@ -621,6 +666,7 @@ def run_global_mesh(arguments: argparse.Namespace) -> int:
     # recipe_rules row), not on plain convection_permitting (hex 0.4.10 review: the plan said 28,715 MiB of plain
     # convection_permitting per card for a forecast that ran the aerosol profile).
     recipe_context = _recipe_context(arguments, regions)
+    arguments.forecast_arg = suite_forecast_args(arguments)
     plan_flags = with_default_physics([str(item) for item in getattr(arguments, "forecast_arg", None) or ()], finest,
                                       context=recipe_context)
     planned = planned_physics(plan_flags)
@@ -635,6 +681,14 @@ def run_global_mesh(arguments: argparse.Namespace) -> int:
     # The forecast runs on the cards priced: --cards N with no --samehost-devices of the caller's passes 0..N-1.
     samehost = ([] if cards == 1 or samehost_cards(plan_flags) is not None else
                 ["--samehost-devices=" + ",".join(str(index) for index in range(cards))])
+    lts_mode = fullstep_lts_mode(plan_flags)
+    coarsest = max([float(spec["background_km"])] + [float(r["spacing_km"]) for r in regions]) * 1000
+    if lts_mode == "shadow" and coarsest > finest:
+        # Read here, before the price, the mesh, the static and the init: the forecast reads it again at its start.
+        from .fullstep_lts_dispatch import shadow_start_refusal
+        pin_refusal = shadow_start_refusal(mode=lts_mode, max_rate=flag_value(plan_flags, "--fullstep-lts-max-rate"))
+        if pin_refusal is not None:
+            raise MpasPortError(pin_refusal)
     if getattr(arguments, "template_only", False):
         if arguments.run or not arguments.generate or arguments.out_dir is None:
             raise MpasPortError("--template-only takes --generate --out-dir and no --run")
@@ -718,7 +772,8 @@ def run_global_mesh(arguments: argparse.Namespace) -> int:
     plan_dt = float(plan_step["dt_seconds"]) if plan_step.get("dt_seconds") else dt
     pricing = dict(card=card, levels=levels, dt_seconds=plan_dt, hours=arguments.hours,
                    budget_mib=None if arguments.vram_gib is None else arguments.vram_gib * 1024,
-                   suite=physics["suite"], route=physics["route"], profile=physics["profile"])
+                   suite=physics["suite"], route=physics["route"], profile=physics["profile"],
+                   fullstep_lts=lts_mode)
     fit = card_fit.predict(sizing["predicted_cells"], cards=cards, **pricing)
     fit.update(card_fit.by_card_count(sizing["predicted_cells"], **pricing))
     receipt: dict[str, Any] = {
@@ -751,6 +806,10 @@ def run_global_mesh(arguments: argparse.Namespace) -> int:
                   f"builds (the generator's own dry run with the word)", flush=True)
         print(f"  step             the forecast runs {plan_dt:g} s: {plan_step.get('source')}"
               + (f" (the mesh's own step {dt:g} s)" if plan_dt != dt else ""), flush=True)
+        if fit.get("fullstep_lts"):
+            fixed_price = fit["fullstep_lts"]["fixed_step_price"]["required_free_mib"]
+            print(f"  memory           {fit['whole_run_floor']['basis']}; never under what the forecast door asks; "
+                  f"the fixed step's price is {fixed_price:,.1f} MiB", flush=True)
         print("  cards            " + ", ".join(
             f"{row['cards']}: {row['predicted_peak_mib']:,.0f} MiB a card{'' if row['fits'] else ' (no)'}"
             for row in fit.get("by_cards", ()) if row["cards"] in (1, 2, 4, 8)), flush=True)
@@ -842,7 +901,40 @@ def run_global_mesh(arguments: argparse.Namespace) -> int:
         from . import prep_store
 
         def stored_stage(name: str, argv: list[Any]) -> None:
+            if name.startswith("mesh"):
+                return generated_stage(name, argv)
             got = prep_store.run_or_fetch(argv, runner=lambda a: stage(name, a))
+            if got.get("source") == "store":
+                receipt["stages"].append({"name": name, "source": "store", "key": got.get("key"),
+                                          **{k: v for k, v in got.items() if k in ("bytes", "seconds", "transfer_seconds", "store")}})
+                save()
+                print(f"STAGE {name} from the library ({got.get('key', '')[:12]})", flush=True)
+
+        def generated_stage(name: str, argv: list[Any]) -> None:
+            # A generator ask its coarse seeding cannot close is asked again with a fraction of a per cent more cells
+            # (mesh_ask.reseeded_generator_argv, render-anywhere item 1), then refused with a change that builds it.
+            from .mesh_ask import reseed_refusal, reseeded_generator_argv
+
+            tried: list[int] = []
+            current = list(argv)
+            while True:
+                try:
+                    got = prep_store.run_or_fetch(current, runner=lambda a: stage(name, a))
+                    break
+                except MpasPortError as refusal:
+                    log = root / "logs" / f"{name}.log"
+                    said = log.read_text(encoding="utf-8", errors="replace") if log.is_file() else str(refusal)
+                    again = reseeded_generator_argv(argv, said, len(tried))
+                    if again is None:
+                        if tried:
+                            raise MpasPortError(f"{refusal}. {reseed_refusal(tried)}") from None
+                        raise
+                    tried.append(int(again[again.index("--cells") + 1]))
+                    receipt.setdefault("mesh_reseeds", []).append(
+                        {"stage": name, "cells": tried[-1], "why": "non-manifold vertex at the coarsest level"})
+                    print(f"STAGE {name}: the generator could not seed this ask (a non-manifold vertex at its "
+                          f"coarsest level); asking again with {tried[-1]:,} cells", flush=True)
+                    current = again
             if got.get("source") == "store":
                 receipt["stages"].append({"name": name, "source": "store", "key": got.get("key"),
                                           **{k: v for k, v in got.items() if k in ("bytes", "seconds", "transfer_seconds", "store")}})

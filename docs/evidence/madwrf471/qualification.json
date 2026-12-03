@@ -40,7 +40,7 @@
     }
   },
   "replay_scope": "Native real-input cloud entry/exit; mode 2 also post-RK nudging and production tracer initialization. Physical mass levels; extra storage level retained. No undefined-word exclusions. Satellite flags zero. No above-model-top or observation-skill claim.",
-  "permanent_native_evidence": "~/weather/data/datasets/paper/wrf-ports/port-madwrf-raoffset/madwrf_opt{1,2}/MANIFEST.md",
+  "permanent_native_evidence": "datasets/paper/wrf-ports/port-madwrf-raoffset/madwrf_opt{1,2}/MANIFEST.md",
   "replay_command": "GPUWM_WRF_EXACT=1 GPUWM_RW_NETCDF=/path/to/rw_netcdf PYTHONPATH=engine python engine/tools/madwrf_wrf471_oracle/replay.py CAPTURE_DIR result.json",
   "forecast": {
     "modes": [

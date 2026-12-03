@@ -2,14 +2,14 @@
 //!
 //! Six specialised panels that complement the Skew-T / hodograph:
 //!
-//! 1. **SARS – Sounding Analogs**: shows supercell and significant-hail
+//! 1. **SARS – Sounding Analogs** — shows supercell and significant-hail
 //!    analog matches with percentage breakdowns.
-//! 2. **Effective Layer STP box-and-whisker**: climatological STP
+//! 2. **Effective Layer STP box-and-whisker** — climatological STP
 //!    distributions by EF-scale category with the current sounding's value.
-//! 3. **Storm Slinky**: updraft parcel trajectory through the hodograph.
-//! 4. **Possible Hazard Type**: large color-coded label from the watch-type
+//! 3. **Storm Slinky** — updraft parcel trajectory through the hodograph.
+//! 4. **Possible Hazard Type** — large color-coded label from the watch-type
 //!    classifier.
-//! 5. **Inferred Temperature Advection**: small panel showing inferred
+//! 5. **Inferred Temperature Advection** — small panel showing inferred
 //!    temperature advection profile.
 //!
 //! Every function renders into a caller-supplied sub-region of a [`Canvas`].
@@ -49,10 +49,10 @@ const COL_BOX_WHISKER: [u8; 4] = [140, 140, 160, 255];
 const COL_STP_MARKER: [u8; 4] = [255, 60, 60, 255];
 
 // Slinky dot colors (height-banded, matching hodograph convention)
-const COL_SLINKY_LOW: [u8; 4] = [255, 80, 80, 255]; // 0-3 km, brighter red
-const COL_SLINKY_MID: [u8; 4] = [80, 255, 80, 255]; // 3-6 km, brighter green
-const COL_SLINKY_HIGH: [u8; 4] = [80, 160, 255, 255]; // 6-9 km, brighter blue
-const COL_SLINKY_UPPER: [u8; 4] = [200, 100, 255, 255]; // 9+ km, brighter purple
+const COL_SLINKY_LOW: [u8; 4] = [255, 80, 80, 255]; // 0-3 km — brighter red
+const COL_SLINKY_MID: [u8; 4] = [80, 255, 80, 255]; // 3-6 km — brighter green
+const COL_SLINKY_HIGH: [u8; 4] = [80, 160, 255, 255]; // 6-9 km — brighter blue
+const COL_SLINKY_UPPER: [u8; 4] = [200, 100, 255, 255]; // 9+ km — brighter purple
 
 // Temperature advection colors
 const COL_WARM_ADV: [u8; 4] = [220, 80, 40, 255];
@@ -330,12 +330,12 @@ pub struct StpProbabilities {
 ///
 /// # Arguments
 ///
-/// * `canvas`, target canvas
-/// * `climo`, STP climatology data (box-plot statistics per EF category)
-/// * `current_stp`, the current sounding's effective-layer STP value;
+/// * `canvas` — target canvas
+/// * `climo` — STP climatology data (box-plot statistics per EF category)
+/// * `current_stp` — the current sounding's effective-layer STP value;
 ///   drawn as a horizontal marker line across the plot
-/// * `probs`, optional probability breakdown text for the right margin
-/// * `(rx, ry, rw, rh)`, panel bounding box
+/// * `probs` — optional probability breakdown text for the right margin
+/// * `(rx, ry, rw, rh)` — panel bounding box
 pub fn draw_stp_box_panel(
     canvas: &mut Canvas,
     climo: &StpClimatology,
@@ -413,7 +413,7 @@ pub fn draw_stp_box_panel(
         canvas.draw_line(cx - cap_half, whi_y, cx + cap_half, whi_y, COL_BOX_WHISKER);
         canvas.draw_line(cx - cap_half, wlo_y, cx + cap_half, wlo_y, COL_BOX_WHISKER);
 
-        // Box (Q1 to Q3): filled with visible quartile box
+        // Box (Q1 to Q3) — filled with visible quartile box
         let q1_y = stp_to_y(stats.q1.max(stp_min).min(stp_max));
         let q3_y = stp_to_y(stats.q3.max(stp_min).min(stp_max));
         let box_h = q1_y - q3_y; // q1_y > q3_y since lower STP = higher y
@@ -430,7 +430,7 @@ pub fn draw_stp_box_panel(
         canvas.draw_text(label, cx - lw / 2, plot_bot + 4, COL_WHITE);
     }
 
-    // Current STP value: prominent horizontal marker line across the full plot
+    // Current STP value — prominent horizontal marker line across the full plot
     if current_stp.is_finite() && current_stp >= stp_min {
         let marker_y = stp_to_y(current_stp.min(stp_max));
 
@@ -518,10 +518,10 @@ pub struct SlinkyPoint {
 ///
 /// # Arguments
 ///
-/// * `canvas`, target canvas
-/// * `points`, slinky trajectory points (one per km, from surface up)
-/// * `tilt_deg`, optional tilt angle in degrees for the degree label
-/// * `(rx, ry, rw, rh)`, panel bounding box
+/// * `canvas` — target canvas
+/// * `points` — slinky trajectory points (one per km, from surface up)
+/// * `tilt_deg` — optional tilt angle in degrees for the degree label
+/// * `(rx, ry, rw, rh)` — panel bounding box
 pub fn draw_storm_slinky(
     canvas: &mut Canvas,
     points: &[SlinkyPoint],
@@ -596,7 +596,7 @@ pub fn draw_storm_slinky(
         );
     }
 
-    // Draw dots, LARGER (radius 5) and BRIGHTER
+    // Draw dots — LARGER (radius 5) and BRIGHTER
     let dot_radius: i32 = 7;
     for pt in points {
         let px = cx + (pt.sr_u * scale) as i32;
@@ -608,7 +608,7 @@ pub fn draw_storm_slinky(
         canvas.draw_circle(px, py_pt, dot_radius, COL_WHITE);
     }
 
-    // Degree label (tilt angle): prominent if provided
+    // Degree label (tilt angle) — prominent if provided
     if let Some(deg) = tilt_deg {
         let deg_text = format!("{:.0} deg", deg);
         let dtw = Canvas::text_width_scaled(&deg_text, 2);
@@ -654,13 +654,13 @@ fn slinky_color(height_m: f64) -> [u8; 4] {
 ///
 /// # Arguments
 ///
-/// * `wind_u_at_height`, closure that returns the environmental U-wind
+/// * `wind_u_at_height` — closure that returns the environmental U-wind
 ///   (kt) at a given height AGL (m)
-/// * `wind_v_at_height`, closure that returns the environmental V-wind
+/// * `wind_v_at_height` — closure that returns the environmental V-wind
 ///   (kt) at a given height AGL (m)
-/// * `storm_u`, storm motion U component (kt)
-/// * `storm_v`, storm motion V component (kt)
-/// * `max_km`, maximum height in km (typically 9 or 12)
+/// * `storm_u` — storm motion U component (kt)
+/// * `storm_v` — storm motion V component (kt)
+/// * `max_km` — maximum height in km (typically 9 or 12)
 pub fn compute_slinky_points(
     wind_u_at_height: impl Fn(f64) -> f64,
     wind_v_at_height: impl Fn(f64) -> f64,
@@ -814,9 +814,9 @@ pub struct TempAdvectionLevel {
 ///
 /// # Arguments
 ///
-/// * `canvas`, target canvas
-/// * `levels`, advection profile levels from surface up
-/// * `(rx, ry, rw, rh)`, panel bounding box
+/// * `canvas` — target canvas
+/// * `levels` — advection profile levels from surface up
+/// * `(rx, ry, rw, rh)` — panel bounding box
 pub fn draw_temp_advection_panel(
     canvas: &mut Canvas,
     levels: &[TempAdvectionLevel],

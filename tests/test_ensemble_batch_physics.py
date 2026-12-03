@@ -87,3 +87,86 @@ def test_member_coupling_source_keeps_all_float_operations_and_local_faces():
     assert "const long long i = cell % nx" in changed
     assert "const long long g = packed_g % (__ensemble_member_y + 1)" in changed
     assert "(k * ny + member * __ensemble_member_y) * nx" in changed
+
+
+# Member bindings rebind a global that a stock PhysicsDriver method reads.
+# Since the regional adjoint, several of those methods are wrapped by an
+# engine seam marker (woof.core.ad_seams.seam) that calls the stock body
+# through a closure, so a rebinding made on the marker reached nothing: the
+# coupling audit refused the native ensemble route outright, and the launch
+# and rendezvous bindings kept the ordinary call without a word.
+
+def _probe_launch(value):
+    return ("ordinary", value)
+
+
+@pytest.mark.parametrize("method, name", [
+    ("_couple_pbl_slot", "couple_ysu_tendencies"),
+    ("_run_radiation", "couple_column_tendencies"),
+    ("_run_cumulus", "couple_column_tendencies"),
+    ("recouple_cumulus_tendencies", "couple_column_tendencies"),
+    ("_run_sfclay", "launch_sfclay"),
+    ("_run_noah", "launch_noah"),
+    ("_run_sfclay", "launch_mynn_surface_layer"),
+    ("_run_ruc", "ruc_lsm_step"),
+    ("_run_mynn_pbl", "mynn_pbl_step"),
+])
+def test_member_bindings_reach_the_stock_body_behind_a_seam_marker(method, name):
+    import inspect
+    from woof.core.physics import PhysicsDriver
+    from woof.ensemble.batch_physics import rebind_stock_globals
+    original = getattr(PhysicsDriver, method)
+    provider = object()
+    rebound = rebind_stock_globals(original, {name: provider}, audit="drift")
+    body = inspect.unwrap(rebound)
+    assert body.__globals__[name] is provider
+    assert body.__code__ is inspect.unwrap(original).__code__
+    assert getattr(rebound, "__ad_seam__", None) == getattr(original, "__ad_seam__", None)
+    assert rebound.__qualname__ == original.__qualname__
+    assert inspect.unwrap(original).__globals__[name] is not provider
+
+
+def test_a_rebound_seam_method_calls_its_provider_and_keeps_its_seam():
+    from woof.core import ad_seams
+    from woof.ensemble.batch_physics import rebind_stock_globals
+
+    @ad_seams.seam("tests.ensemble_batch_physics.rebind_probe")
+    def probe(value):
+        return _probe_launch(value)
+
+    rebound = rebind_stock_globals(probe, {"_probe_launch": lambda value: ("member", value)},
+                                   audit="drift")
+    assert rebound(1) == ("member", 1) and probe(1) == ("ordinary", 1)
+    seen = []
+
+    def handler(name, function, args, kwargs):
+        seen.append(name)
+        return function(*args, **kwargs)
+
+    if ad_seams.HANDLER is not None:
+        pytest.skip("another seam handler is attached")
+    ad_seams.attach(handler)
+    try:
+        assert rebound(2) == ("member", 2)
+    finally:
+        ad_seams.detach()
+    assert seen == ["tests.ensemble_batch_physics.rebind_probe"]
+
+
+def test_a_binding_drift_or_an_unread_wrapper_is_refused():
+    import functools
+    from woof.ensemble.batch_physics import rebind_stock_globals
+
+    def stock(value):
+        return _probe_launch(value)
+
+    with pytest.raises(ValueError, match="changed its coupling seam"):
+        rebind_stock_globals(stock, {"not_read_here": None},
+                             audit="stock changed its coupling seam")
+
+    @functools.wraps(stock)
+    def other(*args, **kwargs):
+        return stock(*args, **kwargs)
+    other.__ad_seam__ = "tests.ensemble_batch_physics.not_a_marker"
+    with pytest.raises(ValueError, match="no binding audit has read"):
+        rebind_stock_globals(other, {"_probe_launch": None}, audit="drift")

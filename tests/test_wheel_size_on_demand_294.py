@@ -31,6 +31,11 @@ def pip_install(tmp_path, monkeypatch):
     monkeypatch.setattr(bridges, "_package_parent", lambda: tmp_path / "site-packages")
     monkeypatch.setattr(bridges, "default_bridge_dir", lambda: tmp_path / "staged")
     monkeypatch.setattr(bridges, "_ON_DEMAND_ATTEMPTS", {})
+    # No Rust sources: a checkout whose tools/rustwx is built (every CPU
+    # battery node) would otherwise answer from target/release, and the
+    # install this fixture stands for has no such tree.
+    from woof import rustwx
+    monkeypatch.setattr(rustwx, "crate_dir", lambda: tmp_path / "no-rustwx-sources")
     for name in ("WOOF_RW_SCOREBOARD", "WOOF_RW_TC_FIELDS", "WOOF_FIRE_INDICES",
                  "WOOF_RW_HAIL", "WOOF_RW_AIRNOW"):
         monkeypatch.delenv(name, raising=False)

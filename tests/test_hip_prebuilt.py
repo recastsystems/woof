@@ -12,7 +12,9 @@ def test_hip_header_binding_ignores_bytecode_but_detects_header_changes(tmp_path
     generated=tmp_path/'__pycache__';generated.mkdir()
     (generated/'kernels.cpython-314.pyc').write_bytes(b'interpreter-specific')
     assert hip()==original
-    assert include_tree_dependencies(options,{})!=original
+    # Every binding leaves bytecode out now (3.0.8); asking for it still binds it.
+    assert include_tree_dependencies(options,{})==original
+    assert include_tree_dependencies(options,{},exclude_python_bytecode=False)!=original
     header.write_text('#define VALUE 2\n')
     assert hip()!=original
 

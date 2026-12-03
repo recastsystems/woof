@@ -33,11 +33,7 @@ compared against is not a verdict.
 The reference wrfout stream and the meteorological inputs are not
 redistributable by this repository, so only their hashes appear. The build
 recipe and the namelists are text, and they are committed here in full
-alongside their digests. Two things differ from the files the reference run
-used: each `namelist.wps` gives `geog_data_path`, a folder on the machine
-that ran WRF, as `/path/to/WPS_GEOG`, and each recipe names its build machine
-generically. `namelist_sha256` and `build_recipe_sha256` hash the published
-bytes.
+alongside their digests.
 
 Those two are therefore checkable from a clone, and are checked: for every
 manifest here, `tests/test_acceptance_band.py` recomputes the digest of each

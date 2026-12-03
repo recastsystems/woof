@@ -1,0 +1,50 @@
+{
+  "source": "gpuwm/core/kernels/acoustic.cu",
+  "source_sha256": "ff7d292e278740afe3e0616f7e9bfe98610613ebc208bb1d2c36f0d6b9474ab5",
+  "scalar_type": "real",
+  "kernels": [
+    {
+      "name": "advance_uv",
+      "tl_name": "advance_uv_tl",
+      "ad_name": "advance_uv_ad",
+      "args": [
+        {"name": "u_pp", "type": "real", "role": "inout", "array_id": 0},
+        {"name": "v_pp", "type": "real", "role": "inout", "array_id": 1},
+        {"name": "ru_t", "type": "real", "role": "in", "array_id": 2},
+        {"name": "rv_t", "type": "real", "role": "in", "array_id": 3},
+        {"name": "p_pp", "type": "real", "role": "in", "array_id": 4},
+        {"name": "p_pp_old", "type": "real", "role": "in", "array_id": 5},
+        {"name": "ph_pp", "type": "real", "role": "in", "array_id": 6},
+        {"name": "php", "type": "real", "role": "in", "array_id": 7},
+        {"name": "phb", "type": "real", "role": "in", "array_id": 8},
+        {"name": "alt", "type": "real", "role": "in", "array_id": 9},
+        {"name": "al_pp", "type": "real", "role": "in", "array_id": 10},
+        {"name": "pb", "type": "real", "role": "in", "array_id": 11},
+        {"name": "mup", "type": "real", "role": "in", "array_id": 12},
+        {"name": "mu_pp", "type": "real", "role": "in", "array_id": 13},
+        {"name": "mub2d", "type": "real", "role": "in", "array_id": 14},
+        {"name": "c1h", "type": "real", "role": "in", "array_id": 15},
+        {"name": "c2h", "type": "real", "role": "in", "array_id": 16},
+        {"name": "fnm", "type": "real", "role": "in", "array_id": 17},
+        {"name": "fnp", "type": "real", "role": "in", "array_id": 18},
+        {"name": "rdnw", "type": "real", "role": "in", "array_id": 19},
+        {"name": "cqu", "type": "real", "role": "in", "array_id": 20},
+        {"name": "cqv", "type": "real", "role": "in", "array_id": 21},
+        {"name": "moist_cq", "type": "int", "role": "passive_scalar"},
+        {"name": "cf1", "type": "real", "role": "passive_scalar"},
+        {"name": "cf2", "type": "real", "role": "passive_scalar"},
+        {"name": "cf3", "type": "real", "role": "passive_scalar"},
+        {"name": "top_lid", "type": "int", "role": "passive_scalar"},
+        {"name": "rdx", "type": "real", "role": "passive_scalar"},
+        {"name": "rdy", "type": "real", "role": "passive_scalar"},
+        {"name": "dtau", "type": "real", "role": "passive_scalar"},
+        {"name": "smdiv", "type": "real", "role": "passive_scalar"},
+        {"name": "spec_zone", "type": "int", "role": "passive_scalar"},
+        {"name": "base3d", "type": "int", "role": "passive_scalar"},
+        {"name": "nz", "type": "int", "role": "passive_scalar"},
+        {"name": "ny", "type": "int", "role": "passive_scalar"},
+        {"name": "nx", "type": "int", "role": "passive_scalar"}
+      ]
+    }
+  ]
+}

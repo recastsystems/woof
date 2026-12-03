@@ -1,0 +1,38 @@
+{
+  "source": "tools/ad/cuda-ad-gen/tests/golden/clamp_nan.cu",
+  "source_sha256": "0000000000000000000000000000000000000000000000000000000000000000",
+  "scalar_type": "float",
+  "kernels": [
+    {
+      "name": "clamp01",
+      "tl_name": "clamp01_tl",
+      "ad_name": "clamp01_ad",
+      "args": [
+        {"name": "x", "type": "float", "role": "in", "array_id": 0},
+        {"name": "y", "type": "float", "role": "out"},
+        {"name": "n", "type": "int", "role": "passive_scalar"}
+      ]
+    },
+    {
+      "name": "clamp01_product",
+      "tl_name": "clamp01_product_tl",
+      "ad_name": "clamp01_product_ad",
+      "args": [
+        {"name": "a", "type": "float", "role": "in", "array_id": 0},
+        {"name": "b", "type": "float", "role": "in", "array_id": 1},
+        {"name": "y", "type": "float", "role": "out"},
+        {"name": "n", "type": "int", "role": "passive_scalar"}
+      ]
+    },
+    {
+      "name": "min_one",
+      "tl_name": "min_one_tl",
+      "ad_name": "min_one_ad",
+      "args": [
+        {"name": "x", "type": "float", "role": "in", "array_id": 0},
+        {"name": "y", "type": "float", "role": "out"},
+        {"name": "n", "type": "int", "role": "passive_scalar"}
+      ]
+    }
+  ]
+}

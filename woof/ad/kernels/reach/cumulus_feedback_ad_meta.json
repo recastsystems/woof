@@ -1,0 +1,32 @@
+{
+  "source": "gpuwm/core/kernels/cumulus_feedback.cu",
+  "source_sha256": "765b87d5b673c242e54b257c23eb7d9afa12596bb5d2b0f1de654c4d9cb7e772",
+  "scalar_type": "float",
+  "kernels": [
+    {
+      "name": "cumulus_feedback",
+      "tl_name": "cumulus_feedback_tl",
+      "ad_name": "cumulus_feedback_ad",
+      "args": [
+        {"name": "qc", "type": "float", "role": "inout", "array_id": 0},
+        {"name": "qi", "type": "float", "role": "inout", "array_id": 1},
+        {"name": "qs", "type": "float", "role": "inout", "array_id": 2},
+        {"name": "cloud", "type": "float", "role": "inout", "array_id": 3},
+        {"name": "deep", "type": "float", "role": "in", "array_id": 4},
+        {"name": "shallow", "type": "float", "role": "in", "array_id": 5},
+        {"name": "cu_qc", "type": "float", "role": "in", "array_id": 6},
+        {"name": "cu_qi", "type": "float", "role": "in", "array_id": 7},
+        {"name": "cu_qs", "type": "float", "role": "in", "array_id": 8},
+        {"name": "cu_ec", "type": "float", "role": "in", "array_id": 9},
+        {"name": "cu_ei", "type": "float", "role": "in", "array_id": 10},
+        {"name": "cu_es", "type": "float", "role": "in", "array_id": 11},
+        {"name": "ec", "type": "float", "role": "inout", "array_id": 12},
+        {"name": "ei", "type": "float", "role": "inout", "array_id": 13},
+        {"name": "es", "type": "float", "role": "inout", "array_id": 14},
+        {"name": "aerosol", "type": "int", "role": "passive_scalar"},
+        {"name": "radii_meters", "type": "int", "role": "passive_scalar"},
+        {"name": "count", "type": "long", "role": "passive_scalar"}
+      ]
+    }
+  ]
+}

@@ -17,6 +17,162 @@ use std::{
 const SURFACE: f32 = 200100.;
 pub(crate) const MISSING: f32 = -1.0e30;
 
+/// FV3's land/sea/ice code (`slmsk`: 0 water, 1 land, 2 ice-covered water), which NOAA's post-processor writes into
+/// the GRIB2 LAND record of FV3 products (RRFS among them) as it stands. The record's own table says only "land cover".
+///
+/// The code is one physics step older than the ice field beside it: FV3 sets `slmsk` in GFS_surface_composites_pre
+/// from the ice fraction at the start of the surface step (2 where a lake's `cice >= min_lakeice`, 0.15), the CLM lake
+/// model then writes the stepped fraction to `fice` (reset to 0 below `min_lakeice`), and the post-processor writes
+/// `fice` as ICEC. RRFS's coded cells carry ICEC 0 (the ice went in that step) and open-water cells beside them 0.15
+/// to 0.24 (it came). ICEC is the newer state, so a coded cell keeps the source's own sea ice and only its land word
+/// changes; the Python start route reads it the same way (gpuwm/mapped_source.py, LAND_MASK_ICE_CODE).
+pub(crate) const LAND_MASK_ICE_CODE: f64 = 2.0;
+
+/// The cells a land field codes as ice-covered water, or `None` when the field is not FV3's code.
+///
+/// A code mask has every finite value at 0, 1 or 2 within packing head-room, and holds both land (1) and ice (2). The
+/// ice cells are then read as water (land fraction 0) with the source's own sea ice ([`read_land_sea_ice_codes`]). Anything else is
+/// left to the land-fraction guard: a 0/1 mask doubled by a wrong unit factor is 0/2 with no 1, and reading that as
+/// ice would turn all land into frozen sea. THE BREAKAGE THIS PREVENTS: a hex start from RRFS (WOOF, 25 Nov 2026, 18Z
+/// f000, Mille Lacs) stopped with "land_fraction outside [0,1]" whenever its region held one frozen lake.
+pub(crate) fn land_sea_ice_code_cells(land: &[f64]) -> Option<Vec<bool>> {
+    let tolerance = 4.0 * f32::EPSILON as f64 * LAND_MASK_ICE_CODE;
+    let near = |v: f64, code: f64| (v - code).abs() <= tolerance;
+    let (mut has_land, mut has_ice) = (false, false);
+    for &v in land.iter().filter(|v| v.is_finite()) {
+        if near(v, LAND_MASK_ICE_CODE) {
+            has_ice = true;
+        } else if near(v, 1.0) {
+            has_land = true;
+        } else if !near(v, 0.0) {
+            return None;
+        }
+    }
+    (has_land && has_ice).then(|| land.iter().map(|&v| v.is_finite() && near(v, LAND_MASK_ICE_CODE)).collect())
+}
+
+/// Reads the ice-coded `cells` of the land-fraction plane as water (0). Every other cell, and every other field (the
+/// sea-ice fraction included: [`LAND_MASK_ICE_CODE`] says why), is left word for word.
+pub(crate) fn read_land_sea_ice_codes(field: &str, values: &mut [f64], cells: &[bool]) -> Result<()> {
+    if values.len() != cells.len() {
+        return Err(frame_invalid(format!(
+            "{field} does not share the land_fraction grid the land/sea/ice code is read on"
+        )));
+    }
+    if field != "land_fraction" {
+        return Ok(());
+    }
+    for (value, _) in values.iter_mut().zip(cells).filter(|(_, ice)| **ice) {
+        *value = 0.0;
+    }
+    Ok(())
+}
+
+/// The WPS LANDSEA word of a land fraction: 1 at a half or more, else 0. A value outside [0,1] is refused.
+fn binary_land_word(v: f64) -> Result<f32> {
+    if !(0. ..=1.).contains(&v) {
+        return Err(frame_invalid("land_fraction outside [0,1]"));
+    }
+    Ok(if v >= 0.5 { 1. } else { 0. })
+}
+
+/// The grid a record's plane is on when its words are made: the frame's own (global or cropped exports, which crop
+/// at write time) or the target lattice it was resampled onto.
+#[derive(Clone, Copy)]
+enum PlaneGrid<'a> {
+    Source { latitude: &'a [f64], longitude: &'a [f64] },
+    Target(LatLonLattice),
+}
+
+/// What a refusal of one record's plane names: the record, its time and its source records.
+struct RecordPlace<'a> {
+    record: &'a str,
+    valid_time: &'a str,
+    source_cycle: &'a str,
+    references: &'a [String],
+    grid: PlaneGrid<'a>,
+}
+
+impl PlaneGrid<'_> {
+    fn shape(&self) -> (usize, usize) {
+        match self {
+            Self::Source { latitude, longitude } => (latitude.len(), longitude.len()),
+            Self::Target(t) => (t.ny, t.nx),
+        }
+    }
+
+    fn describe(&self, node: usize) -> String {
+        let (ny, nx) = self.shape();
+        let (y, x) = (node / nx.max(1), node % nx.max(1));
+        let (name, lat, lon) = match self {
+            Self::Source { latitude, longitude } => {
+                ("source grid", latitude.get(y).copied(), longitude.get(x).copied())
+            }
+            Self::Target(t) => (
+                "target lattice",
+                Some(t.south + t.dlat * y as f64),
+                Some(t.west + t.dlon * x as f64),
+            ),
+        };
+        let mut place = format!("cell (y={y}, x={x}) of the {ny} x {nx} {name}");
+        if let (Some(lat), Some(lon)) = (lat, lon) {
+            let lon = (lon + 180.).rem_euclid(360.) - 180.;
+            place += &format!(", lat {lat:.2} lon {lon:.2}");
+        }
+        place
+    }
+}
+
+/// The land-fraction refusal naming the record, the time and the first bad cell, as gpuwm's own start route does
+/// (gpuwm/mapped_source.py, `_admit_frame_land_fraction`). THE BREAKAGE THIS PREVENTS: the export said only
+/// "land_fraction outside [0,1]", so a refused start could not be traced to its source record or place.
+fn land_fraction_refusal(place: &RecordPlace, plane: &[f64], node: usize) -> crate::refusal::Refusal {
+    let outside = plane.iter().filter(|v| v.is_finite() && !(0. ..=1.).contains(*v)).count();
+    let records = if place.references.is_empty() {
+        "no record named".to_owned()
+    } else {
+        place.references.join(", ")
+    };
+    frame_invalid(format!(
+        "land_fraction outside [0,1] in WPS record {} (valid {}, cycle {}; source field land_fraction from {}): \
+         {outside} cell(s), first {} at {}",
+        place.record,
+        place.valid_time,
+        place.source_cycle,
+        records,
+        plane[node],
+        place.grid.describe(node),
+    ))
+}
+
+/// One record's plane as WPS words: missing nodes, unrepresentable values and the land word refused or written as
+/// the binding says.
+fn slab_words(b: &Binding, plane: &[f64], uncovered: &[bool], place: &RecordPlace) -> Result<Vec<f32>> {
+    plane
+        .iter()
+        .enumerate()
+        .map(|(node, v)| -> Result<f32> {
+            if v.is_nan() {
+                if b.missing != "preserve_mask" && !uncovered.get(node).copied().unwrap_or(false) {
+                    return Err(frame_invalid(format!(
+                        "{} has missing values forbidden by the WPS contract",
+                        b.field
+                    )));
+                }
+                return Ok(MISSING);
+            }
+            if !v.is_finite() || !(*v as f32).is_finite() {
+                return Err(frame_invalid(format!("{} has unrepresentable values", b.field)));
+            }
+            if b.transform == "binary_land_fraction" {
+                binary_land_word(*v).map_err(|_| land_fraction_refusal(place, plane, node))
+            } else {
+                Ok(*v as f32)
+            }
+        })
+        .collect()
+}
+
 #[derive(Deserialize)]
 struct Binding {
     #[serde(default)]
@@ -69,6 +225,9 @@ struct Field {
     offset: u64,
     length: u64,
     sha256: String,
+    /// The source records the field was read from (frames.rs writes them); named by a refusal.
+    #[serde(default)]
+    source_references: Vec<String>,
 }
 #[derive(Deserialize)]
 struct Frame {
@@ -929,6 +1088,13 @@ pub fn run(arguments: &[String]) -> Result<Value> {
     let soil_count = if soil_set == "nodes" { node_cm.len() } else { soil.len() };
     let map_source = contract.map_sources.get(composition["name"].as_str().unwrap_or(""))
         .map(String::as_str).unwrap_or("rw-wps composed canonical state");
+    // FV3's land/sea/ice code in the land field, read on the source grid before any resampling, so LANDSEA and SEAICE
+    // see the same cells (land_sea_ice_code_cells).
+    let ice_coded: Option<Vec<bool>> = match f.fields.iter().find(|v| v.name == "land_fraction") {
+        Some(land) => land_sea_ice_code_cells(&read_field(&stream, land)?),
+        None => None,
+    };
+    let ice_coded_cells = ice_coded.as_ref().map_or(0, |c| c.iter().filter(|x| **x).count());
     // Field readers, hashes and float conversion run across the shared Rayon pool.
     let slabs: Vec<Vec<Slab>> = contract
         .bindings
@@ -961,6 +1127,11 @@ pub fn run(arguments: &[String]) -> Result<Value> {
             let mut values = read_field(&stream, field)?;
             if let Some(scale) = scale {
                 values.iter_mut().for_each(|value| *value *= scale);
+            }
+            if let Some(cells) = ice_coded.as_ref() {
+                if ["land_fraction", "sea_ice_fraction"].contains(&field.name.as_str()) {
+                    read_land_sea_ice_codes(&field.name, &mut values, cells)?;
+                }
             }
             let (origin, (height, width)) = horizontal(&field.name);
             let (axes, shape) = match b.axis.as_str() {
@@ -1039,37 +1210,18 @@ pub fn run(arguments: &[String]) -> Result<Value> {
                     } else {
                         b.wps.clone()
                     };
-                    let values = values
-                        .iter()
-                        .enumerate()
-                        .map(|(node, v)| -> Result<f32> {
-                            if v.is_nan() {
-                                if b.missing != "preserve_mask"
-                                    && !uncovered.get(node).copied().unwrap_or(false)
-                                {
-                                    return Err(frame_invalid(format!(
-                                        "{} has missing values forbidden by the WPS contract",
-                                        b.field
-                                    )));
-                                }
-                                return Ok(MISSING);
-                            }
-                            if !v.is_finite() || !(*v as f32).is_finite() {
-                                return Err(frame_invalid(format!(
-                                    "{} has unrepresentable values",
-                                    b.field
-                                )));
-                            }
-                            if b.transform == "binary_land_fraction" {
-                                if !(0. ..=1.).contains(v) {
-                                    return Err(frame_invalid("land_fraction outside [0,1]"));
-                                }
-                                Ok(if *v >= 0.5 { 1. } else { 0. })
-                            } else {
-                                Ok(*v as f32)
-                            }
-                        })
-                        .collect::<Result<Vec<_>>>()?;
+                    let place = RecordPlace {
+                        record: &name,
+                        valid_time: &f.valid_time,
+                        source_cycle: &f.source_cycle,
+                        references: &field.source_references,
+                        grid: if resample.is_none() {
+                            PlaneGrid::Source { latitude: &f.latitude, longitude: &f.longitude }
+                        } else {
+                            PlaneGrid::Target(lattice)
+                        },
+                    };
+                    let values = slab_words(b, values, &uncovered, &place)?;
                     Ok(Slab {
                         field: name,
                         units: b.units.clone(),
@@ -1124,6 +1276,11 @@ pub fn run(arguments: &[String]) -> Result<Value> {
     if let Some(support) = &support {
         receipt["target_support"] = support.receipt.clone();
     }
+    if ice_coded_cells > 0 {
+        // Source cells whose land/sea/ice code 2 was read as water (land_sea_ice_code_cells); absent
+        // when the frame carries no code, so a receipt of such a frame is the one it always was.
+        receipt["land_sea_ice_code_cells"] = json!(ice_coded_cells);
+    }
     Ok(receipt)
 }
 
@@ -1158,5 +1315,185 @@ mod support_tests {
                 .is_err()
         );
         assert!(Donors::new(&placed, (0, 0), (3, 3), "field").is_err());
+    }
+}
+
+#[cfg(test)]
+mod land_sea_ice_code_tests {
+    //! Real excerpts of RRFS 2dfld LAND (discipline 2, category 0, parameter 0) and ICEC, 7 x 7 source cells each,
+    //! the coded cell at row 3 column 3 of both:
+    //! - 2026-11-25 18Z f000 (the start a hex RRFS region reads), grid rows 816-822, columns 993-999: Mille Lacs,
+    //!   Minnesota, 46.16-46.33 N 93.88-93.64 W. ICEC 0 at the coded cell, 0.15-0.16 on three open-water cells.
+    //! - 2026-11-25 12Z f008, grid rows 886-892, columns 970-976: Upper Red Lake, Minnesota (the excerpt
+    //!   tests/test_land_sea_ice_codes.py reads on the Python route). ICEC 0 at the coded cell, 0.15-0.24 on three.
+    use super::*;
+
+    const RRFS_LAND_18Z_F000: [f64; 49] = [
+        1., 1., 1., 1., 1., 0., 0., //
+        1., 1., 1., 1., 1., 0., 0., //
+        1., 1., 1., 0., 0., 0., 0., //
+        1., 1., 0., 2., 0., 0., 0., //
+        1., 1., 0., 0., 0., 0., 0., //
+        1., 1., 1., 0., 0., 0., 0., //
+        1., 1., 1., 0., 0., 0., 0., //
+    ];
+    const RRFS_ICEC_18Z_F000: [f64; 49] = [
+        0., 0., 0., 0., 0., 0., 0., //
+        0., 0., 0., 0., 0., 0.15, 0., //
+        0., 0., 0., 0., 0.16, 0., 0., //
+        0., 0., 0.15, 0., 0., 0., 0., //
+        0., 0., 0., 0., 0., 0., 0., //
+        0., 0., 0., 0., 0., 0., 0., //
+        0., 0., 0., 0., 0., 0., 0., //
+    ];
+    const RRFS_LAND_12Z_F008: [f64; 49] = [
+        1., 1., 0., 1., 1., 1., 1., //
+        0., 0., 0., 1., 1., 1., 1., //
+        0., 0., 0., 1., 1., 1., 1., //
+        0., 0., 0., 2., 1., 1., 1., //
+        0., 0., 0., 0., 0., 1., 1., //
+        0., 1., 0., 0., 0., 1., 1., //
+        1., 1., 1., 0., 0., 1., 1., //
+    ];
+    const ICE_CELL: usize = 3 * 7 + 3;
+
+    fn words(land: &[f64]) -> Result<Vec<f32>> {
+        land.iter().map(|v| binary_land_word(*v)).collect()
+    }
+
+    #[test]
+    fn the_raw_code_is_refused_as_a_land_fraction() {
+        // What the export did before the code was read: the 2 meets the land-fraction guard.
+        for land in [RRFS_LAND_18Z_F000, RRFS_LAND_12Z_F008] {
+            let err = words(&land).unwrap_err();
+            assert!(format!("{err:?}").contains("land_fraction outside [0,1]"), "{err:?}");
+        }
+    }
+
+    #[test]
+    fn the_rrfs_ice_code_exports_as_water_with_the_sources_own_ice() {
+        // The code is FV3's ice state at the start of its last step and ICEC the state at its end; the coded cell's
+        // ICEC 0 is the newer word, so it exports as open water and no ice is put where RRFS has just opened it.
+        for (land, ice) in [(RRFS_LAND_18Z_F000, RRFS_ICEC_18Z_F000), (RRFS_LAND_12Z_F008, [0.; 49])] {
+            let cells = land_sea_ice_code_cells(&land).expect("RRFS LAND is FV3's land/sea/ice code");
+            assert_eq!(cells.iter().filter(|c| **c).count(), 1);
+            assert!(cells[ICE_CELL]);
+            let (mut land_read, mut ice_read) = (land, ice);
+            read_land_sea_ice_codes("land_fraction", &mut land_read, &cells).unwrap();
+            read_land_sea_ice_codes("sea_ice_fraction", &mut ice_read, &cells).unwrap();
+            let mut expected_land = land;
+            expected_land[ICE_CELL] = 0.;
+            assert_eq!(words(&land_read).unwrap(), expected_land.iter().map(|v| *v as f32).collect::<Vec<_>>());
+            assert_eq!(ice_read.map(f64::to_bits), ice.map(f64::to_bits));
+            assert_eq!(ice_read[ICE_CELL], 0.);
+        }
+    }
+
+    #[test]
+    fn a_frame_without_the_code_is_left_word_for_word() {
+        let land = RRFS_LAND_18Z_F000.map(|v| if v == 2. { 0. } else { v });
+        assert!(land_sea_ice_code_cells(&land).is_none());
+    }
+
+    #[test]
+    fn source_ice_at_a_coded_cell_is_left_word_for_word() {
+        let cells = land_sea_ice_code_cells(&RRFS_LAND_18Z_F000).unwrap();
+        for given in [0.62, 0.0, f64::NAN] {
+            let mut ice = RRFS_ICEC_18Z_F000;
+            ice[ICE_CELL] = given;
+            let before = ice.map(f64::to_bits);
+            read_land_sea_ice_codes("sea_ice_fraction", &mut ice, &cells).unwrap();
+            assert_eq!(ice.map(f64::to_bits), before);
+        }
+    }
+
+    #[test]
+    fn a_doubled_mask_or_a_fraction_is_not_read_as_ice_and_still_meets_the_guard() {
+        // A 0/1 mask doubled by a wrong unit factor: 0/2 with no 1.
+        let doubled = RRFS_LAND_12Z_F008.map(|v| if v == 1. { 2. } else { v });
+        assert!(land_sea_ice_code_cells(&doubled).is_none());
+        assert!(words(&doubled).is_err());
+        // A real fraction above 1 beside the code.
+        let mut fraction = RRFS_LAND_18Z_F000;
+        fraction[0] = 1.5;
+        assert!(land_sea_ice_code_cells(&fraction).is_none());
+        assert!(words(&fraction).is_err());
+    }
+
+    #[test]
+    fn an_ice_field_on_another_grid_is_refused_by_name() {
+        let cells = land_sea_ice_code_cells(&RRFS_LAND_18Z_F000).unwrap();
+        let mut ice = vec![0.; 48];
+        let err = read_land_sea_ice_codes("sea_ice_fraction", &mut ice, &cells).unwrap_err();
+        assert!(format!("{err:?}").contains("does not share the land_fraction grid"), "{err:?}");
+    }
+
+    fn landsea_binding() -> Binding {
+        serde_json::from_value(json!({"field": "land_fraction", "wps": "LANDSEA", "units": "proprtn",
+            "axis": "surface", "transform": "binary_land_fraction"}))
+        .unwrap()
+    }
+
+    #[test]
+    fn the_land_fraction_refusal_names_the_record_the_time_and_the_first_bad_cell() {
+        // A 2 that is not part of a code mask (the doubled mask) meets the guard, as on the Python start route,
+        // which names the record, the time and the place; the export now says the same.
+        let doubled = RRFS_LAND_12Z_F008.map(|v| if v == 1. { 2. } else { v });
+        let references = vec!["rrfs.t12z.2dfld.f008.grib2#LAND:surface".to_owned()];
+        // Longitudes as a 0-360 source stores them: named west of Greenwich, as the Python route does.
+        let latitude: Vec<f64> = (0..7).map(|j| 47.80 + 0.03 * j as f64).collect();
+        let longitude: Vec<f64> = (0..7).map(|i| 265.10 + 0.04 * i as f64).collect();
+        let target = LatLonLattice { south: 47.80, west: -94.90, dlat: 0.03, dlon: 0.04, nx: 7, ny: 7 };
+        for (grid, name) in [
+            (PlaneGrid::Source { latitude: &latitude, longitude: &longitude }, "source grid"),
+            (PlaneGrid::Target(target), "target lattice"),
+        ] {
+            let place = RecordPlace {
+                record: "LANDSEA",
+                valid_time: "2026-11-25T20:00:00",
+                source_cycle: "2026-11-25T12:00:00",
+                references: &references,
+                grid,
+            };
+            let err = slab_words(&landsea_binding(), &doubled, &[], &place).unwrap_err();
+            let text = format!("{err:?}");
+            for expected in [
+                "land_fraction outside [0,1]",
+                "WPS record LANDSEA",
+                "valid 2026-11-25T20:00:00",
+                "cycle 2026-11-25T12:00:00",
+                "from rrfs.t12z.2dfld.f008.grib2#LAND:surface",
+                // Row 0 of the excerpt is 1 1 0 1 1 1 1: doubled, its first cell is the first bad one.
+                &format!("{} cell(s), first 2 at cell (y=0, x=0) of the 7 x 7 {name}, lat 47.80 lon -94.90",
+                    doubled.iter().filter(|v| **v == 2.).count()),
+            ] {
+                assert!(text.contains(expected), "missing {expected:?} in {text}");
+            }
+        }
+    }
+
+    #[test]
+    fn the_land_words_of_a_good_plane_are_unchanged() {
+        let place = RecordPlace {
+            record: "LANDSEA",
+            valid_time: "2026-11-25T18:00:00",
+            source_cycle: "2026-11-25T18:00:00",
+            references: &[],
+            grid: PlaneGrid::Target(LatLonLattice { south: 0., west: 0., dlat: 1., dlon: 1., nx: 7, ny: 7 }),
+        };
+        let mut land = RRFS_LAND_18Z_F000;
+        land[ICE_CELL] = 0.;
+        land[1] = 0.5;
+        land[2] = 0.49;
+        assert_eq!(slab_words(&landsea_binding(), &land, &[], &place).unwrap(), words(&land).unwrap());
+        // A NaN is still refused as missing before any land word, and the refusal of a record with no source
+        // references says so.
+        land[5] = f64::NAN;
+        let err = format!("{:?}", slab_words(&landsea_binding(), &land, &[], &place).unwrap_err());
+        assert!(err.contains("land_fraction has missing values forbidden"), "{err}");
+        land[5] = -0.25;
+        let err = format!("{:?}", slab_words(&landsea_binding(), &land, &[], &place).unwrap_err());
+        assert!(err.contains("from no record named"), "{err}");
+        assert!(err.contains("1 cell(s), first -0.25 at cell (y=0, x=5)"), "{err}");
     }
 }

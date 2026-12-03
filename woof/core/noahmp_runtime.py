@@ -168,9 +168,16 @@ STAGED_COLUMNS_ENV = "WOOF_NOAHMP_STAGED_COLUMNS"
 #: allocation-inventory rows demand: every device transient in the slab
 #: composition is ``chunk x stride``, never ``nx*ny x stride``, so VRAM cost
 #: is decided here rather than discovered at nest width.
+def _parse_slab_column_chunk(default: int = 65536) -> int:
+    raw = os.environ.get("WOOF_NOAHMP_SLAB_CHUNK", "").strip()
+    if not raw:
+        return default
+    return max(1, int(raw))
+
+
 #: ``woof/core/preflight.py`` prices ``SLAB_COLUMN_CHUNK x
 #: SLAB_TRANSIENT_BYTES_PER_COLUMN``; change one and the other moves with it.
-SLAB_COLUMN_CHUNK = 65536
+SLAB_COLUMN_CHUNK = _parse_slab_column_chunk()
 
 #: Peak device transient per column of one slab chunk, in bytes.  Measured
 #: on the RTX 5090: 2,723 B of peak allocator demand for one
@@ -1624,14 +1631,20 @@ def noahmp_cold_start(fields, *, params: NoahmpRuntimeParameters,
     # vegetated branch with SLA_TABLE(NATURAL_TABLE) (module_sf_noahmpdrv.F
     # 2164-2187).  Passed only when set, so an evaluator bound for the
     # admitted sf_urban_physics = 0 identity is called exactly as before.
-    _resolve_cold_start()(slab, params=params, dzs=dzs,
-                          **({"sf_urban_physics": int(sf_urban_physics)}
-                             if int(sf_urban_physics) else {}))
+    evaluator = _resolve_cold_start()
+    evaluator(slab, params=params, dzs=dzs,
+              **({"sf_urban_physics": int(sf_urban_physics)}
+                 if int(sf_urban_physics) else {}))
+    on_host = evaluator is cold_start_on_host
+    if on_host and getattr(params, "snow_tinit", 1) == 2:
+        # The host arm keeps the whole cold start on the host.
+        from woof.core.noahmp_snow_tinit import apply_conduction_profile_on_host
+        apply_conduction_profile_on_host(slab, xice_threshold=params.xice_threshold)
 
     for name, array in slab.items():
         fields[name][...] = cp.asarray(array)
 
-    if getattr(params, "snow_tinit", 1) == 2:
+    if not on_host and getattr(params, "snow_tinit", 1) == 2:
         from woof.core.noahmp_snow_tinit import apply_conduction_profile
         apply_conduction_profile(fields, xice_threshold=params.xice_threshold)
 
@@ -2381,6 +2394,110 @@ def _noahmp_post_lsm_diagnostics(fields, *,
     ).astype(cp.float32)
 
 
+_CENSUS_COUNTS = ("land", "water", "sea_ice", "glacier")
+
+
+def published_noahmp_census(census):
+    """A step census as the receipt a caller reads (``last_noahmp_census``).
+
+    The resident route keeps its column counts on the device, so the step
+    itself makes no host read and stays capturable.  The receipt is JSON
+    and is compared with the caller's executed layout, so here, outside the
+    step, the counts become host integers and ``glacier_path`` is kept only
+    when glacier columns ran, as the host route publishes it.
+    THE BREAKAGE THIS PREVENTS (gpuwm 3.0.4 and 3.0.5 at e8d7c8098d): every
+    hex forecast on the ArWen physics route with Noah-MP stopped at step 0,
+    on a glacier path named with no glacier column and then on counts that
+    could not be written to the step receipt.
+    """
+    if census is None:
+        return None
+    published = {key: int(value) if key in _CENSUS_COUNTS else value
+                 for key, value in census.items()}
+    if not published.get("glacier"):
+        published.pop("glacier_path", None)
+    return published
+
+
+_NOAHMP_GRAPH_CACHE: dict = {}
+
+
+class _NoahmpSlabGraph:
+    """Single-chunk Noah-MP slab CUDA Graph with private memory pool and staged inputs."""
+
+    def __init__(self, cp, ny: int, nx: int, m: int):
+        self.cp = cp
+        self.pool = cp.cuda.MemoryPool()
+        self.graph = None
+        self.capture_stream = None
+        self.saved_describes: dict = {}
+        self.last_yearlen: int | None = None
+        with cp.cuda.using_allocator(self.pool.malloc):
+            self.atm_temp = cp.empty((1, ny, nx), dtype=cp.float32)
+            self.atm_qv = cp.empty((1, ny, nx), dtype=cp.float32)
+            self.atm_u = cp.empty((1, ny, nx), dtype=cp.float32)
+            self.atm_v = cp.empty((1, ny, nx), dtype=cp.float32)
+            self.atm_dz = cp.empty((1, ny, nx), dtype=cp.float32)
+            self.atm_pint = cp.empty((2, ny, nx), dtype=cp.float32)
+            self.cosz = cp.empty((ny, nx), dtype=cp.float32)
+            self.precip = {
+                k: cp.empty((ny, nx), dtype=cp.float32)
+                for k in ("prcpconv", "prcpnonc", "prcpshcv", "prcpsnow", "prcpgrpl", "prcphail")
+            }
+            self.julian = cp.empty(m, dtype=cp.float32)
+            self.yearlen = cp.empty(m, dtype=cp.int32)
+
+    def stage_inputs(self, temperature, qv, u, v, dz1, p_int0, p_int1, cosz,
+                     precip_rates, julian32, yearlen, stream):
+        cp = self.cp
+        with stream:
+            self.atm_temp[0][...] = temperature
+            self.atm_qv[0][...] = qv
+            self.atm_u[0][...] = u
+            self.atm_v[0][...] = v
+            self.atm_dz[0][...] = dz1
+            self.atm_pint[0][...] = p_int0
+            self.atm_pint[1][...] = p_int1
+            self.cosz[...] = cosz
+            for k, buf in self.precip.items():
+                buf[...] = precip_rates[k]
+            self.julian.fill(julian32)
+            if self.last_yearlen != int(yearlen):
+                self.yearlen.fill(np.int32(yearlen))
+                self.last_yearlen = int(yearlen)
+
+    def staged_atmosphere(self) -> dict:
+        return {
+            "temperature": self.atm_temp,
+            "qv": self.atm_qv,
+            "u": self.atm_u,
+            "v": self.atm_v,
+            "dz": self.atm_dz,
+            "p_interface": self.atm_pint,
+        }
+
+
+def _noahmp_graph_key(fields, layout, ledger, n_land, ny, nx, dt32f, dx32f,
+                      options, noahmp_snow_age, dev_id):
+    fptrs = tuple(
+        (k, int(v.data.ptr))
+        for k, v in sorted(fields.items())
+        if hasattr(v, "data") and hasattr(v.data, "ptr")
+    )
+    lptrs = tuple(
+        (k, int(v.data.ptr))
+        for k, v in sorted(layout.items())
+        if hasattr(v, "data") and hasattr(v.data, "ptr")
+    )
+    opts_key = tuple(sorted((k, repr(v)) for k, v in options.items()))
+    return (
+        int(dev_id), int(ny), int(nx), int(n_land),
+        float(dt32f), float(dx32f), str(noahmp_snow_age),
+        int(id(ledger)), int(ledger.slots.data.ptr),
+        fptrs, lptrs, opts_key,
+    )
+
+
 def _lsm_step_slab(
     fields,
     atmosphere: Mapping[str, object],
@@ -2505,18 +2622,221 @@ def _lsm_step_slab(
         fields["smstot"][...] = cp.where(seaice1, one, fields["smstot"])
         fields["smois"][...] = cp.where(seaice1[None], one, fields["smois"])
 
+    census = layout["census"].copy()
+    precip_rates = noahmp_six_precipitation_rates(
+        fields["rainbl"], fields["sr"], precipitation, dt32f, arrays=cp)
+
+    # Round-3 opt-in single-chunk CUDA Graph (WOOF_NOAHMP_CUDA_GRAPH=1, 0 B bit-exact)
+    from woof.core import health_ledger as _hl_mod
+    _ledger = _hl_mod.active()
+    _land_j_all = layout["land_j"]
+    _n_land_all = int(_land_j_all.size)
+    _want_graph = (
+        os.environ.get("WOOF_NOAHMP_CUDA_GRAPH", "0").strip() == "1"
+        and device_surface
+        and int(itimestep) >= 2
+        and 0 < _n_land_all <= SLAB_COLUMN_CHUNK
+        and _ledger is not None
+        and not cadence_on
+        and options.get("opt_alb", 2) != 3
+        and options.get("opt_crop", 0) == 0
+        and options.get("opt_irr", 0) == 0
+        and options.get("wetland", 0) == 0
+        and options.get("opt_scf", 1) != 2
+        and int(sf_urban_physics) == 0
+        and not cp.cuda.get_current_stream().is_capturing()
+    )
+    if _want_graph:
+        _dev_id = int(cp.cuda.Device().id)
+        _gkey = _noahmp_graph_key(
+            fields, layout, _ledger, _n_land_all, ny, nx, dt32f, dx32f,
+            options, noahmp_snow_age, _dev_id,
+        )
+        _entry = _NOAHMP_GRAPH_CACHE.get(_dev_id)
+        if _entry is None or _entry[0] != _gkey:
+            _entry = (_gkey, _NoahmpSlabGraph(cp, ny, nx, _n_land_all), False)
+            _NOAHMP_GRAPH_CACHE[_dev_id] = _entry
+        _, _ng, _warmed = _entry
+        _caller_stream = cp.cuda.get_current_stream()
+        _use_aux = (_caller_stream.ptr == cp.cuda.Stream.null.ptr)
+        if _use_aux:
+            if _ng.capture_stream is None:
+                _ng.capture_stream = cp.cuda.Stream(non_blocking=False)
+            _run_stream = _ng.capture_stream
+            _ev_in = cp.cuda.Event(disable_timing=True)
+            _ev_in.record(_caller_stream)
+            _run_stream.wait_event(_ev_in)
+        else:
+            _run_stream = _caller_stream
+
+        _ng.stage_inputs(
+            temperature, qv, u, v, dz1, p_int0, p_int1, cosz,
+            precip_rates, julian32, yearlen, _run_stream,
+        )
+        if _ng.graph is not None:
+            _ng.graph.launch(_run_stream)
+            for _site, _desc in _ng.saved_describes.items():
+                _ledger._describe[_site] = _desc
+                _ledger.records += 1
+            if _use_aux:
+                _ev_out = cp.cuda.Event(disable_timing=True)
+                _ev_out.record(_run_stream)
+                _caller_stream.wait_event(_ev_out)
+            census["glacier_path"] = _glacier_execution_provenance(_glacier_evaluate_on_device)
+            return census
+
+        def _exec_graph_body():
+            _sea_ice = layout["sea_ice"]
+            fields["sh2o"][...] = cp.where(_sea_ice[None], one, fields["sh2o"])
+            fields["lai"][...] = cp.where(_sea_ice, np.float32(0.01), fields["lai"])
+            _t = _ng.atm_temp[0]
+            _q = _ng.atm_qv[0]
+            _u = _ng.atm_u[0]
+            _v = _ng.atm_v[0]
+            _dz = _ng.atm_dz[0]
+            _p0 = _ng.atm_pint[0]
+            _p1 = _ng.atm_pint[1]
+            _cz = _ng.cosz
+            _qml = _q / (one + _q)
+            _zml = half * _dz
+            _pml = (_p1 + _p0) * half
+            _fvgmax = fields["shdmax"] / np.float32(100.0)
+            _co2 = co2_fraction * _pml
+            _o2 = o2_fraction * _pml
+            _snow_slot = cp.arange(NSNOW, dtype=cp.int32)[:, None, None]
+            _live_snow = _snow_slot >= (fields["isnowxy"].astype(cp.int32) + NSNOW)
+            _snice = fields["snicexy"]
+            _ficeold = cp.where(_live_snow, _snice / (_snice + fields["snliqxy"]), zero32f).astype(cp.float32)
+            from woof.core.noahmp_glacier_slab import run_glacier_slab
+            run_glacier_slab(
+                fields, _ng.staged_atmosphere(), layout["glacier"], coszen=_cz,
+                zsoil=zsoil_row, dt=float(dt32f),
+                opt_alb=options["opt_alb"], opt_gla=options.get("opt_gla", 1),
+                opt_stc=options["opt_stc"], opt_tbot=options.get("opt_tbot", 2),
+                snicar_options=options.get("snicar_options"),
+                noahmp_snow_age=noahmp_snow_age,
+                opt_tksno=options.get("opt_tksno", 1),
+            )
+            _jc = layout["land_j"]
+            _ic = layout["land_i"]
+            _m = int(_jc.size)
+            _g2d = {
+                "canliq": "canliqxy", "canice": "canicexy", "sneqv": "snow",
+                "wa": "waxy", "snowh": "snowh", "tv": "tvxy", "tg": "tgxy",
+                "lwdn": "glw", "eah": "eahxy", "tah": "tahxy",
+                "sneqvo": "sneqvoxy", "albold": "alboldxy", "cm": "cmxy",
+                "ch": "chxy", "tauss": "taussxy", "qsfc": "qsfc", "tbot": "tmn",
+                "soldn": "swdown", "wslake": "wslakexy",
+            }
+            if _runoff_carrier(options) in (1, 2):
+                _g2d.update(zwt="zwtxy", wt="wtxy")
+            if _runoff_carrier(options) == 5:
+                _g2d.update(zwt="zwtxy", smcwtd="smcwtdxy", deeprech="deeprechxy", rech="rechxy")
+            if options.get("opt_tdrn", 0):
+                _g2d.update(zwt="zwtxy", tdfracmp="td_fraction")
+            if options.get("dveg", 4) in (2, 5, 6, 7, 8, 9):
+                _g2d["lai"] = "lai"
+            if options.get("dveg", 4) in (2, 5, 6):
+                from woof.core.noahmp_carbon_slab import CARBON_POOLS
+                _g2d.update({name: name + "xy" for name in CARBON_POOLS})
+                _g2d["sai"] = "xsaixy"
+            _gloc = {
+                "lat": latitude, "shdmax": _fvgmax, "uu": _u, "vv": _v,
+                "zlvl": _zml, "co2air": _co2, "o2air": _o2, "dz8w": _dz,
+                "psfc": _p0, "sfcprs": _pml, "sfctmp": _t, "q2": _qml,
+                "cosz": _cz,
+                **_ng.precip,
+            }
+            if options.get("dveg", 4) in (1, 6, 7):
+                _gloc["shdfac"] = fields["vegfra"] / np.float32(100.0)
+            _g3d = {
+                "smc": fields["smois"], "sh2o": fields["sh2o"],
+                "zsnso": fields["zsnsoxy"], "snice": fields["snicexy"],
+                "snliq": fields["snliqxy"], "ficeold": _ficeold,
+            }
+            if _runoff_carrier(options) == 5:
+                _g3d["smceq"] = fields["smoiseq"]
+            if options.get("opt_soil", 1) == 3:
+                _g3d["soilcomp"] = fields["soilcomp"]
+            if options.get("opt_soil", 1) == 4:
+                from woof.core.noahmp_soil_options import DIRECT_SOIL_INPUTS
+                _g3d.update({name.lower(): fields[name.lower()] for name in DIRECT_SOIL_INPUTS})
+            _srcs = {name: fields[carrier] for name, carrier in _g2d.items()}
+            _srcs.update(_gloc)
+            _srcs.update(_g3d)
+            _srcs.update({
+                "_snow_temperature": fields["tsnoxy"],
+                "_soil_temperature": fields["tslb"],
+                "isnow": fields["isnowxy"],
+                "vegtyp": layout["vegtyp"],
+            })
+            _chunk = gather_slab_fields(layout["gather_j"], layout["gather_i"], _srcs, (ny, nx))
+            _chunk["stc"] = cp.concatenate((_chunk.pop("_snow_temperature"),
+                                            _chunk.pop("_soil_temperature")), axis=1)
+            _chunk["zsoil"] = cp.broadcast_to(zsoil_row[None, :], (_m, nsoil))
+            _chunk["isnow"] = _chunk["isnow"].astype(cp.int32)
+            _zeros = cp.zeros(_m, dtype=cp.float32)
+            _chunk["acc_ssoil"] = _zeros
+            _chunk.update({
+                "julian": _ng.julian,
+                "dt": cp.full(_m, dt32f, dtype=cp.float32),
+                "dx": cp.full(_m, dx32f, dtype=cp.float32),
+                "foln": cp.full(_m, foln32, dtype=cp.float32),
+                "qc": cp.full(_m, undefined32, dtype=cp.float32),
+                "yearlen": _ng.yearlen,
+                "ist": cp.ones(_m, dtype=cp.int32),
+                "ice": cp.zeros(_m, dtype=cp.int32),
+                "croptype": cp.zeros(_m, dtype=cp.int32),
+            })
+            from woof.core.noahmp_slab_libm import take_slab_rows
+            from woof.core.noahmp_surface_device import active_columns
+            _pool = layout["pool"]
+            _chunk.update(take_slab_rows(layout["row"], _pool, next(iter(_pool.values())).shape[0]))
+            from woof.core.noahmp_soil_options import select_soil_parameters
+            select_soil_parameters(params, fields, layout, _chunk, 0, _m)
+            _mask = layout["active"]
+            with active_columns(_mask):
+                _out = evaluate_sflx_slab(_chunk, _m, noahmp_snow_age=noahmp_snow_age, **options)
+            _write_back_slab(fields, _jc, _ic, _out, nsoil=nsoil, dt=dt32f, active=_mask)
+
+        with _run_stream, cp.cuda.using_allocator(_ng.pool.malloc):
+            if not _warmed:
+                # Warm private pool on Step 2 so all allocations exist before capture on Step 3.
+                _exec_graph_body()
+                _NOAHMP_GRAPH_CACHE[_dev_id] = (_gkey, _ng, True)
+            else:
+                _before_desc = set(_ledger._describe.keys())
+                _run_stream.begin_capture(mode=cp.cuda.runtime.streamCaptureModeThreadLocal)
+                try:
+                    _exec_graph_body()
+                except Exception:
+                    try:
+                        _run_stream.end_capture()
+                    except Exception:
+                        pass
+                    raise
+                _ng.graph = _run_stream.end_capture()
+                _ng.saved_describes = {
+                    k: v for k, v in _ledger._describe.items()
+                    if k.startswith("noahmp.") or k not in _before_desc
+                }
+                _ng.graph.launch(_run_stream)
+        if _use_aux:
+            _ev_out = cp.cuda.Event(disable_timing=True)
+            _ev_out.record(_run_stream)
+            _caller_stream.wait_event(_ev_out)
+        census["glacier_path"] = _glacier_execution_provenance(_glacier_evaluate_on_device)
+        return census
+
     # ---- :715-725, the two CYCLE ILOOP skips -------------------------------
     sea_ice = layout["sea_ice"]
     fields["sh2o"][...] = cp.where(sea_ice[None], one, fields["sh2o"])
     fields["lai"][...] = cp.where(sea_ice, np.float32(0.01), fields["lai"])
-    census = layout["census"].copy()
 
     # ---- :729-796, 2-D to 1-D, evaluated once for the slab -----------------
     q_ml = qv / (one + qv)
     z_ml = half * dz1
     p_ml = (p_int1 + p_int0) * half
-    precip_rates = noahmp_six_precipitation_rates(
-        fields["rainbl"], fields["sr"], precipitation, dt32f, arrays=cp)
     fvgmax = fields["shdmax"] / np.float32(100.0)
     co2air = co2_fraction * p_ml
     o2air = o2_fraction * p_ml
@@ -2560,7 +2880,13 @@ def _lsm_step_slab(
                          snicar_options=options.get("snicar_options"),
                          noahmp_snow_age=noahmp_snow_age,
                          opt_tksno=options.get("opt_tksno", 1))
-        census["glacier_path"] = "noahmp-glacier/resident-cuda"
+        # run_glacier_slab runs the compiled glacier unit of
+        # kernels/noahmp_glacier.cu (glacier_module), so the census names it
+        # by the token the device evaluator publishes; a caller that checks
+        # the token against the CUDA glacier unit stopped at step 0 on any
+        # mesh with glacier columns on the old "noahmp-glacier/resident-cuda".
+        census["glacier_path"] = _glacier_execution_provenance(
+            _glacier_evaluate_on_device)
     elif n_glacier:
         if not params.glacier_path:
             gj, gi = (int(w[0]) for w in np.nonzero(cp.asnumpy(glacier)))

@@ -381,7 +381,9 @@ BRIDGE_ABI_MARKERS = {
     # matched and the woof hex product stage died on "unknown flag --remap".
     "rw_mpas_convert": (
         b"gpuwm-rw-mpas-convert-v1\tCONVERTED\tWINDOW\tWEIGHTS\tFINISHED"
-        b"\tREMAP\tBUDGET\t--remap nearest|product\t--jobs N"),
+        b"\tREMAP\tBUDGET\t--remap nearest|product\t--jobs N"
+        b"\t--terrain-authority FILE\t--window latlon:S,N,W,E,SPACING"
+        b"\t--field-set record\t--views all|NAME,...\t--plan FILE"),
     # The ML dataset exporter behind `woof ml-export`.  The marker is the
     # request schema, the modes and the progress grammar, the literal that
     # changes when the contract does: a build predating it would read a
@@ -1035,9 +1037,27 @@ def legacy_bridge_dir() -> Path:
     files, breaking the other install that relied on them.  A pinned
     install now only READS a file here, and only when its bytes are the
     ones that install's own release pinned; it never writes here.
+
+    ``WOOF_BRIDGE_DIR`` (:data:`BRIDGE_DIR_ENV`) moves this folder, and
+    with it every versioned staging folder beneath it.  The breakage it
+    prevents: until 3.0.5 the folder was fixed under each account's
+    home, so a second account sharing one install on a shared host found
+    no bridges (``woof global doctor`` exit 1, ten gaps) and had to
+    download the same 452 MB again.  One account fetches into a shared
+    folder once, and every account that sets the variable to it reads
+    the same pinned bytes.
     """
 
+    override = (os.environ.get(BRIDGE_DIR_ENV) or "").strip()
+    if override:
+        return Path(override).expanduser()
     return Path.home() / ".woof" / "bridges"
+
+
+#: Override for :func:`legacy_bridge_dir`, the folder ``woof
+#: fetch-bridges`` stages into and every ladder reads.  ``woof doctor``
+#: names it beside the folder in use.
+BRIDGE_DIR_ENV = "WOOF_BRIDGE_DIR"
 
 
 #: Characters allowed in a versioned staging directory name.  A release
@@ -1101,12 +1121,30 @@ def staging_location_note() -> str:
 
     own = default_bridge_dir()
     if staged_version_tag() is None:
-        return (f"this engine stages bridges in {own} (the flat layout: "
+        note = (f"this engine stages bridges in {own} (the flat layout: "
                 "this install carries no release pins to version it by)")
-    return (f"this engine stages bridges in {own}, its own versioned "
-            f"directory; the shared flat {legacy_bridge_dir()} is read only "
-            "for a file whose bytes are this release's pin, and never "
-            "written")
+    else:
+        note = (f"this engine stages bridges in {own}, its own versioned "
+                f"directory; the shared flat {legacy_bridge_dir()} is read "
+                "only for a file whose bytes are this release's pin, and "
+                "never written")
+    return note + "; " + bridge_dir_override_note()
+
+
+def bridge_dir_override_note() -> str:
+    """Whether ``WOOF_BRIDGE_DIR`` chose the folder, in one clause.
+
+    For ``woof doctor``: an account on a shared host reads this line to
+    learn it can use another account's copy instead of downloading its
+    own.
+    """
+
+    if (os.environ.get(BRIDGE_DIR_ENV) or "").strip():
+        return (f"{BRIDGE_DIR_ENV} chose this folder; unset it to use "
+                f"{Path.home() / '.woof' / 'bridges'}")
+    return (f"set {BRIDGE_DIR_ENV} to a folder every account can read to "
+            "share one staged copy between the accounts of a shared host "
+            "(one account runs woof fetch-bridges into it)")
 
 
 def legacy_bridge_candidates(filename: str) -> tuple[Path, ...]:
@@ -2471,14 +2509,19 @@ def _fetch_on_demand_locked(artifact: str) -> bool:
     warn(f"{artifact} is fetched on demand: the platform wheel does not carry "
          f"it, so its pinned copy is being staged from this release's bundle "
          f"into {destination} before this run continues")
+    bundle = None
     try:
         pins = bridge_assets.load_pins()
         bundle = pins.bundle_for(bridge_assets.host_platform())
         fetch_partial(pins, bundle, destination, [artifact],
                       progress=lambda message: print(message, file=sys.stderr))
     except (bridge_assets.BridgeAssetError, OSError) as error:
+        # The failure names the way round it: a site that cannot reach the
+        # release (offline, or before its assets are published) points
+        # woof at a local copy of the bundle.
         _ON_DEMAND_ATTEMPTS[artifact] = (
-            f"staging it from this release's bundle failed ({error})")
+            f"staging it from this release's bundle failed ({error}); "
+            + bridge_assets.offline_bundle_remedy(bundle))
         return False
     _ON_DEMAND_ATTEMPTS[artifact] = None
     return True
@@ -2572,7 +2615,10 @@ def artifact_remedy(*, env_var: str, filename: str, subject: str,
             "# carry it, and this one command stages it from this release's\n"
             "# prebuilt bundle, verified against the packaged pins:\n"
             f"  woof fetch-bridges --partial --artifact {artifact}\n"
-            "  # (plain `woof fetch-bridges` stages the whole bundle instead)\n"
+            "  # (plain `woof fetch-bridges` stages the whole bundle instead;\n"
+            "  # offline, or before this release's assets are published, add\n"
+            "  # --from FOLDER holding the bundle zip, or set\n"
+            "  # WOOF_BRIDGE_ASSET_URL_BASE=FOLDER for every run)\n"
             "  # Or build it from source instead -- the route that works on\n"
             "  # every platform, including ones with no published bundle.\n"
             "  # Uncomment these to take it:\n"
@@ -2722,6 +2768,7 @@ __all__ = [
     "BRIDGE_ABI_MARKERS", "bridge_abi_matches",
     "CheckoutBuildStatus", "StaleCheckoutBuildError", "checkout_build_status",
     "checkout_workspace_of", "require_current_checkout_build",
+    "BRIDGE_DIR_ENV", "bridge_dir_override_note",
     "BRIDGE_ENV", "CARGO_BUILD_HINT", "CLONE_DIR", "CRATE_RELATIVE",  # noqa: F822 -- module __getattr__
     "CPU_BRIDGE_ARTIFACT", "CPU_BRIDGE_ENV", "cpu_bridge_remedy",
     "REPOSITORY_URL", "RUSTWX_CRATE_RELATIVE", "WINDOWS_SHELL",

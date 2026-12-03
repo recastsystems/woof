@@ -213,7 +213,7 @@ def _arguments(tmp_path, histories, **over):
     init = tmp_path / "init.nc"
     init.write_bytes(b"i")
     argv = ["--history", *[str(h) for h in histories], "--mesh", str(tmp_path / "patch.grid.nc"),
-            "--init", str(init), "--out", str(tmp_path / "out")]
+            "--init", str(init), "--out", str(tmp_path / "out"), "--no-store"]
     for key, value in over.items():
         argv += [f"--{key.replace('_', '-')}", value]
     return parser.parse_args(argv)
@@ -622,7 +622,7 @@ def test_after_a_forecast_the_run_folder_is_the_whole_command(monkeypatch, tmp_p
         "schedule": {"start_time": "2026-10-03_12:00:00"}}), encoding="utf-8")
     parser = argparse.ArgumentParser()
     products_door.add_products_arguments(parser)
-    assert products_door.run_products(parser.parse_args([str(run)])) == 0
+    assert products_door.run_products(parser.parse_args([str(run), "--no-store"])) == 0
 
     case = run / "products" / "patch-2026100312"
     manifest = json.loads((case / "products-manifest.json").read_text())
@@ -798,7 +798,7 @@ def test_a_storm_following_run_brands_its_soundings_from_its_own_records(monkeyp
     monkeypatch.setattr(products_door, "_mesh_row_spacing", member_row)
     parser = argparse.ArgumentParser()
     products_door.add_products_arguments(parser)
-    assert products_door.run_products(parser.parse_args([str(fc)])) == 0
+    assert products_door.run_products(parser.parse_args([str(fc), "--no-store"])) == 0
     points = [c for stage, c in seen if stage == "POINTS" and Path(str(c[0])).name == "rw_hex_points"][0]
     assert points[points.index("--brand") + 1] == "WOOF-HEX-A · Storm-following 3 km · Init GFS 23 Oct 2026 18Z"
     manifest = json.loads(next((fc / "products").rglob("products-manifest.json")).read_text(encoding="utf-8"))
@@ -993,15 +993,31 @@ def test_a_caller_view_label_is_drawn_in_plain_text_or_refused_by_name():
     labels = products_door.view_labels(["refined-core=Core zoom · 8 → 38 km",
                                         "refined-context=Around the core · 8 → 128 km"])
     assert labels == {"refined-core": "Core zoom 8-38 km", "refined-context": "Around the core 8-128 km"}
-    for bad, why in (("refined-core", "VIEW=TEXT"), ("refined-core=a|b", "'|'"),
-                     ("refined-core=" + "x" * 33, "32 characters"), ("Core Zoom=x", "--view")):
+    for bad, why in (("refined-core", "VIEW=TEXT"), ("refined-core=a|b", "'|'"), ("Core Zoom=x", "--view")):
         with pytest.raises(MpasPortError, match=__import__("re").escape(why)):
             products_door.view_labels([bad])
+    # a label too long for the headline is cut to its whole words, never refused (render-anywhere item 28)
+    assert products_door.view_labels(["refined-core=" + "x" * 33]) == {"refined-core": "x" * 29 + "..."}
     # the doors forward it to their product stage with the other labels
     parser = argparse.ArgumentParser()
     products_door.add_label_arguments(parser)
     forwarded = products_door.label_argv(parser.parse_args(["--view-label", "global=Whole globe 8-128 km"]))
     assert forwarded == ["--view-label", "global=Whole globe 8-128 km"]
+
+
+def test_a_long_place_label_keeps_room_for_its_spacing_and_never_costs_the_view():
+    """render-anywhere item 28 (Svalbard, hex 0.6.2, 22 Nov 2026): "Svalbard and the Arctic {spacing}" passed the
+    door, became "Svalbard and the Arctic 4.1-52 km" (33 characters) in the converter, which refused it, and the
+    whole Arctic view was lost. The name is now cut to whole words that leave the widest spacing its room."""
+    labels = products_door.view_labels(["arctic=Svalbard and the Arctic {spacing}",
+                                        "cape=Western Cape {spacing}",
+                                        "bay=San Francisco Bay and the Delta {spacing}"])
+    assert labels["arctic"] == "Svalbard {spacing}"
+    assert labels["cape"] == "Western Cape {spacing}"
+    assert labels["bay"] == "San Francisco Bay {spacing}"
+    for label in labels.values():
+        assert len(label.replace("{spacing}", "12.5-128 km")) <= render_door.GRID_LABEL_MAX_CHARS
+        assert len(label.replace("{spacing}", "4.1-52 km")) <= render_door.GRID_LABEL_MAX_CHARS
 
 
 @pytest.mark.parametrize("caller", [False, True])
@@ -1283,3 +1299,85 @@ def test_regional_views_carry_the_lightning_threat_and_the_gust():
     for name in ("lightning_threat_3", "10m_wind_gusts", "mlcape", "srh_0_1km", "stp_fixed"):
         assert name in REGIONAL_PRODUCTS
     assert "lightning_threat_3" not in GLOBAL_PRODUCTS
+
+
+def test_a_view_gets_the_maps_its_ground_snow_and_ice_call_for():
+    """render-anywhere items 36 and 39 (Everest and Lhasa; Svalbard, 22 Nov 2026): the door rendered no snow, terrain,
+    freezing-level or sea-ice map anywhere, though the render door draws them from the same frames. A view whose
+    ground reaches 1,500 m, or that holds snow or sea ice, now gets them; a tropical sea view gets none."""
+    import numpy as np
+
+    from woof.hex import products_door as door
+
+    lat = np.array([27.9, 29.6, 79.0, 78.0, -17.5, -41.0])
+    lon = np.array([86.9, 91.1, 14.0, 30.0, 178.7, 18.5])
+    fields = {"lat": lat, "lon": lon, "terrain": np.array([7400.0, 3650.0, 900.0, 0.0, 300.0, 0.0]),
+              "snow": np.array([True, False, True, False, False, False]),
+              "ice": np.array([False, False, False, True, False, False])}
+    everest, why = door.regime_products(fields, "region:27.7,87.2,330,230", None)
+    assert {"terrain_height", "freezing_level", "snow_depth_total", "categorical_snow",
+            "snow_column_max"} <= set(everest) and why == ["high ground", "snow"]
+    lhasa, why = door.regime_products(fields, "region:29.72,91.0,330,220", None)
+    assert "terrain_height" in lhasa and why == ["high ground", "high ground under 600 hPa"]
+    # render-anywhere item 29: the plateau gets the 600 hPa map; a view standing above 5,000 m (this one-cell
+    # Everest) does not, nor does one whose ground stays under 3,000 m
+    assert "600mb_temperature_height_winds" in lhasa and "600mb_temperature_height_winds" not in everest
+    # 700 hPa (about 3,000 m) is underground over most of the plateau: no empty 700 hPa map there (the Lhasa valley
+    # rerun got one); a view whose ground is mostly lower, Sabah under Kinabalu, gets it
+    assert "700mb_temperature_height_winds" not in everest + lhasa
+    sabah = {"lat": np.array([6.07, 5.98, 6.3]), "lon": np.array([116.56, 116.07, 117.0]),
+             "terrain": np.array([3600.0, 10.0, 400.0]), "snow": np.zeros(3, bool), "ice": np.zeros(3, bool)}
+    assert "700mb_temperature_height_winds" in door.regime_products(sabah, "region:6.1,116.9,360,280", None)[0]
+    assert "600mb_temperature_height_winds" in door.regime_products(sabah, "region:6.1,116.9,360,280", None)[0]
+    lowland = dict(sabah, terrain=np.array([2900.0, 10.0, 400.0]))
+    assert "600mb_temperature_height_winds" not in door.regime_products(lowland, "region:6.1,116.9,360,280", None)[0]
+    barents, why = door.regime_products(fields, "region:77.5,29.0,400,300", None)
+    assert barents == ("var:wrf_seaice",) and why == ["sea ice"]
+    spitsbergen, _ = door.regime_products(fields, "region:79.2,14.4,260,300", None)
+    assert "snowfall_window" in spitsbergen and "terrain_height" not in spitsbergen
+    assert door.regime_products(fields, "region:-17.5,178.7,500,500", None) == ((), [])   # Fiji: none
+    assert door.regime_products(fields, "region:-41.1,18.5,380,280", None) == ((), [])    # open Southern Ocean
+    whole, _ = door.regime_products(fields, "latlon:-90,90,-180,179.8,0.2", None)
+    assert "var:wrf_seaice" in whole and "terrain_height" in whole
+    assert door.regime_products(None, "global", None) == ((), [])
+
+
+
+def test_the_whole_globe_is_never_tiled_whichever_spelling_its_window_takes():
+    """render-anywhere item 17, reopened (22 Nov 2026): the variable-resolution globe's lat-lon window took --tiles
+    auto, so its click store was written on the picture grid (1.42 GB for 4 frames at the Cape)."""
+    assert products_door.view_tiles("global", "auto") == "none"
+    assert products_door.view_tiles("latlon:-90,90,-180,179.8,0.2", "auto") == "none"
+    assert products_door.view_tiles("latlon:-90,90,-180,179.8,0.2", "regional") == "none"
+    # a regional window keeps what the caller asked
+    assert products_door.view_tiles("region:-33.4,19.1,320,320", "auto") == "auto"
+    assert products_door.view_tiles("latlon:-60,10,-70,40,0.25", "regional") == "regional"
+    assert products_door.view_tiles("mesh", "none") == "none"
+
+
+
+def test_a_view_over_open_sea_gets_the_sea_surface_and_high_ground_the_snow_level():
+    """render-anywhere items 36 and 45 (22 Nov 2026): no map showed the sea surface under a tropical cyclone, a polar
+    low or a cold outbreak, and the snow level was not in the mountain set."""
+    import numpy as np
+
+    from woof.hex import products_door as door
+
+    fiji = {"lat": np.array([-17.5, -18.1, -16.8, -17.0]), "lon": np.array([178.7, 178.4, 179.3, 178.0]),
+            "terrain": np.array([0.0, 0.0, 600.0, 0.0]), "snow": np.zeros(4, bool), "ice": np.zeros(4, bool),
+            "water": np.array([True, True, False, True])}
+    added, why = door.regime_products(fiji, "region:-17.5,178.7,500,500", None)
+    assert added == ("var:wrf_sst",) and why == ["open sea"]
+    inland = dict(fiji, water=np.zeros(4, bool))
+    assert door.regime_products(inland, "region:-17.5,178.7,500,500", None) == ((), [])
+    everest = {"lat": np.array([27.9]), "lon": np.array([86.9]), "terrain": np.array([7400.0]),
+               "snow": np.zeros(1, bool), "ice": np.zeros(1, bool), "water": np.zeros(1, bool)}
+    assert "var:wrf_snow_level_ft" in door.regime_products(everest, "region:27.7,87.2,330,230", None)[0]
+
+
+@pytest.fixture(autouse=True)
+def _no_column_store(monkeypatch):
+    """These tests are about the pictures, drawn from stand-in frames with no column state. A door now ends failed,
+    naming the hours, when its column store lacks them (woof.hex.column_store), so the store is switched off by its
+    own name here; tests/test_column_store.py tests the store and the doors' exit on it."""
+    monkeypatch.setenv("WOOF_COLUMNS", "off")

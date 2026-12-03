@@ -339,10 +339,16 @@ def test_a_signed_32_bit_status_word_records_into_the_deferred_ledger(monkeypatc
     """BEP's error_flags is int32 (a Fortran line number); recording it into
     the uint32 ledger slot promoted to int64 and raised, which crashed every
     BEP and BEM replay at its first urban call."""
+    from contextlib import nullcontext
     from woof.core import health_ledger
+    # The ledger binds the device it was made on and drains on it and on
+    # its poll stream; one host "device" with a no-op stream stands in.
+    cuda = SimpleNamespace(runtime=SimpleNamespace(getDevice=lambda: 0),
+                           Device=lambda _index: nullcontext(),
+                           get_current_stream=nullcontext)
     monkeypatch.setitem(sys.modules, "cupy", SimpleNamespace(
         zeros=np.zeros, uint32=np.uint32, bitwise_or=np.bitwise_or,
-        asnumpy=np.array))   # a copy, as a device-to-host read is
+        asnumpy=np.array, cuda=cuda))   # a copy, as a device-to-host read is
     ledger = health_ledger.HealthLedger(4)
     seen = []
 

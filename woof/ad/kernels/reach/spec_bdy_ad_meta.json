@@ -1,0 +1,34 @@
+{
+  "source": "gpuwm/core/kernels/spec_bdy.cu",
+  "source_sha256": "bc03ed595bacc546d8e041fbb1d11b5bb3b3b90760ef06ea1dd1f0f18b4de931",
+  "scalar_type": "real",
+  "kernels": [
+    {
+      "name": "specified_relaxation",
+      "tl_name": "specified_relaxation_tl",
+      "ad_name": "specified_relaxation_ad",
+      "args": [
+        {"name": "field", "type": "real", "role": "in", "array_id": 0},
+        {"name": "field_tend", "type": "real", "role": "inout", "array_id": 1},
+        {"name": "west", "type": "real", "role": "in", "array_id": 2},
+        {"name": "west_t", "type": "real", "role": "in", "array_id": 3},
+        {"name": "east", "type": "real", "role": "in", "array_id": 4},
+        {"name": "east_t", "type": "real", "role": "in", "array_id": 5},
+        {"name": "south", "type": "real", "role": "in", "array_id": 6},
+        {"name": "south_t", "type": "real", "role": "in", "array_id": 7},
+        {"name": "north", "type": "real", "role": "in", "array_id": 8},
+        {"name": "north_t", "type": "real", "role": "in", "array_id": 9},
+        {"name": "fcx", "type": "real", "role": "in", "array_id": 10},
+        {"name": "gcx", "type": "real", "role": "in", "array_id": 11},
+        {"name": "dtbc", "type": "real", "role": "passive_scalar"},
+        {"name": "width", "type": "int", "role": "passive_scalar"},
+        {"name": "spec_zone", "type": "int", "role": "passive_scalar"},
+        {"name": "relax_zone", "type": "int", "role": "passive_scalar"},
+        {"name": "apply_relax", "type": "int", "role": "passive_scalar"},
+        {"name": "nz", "type": "int", "role": "passive_scalar"},
+        {"name": "ny", "type": "int", "role": "passive_scalar"},
+        {"name": "nx", "type": "int", "role": "passive_scalar"}
+      ]
+    }
+  ]
+}

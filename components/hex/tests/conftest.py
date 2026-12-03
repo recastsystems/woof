@@ -130,6 +130,49 @@ os.environ.setdefault("WOOF_HEX_PHYSICS_RESOURCES_FIRST_USE", "off")
 os.environ.setdefault("HEX_SITE_FILE", os.devnull)
 
 
+# Process-wide state a door or the physics resolver sets for the rest of ITS process is put back after every test.
+# A door sets its run knobs in os.environ for the drivers and rank processes it starts (the forecast door's
+# WOOF_HEX_STORE_HISTORY, a joined host's WOOF_HEX_PROCESS_TRANSPORT=nccl), and the resolver registers the species
+# rows it derives from the engine's plan (woof.hex.species_row._ENGINE_ROWS, mp_tempo@900 for tempo_edmf): right for one
+# forecast per process, a leak in a battery that runs fourteen thousand tests in one.
+# THE BREAKAGE THIS PREVENTS (hex 0.7.0 rehearsal, the installed pair's G0 in one serial process, 27 Nov 2026): seven
+# tests that pass alone failed after earlier ones. test_forecast_door left the store-history knob on, so the plain
+# default output stream carried swdnb and the ArWen history snapshot asked its stub for a cloud selection;
+# test_engine_route_multihost left the halo transport on nccl, so a shared-memory rank test took the NCCL bootstrap;
+# test_derived_species_row left mp_tempo@900 registered, so the selector lookup and the frame labels met a row their
+# tests never made. tests/test_run_state_restored.py pins the restore.
+# (WOOF) "WOOF_" too: the rename spells the hex knobs WOOF_HEX_*, and with GPUWM_ alone a door's
+# WOOF_HEX_PROCESS_TRANSPORT=nccl outlived its test (tests/test_run_state_restored.py)
+_RUN_KNOB_PREFIXES = ("GPUWM_", "WOOF_", "NCCL_", "BINDER_", "HEX_")
+_RUN_KNOB_NAMES = ("CUDA_VISIBLE_DEVICES",)
+_DOOR_HISTORY_KNOBS = ("WOOF_HEX_STORE_HISTORY", "WOOF_HEX_HISTORY_FIELDS")
+
+
+def _run_knobs() -> dict[str, str]:
+    return {name: value for name, value in os.environ.items()
+            if name.startswith(_RUN_KNOB_PREFIXES) or name in _RUN_KNOB_NAMES}
+
+
+@pytest.fixture(autouse=True)
+def _process_run_state_restored():
+    knobs = _run_knobs()
+    # Each test also starts without the history knobs the forecast door writes for its route (woof.hex.store_history),
+    # whatever the runner's environment holds; they come back after it with the rest.
+    for name in _DOOR_HISTORY_KNOBS:
+        os.environ.pop(name, None)
+    from woof.hex import species_row
+    engine_rows = dict(species_row._ENGINE_ROWS)
+    yield
+    for name in set(_run_knobs()) - set(knobs):
+        os.environ.pop(name, None)
+    for name, value in knobs.items():
+        if os.environ.get(name) != value:
+            os.environ[name] = value
+    if species_row._ENGINE_ROWS != engine_rows:
+        species_row._ENGINE_ROWS.clear()
+        species_row._ENGINE_ROWS.update(engine_rows)
+
+
 @pytest.fixture
 def cpu_physics_phase_release(monkeypatch):
     """Keep CPU transaction fakes independent of CuPy device allocation.
@@ -483,6 +526,9 @@ _NOT_CARRIED_FILES = {
 _NOT_CARRIED_TESTS = {
     "test_engine_bridges_bundled.py::test_source_prebuilts_match_this_tree_so_publish_can_build":
         "gpuwm-hex's engine-patches/",
+    "test_engine_bridges_bundled.py::test_pinned_chemistry_converter_provenance_is_the_trees":
+        "gpuwm-hex's engine-patches/ (the converter's provenance hashes its chemistry, HAILCAST, globe-line and "
+        "levels-winds patches)",
     "test_netcdf_copy_packaged.py::test_the_sdist_carries_the_copier_crate_and_not_its_build_output":
         "gpuwm-hex's MANIFEST.in and rust/netcdf-copy",
     "test_netcdf_copy_packaged.py::test_the_wheel_build_installs_the_copier_into_libexec": "gpuwm-hex's setup.py",

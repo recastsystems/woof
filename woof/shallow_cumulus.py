@@ -14,6 +14,9 @@ def shallow_refusal(shcu: int, pbl: int, edmf: int, cu: int, *, icloud: int = 1,
             return "Deng requires MYJ or MYNN PBL (WRF 4.7.1 share/module_check_a_mundo.F:602-610)"
         if icloud == 3 or icloud_bl == 1:
             return "Deng requires icloud!=3 and icloud_bl=0 (WRF 4.7.1 share/module_check_a_mundo.F:619-648)"
+    if shcu == 6 and cu == 96:
+        return ("NSAS already contains NSCV shallow convection; shcu_physics=6 "
+                "would run a second shallow scheme")
     if shcu == 4 and cu == 96:
         return ("NSAS already contains NSCV shallow convection; shcu_physics=4 "
                 "would count it twice (share/module_check_a_mundo.F:1109-1112)")

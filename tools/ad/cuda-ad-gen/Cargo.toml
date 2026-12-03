@@ -1,0 +1,14 @@
+[package]
+name = "cuda-ad-gen"
+version = "0.1.0"
+edition = "2021"
+license = "Apache-2.0"
+description = "Tangent-linear and adjoint CUDA from a kernel source, for gpuwm.ad (developer tool, not shipped)"
+publish = false
+
+[[bin]]
+name = "cuda-ad-gen"
+path = "src/main.rs"
+
+[profile.release]
+opt-level = 3

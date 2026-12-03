@@ -226,19 +226,32 @@ test refuses any drift between the two.
 | `hrrr` | -- |
 | `hrrr-prs` | `hrrr-pressure`, `hrrr-wrfprs` |
 | `gem-gdps` | `gem`, `gdps`, `gem-global` |
+| `gem-hrdps` | `hrdps`, `gem-hrdps-continental`, `hrdps-continental` |
+| `gem-rdps` | `rdps`, `gem-regional` |
 | `icon-global` | `icon`, `icon-13km`, `dwd-icon`, `dwd-icon-global` |
 | `icon-eu` | `dwd-icon-eu`, `icon-eu-regular` |
 | `icon-d2` | `icon-2km`, `dwd-icon-d2` |
 | `hrrr-ak` | `hrrrak`, `hrrr-alaska` |
 | `gfs` | `gfs-0p25`, `gfs-0.25` |
+| `gfs-pressure` | -- |
+| `hafs-a` | `hfsa` |
+| `hafs-b` | `hfsb` |
 | `gdas` | `gdas-0p25`, `gdas-0.25` |
+| `gefs-v11-flat` | -- |
+| `gefs-reforecast` | -- |
+| `gefs-reforecast-weekly` | -- |
+| `gefs-reforecast-land` | -- |
+| `ncep-r1-seaice` | -- |
+| `gefs-v11` | `gefs-legacy` |
 | `gefs` | `gefs-ensemble` |
 | `aigfs` | `ai-gfs` |
 | `aigefs` | `ai-gefs` |
 | `hgefs` | `hybrid-gefs` |
 | `ecmwf-open-data` | `ecmwf`, `ifs` |
+| `ecmwf-open-data-0p1` | `ifs-0p1`, `ifs-hres`, `ecmwf-hres`, `ecmwf-0p1` |
 | `ecmwf-ens` | `ifs-ens`, `ecmwf-ensemble` |
 | `aifs` | `aifs-v2`, `aifs-single` |
+| `earth2` | `earth2studio` |
 | `rap-native` | `rap-awp130bgrb` |
 | `hrrr-native` | `hrrr-mapped-native` |
 | `rap` | `rap-awip32` |
@@ -256,13 +269,46 @@ test refuses any drift between the two.
 | `refs` | `rrfs-ensemble` |
 | `rrfs-firewx` | `firewx` |
 | `wrf` | `wrf-gdex`, `wrf-arw` |
-| `earth2` | `earth2studio` |
 | `era5` | -- |
 | `era5-l137` | `era5-model-level`, `era5-ml` |
 | `20crv3` | `20cr`, `twentycrv3`, `20crv3-member` |
 | `20crv3-cf` | `20crv3-netcdf`, `20cr-netcdf`, `20cr-cf` |
 | `hex-global` | `hex`, `woof hex`, `hex-regional` |
 | `mapped` | `generic-mapped`, `mapping-v1` |
+| `earth2-fcn3` | `earth2-fourcastnet3` |
+| `earth2-sfno` | `earth2-fourcastnet-sfno`, `earth2-fcn2` |
+| `earth2-pangu` | `earth2-pangu6` |
+| `earth2-aurora` | -- |
+| `earth2-fengwu` | -- |
+| `earth2-aifs` | -- |
+| `earth2-fuxi` | -- |
+| `earth2-fcn` | `earth2-fourcastnet` |
+| `earth2-stormcast` | -- |
+| `earth2-corrdiff` | -- |
+| `earth2-dlwp` | -- |
+| `earth2-atlas` | `earth2-atlascrps` |
+| `earth2-atlas-si` | `earth2-atlas-stochastic-interpolant` |
+| `earth2-aifs2` | -- |
+| `earth2-aifs-ens` | -- |
+| `earth2-aifs2-ens` | -- |
+| `earth2-aurora15` | -- |
+| `earth2-aurora15-6h` | -- |
+| `earth2-aurora15-ensemble` | -- |
+| `earth2-aurora15-ensemble-6h` | -- |
+| `earth2-gencast-mini` | -- |
+| `earth2-weathernext2` | -- |
+| `earth2-weathernext2-mini` | -- |
+| `earth2-dlesym` | -- |
+| `earth2-ace2` | -- |
+| `earth2-ucast` | -- |
+| `earth2-graphcast-operational` | `earth2-graphcast` |
+| `earth2-graphcast-small` | -- |
+| `earth2-interpmodafno` | -- |
+| `earth2-fuxi-s2s` | -- |
+| `earth2-stormcast-conus` | -- |
+| `earth2-atlas-crps` | -- |
+| `earth2-derived-ws10m` | `earth2-derived-ws` |
+| `earth2-windgust` | `earth2-windgust-afno` |
 
 Not every row is runnable on this release; the tables above name the
 routes that execute, and `--list-sources` reports each row's status.

@@ -4,7 +4,7 @@ These files are the reference outputs of WRF v4.8.0's fast spectral bin microphy
 
 ## How they were made
 
-Compiler: GNU Fortran (Ubuntu 15.2.0-16ubuntu1) 15.2.0 on a development machine (Intel(R) Core(TM) Ultra 7 270K Plus), 2026-09-24T20:45:34Z, CPU only. The whole harness ran in 186 seconds.
+Compiler: GNU Fortran (Ubuntu 15.2.0-16ubuntu1) 15.2.0 on test host A (Intel(R) Core(TM) Ultra 7 270K Plus), 2026-09-24T20:45:34Z, CPU only. The whole harness ran in 186 seconds.
 
 Two builds are packed. O64 promotes every default real to float64 (`-cpp -DBUILD_SBM_FAST=1 -DIWORDSIZE=4 -ffree-form -ffree-line-length-none -O0 -ffp-contract=off -freal-4-real-8`) and is the tight gate for the float64 host. O32 is WRF as it runs (`-cpp -DBUILD_SBM_FAST=1 -DIWORDSIZE=4 -ffree-form -ffree-line-length-none -O0 -ffp-contract=off`) and is compared through an envelope. A third build at WRF's production optimisation (`-O2 -ftree-vectorize -funroll-loops`) is evidence only and is never gated.
 

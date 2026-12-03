@@ -50,6 +50,14 @@ class SameHostHaloExchanger(HaloExchanger):
                 for name, array, kind in self._state_diag_fields(
                     state, saved, include_scalars=True)]
 
+    def allreduce_band_sums(self, partial):
+        """Every rank's integer band sums, added (exact, so in any order): the eddy sponge's zonal means.
+
+        Ranks run on worker threads of one process and share this transport; each deposits its sums, waits for
+        the others, adds them, and waits again before a slot can be reused.
+        """
+        return _band_sum_reducer(self.link).reduce(int(self.tables.rank), partial)
+
     def round_physics_candidate(self, atmosphere):
         """P: owner truth for the unpublished post-RK physics input."""
         self._round("P", self._physics_fields(atmosphere.state, atmosphere.saved))
@@ -159,6 +167,34 @@ def warn_serialised_ranks(ranks: int, reason: str = "") -> bool:
           "slower; the default (--samehost-ranks auto, on Linux) runs one process per card, and a free-threaded "
           "Python (3.14t) lifts this for rank threads", file=sys.stderr, flush=True)
     return True
+
+
+_BAND_SUM_LOCK = threading.Lock()
+
+
+class _BandSumReducer:
+    def __init__(self, ranks):
+        self.slots = [None] * ranks
+        self.barrier = threading.Barrier(ranks)
+
+    def reduce(self, rank, partial):
+        import numpy as np
+        self.slots[rank] = np.asarray(partial, dtype=np.int64).copy()
+        self.barrier.wait(timeout=1800)
+        total = self.slots[0].copy()
+        for item in self.slots[1:]:
+            total = total + item
+        self.barrier.wait(timeout=1800)
+        return total
+
+
+def _band_sum_reducer(transport):
+    with _BAND_SUM_LOCK:
+        reducer = getattr(transport, "_eddy_band_sum_reducer", None)
+        if reducer is None:
+            reducer = _BandSumReducer(int(transport.n_ranks))
+            transport._eddy_band_sum_reducer = reducer
+        return reducer
 
 
 class SameHostRanks:

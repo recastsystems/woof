@@ -71,5 +71,5 @@
     "candidate": "/workspace/runs/spd-retime-rad-cu/logs/cam-candidate.log"
   },
   "evidence_root": "<reports>/WRF-PORTS-2026-11-01/evidence/spd-retime-rad-cu",
-  "retained_native_root": "~/weather/data/datasets/paper/wrf-ports/spd-retime-rad-cu"
+  "retained_native_root": "datasets/paper/wrf-ports/spd-retime-rad-cu"
 }

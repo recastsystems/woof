@@ -6,7 +6,7 @@
 //! keywords vs strict slug lists), the per-hour direct + derived/heavy
 //! render pass over [`store_render`], and the windowed compute + render
 //! pass over [`windowed_store`] + the products crate's windowed render
-//! seam. No render logic lives here: everything feeds the EXACT render
+//! seam. No render logic lives here — everything feeds the EXACT render
 //! paths the GRIB-lane smoke bins use (pixel-parity proven in Task 4).
 
 use std::path::{Path, PathBuf};
@@ -18,7 +18,7 @@ use rustwx_products::derived::{
     DerivedBatchRequest, NativeContourRenderMode, is_heavy_derived_recipe_slug,
     store_derived_recipe_slugs, store_heavy_recipe_slugs,
 };
-use rustwx_products::direct::{DirectBatchRequest, store_direct_recipe_slugs};
+use rustwx_products::direct::{DirectBatchRequest, store_direct_recipe_slugs_for_all};
 use rustwx_products::places::PlaceLabelOverlay;
 use rustwx_products::shared_context::{DomainSpec, TitleProvenance};
 use rustwx_products::source::ProductSourceMode;
@@ -57,7 +57,7 @@ pub struct ProductRequest {
 }
 
 impl ProductRequest {
-    /// Drop the heavy recipe slugs from a non-strict request, for runs
+    /// Drop the heavy recipe slugs from a non-strict request — for runs
     /// whose ingest skipped the heavy stage, where the 16 heavy grids are
     /// EXPECTED absent rather than blocked. Returns how many were dropped.
     /// Strict (explicit slug list) requests are left alone: asking for a
@@ -133,7 +133,7 @@ pub fn partition_products(spec: &str) -> Result<ProductRequest, Box<dyn std::err
     };
     match spec.trim() {
         "all" => Ok(ProductRequest {
-            direct: store_direct_recipe_slugs(),
+            direct: store_direct_recipe_slugs_for_all(),
             derived: derived_catalog()
                 .into_iter()
                 .chain(heavy_catalog())
@@ -144,7 +144,7 @@ pub fn partition_products(spec: &str) -> Result<ProductRequest, Box<dyn std::err
             strict: false,
         }),
         "direct" => Ok(ProductRequest {
-            direct: store_direct_recipe_slugs(),
+            direct: store_direct_recipe_slugs_for_all(),
             derived: Vec::new(),
             generic: Vec::new(),
             windowed: Vec::new(),
@@ -477,7 +477,7 @@ pub struct HourRenderOutcome {
 
 /// Render the requested direct and derived/heavy products from one stored
 /// hour through the existing render paths. Products whose inputs are not
-/// in the store come back in `skipped` with the missing selector/grid:
+/// in the store come back in `skipped` with the missing selector/grid —
 /// the caller decides whether that fails the run (strict requests).
 pub fn render_hour_products(
     config: &StoreRenderConfig,
@@ -489,7 +489,7 @@ pub fn render_hour_products(
     // Optional pacing hook for the direct lane's chunked render: called
     // before each chunk loads its fields. `rw_batch` passes its memory
     // gate (defer chunks inside high-memory ingest windows); `rw_render`
-    // passes None. Timing-only: pixels are gate-independent.
+    // passes None. Timing-only — pixels are gate-independent.
     direct_chunk_gate: Option<&dyn Fn()>,
 ) -> Result<HourRenderOutcome, Box<dyn std::error::Error>> {
     let mut rendered = Vec::new();
@@ -929,7 +929,10 @@ mod tests {
     fn products_keywords_pull_the_catalogs() {
         let all = partition_products("all").unwrap();
         assert!(!all.strict);
-        assert_eq!(all.direct, store_direct_recipe_slugs());
+        assert_eq!(all.direct, store_direct_recipe_slugs_for_all());
+        for slug in rustwx_products::plot_design::NAMED_ONLY_ROWS {
+            assert!(!all.direct.iter().any(|s| s == slug), "{slug} is drawn only when named, never by all");
+        }
         assert!(
             all.generic.is_empty(),
             "the store-independent keyword vocabulary cannot name store variables; \

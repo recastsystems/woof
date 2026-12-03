@@ -309,7 +309,7 @@ pub fn helicity(
 
 /// Bunkers non-parcel storm motion vectors.
 ///
-/// Returns `(rstu, rstv, lstu, lstv)`: right-mover and left-mover
+/// Returns `(rstu, rstv, lstu, lstv)` — right-mover and left-mover
 /// U/V components in **knots**.
 ///
 /// Uses the 0-6 km non-pressure-weighted mean wind and 0-6 km bulk shear

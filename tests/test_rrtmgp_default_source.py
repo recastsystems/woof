@@ -5,7 +5,13 @@ import pytest
 from woof.core import kernels
 import woof.wrf_exact as exact
 # RTE pin/header composition refreshed to verified lane BASE ff16d3378bb.
-PINS = {'rrtmgp_gas_default.cu': 'd13b914a28ad8b7ef88904977c7e33b9a7d7e800592473c0fb8debebca031edf', 'rrtmgp_rte_default.cu': '731bd84717398320a1710b2c151a466b9e5bf1a30b633d858fd31d7162dbd173', 'rrtmgp_cloud.cu': '512157c75edf4637d99a1cad490e8db71e51cd2c3643ff129adebefa81557560', 'rrtmgp_planck_common_default.cuh': '4e1a8214ea8e2a3dbd88cc2cda260a21ff678d98acf4f22c971ba0b51b4eba36'}
+# RE-PINNED for 3.0.8 (05): rrtmgp_gas_default.cu moved by the differentiation-tool
+# hooks; forward output identity: OPT-IN-FOLDS-2026-11-25/FOLD-kernels-two-arch.md. Was d13b914a.
+# RE-PINNED for 3.0.8 (08): rrtmgp_rte_default.cu moved by the differentiation-tool
+# hooks; forward output identity: OPT-IN-FOLDS-2026-11-25/FOLD-kernels-two-arch.md. Was 731bd847.
+# RE-PINNED for 3.0.8 (k2arch p1): rrtmgp_cloud.cu moved by the differentiation-tool
+# hooks; forward output identity: OPT-IN-FOLDS-2026-11-25/FOLD-k2arch-cloud-mynn.md. Was 512157c7.
+PINS = {'rrtmgp_gas_default.cu': '057bb354209bf2f4c901e0f9d0d1e6158023c89cc9c727b9b15f19ba64dc43e2', 'rrtmgp_rte_default.cu': '8828f3a98e34c56a1d11959a816ada11ee3033445a1a617dc53e68e5afbba318', 'rrtmgp_cloud.cu': '606b4aa314abbcff1b7ef69fdb179a1d0f71e5c749d2184528e3b45aa26fb8b0', 'rrtmgp_planck_common_default.cuh': '4e1a8214ea8e2a3dbd88cc2cda260a21ff678d98acf4f22c971ba0b51b4eba36'}
 BASE_HEADERS = {'rrtmgp_gas': (), 'rrtmgp_rte': ('rrtmgp_planck_common.cuh', 'rrtmgp_planck_staged_default.cuh'), 'rrtmgp_cloud': ()}
 @pytest.mark.parametrize("name", ("rrtmgp_gas", "rrtmgp_rte", "rrtmgp_cloud"))
 def test_default_source_keeps_the_base_unit_and_headers(monkeypatch,name):

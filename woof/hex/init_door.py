@@ -1079,6 +1079,10 @@ def run_init_command(arguments: argparse.Namespace) -> int:
     inventory = scan_met_file(
         met, nfglevels=arguments.nfglevels, start_time=arguments.start_time
     )
+    from .hrrr_intermediate import moisture_switch_refusal
+    dry = moisture_switch_refusal(met, inventory.fields, arguments.use_spechumd)
+    if dry:
+        _refuse(dry)
     soil_contract = prepare_soil_remap(arguments, inventory.map_sources)
     engine = resolve_engine(arguments.engine)
     hydrometeors = first_guess_hydrometeors(arguments, engine, inventory.fields)

@@ -4,7 +4,7 @@ THE COST THIS REMOVES (30 km globe, x1.655362, reference system box, 2026-10-27)
 init variable through netCDF4-python one after another on the forecast's main thread (netCDF-C is not thread safe),
 about 13 s of each 30 km member start while four cards waited.  A classic file stores each variable's words
 big-endian at an offset its header names, so the words can be read straight from those offsets on many threads
-and byte-swapped there (os.preadv and the NumPy cast release the GIL).
+and byte-swapped there (os.preadv and the NumPy cast release the GIL; ``swap_in_place``).
 
 The arrays are the ones netCDF4-python returns for the same variable with masking off: the same native-endian
 dtype, the same shape (a record variable of a one-record file keeps its leading record axis) and the same words
@@ -195,7 +195,24 @@ def _read_block(path: Path, begin: int, flat: np.ndarray, swap: bool) -> None:
                 raise EOFError(f"{path.name}: short read of a variable")
             done += got
     if swap:
-        flat.byteswap(inplace=True)
+        swap_in_place(flat)
+
+
+def swap_in_place(flat: np.ndarray) -> None:
+    """``flat.byteswap(inplace=True)`` with the interpreter lock released.
+
+    THE COST THIS REMOVES (15 km globe, x1.2621442, 55 levels, four same-host ranks, 26 Nov 2026): the grid, static
+    and init files are about 40 GB of big-endian words, read in 16 MiB blocks on up to 32 threads.
+    ``ndarray.byteswap`` keeps the interpreter lock for the whole block (NumPy 2.5.5: a second thread waits the
+    full call), so the blocks were swapped one at a time however many threads read them, and every other thread
+    of the start (the payload projection, the rank cuts, the main thread) queued for the lock behind each swap:
+    13.4 s in this one line in the sampled start.  Assigning a block from its own opposite-byte-order view runs
+    NumPy's byte-reversing copy loop, which releases the lock.  The loop reverses the bytes of each word and does
+    no arithmetic, so the words are the ones ``byteswap`` leaves, NaN payloads included
+    (tests/test_classic_netcdf_reader.py compares them for every stored type).
+    """
+
+    flat[...] = flat.view(flat.dtype.newbyteorder())
 
 
 def _submit(pool: ThreadPoolExecutor, path: Path, extent: Extent) -> _Pending:

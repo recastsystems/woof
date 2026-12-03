@@ -9,7 +9,10 @@ the export door's. The surface set carries the column too (T, P, PB, QVAPOR, PH,
 ``field_set_allows``, in every woof this package runs on, 2.9.7 and newer), so a surface export writes its store.
 
 Files: ``<out>/<domain>/<YYYYMMDDTHHMMSSZ>.wcol``, the frames on whole hours plus the last frame when the run ends
-off the hour. ``WOOF_COLUMNS=off`` writes none. A store that cannot be written is said and never fails the door.
+off the hour. ``WOOF_COLUMNS=off`` writes none. An hour whose store write fails is written once more; an hour that
+fails twice is named, hour and cause, in the receipt's one ``missing`` line (:func:`missing_line`), and the door
+that wrote the store ends with that line and a failed exit status: a run never ends successfully with hours that
+have no sounding unless it asked for none.
 
 Point forecasts: an engine with ``rw_soundings`` ABI ``columns-surface-v1`` writes every file with the surface section
 (precipitation, sea-level pressure, cloud, gust, CAPE and the rest, from the converted frame by the map renderer's
@@ -25,6 +28,49 @@ import time
 from pathlib import Path
 
 _STAMP = re.compile(r"(\d{4}-\d{2}-\d{2})_(\d{2})[_:](\d{2})[_:](\d{2})")
+
+#: What ``rw_soundings --columns`` reads from a converted frame (the module notes), the ground among them.
+COLUMN_FIELDS = ("HGT", "T", "P", "PB", "QVAPOR", "PH", "PHB", "U", "V", "W")
+
+
+def engine_writer() -> str | None:
+    """Point woof's sounding renderer at the ``rw_soundings`` this distribution resolves, and say which.
+
+    woof reads ``$WOOF_SOUNDINGS`` before its own ladder (a checkout build, its libexec, its staged bundle, its
+    on-demand fetch). When it is unset, this sets it to this distribution's own rungs of
+    :data:`woof.hex.engines.SOUNDINGS`: ``$WOOF_HEX_RW_SOUNDINGS``, else the copy the wheel bundles in
+    woof/hex/libexec (the rung every other bundled engine is read from, before woof's). Returns the path in force,
+    or None when this distribution supplies none (a source checkout): woof's own ladder speaks, as before.
+
+    THE BREAKAGE THIS PREVENTS (hex 0.6.2 and the 0.7.0 candidate, a stock pip install with no Rust): no wheel
+    carried rw_soundings and woof's on-demand fetch found none, so every ``woof hex render`` rendered its maps and
+    exited 1, "DOOR soundings missing for N hour(s): ... RendererUnavailable: the sounding renderer (rw_soundings)
+    is not built or not found".
+    """
+    from .engines import SOUNDINGS, bundled_candidate
+    current = os.environ.get(SOUNDINGS.gpuwm_env)
+    if current:
+        return current
+    chosen = next((os.environ[name] for name in SOUNDINGS.env_names if os.environ.get(name)), None)
+    if chosen is None:
+        bundled = bundled_candidate(SOUNDINGS)
+        if not bundled.is_file():
+            return None
+        chosen = str(bundled)
+    os.environ[SOUNDINGS.gpuwm_env] = chosen
+    return chosen
+
+
+def column_frames(frames_meta: list[dict]) -> list[dict]:
+    """The converted frames a column store can be written from: those the converter reports none of
+    :data:`COLUMN_FIELDS` absent from.
+
+    THE BREAKAGE THIS PREVENTS (woof hex 0.6.2, the README's ``woof hex render`` with the grid file as ``--mesh``
+    and no ``--init``): the frames had no terrain (HGT) and no base geopotential (PHB, which the converter takes from
+    the init's zgrid alone), the store was attempted anyway, and a render that produced every map ended
+    ``COLUMNS ... failed=1: RuntimeError: column store not written: variable not found in WRF file: HGT``."""
+    return [meta for meta in frames_meta
+            if not set(COLUMN_FIELDS) & set(meta.get("absent_wrf_fields") or ())]
 
 
 def enabled(environ=None) -> bool:
@@ -46,6 +92,25 @@ def chosen(frames: list[Path], every_minutes: int = 60) -> list[Path]:
 
 
 _FRAME = re.compile(r"^wrfout_(d\d{2})_(\d{4})-(\d{2})-(\d{2})_(\d{2})[_:](\d{2})[_:](\d{2})$")
+
+
+def frame_hour(frame: Path) -> str:
+    """The valid time a converted frame's name carries (``2026-11-24 06:00Z``, seconds when not whole), else its name:
+    the hour a missing sounding is named by."""
+    m = _FRAME.match(Path(frame).name)
+    if m is None:
+        return Path(frame).name
+    return f"{m[2]}-{m[3]}-{m[4]} {m[5]}:{m[6]}" + (f":{m[7]}" if m[7] != "00" else "") + "Z"
+
+
+def missing_line(receipt: dict | None) -> str | None:
+    """The one plain line a door ends with when its store lacks hours: every hour still without a sounding after two
+    tries and why (``receipt["failed"]``), or None (every hour written, or ``WOOF_COLUMNS=off``)."""
+    failed = (receipt or {}).get("failed") or []
+    if not failed:
+        return None
+    return (f"soundings missing for {len(failed)} hour(s): "
+            + "; ".join(f"{row.get('hour') or row.get('frame')}: {row.get('error')}" for row in failed))
 
 
 def stored(frame: Path, out: Path) -> Path | None:
@@ -72,6 +137,7 @@ def write_series(out: Path, *, say=print) -> dict:
         from woof.soundings import write_series as engine_series
     except ImportError as error:
         return {"files": 0, "skipped": f"the engine has no series writer ({error})"}
+    engine_writer()
     try:
         rows = engine_series(out, threads=os.cpu_count() or 4)
     except Exception as error:  # a series never fails the door
@@ -115,16 +181,31 @@ def write(frames: list[Path], out: Path, *, field_set: str = "full", say=print) 
         from woof.soundings import write_columns
     except ImportError as error:
         return {"files": 0, "kept": len(kept), "skipped": f"the engine has no column store writer ({error})"}
-    rows, failed = [], []
+    writer = engine_writer()
+    rows, failed, retried = [], [], []
     for frame in todo:
+        # THE BREAKAGE THIS PREVENTS (a live cycle, 2026-11-23: 12 whole-globe stores at once on a 384-core box;
+        # 17 of 164 writes aborted "has overflowed its stack" and every one worked when run again): an hour that
+        # failed once was given up on, and the door ended successfully without its soundings.
         try:
             rows += write_columns(frame, out)
-        except Exception as error:  # a store never fails the door
-            failed.append({"frame": str(frame), "error": f"{type(error).__name__}: {error}"[:300]})
+            continue
+        except Exception as error:
+            first = f"{type(error).__name__}: {error}"[:300]
+        say(f"COLUMNS retry {frame_hour(frame)}: {first}", flush=True)
+        try:
+            rows += write_columns(frame, out)
+            retried.append({"frame": str(frame), "hour": frame_hour(frame), "first_error": first})
+        except Exception as error:  # named in the receipt's missing line; the door's exit says it
+            failed.append({"frame": str(frame), "hour": frame_hour(frame),
+                           "error": f"{type(error).__name__}: {error}"[:300], "first_error": first})
     receipt = {"files": len(rows), "kept": len(kept), "bytes": int(sum(r.get("bytes", 0) for r in rows)),
                "out": str(out), "field_set": field_set, "seconds": round(time.monotonic() - started, 3),
-               "failed": failed}
+               "failed": failed, "retried": retried, "writer": writer}
+    receipt["missing"] = missing_line(receipt)
     say(f"COLUMNS files={receipt['files']} kept={len(kept)} bytes={receipt['bytes']} out={out} "
-        f"seconds={receipt['seconds']}"
-        + (f" failed={len(failed)}: {failed[0]['error']}" if failed else ""), flush=True)
+        f"seconds={receipt['seconds']}" + (f" retried={len(retried)}" if retried else "")
+        + (f" failed={len(failed)}" if failed else ""), flush=True)
+    if receipt["missing"]:
+        say(f"COLUMNS {receipt['missing']}", flush=True)
     return receipt

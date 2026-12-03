@@ -683,7 +683,7 @@ fn interval_limits(nyquist: f32, observed: &[f32]) -> Vec<f32> {
     if min_value.is_finite() && (max_value > nyquist || min_value < -nyquist) {
         // Py-ART computes both bounds inside this one combined condition (so a
         // sweep aliased on only one side still evaluates the other, possibly
-        // negative, term): matched deliberately for bit-parity.
+        // negative, term) — matched deliberately for bit-parity.
         //
         // Unlike Python's arbitrary-precision `int`, these casts are i32, and
         // the sum below overflows for absurd inputs (a corrupt feed carrying
@@ -785,7 +785,7 @@ struct Provisional {
 /// numbers regions by (interval, first gate in ray order). Provisional labels
 /// are minted in that same gate order and a merge always keeps the smaller of
 /// the two, so the label a region survives under is the one minted at its first
-/// gate, and numbering the survivors by interval, then in ascending order,
+/// gate — and numbering the survivors by interval, then in ascending order,
 /// is Py-ART's numbering.
 fn find_regions(
     observed: &[f32],
@@ -864,7 +864,7 @@ fn find_regions(
     // Dead from here, and freeing it before the resolution allocates rather
     // than on the way out keeps the sweep's peak heap where the allocator will
     // hand the same pages back next sweep instead of returning them to the
-    // kernel: worth about a tenth of the solver on the parity corpus.
+    // kernel — worth about a tenth of the solver on the parity corpus.
     drop(north_ids);
 
     resolve_labels(labels, &mut regions)
@@ -953,7 +953,7 @@ fn root(regions: &mut [Provisional], mut label: i32) -> i32 {
 /// Which velocity interval a gate falls in, numbered from 1, or 0 for none.
 ///
 /// The intervals are disjoint, so two gates are in the same one exactly when
-/// these agree: the only question the pass asks of a neighbour.
+/// these agree — the only question the pass asks of a neighbour.
 #[inline]
 fn interval_id(value: f32, limits: &[f32]) -> u16 {
     if !value.is_finite() {
@@ -977,7 +977,7 @@ struct EdgeAccum {
 
 /// Accumulator keyed on a packed `(label, neighbour)` pair.
 ///
-/// This is the hottest structure in the solver: a lookup for every adjacency
+/// This is the hottest structure in the solver — a lookup for every adjacency
 /// that crosses from one region into a lower-numbered one, so millions per
 /// tilt. An ordered map spends ~log2(regions) tuple comparisons on each one;
 /// this is one multiply and a short linear probe.
@@ -1333,7 +1333,7 @@ struct RegionTracker {
     /// The regions a node owns, as an intrusive singly-linked chain: node `n`
     /// runs from `chain_head[n]` along `next_region` until [`RegionTracker::END`].
     /// A node starts out owning the one region it was made from, and nodes and
-    /// regions share an index space, so no per-node vector is needed: merging
+    /// regions share an index space, so no per-node vector is needed — merging
     /// is a splice of two chains rather than a copy, and building the tracker
     /// costs one allocation instead of one per region.
     ///
@@ -1390,7 +1390,7 @@ impl RegionTracker {
 /// `epoch` replaces a `bool` flag whose reset used to clear the whole array on
 /// every base-node change; bumping the counter is the same invalidation in
 /// O(1). Both halves live in one 8-byte cell because the rebuild below touches
-/// them together, once per edge, at a random index: two arrays meant two cache
+/// them together, once per edge, at a random index — two arrays meant two cache
 /// misses for what fits in one.
 #[derive(Clone, Copy)]
 struct Common {
@@ -1402,14 +1402,14 @@ struct EdgeTracker {
     edges: Vec<EdgeState>,
     edges_in_node: Vec<Vec<u32>>,
     /// Max-heap of [`EdgeTracker::heap_key`]s, so the strongest edge pops first
-    /// and ties resolve to the lowest index, exactly the edge the original
+    /// and ties resolve to the lowest index — exactly the edge the original
     /// full-list scan selected. Entries are never removed on update; a pop whose
     /// recorded weight no longer matches the edge is stale and is discarded
     /// ([`EdgeTracker::pop_edge`]).
     heap: BinaryHeap<u64>,
     common: Vec<Common>,
     /// Starts at 1 so the `epoch: 0` cells above read as "not a neighbour", and
-    /// rises once per base-node change, at most once per merge, so it cannot
+    /// rises once per base-node change — at most once per merge, so it cannot
     /// come close to wrapping.
     epoch: u32,
     last_base_node: Option<usize>,
@@ -1451,9 +1451,9 @@ impl EdgeTracker {
     /// The strongest surviving edge, or `None` once every edge is retired.
     ///
     /// Selection is identical to the original linear scan (max weight, lowest
-    /// index on a tie); only the search is different. Weights are monotone
-    /// (they rise in [`EdgeTracker::combine_edges`] and otherwise drop to the
-    /// retired sentinel, which is negative and so matches no key) meaning a
+    /// index on a tie); only the search is different. Weights are monotone —
+    /// they rise in [`EdgeTracker::combine_edges`] and otherwise drop to the
+    /// retired sentinel, which is negative and so matches no key — meaning a
     /// stale entry can never be mistaken for a live one and no edge is ever
     /// visited twice at the same weight.
     fn pop_edge(&mut self) -> Option<(usize, usize, f64, usize)> {
@@ -1478,8 +1478,8 @@ impl EdgeTracker {
     /// them that was just selected.
     ///
     /// Retired edges are left sitting in their nodes' lists rather than spliced
-    /// out. Splicing meant a `Vec::remove` (a scan for the edge plus a memmove
-    /// of the tail) and the base node is the sweep's growing blob, so on a busy
+    /// out. Splicing meant a `Vec::remove` — a scan for the edge plus a memmove
+    /// of the tail — and the base node is the sweep's growing blob, so on a busy
     /// tilt that one line walked tens of millions of entries per sweep. Every
     /// full traversal below drops the retirees it passes, so a list never
     /// carries more stale entries than the merges that created them, and the
@@ -1602,7 +1602,7 @@ mod tests {
     ///
     /// Note which bound each term widens: upstream Py-ART derives `add_start`
     /// (which extends the NEGATIVE end) from the MAXIMUM velocity, and
-    /// `add_end` from the minimum, the two are crossed. This port mirrors that
+    /// `add_end` from the minimum — the two are crossed. This port mirrors that
     /// deliberately, so the limits are not guaranteed to span the observed
     /// range. Raw radar data is inside ±Nyquist by construction, so this path
     /// only engages on pre-processed input.

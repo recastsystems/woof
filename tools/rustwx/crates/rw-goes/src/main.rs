@@ -1,4 +1,4 @@
-//! `rw_goes`: gpuwm's GOES ABI L2 cloud-product front door.
+//! `rw_goes` — gpuwm's GOES ABI L2 cloud-product front door.
 //!
 //! The satellite twin of `rw_nexrad`, built to
 //! `docs/obs-goes-cwp-bridge-design.md`.  A fail-closed CLI with three
@@ -6,13 +6,13 @@
 //! `bt` / `colocate` / `quicklook`, and the clear-sky forward operator
 //! `forward`, documented in `radiance.rs` and `forward.rs`):
 //!
-//! * **acquire**: list and download ABI L2 cloud granules for a
+//! * **acquire** — list and download ABI L2 cloud granules for a
 //!   `(satellite, sector, product set, time window)` from the anonymous
 //!   `noaa-goes{NN}` buckets, through the rw-sat content-addressed cache;
-//! * **derive**: decode one scan's COD + CPS + ACTP trio through the
+//! * **derive** — decode one scan's COD + CPS + ACTP trio through the
 //!   patched `rw-sat` (DQF-gated, counts kept), refuse unless their fixed
 //!   grids are bit-identical, and derive WoFS-style cloud water path;
-//! * **pack**: write flat `GPWMGOES` packs that the Python obs layer
+//! * **pack** — write flat `GPWMGOES` packs that the Python obs layer
 //!   reads with `json` + `numpy.frombuffer` and nothing else.
 //!
 //! It moves bytes, gates them by the numbers the algorithm published, and
@@ -22,14 +22,14 @@
 //! Two rules run through the whole thing, and both are refusals rather
 //! than repairs.  A granule set that cannot be completed is a hard error
 //! naming what is missing, never a partial pack.  Planes are only ever
-//! combined across granules whose navigation is identical: combining
+//! combined across granules whose navigation is identical — combining
 //! planes across two fixed grids would be fabrication, so it is refused
 //! with the grids' own numbers in the message.
 //!
 //! That second rule has a measured consequence: at CONUS the CWP trio is
 //! the 2 km grid (2500 x 1500) and ACHA/CTP are the 10 km grid (500 x 300),
-//! so the vertical-placement fields get their OWN pack: `cloud-top`,
-//! schema `gpuwm-obs.goes-cloudtop.v1`: paired to the CWP pack by
+//! so the vertical-placement fields get their OWN pack — `cloud-top`,
+//! schema `gpuwm-obs.goes-cloudtop.v1` — paired to the CWP pack by
 //! `(satellite, sector, scan_start)`.  Two packs per scan, deliberately;
 //! see `cloudtop` for the ruling and the reason.
 //!
@@ -1363,7 +1363,7 @@ struct DecodedSource {
     sha256: String,
     decoded: CloudProductField,
     /// The product's DQF plane exactly as published: decoded, and
-    /// **ungated**, the flags are the evidence, so they are never
+    /// **ungated** — the flags are the evidence, so they are never
     /// masked by the rule that reads them.  NaN is a DQF pixel that was
     /// itself fill or out of range (what `DqfReport::dqf_missing`
     /// counts), never a substitute for the real value 0.

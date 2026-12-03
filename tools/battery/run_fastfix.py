@@ -194,6 +194,18 @@ print(json.dumps({"python": sys.executable, "engine": md.version("woof"), "compa
 '''
 
 
+def interpreter(path):
+    """An interpreter as given, made absolute, never with its symlinks followed.
+
+    A venv's bin/python is a symlink to the base interpreter; resolving it ran
+    the base interpreter outside the venv, so the source probe could not import
+    the venv's packages ("No module named woof_data")."""
+    path = Path(path)
+    if not path.is_file():
+        raise FileNotFoundError(f"interpreter not found: {path}")
+    return path.absolute()
+
+
 def run_command(argv, cwd, env, log):
     started = time.monotonic()
     with log.open("w", encoding="utf-8", newline="\n") as stream:
@@ -260,12 +272,12 @@ def main(argv=None):
         env.pop(key, None)
     version = tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))["project"]["version"]
     report = output / "pytest.xml"
-    pytest = [args.python.resolve(strict=True), "-m", "pytest", "-q", "-p", "no:cacheprovider",
+    pytest = [interpreter(args.python), "-m", "pytest", "-q", "-p", "no:cacheprovider",
               "-m", MARKS, "--durations=0", "--junitxml=" + str(report), *[p for p, _, _ in rows]]
     started = time.monotonic()
     save("RUNNING")
     try:
-        runtime = run_command([args.python.resolve(strict=True), "-c", SOURCE_PROBE, ROOT, version], ROOT, env, output / "source-environment.log")
+        runtime = run_command([interpreter(args.python), "-c", SOURCE_PROBE, ROOT, version], ROOT, env, output / "source-environment.log")
         plan["steps"].append(runtime)
         if runtime["returncode"]:
             raise RuntimeError("source test environment is bound to the wrong tree or version; see source-environment.log")
@@ -274,7 +286,7 @@ def main(argv=None):
             if args.installed_python:
                 installed_env = {k: v for k, v in env.items() if not k.upper().startswith(("GPUWM_", "WOOF_", "CUPY_"))}
                 installed_env["GPUWM_NO_LOCAL_GPU"] = "1"
-                jobs.append(pool.submit(run_command, [args.installed_python.resolve(strict=True), "-I", "-c", INSTALLED_SWEEP,
+                jobs.append(pool.submit(run_command, [interpreter(args.installed_python), "-I", "-c", INSTALLED_SWEEP,
                                         before["revision"], version, args.engine_wheel.resolve(strict=True),
                                         args.companion_wheel.resolve(strict=True), args.artifact_proof.resolve(strict=True)],
                                         output, installed_env, output / "installed-commands.log"))

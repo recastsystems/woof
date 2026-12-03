@@ -57,6 +57,12 @@ def _no_engine_estate(monkeypatch, tmp_path, name):
         for env in (*spec.env_names, spec.gpuwm_env):
             monkeypatch.delenv(env, raising=False)
     monkeypatch.setattr(engines, "_gpuwm_module_candidates", lambda spec: None)
+    # The ladder also reads the active environment's installed woof (sysconfig purelib); an estate with no
+    # engine has none there either, or this test reads whatever woof the test environment installed.
+    import sysconfig
+    real_get_path = sysconfig.get_path
+    monkeypatch.setattr(sysconfig, "get_path", lambda key, *args, **kwargs: (
+        str(tmp_path / "purelib") if key == "purelib" else real_get_path(key, *args, **kwargs)))
     monkeypatch.setattr(engines, "_gpuwm_package_dir", lambda: tmp_path / "site" / "woof")
     monkeypatch.setattr(engines, "USER_BRIDGE_DIR", tmp_path / "home" / ".woof" / "bridges")
     monkeypatch.setenv("PATH", str(tmp_path / "empty-path"))
@@ -163,8 +169,10 @@ def test_an_unstructured_source_is_rows_sets_and_a_remap_stage():
     assert len(plans) == 2 + 90 + 12 + 8 + 8
     t850 = [p for p in plans if p.filename.endswith("_000_850_T.grib2")]
     assert len(t850) == 1 and t850[0].remap == {"selector": "0,0,0,100,85000,255,0", "method": "idw4", "lead": "0"}
-    assert t850[0].url.startswith("https://opendata.dwd.de/weather/nwp/icon/grib/12/t/")
-    assert t850[0].codec == "bz2" and t850[0].url.endswith(".grib2.bz2")
+    # DWD v1 tree (the old /weather/nwp/icon/grib/ tree ends after 30 Nov 2026): plain GRIB2, the level in Pa.
+    assert t850[0].url == ("https://opendata.dwd.de/weather/nwp/v1/m/icon/p/T/lvt1/100/lv1/85000/r/2026-10-11T12:00/"
+                           "s/PT000H00M.grib2")
+    assert t850[0].codec is None and t850[0].streams == 1
     layer = [p for p in plans if p.filename.endswith("_000_9_W_SO.grib2")][0]
     assert layer.remap["selector"] == "2,3,20,106,0.09,106,0.27"
     assert sum(1 for p in plans if p.remap is None) == 2   # CLAT and CLON build the plan only

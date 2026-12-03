@@ -23,7 +23,7 @@ def source_stack():
     frame = sys._getframe(1)
     while frame and len(result) < 12:
         path = frame.f_code.co_filename
-        if (('/hexcore/' in path and '/hexcore/ad/record/' not in path) or '/woof/' in path) and 'stochastic' not in path.lower():
+        if (('/hexcore/' in path and '/hexcore/ad/record/' not in path) or ('/woof/' in path and '/woof/hex/ad/record/' not in path)) and 'stochastic' not in path.lower():
             context = {}
             for key in ('name', 'pool', 'level', 'nlevels', 'index', 'stem'):
                 value = frame.f_locals.get(key)

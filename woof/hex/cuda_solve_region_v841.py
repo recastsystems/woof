@@ -408,6 +408,8 @@ class SolveRegionKernels:
         self._tables: dict[tuple[tuple[int, ...], ...], Any] = {}
         self.table_uploads = 0
         self.word_batch = PinnedWordBatch()
+        self._cadence_last_flag_id: int | None = None
+        self._cadence_fallback_step: int = 0
 
     _registry: "weakref.WeakKeyDictionary[Any, SolveRegionKernels]" = weakref.WeakKeyDictionary()
 
@@ -561,6 +563,21 @@ class SolveRegionKernels:
         cp = _cp()
         if not isinstance(flag, cp.ndarray) or flag.dtype != cp.dtype(cp.int32) or tuple(flag.shape) != (1,):
             raise TypeError("validation flag must be a resident int32[1]")
+        from .turbo_controls import (
+            current_step_context as _cur_step_ctx,
+            should_validate as _should_validate,
+            validate_cadence as _val_cadence,
+        )
+        if _val_cadence() is not None:
+            _ctx_step, _ctx_hist = _cur_step_ctx()
+            if _ctx_step is None:
+                _fid = id(flag)
+                if _fid != self._cadence_last_flag_id:
+                    self._cadence_last_flag_id = _fid
+                    self._cadence_fallback_step += 1
+                _ctx_step = self._cadence_fallback_step
+            if not _should_validate(step=_ctx_step, is_history=_ctx_hist):
+                return
         rows = []
         widest = 1
         for array, n_solve in positive:
@@ -588,6 +605,11 @@ class SolveRegionKernels:
         solve, pool)`` entry, in one launch."""
 
         if not entries:
+            return
+        from .turbo_controls import fwd_speed_enabled as _fwd_speed_scrub
+        if _fwd_speed_scrub():
+            from .cuda_solve_region_fast_v841 import scrub_columns_inline
+            scrub_columns_inline(self._cache, entries)
             return
         rows = [
             (int(pointer), int(count), int(stride), int(solve), _bits(pool))

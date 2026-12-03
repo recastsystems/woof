@@ -1,0 +1,1 @@
+noahmptable.tbl: ufs-community/ccpp-physics 8b1a00854f, physics/SFC_Models/Land/Noahmp/noahmptable.tbl (Apache-2.0, the in-tree Noah-MP of ccpp-physics; not NCAR/noahmp v5). Read by gpuwm.gfs_v17_start for the GFS Noah-MP cold start.

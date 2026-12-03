@@ -69,7 +69,7 @@
 // note eqns 2.23-2.26, WRF module_advect_em.F mrdx/mrdy): every kernel
 // takes the 2-D map factor at its TENDENCY points (msfu for u, msfv for v,
 // msft for scalars and w) and, when has_msf != 0, weights the horizontal
-// flux divergence by it, WRF's mrdx = msf*rdx / mrdy = msf*rdy, identical
+// flux divergence by it — WRF's mrdx = msf*rdx / mrdy = msf*rdy, identical
 // for both axes at a given point, in BOTH the periodic and the
 // open/specified paths (WRF applies mrdx/mrdy unconditionally: scalar
 // F:3534/3644, u F:633/740, v F:2050/2676, w F:5096/5548; real74 runs

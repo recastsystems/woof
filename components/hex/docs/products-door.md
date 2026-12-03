@@ -17,6 +17,11 @@ is still in use.
 woof hex products RUN/fc
 ```
 
+Beside the maps the door keeps the run's store, `<out>/<case>/store/`: every hour on every view of the mesh (the globe
+and one grid per spacing tier), each with the planes the globe, the soundings and every offered map read (the `globe`
+keep profile; every plane with `--store-record-all`), from which `woof hex redraw` draws any offered product, hour and
+view again with no history file ([the kept store](store.md)). `--no-store` leaves it out.
+
 `RUN/fc` is the forecast door's `--out` folder. Its `forecast-receipt.json`
 names the grid the run was bound to, the init it started from and its start
 time, so nothing the forecast already knew is typed again, and the products

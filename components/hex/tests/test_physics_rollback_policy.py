@@ -88,6 +88,7 @@ def test_an_unarmed_begin_takes_no_export_and_retires_the_seam_on_failure(monkey
 
     class _Seam:
         elapsed_seconds = 0.0
+        step_index = 0  # the begin step names its step (turbo step context)
 
         def export_state(self):
             exports.append("export")
@@ -125,6 +126,7 @@ def test_an_armed_begin_still_exports_the_boundary(monkeypatch):
 
     class _Seam:
         elapsed_seconds = 0.0
+        step_index = 0  # the begin step names its step (turbo step context)
         _cp = SimpleNamespace(ndarray=np.ndarray)
 
         def _restart_manifest(self):
@@ -307,3 +309,37 @@ def test_the_forecast_arms_the_rollback_exactly_under_stop_on_refusal():
     source = FORECAST_PATH.read_text(encoding="utf-8")
     assert "physics_rollback_snapshot=bool(stop_on_refusal)," in source
     assert '"physics_rollback": {' in source
+
+
+def _ledger_module(monkeypatch, error):
+    """Stand in for woof.core.health_ledger with a ledger whose construction raises ``error``."""
+    import types
+
+    def HealthLedger(**_):
+        raise error
+
+    fake = types.ModuleType("woof.core.health_ledger")
+    fake.HealthLedger = HealthLedger
+    monkeypatch.setitem(sys.modules, "woof.core.health_ledger", fake)
+    for name in ("WOOF_HEX_DEFER_HEALTH_LEDGER", "GPUWM_HEX_NO_ROLLBACK"):
+        monkeypatch.delenv(name, raising=False)
+    return object.__new__(arwen.PersistentTwoPhaseCudaPhysicsBackendV841)
+
+
+def test_a_process_with_cupy_and_no_device_builds_no_phase_ledger(monkeypatch):
+    """THE BREAKAGE THIS PREVENTS: with CuPy installed and no card visible (CUDA_VISIBLE_DEVICES empty), the phase
+    ledger's allocation raised cudaErrorNoDevice, and a rollback or refusal over a stand-in seam stopped on that
+    instead of its own reason. Such a process is treated as one without CuPy: no ledger, immediate reads."""
+
+    class CUDARuntimeError(RuntimeError):
+        pass
+
+    backend = _ledger_module(monkeypatch, CUDARuntimeError("cudaErrorNoDevice: no CUDA-capable device is detected"))
+    assert backend._get_health_ledger() is None
+    assert getattr(backend, "_health_ledger", None) is None
+
+
+def test_another_failure_of_the_phase_ledger_is_raised_as_it_is(monkeypatch):
+    backend = _ledger_module(monkeypatch, RuntimeError("cudaErrorMemoryAllocation: out of memory"))
+    with pytest.raises(RuntimeError, match="out of memory"):
+        backend._get_health_ledger()

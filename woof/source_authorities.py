@@ -800,13 +800,17 @@ _PACKAGED_PROFILES = MappingProxyType({
         data_role="gefs_member_in_band_surface",
         provenance_role="gefs_member_in_band_surface_provenance",
     ),
-    # DWD open data's ICON-EU regular-lat-lon product set through the
-    # generic mapped route: field-per-file bz2 GRIB2 objects, the 20-level
-    # pressure ladder, once-per-cycle invariant FR_LAND/HSURF, and the
-    # TERRA soil column (temperature at nine depth nodes, water as
+    # DWD open data's ICON-EU through the generic mapped route: the
+    # 20-level pressure ladder, once-per-cycle invariant FR_LAND/HSURF, and
+    # the TERRA soil column (temperature at nine depth nodes, water as
     # column-integrated mass over the eight layers whose midpoints are
     # those interior nodes).  Selectors were authored from real
     # 2026-08-17 00Z bytes through the converged grib-core inventory.
+    # From 2026-12-01 DWD publishes ICON-EU on its native grid-62 mesh
+    # only, so the profile is normalized first by the same GDT-101 stage
+    # as ICON global; the remapped intermediates carry the regular-window
+    # names and the same product sections, so the mapping, composition and
+    # provenance documents (and their digests) are unchanged.
     "icon-eu-regular-grib2-v1": _profile(
         "rw-wps-icon-eu-regular-grib2",
         source_format="grib2",
@@ -815,6 +819,8 @@ _PACKAGED_PROFILES = MappingProxyType({
         provenance="79ed94eee82ef0dc90b0e5b4ea79ce437f9006aa80d873bc297542002421fa57",
         data_role="icon_eu_invariant_surface",
         provenance_role="icon_eu_invariant_surface_provenance",
+        input_normalizer="icon-eu-gdt101-pressure-v1",
+        normalization="62b84fbee56cb69e6f327296fdbf7e67820bf9a09fe0cfce5720bf29e2258f1a",
     ),
     # NCEP's operational AI global ensemble member state (Project EAGLE,
     # 0.25-degree GDT-0 GRIB2, 13 pressure levels), completed by a
@@ -1361,12 +1367,18 @@ def packaged_variant_for_inputs(profile_id: str, files) -> str:
     first = next((Path(f) for f in files or () if Path(f).is_file()), None)
     if first is None:
         return profile_id
+    # The layer coordinates are decoded in Rust like every other NetCDF read
+    # (woof.netcdf_bridge).  A file the bridge cannot read -- or no bridge
+    # -- leaves the profile as named, and its own decode refuses with why.
+    from woof.netcdf_bridge import Dataset, NetcdfBridgeMissing, NetcdfDecodeError
     try:
-        import netCDF4
-        with netCDF4.Dataset(first) as dataset:
+        with Dataset(first) as dataset:
+            names = [name for name in dataset.variables if name in dataset.dimensions]
+            dataset.prefetch(names)
             coordinates = {name: {float(v) for v in dataset.variables[name][:].ravel().tolist()}
-                           for name in dataset.variables if name in dataset.dimensions}
-    except (OSError, ImportError, KeyError, ValueError, TypeError):
+                           for name in names}
+    except (OSError, KeyError, ValueError, TypeError,
+            NetcdfBridgeMissing, NetcdfDecodeError):
         return profile_id
     for member in family:
         wanted = _layer_selectors(member)

@@ -37,19 +37,30 @@ extern "C" __global__ void hail_duration(
 }
 // One column of HAILCAST; Column is the generation (hailcast_wrf.cuh = WRF
 // v4.6.1, hailcast_wrf39.cuh = operational HRRR v4.1.21, gpuwm.core.hail).
-template<class Column> __device__ void hailcast_column(
+// The stone model's seven nz-level column arrays live in a global workspace,
+// Column::COLUMN_WORKSPACE_ARRAYS x nz x (threads in the grid) floats, one
+// slice per THREAD: each thread walks the columns c = thread, thread +
+// threads, ... and reuses its slice (every array is written before it is
+// read, gpuwm.core.preflight's write_before_read audit row).  Held as local
+// arrays they were a 7,392 B per-thread frame, which the driver backs for
+// the card's whole resident-thread capacity at the first launch (1.55 GiB on
+// a 170-SM card) whether one column or none integrates a stone.
+template<class Column> __device__ void hailcast_column(int c,
     float* t,float* z,float* p,float* rho,float* qv,
     float* qi,float* qc,float* qr,float* qs,float* qg,float* w,
     const float* ht,const float* dur,float* e1,float* e2,float* e3,float* e4,float* e5,
     float* maximum,float* mean,float* sd,float* runmax,
-    int nx,int ny,int nz) {
-    int c=blockDim.x*blockIdx.x+threadIdx.x,n=nx*ny;
-    if(c>=n||dur[c]<=900.f) return;
+    int nx,int ny,int nz,float* workspace,int threads) {
+    int n=nx*ny;
+    if(dur[c]<=900.f) return;
     HailArray<float> ta{t+c,n},za{z+c,n},pa{p+c,n},ra{rho+c,n},
         va{qv+c,n},ia{qi+c,n},ca{qc+c,n},raina{qr+c,n},
         sa{qs+c,n},ga{qg+c,n},wa{w+c,n};
     float h=ht[c],duration=dur[c],d[5]={0,0,0,0,0};
     Column column;
+    column.column_workspace_base=workspace+(blockDim.x*blockIdx.x+threadIdx.x);
+    column.column_workspace_stride=threads;
+    column.column_workspace_levels=nz;
     column.hailstone_driver(ta,za,h,pa,ra,va,ia,ca,raina,sa,ga,wa,
         duration,nz,d[0],d[1],d[2],d[3],d[4]);
     float* embryos[5]={e1,e2,e3,e4,e5};
@@ -69,23 +80,34 @@ template<class Column> __device__ void hailcast_column(
     for(int j=0;j<5;j++) { float e=embryos[j][c]-m; s+=e*e; }
     maximum[c]=mx; mean[c]=m; sd[c]=sqrtf(s*.25f); runmax[c]=fmaxf(runmax[c],mx);
 }
+template<class Column> __device__ void hailcast_grid(
+    float* t,float* z,float* p,float* rho,float* qv,
+    float* qi,float* qc,float* qr,float* qs,float* qg,float* w,
+    const float* ht,const float* dur,float* e1,float* e2,float* e3,float* e4,float* e5,
+    float* maximum,float* mean,float* sd,float* runmax,
+    int nx,int ny,int nz,float* workspace) {
+    int threads=gridDim.x*blockDim.x,n=nx*ny;
+    for(int c=blockDim.x*blockIdx.x+threadIdx.x;c<n;c+=threads)
+        hailcast_column<Column>(c,t,z,p,rho,qv,qi,qc,qr,qs,qg,w,ht,dur,
+            e1,e2,e3,e4,e5,maximum,mean,sd,runmax,nx,ny,nz,workspace,threads);
+}
 extern "C" __global__ void hailcast_columns(
     float* t,float* z,float* p,float* rho,float* qv,
     float* qi,float* qc,float* qr,float* qs,float* qg,float* w,
     const float* ht,const float* dur,float* e1,float* e2,float* e3,float* e4,float* e5,
     float* maximum,float* mean,float* sd,float* runmax,
-    int nx,int ny,int nz) {
-    hailcast_column<HailColumn<256>>(t,z,p,rho,qv,qi,qc,qr,qs,qg,w,ht,dur,
-        e1,e2,e3,e4,e5,maximum,mean,sd,runmax,nx,ny,nz);
+    int nx,int ny,int nz,float* workspace) {
+    hailcast_grid<HailColumn>(t,z,p,rho,qv,qi,qc,qr,qs,qg,w,ht,dur,
+        e1,e2,e3,e4,e5,maximum,mean,sd,runmax,nx,ny,nz,workspace);
 }
 extern "C" __global__ void hailcast_columns_wrf39(
     float* t,float* z,float* p,float* rho,float* qv,
     float* qi,float* qc,float* qr,float* qs,float* qg,float* w,
     const float* ht,const float* dur,float* e1,float* e2,float* e3,float* e4,float* e5,
     float* maximum,float* mean,float* sd,float* runmax,
-    int nx,int ny,int nz) {
-    hailcast_column<HailColumnWrf39<256>>(t,z,p,rho,qv,qi,qc,qr,qs,qg,w,ht,dur,
-        e1,e2,e3,e4,e5,maximum,mean,sd,runmax,nx,ny,nz);
+    int nx,int ny,int nz,float* workspace) {
+    hailcast_grid<HailColumnWrf39>(t,z,p,rho,qv,qi,qc,qr,qs,qg,w,ht,dur,
+        e1,e2,e3,e4,e5,maximum,mean,sd,runmax,nx,ny,nz,workspace);
 }
 // N*Q(alpha+1,lambda*D) = 0.0005 m^-3, WRF HAILMAXD criterion.
 // Closed forms cover the default exponential graupel and alpha=1 hail.

@@ -105,6 +105,10 @@ pub enum RenderStyle {
     WeatherVisibility,
     WeatherRadarReflectivity,
     WeatherSatellite,
+    /// Outgoing longwave radiation: the simulated IR table read through
+    /// the Stefan-Boltzmann law (a flux takes the colour of the brightness
+    /// temperature a black body emitting it has).
+    WeatherOlr,
     WeatherLightning,
     WeatherVorticity,
     WeatherStp,
@@ -144,6 +148,12 @@ fn recipe_lineage(slug: &str, family: ProductFamily) -> ProductLineage {
     }
 }
 
+/// Whether a row is labelled experimental ([`recipe_maturity`]): the tile manifest's product row says so, so a page
+/// can.
+pub fn recipe_is_experimental(slug: &str) -> bool {
+    matches!(recipe_maturity(slug), ProductMaturity::Experimental)
+}
+
 fn recipe_maturity(slug: &str) -> ProductMaturity {
     if matches!(slug, "lightning_threat_1" | "lightning_threat_2" | "lightning_threat_3" | "pr92_flash_rate") { return ProductMaturity::Experimental; }
     if slug.starts_with("nbm_qmd_") {
@@ -175,6 +185,9 @@ fn recipe_maturity(slug: &str) -> ProductMaturity {
     }
     match slug {
         "simulated_ir_satellite" | "lightning_flash_density" => ProductMaturity::Experimental,
+        // New rows ship labelled experimental (the globe demo rows, 27 Nov 2026).
+        "mslp_10m_wind_speed" | "500mb_height_wind_speed" | "300mb_height_wind_speed" | "250mb_height_wind_speed"
+        | "500mb_cyclonic_vorticity_height_winds" | "2m_temperature_mslp_isobars" => ProductMaturity::Experimental,
         _ => ProductMaturity::Operational,
     }
 }
@@ -4171,7 +4184,108 @@ const FIELD_PR92FLASHRATE: GribFieldSpec = field_spec(
     GribLevelKind::Surface, None, Some(FieldSelector::surface(CanonicalField::Pr92FlashRate)), &[],
 );
 
+/// The title the four cloud-cover products take when their plane is a yes/no mask of cloud water or ice, not a
+/// fraction (stored in [`CLOUD_YES_NO_UNITS`]; rustwx-products `plot_design::cloud_plane_is_yes_no`): a run that
+/// wrote no cloud fraction.
+pub const CLOUD_YES_NO_TITLE: &str = "Cloud (cloud water or ice: yes/no)";
+
+/// The two classes of a yes/no cloud map, in words, in code order (0 clear, 1 cloud): the legend's labels.
+pub const CLOUD_YES_NO_LEGEND: [&str; 2] = ["clear", "cloud"];
+
+/// What every yes/no cloud title carries, so a title can be told for one.
+pub const CLOUD_YES_NO_MARK: &str = "(cloud water or ice: yes/no)";
+
+/// The units the import stores the four cloud-cover planes in when the frame carries no cloud fraction (no CLDFRA, no
+/// CLDFRA_BL) and each plane is cloud water or ice present, 100, or not, 0 (rw-wrfbatch `push_level_cloud_cover`). A
+/// fraction plane is stored in "%". This, not the plane's values, is what makes a cloud map yes/no
+/// (rustwx-products `plot_design::cloud_plane_is_yes_no`): the import knows what the frame carried, and it is the same
+/// for every hour and every view of a run, so every hour and view of a run get one style.
+pub const CLOUD_YES_NO_UNITS: &str = "yes/no (100 cloud water or ice, 0 none)";
+
+/// The yes/no title of each of the four cloud-cover products: one name a layer, so the four stay apart in a list.
+pub fn cloud_yes_no_title(slug: &str) -> &'static str {
+    match slug {
+        "low_cloud_cover" => "Low cloud (cloud water or ice: yes/no)",
+        "middle_cloud_cover" => "Middle cloud (cloud water or ice: yes/no)",
+        "high_cloud_cover" => "High cloud (cloud water or ice: yes/no)",
+        _ => CLOUD_YES_NO_TITLE,
+    }
+}
+
+/// The note those maps carry instead of [`recipe_note`]'s.
+pub const CLOUD_YES_NO_NOTE: &str = "This run wrote no cloud fraction: cells with cloud water or ice (low below 2 km above the ground, middle 2-6 km, high above; total any). Add --history-field cldfrac_bl --history-field cldfrac for fractions.";
+
+/// One line a map of the product says about what its values are, beside its legend (the tile manifest's product row
+/// `note`), for products whose source changes with what a run writes.
+pub fn recipe_note(slug: &str) -> Option<&'static str> {
+    match slug {
+        // The globe chart rows (27 Nov 2026): what each draws, in one line under its legend. The numbers are the
+        // rows' own (rustwx_products::plot_design::SMOOTH_FILL_ROWS and ROW_CONTOURS).
+        "mslp_10m_wind_speed" => Some(
+            "Experimental. 10 m wind speed shaded from 0 kt. Isobars every 4 hPa from sea-level pressure smoothed over 15 km (more over high ground), not drawn where the ground is above 2,500 m.",
+        ),
+        "2m_temperature_mslp_isobars" => Some(
+            "Experimental. Isobars every 4 hPa from sea-level pressure smoothed over 15 km (more over high ground), not drawn where the ground is above 2,500 m.",
+        ),
+        "500mb_height_wind_speed" => Some(
+            "Experimental. Wind speed shaded from 0 kt. Heights every 6 dam, labelled every 12 dam, smoothed over 15 km.",
+        ),
+        "300mb_height_wind_speed" | "250mb_height_wind_speed" => Some(
+            "Experimental. Wind speed shaded from 0 kt. Heights every 12 dam, smoothed over 15 km.",
+        ),
+        "500mb_cyclonic_vorticity_height_winds" => Some(
+            "Experimental. Absolute vorticity, its sign reversed south of the equator so cyclonic spin is positive in both hemispheres (it steps on the equator). Heights every 6 dam.",
+        ),
+        "cloud_cover" | "low_cloud_cover" | "middle_cloud_cover" | "high_cloud_cover" => Some(
+            "Cloud fraction on the model's levels: the model's own where the run writes it, else diagnosed from humidity and cloud water and ice (Xu and Randall 1996). Low below 2 km above the ground, middle 2-6 km, high above; total by maximum-random overlap of the three.",
+        ),
+        _ => None,
+    }
+}
+
+// The model's own CAPE and CIN (MPAS-A's diagnostics, `cape` and `cin`) and
+// top-of-atmosphere outgoing longwave: the planes a hex or MPAS frame carries
+// as itself (rw-wrfbatch `push_model_own_planes`). Before these rows they were
+// drawable only as generic `var:` maps, which the globe does not tile.
+const FIELD_MODEL_CAPE: GribFieldSpec = field_spec(
+    "model_cape", "Model CAPE (the model's own diagnostic)", ProductFamily::Surface,
+    GribLevelKind::Surface, None, Some(FieldSelector::surface(CanonicalField::ModelCape)), &[],
+);
+const FIELD_MODEL_CIN: GribFieldSpec = field_spec(
+    "model_cin", "Model CIN (the model's own diagnostic)", ProductFamily::Surface,
+    GribLevelKind::Surface, None, Some(FieldSelector::surface(CanonicalField::ModelCin)), &[],
+);
+const FIELD_OLR: GribFieldSpec = field_spec(
+    "outgoing_longwave_radiation", "Outgoing Longwave Radiation", ProductFamily::Native,
+    GribLevelKind::NominalTop, None,
+    Some(FieldSelector::nominal_top(CanonicalField::OutgoingLongwaveRadiationFlux)), &[],
+);
+// The model's own grid-scale snow accumulation since the run began (SNOWNC, MPAS `snownc`), liquid equivalent in
+// mm, one frame's own value: the globe's `nc` (its old hand-drawn lane drew the same quantity as a generic plane).
+const FIELD_GRID_SCALE_SNOW: GribFieldSpec = field_spec(
+    "grid_scale_snow_accumulation", "Grid-scale snow accumulation, run total (liquid equivalent)",
+    ProductFamily::Surface, GribLevelKind::Surface, None,
+    Some(FieldSelector::surface(CanonicalField::GridScaleSnowAccumulation)), &[],
+);
+
 const PLOT_RECIPES: &[PlotRecipe] = &[
+    PlotRecipe {
+        slug: "nc", title: "Grid-scale snow accumulation, run total (liquid equivalent)",
+        filled: FIELD_GRID_SCALE_SNOW, contours: None, barbs_u: None, barbs_v: None,
+        style: RenderStyle::WeatherSnowfall,
+    },
+    PlotRecipe {
+        slug: "cape", title: "Model CAPE (the model's own diagnostic)", filled: FIELD_MODEL_CAPE,
+        contours: None, barbs_u: None, barbs_v: None, style: RenderStyle::WeatherCape,
+    },
+    PlotRecipe {
+        slug: "cin", title: "Model CIN (the model's own diagnostic)", filled: FIELD_MODEL_CIN,
+        contours: None, barbs_u: None, barbs_v: None, style: RenderStyle::WeatherCin,
+    },
+    PlotRecipe {
+        slug: "olr", title: "Outgoing Longwave Radiation", filled: FIELD_OLR,
+        contours: None, barbs_u: None, barbs_v: None, style: RenderStyle::WeatherOlr,
+    },
     PlotRecipe {
         slug: "wbgt_2m", title: "Outdoor WBGT, radiation balance", filled: FIELD_WBGT,
         contours: None, barbs_u: None, barbs_v: None, style: RenderStyle::WeatherWbgt,
@@ -6737,6 +6851,67 @@ const PLOT_RECIPES: &[PlotRecipe] = &[
     PlotRecipe { slug: "ivt_eastward_full_column", title: "Eastward Water Vapour Flux Surface to Model Top", filled: FIELD_FULLCOLUMNIVTEASTWARD, contours: None, barbs_u: None, barbs_v: None, style: RenderStyle::WeatherRh },
     PlotRecipe { slug: "ivt_northward_full_column", title: "Northward Water Vapour Flux Surface to Model Top", filled: FIELD_FULLCOLUMNIVTNORTHWARD, contours: None, barbs_u: None, barbs_v: None, style: RenderStyle::WeatherRh },
 
+    // Globe chart rows (27 Nov 2026): the same analyses as `mslp_10m_winds`, `NNNmb_height_winds`,
+    // `500mb_absolute_vorticity_height_winds` and `2m_temperature_10m_winds`, filled on one smooth ladder from a
+    // fixed start with no clear band (rustwx_products::plot_design::SMOOTH_FILL_ROWS holds their ladders and what each
+    // fill draws), contoured on their own levels from a smoothed field (plot_design::ROW_CONTOURS). Drawn only when
+    // named (plot_design::NAMED_ONLY_ROWS). Appended after every older row so a stored plane's style lookup by
+    // selector still finds the older row first.
+    PlotRecipe {
+        slug: "mslp_10m_wind_speed",
+        title: "MSLP Isobars / 10m Wind Speed",
+        filled: FIELD_MSLP,
+        contours: Some(FIELD_MSLP),
+        barbs_u: Some(FIELD_10M_U),
+        barbs_v: Some(FIELD_10M_V),
+        style: RenderStyle::WeatherWinds,
+    },
+    PlotRecipe {
+        slug: "500mb_height_wind_speed",
+        title: "500mb Heights / Wind Speed",
+        filled: FIELD_500_HEIGHT,
+        contours: Some(FIELD_500_HEIGHT),
+        barbs_u: Some(FIELD_500_U),
+        barbs_v: Some(FIELD_500_V),
+        style: RenderStyle::WeatherHeight,
+    },
+    PlotRecipe {
+        slug: "300mb_height_wind_speed",
+        title: "300mb Heights / Wind Speed",
+        filled: FIELD_300_HEIGHT,
+        contours: Some(FIELD_300_HEIGHT),
+        barbs_u: Some(FIELD_300_U),
+        barbs_v: Some(FIELD_300_V),
+        style: RenderStyle::WeatherHeight,
+    },
+    PlotRecipe {
+        slug: "250mb_height_wind_speed",
+        title: "250mb Heights / Wind Speed",
+        filled: FIELD_250_HEIGHT,
+        contours: Some(FIELD_250_HEIGHT),
+        barbs_u: Some(FIELD_250_U),
+        barbs_v: Some(FIELD_250_V),
+        style: RenderStyle::WeatherHeight,
+    },
+    PlotRecipe {
+        slug: "500mb_cyclonic_vorticity_height_winds",
+        title: "500mb Abs. Vorticity (Cyclonic +)",
+        filled: FIELD_500_ABSOLUTE_VORTICITY,
+        contours: Some(FIELD_500_HEIGHT),
+        barbs_u: Some(FIELD_500_U),
+        barbs_v: Some(FIELD_500_V),
+        style: RenderStyle::WeatherVorticity,
+    },
+    PlotRecipe {
+        slug: "2m_temperature_mslp_isobars",
+        title: "2m Temperature / MSLP Isobars",
+        filled: FIELD_2M_TEMP,
+        contours: Some(FIELD_MSLP),
+        barbs_u: Some(FIELD_10M_U),
+        barbs_v: Some(FIELD_10M_V),
+        style: RenderStyle::WeatherTemperature,
+    },
+
 ];
 
 pub fn built_in_models() -> &'static [ModelSummary] {
@@ -7442,7 +7617,7 @@ where
 
     // Walk today, then (if nothing on today) yesterday. During the publishing
     // window between two cycles the newest cycle may not be available yet,
-    // but the previous day's last cycle typically still is, without this
+    // but the previous day's last cycle typically still is — without this
     // rollback, `latest_available_run` wrongly reports NoAvailableRun just
     // after UTC rollover or during a publication delay.
     let candidate_dates = cycle_date_rollback_candidates(date_yyyymmdd);
@@ -9412,6 +9587,10 @@ fn summarize_plot_recipe_blockers(blockers: &[PlotRecipeBlocker]) -> String {
 // Model-identity-free by construction: a recipe's field set is a fact
 // about the recipe, not about any source model (gpuwm vendor divergence
 // dropped the unused ModelId parameter to make that explicit).
+/// The rows that read the model terrain besides their own fields: their isobars are smoothed more over high ground
+/// and not drawn over the high plateaus (rustwx_products::plot_design::ROW_CONTOURS).
+pub const RECIPES_READING_TERRAIN: &[&str] = &["mslp_10m_wind_speed", "2m_temperature_mslp_isobars"];
+
 fn collect_recipe_fields(recipe: &'static PlotRecipe) -> Vec<&'static GribFieldSpec> {
     let mut fields = match recipe.slug {
         "cloud_cover_levels" => vec![
@@ -9429,6 +9608,10 @@ fn collect_recipe_fields(recipe: &'static PlotRecipe) -> Vec<&'static GribFieldS
     };
     if let Some(contours) = &recipe.contours {
         fields.push(contours);
+    }
+    // A row whose isobars read the ground (rustwx_products::plot_design::ROW_CONTOURS' high ground).
+    if RECIPES_READING_TERRAIN.contains(&recipe.slug) {
+        fields.push(&FIELD_TERRAIN_HEIGHT);
     }
     if let Some(barbs_u) = &recipe.barbs_u {
         fields.push(barbs_u);

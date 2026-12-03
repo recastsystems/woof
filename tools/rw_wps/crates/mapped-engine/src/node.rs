@@ -52,7 +52,7 @@ impl Node {
         }
     }
 
-    /// `get`, treating an explicit JSON null as absent: the Python
+    /// `get`, treating an explicit JSON null as absent — the Python
     /// `mapping.get(key)` idiom, where a null declaration and a missing
     /// one reach the same `is None` branch.
     pub fn field(&self, key: &str) -> Option<&Node> {
@@ -142,8 +142,8 @@ impl Node {
     /// mis-shaped document silently keep the value the caller meant to
     /// replace.
     ///
-    /// The composition port builds two documents this way (the
-    /// partitioned decode views and the union mapping) rather than by
+    /// The composition port builds two documents this way — the
+    /// partitioned decode views and the union mapping — rather than by
     /// re-parsing edited JSON text.  The crate's own `Cargo.toml`
     /// records why: a float that round-trips through text can move by
     /// one ULP, and a scaled field's every cell moves with it.  Nothing

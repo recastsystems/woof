@@ -163,10 +163,20 @@ def lagged_theta_m_rate(
     threads = 128
     kernel(((count + threads - 1) // threads,), (threads,),
            (np.int32(count), np.float32(rvord), np.float32(dt), before, theta, qv, rate, invalid))
-    if int(invalid.get()[0]) != 0:
-        raise FloatingPointError(
+    from .turbo_controls import defer_validation_word
+    if not defer_validation_word(
+        invalid,
+        site="hexcore.lagged_theta_m_rate",
+        message=(
             "lagged microphysics heating rate is not finite; carrying it would put a "
-            "non-finite theta tendency into every RK stage of the next step")
+            "non-finite theta tendency into every RK stage of the next step"
+        ),
+        error_cls=FloatingPointError,
+    ):
+        if int(invalid.get()[0]) != 0:
+            raise FloatingPointError(
+                "lagged microphysics heating rate is not finite; carrying it would put a "
+                "non-finite theta tendency into every RK stage of the next step")
     return rate
 
 

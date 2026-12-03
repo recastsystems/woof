@@ -13,7 +13,8 @@ def test_catalog_holds_the_multi_card_cupy_kernels():
     import re
     from pathlib import Path
     import woof.hex
-    rows = json.loads((Path(woof.hex.__file__).parent / "data" / "compiler-recipes.json").read_text())
+    from woof.hex.cuda_backend.aot_build import catalog_path, read_catalog
+    rows = read_catalog(catalog_path(Path(woof.hex.__file__).parent / "data", "compiler-recipes.json"))
     blocks = {"cupy_cub_any_pass1": set(), "cupy_cub_any_pass2": set()}
     for entry in rows:
         source = entry["source"]

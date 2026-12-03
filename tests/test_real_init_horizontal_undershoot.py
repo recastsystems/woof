@@ -43,7 +43,24 @@ from woof.ingest.real import (
 )
 
 #: The root domain the 16 GiB sizing emits at that centre, and its nest:
-#: 276x220 / 552x440 since 3bf65e9c7 (golden/parity, whose WRF 4.6.1
+#: 270x216 / 544x432 since e015559440 (fix/308-memory-leftovers merged into
+#: int/308-folds: HAILCAST's 7,392 B per-thread frame, the widest in the
+#: process with the 3 km nest's automatic HAILCAST, no longer sets the
+#: driver's backing store, and its arrays are a 7 x nz x 32,768 float
+#: workspace instead; the fit at that merge's first parent is the previous
+#: pin, and the measured plan's price below falls 15,743,835,606 ->
+#: 15,203,913,273 bytes across it, still above its measured peak).
+#: 264x210 / 528x416 from 2b4a531c69 (the native port line merged into
+#: rel/3.0.0, 603 commits whose ports preflight.py now prices); first-parent
+#: bisects from the previous pin 120f73ebc6 name each move on the way:
+#: 274x220 / 544x440 at 5c66532fa (integrate/2.9.1 into 2.9.2), back to
+#: 276x220 / 552x440 at de768fc27 (the whole-step driver work), 266x212 /
+#: 528x424 by d0337e824 (between those two, not bisected one by one), and the
+#: last move at 2b4a531c69.  This cell was on no battery list, so all of it
+#: moved unseen.  The measured plan below still prices above its measured
+#: peak (15,751,040,034 bytes at ceeb813561, against 12.56e9 measured and
+#: 16.15e9 assumed free).
+#: 276x220 / 552x440 from 3bf65e9c7 (golden/parity, whose WRF 4.6.1
 #: line-for-line Kain-Fritsch port 26779da4e keeps 66 column arrays in the
 #: KF workspace, not 52, so the 12 km root's cumulus prices more device
 #: memory; a first-parent bisect from the previous pin fcffda7bc names that
@@ -54,15 +71,19 @@ from woof.ingest.real import (
 #: merge alone); 278x222 / 560x448 after
 #: A163 measured the forecast margin at 1.13 of the subtotal, and
 #: 276x220 / 552x440 on the plan's 1.15 before that.
-SIZED_16GIB_LAYOUTS = [(276, 220), (552, 440)]
+SIZED_16GIB_LAYOUTS = [(270, 216), (544, 432)]
 #: The plan whose run measured MEASURED_PEAK_BYTES: the 16 GiB sizing's
 #: layouts at the plan's 1.15 margin.
 MEASURED_16GIB_LAYOUTS = [(276, 220), (552, 440)]
 #: The 8 GiB sizing of the same centre, which never met the undershoot
 #: (154x124 / 304x248 on the plan's 1.15 margin, 156x124 / 312x248 from
 #: A163's 1.13 margin, and 154x124 / 304x248 again since 3bf65e9c7's
-#: 66-array KF workspace, the same bisected move as the 16 GiB pin above).
-SIZED_8GIB_LAYOUTS = [(154, 124), (304, 248)]
+#: 66-array KF workspace, the same bisected move as the 16 GiB pin above;
+#: 140x112 / 280x224 by d0337e824 and 138x112 / 272x224 by 558d11054, both
+#: after de768fc27 and not bisected one by one; 148x120 / 296x240 since
+#: e015559440, the HAILCAST frame move named above, 138x112 / 272x224 at its
+#: first parent).
+SIZED_8GIB_LAYOUTS = [(148, 120), (296, 240)]
 #: The source field the mapper was handed for the root's first valid time
 #: (ERA5 SPFH, 37 levels, 117x173 source cells, 748,917 values), which is
 #: also where the whole file's two extremes fall: its other valid time

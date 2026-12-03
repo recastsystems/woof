@@ -207,7 +207,7 @@ class MynnSfcB66187f:
         self.shape = tuple(shape)
         self.n = int(np.prod(self.shape))
         f32 = cp.float32
-        self.scratch = cp.zeros(self.shape, dtype=f32)   # absent optionals
+        self.absent = cp.zeros(self.shape, dtype=f32)   # absent optionals
         self.dx = cp.full(self.shape, np.float32(dx), dtype=f32)  # dx2d = dx
         self.cqs = cp.zeros(self.shape, dtype=f32)       # surface_driver local
         self.water_depth = cp.zeros(self.shape, dtype=f32)
@@ -239,7 +239,7 @@ class MynnSfcB66187f:
     def call(self, fields, *, present, xice_threshold, cfg, itimestep,
              flag_lsm):
         """One WRF ``mynnsfc_driver`` call; ``fields`` maps FIELDS names."""
-        arrays = [fields[name] if name in fields else self.scratch
+        arrays = [fields[name] if name in fields else self.absent
                   for name in FIELDS]
         table = self._table(arrays)
         spp = int(getattr(cfg, "spp_pbl", 0))

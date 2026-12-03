@@ -1,4 +1,4 @@
-//! `rw_odim`: the gpuwm front door over the ODIM_H5 polar-volume decoder.
+//! `rw_odim` — the gpuwm front door over the ODIM_H5 polar-volume decoder.
 //!
 //! ```text
 //! rw_odim pack (--file F [--file F2 ...] [--site S] | --dir D [--stamp S])

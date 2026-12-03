@@ -1641,7 +1641,7 @@ Notes with teeth:
 | option | WRF id | maturity | evidence, in one line |
 |---|---|---|---|
 | YSU | 1 | implemented-unverified | 24-column oracle vs unmodified `bl_ysu.F90`: every output word bitwise WRF's on the 22 columns that take WRF's branches, except 11 subnormal tendencies the card flushes to zero (glibc powf/expf, no contraction, WRF's association and its default `ctopo` drag arm); part of the option set used in the one historical matched run against WRF, alongside Thompson; no current whole-suite match is implied |
-| GBM moist TKE | 12 | implemented-unverified | WRF v4.6.1 GBMPBL and GBM2D in float32. Every tendency, carried TKE, length scale, exchange coefficient, PBLH, UST and KPBL matches the scalar WRF object on 86 columns over eight carried steps under strict numerics. Two retained calls captured from a real strict WRF 4.7.1 forecast match all 48,256 output words; its GBM source is identical to the 4.6.1 pin. Fast numerics uses CUDA float32 exp/log/pow and the common compiler policy. One warp owns each column, gathers the serial Thomas rows through registers, and shares identical scalar, ice and momentum factors. It removes calculations whose results WRF does not publish: first-pass ice, first-pass scalar adjustment away from convective layer tops, and second-pass TKE and its final buoyancy update. Shared storage reuses disjoint live ranges in 38 arrays; copy-in and thermodynamic preparation are fused. Height accumulation and layer merging retain WRF order. Strict retains its exact replay image. Very deep columns retain the global-workspace image. Requires MM5 surface layer 1 or 91 and cloud-water and cloud-ice state. Reads held RTHRATEN on the bldt cadence; REGIME is preserved. Carried TKE survives restart. Declared divergences: uninitialized kpbl2dx starts at zero; the native fixed 100-element pivot workspace is sized to the column. The prior three-hour January 2000 forecast was inspected beside native WRF and ASOS observations at three forecast hours; this is one case, not a general skill claim. The old 1.124x MYJ figure used a 32-level microbenchmark and does not qualify production performance. The historical 0.903x figure divides samples from different commits and contention states and is withdrawn as a shipping speed claim. The same-commit interleaved forecast qualification is recorded in [PBL and land stage evidence](pbl-land-stage.md). One finite-output scan replaces twelve separate reduction sequences, and seven output carriers are written in place. The final data-path revision retains all 14,130,000 compared words in ten final history fields from the preceding optimized forecast. Shared-card ranges and case limits remain part of the evidence; no cross-card or general skill claim is implied. |
+| GBM moist TKE | 12 | implemented-unverified | WRF v4.6.1 GBMPBL and GBM2D in float32. Every tendency, carried TKE, length scale, exchange coefficient, PBLH, UST and KPBL matches the scalar WRF object on 86 columns over eight carried steps under strict numerics. Two retained calls captured from a real strict WRF 4.7.1 forecast match all 48,256 output words; its GBM source is identical to the pinned WRF 4.6.1 source. Fast numerics uses CUDA float32 exp/log/pow and the common compiler policy. One warp owns each column, gathers the serial Thomas rows through registers, and shares identical scalar, ice and momentum factors. It removes calculations whose results WRF does not publish: first-pass ice, first-pass scalar adjustment away from convective layer tops, and second-pass TKE and its final buoyancy update. Shared storage reuses disjoint live ranges in 38 arrays; copy-in and thermodynamic preparation are fused. Height accumulation and layer merging retain WRF order. Strict retains its exact replay image. Very deep columns retain the global-workspace image. Requires MM5 surface layer 1 or 91 and cloud-water and cloud-ice state. Reads held RTHRATEN on the bldt cadence; REGIME is preserved. Carried TKE survives restart. Declared divergences: uninitialized kpbl2dx starts at zero; the native fixed 100-element pivot workspace is sized to the column. The prior three-hour January 2000 forecast was inspected beside native WRF and ASOS observations at three forecast hours; this is one case, not a general skill claim. The old 1.124x MYJ figure used a 32-level microbenchmark and does not qualify production performance. The historical 0.903x figure divides samples from different commits and contention states and is withdrawn as a shipping speed claim. The same-commit interleaved forecast qualification is recorded in [PBL and land stage evidence](pbl-land-stage.md). One finite-output scan replaces twelve separate reduction sequences, and seven output carriers are written in place. The final data-path revision retains all 14,130,000 compared words in ten final history fields from the preceding optimized forecast. Shared-card ranges and case limits remain part of the evidence; no cross-card or general skill claim is implied. |
 | MYJ (Mellor-Yamada-Janjic 2.5) | 2 | implemented-unverified | The CUDA kernel is **bit-identical to WRF v4.6.1's own MYJPBL**: a gfortran column oracle (the byte-unmodified `module_bl_myjpbl.F`, 176 columns over convective, stable, neutral, ocean, snow, sea-ice, cloudy and terrain regimes from -25 m to 4500 m, with and without cloud ice, 4 to 128 levels, three consecutive calls) agrees on every word of every output under the strict build; under default arithmetic the only differences are in cloud-water and cloud-ice tendencies, each smaller than the smallest normal float32 (1.2e-38), from subnormal values flushing to zero. Interface heights start at the terrain height exactly as WRF's do. TKE cold-starts at WRF's `epsq2` = 0.2 (`MYJPBLINIT`), not zero -- the seed decides the first-step PBL depth. No matched WOOF-versus-WRF forecast exists yet, which is why the tier is unchanged. Selectable only as the 2/2 pair with the Eta similarity surface layer |
 | GFS nonlocal | 3 | implemented-unverified | full CUDA transcription of WRF v4.6.1 `module_bl_gfs.F`, binary64 columns and float32 driver fields. Requires GFS surface layer 3. Current strict replay matches 4,768 retained late real-native PBL words and the 468,864-word fixture; earlier full replay matched 157,344 PBL words. Streamed native elimination, geometry reuse and fused validation preserve strict words. Current fast stage 2.638197 ms versus YSU 2.292237 ms, 1.151x, on real 300x300x49 RTX 5090 columns. Paired 720-step forecast and hourly Rust/ASOS maps inspected; local native threshold switches remain, with no whole-forecast identity claim. [Oracle, timings and limits](../../tools/gfs_pbl_wrf461_oracle/README.md) |
 | QNSE | 4 | implemented-unverified | Public WRF v4.7.1 source, byte-identical to v4.6.1. Strict replay of real native-run inputs matches all 14,304 PBL and 10,473,750 shallow mass-flux output words, with zero differences ([receipt](receipts/qnse-native-module-replay.json)). Requires surface layer 4. `mfshconv=1` is WRF's default; both settings are implemented. Production arithmetic is fast; `GPUWM_WRF_EXACT=1` selects the strict proof build. Whole-tile plume termination uses a GPU reduction without a host read. Native positive-infinite detrainment at zero outgoing mass flux is preserved ([native witnesses](receipts/qnse-native-detr-witness.json)); other nonfinite state fails the health gate. The paired 3-hour real forecast, native/observation maps and stage times are recorded [separately](receipts/qnse-real-forecast.json). A small set of PBL-height cells differs by whole model levels; that receipt preserves the outliers and the native TKE-threshold interpretation. |
@@ -3375,28 +3375,31 @@ not a limitation, and it is why HRRR's default differs from the others'.
 
 Three consequences worth stating plainly:
 
-* **Layer ceiling.** The default carries the same one the legacy arm
-  does: **both** 4/4 engines bound a longwave column at 128 radiation
-  layers. The legacy number is `RLW_MAXLAY`, a compile-time constant of
-  the longwave chain kernel (`woof/core/kernels/rrtmg_lw_chain.cu`,
-  asserted host-side as `MAX_RADIATION_LAYERS` in
-  `woof/core/rrtmg_lw.py`); the modern one is owned by the
-  Planck-source kernel's fixed `pfrac[128]` (`woof/core/rrtmgp.py`),
-  while the RTE solvers themselves compile to the run's own layer count
-  and add no bound of their own. Both numbers are declared once, as
-  `MAX_LEGACY_LONGWAVE_LAYERS` and `MAX_RRTMGP_LAYERS` in
-  `woof/physics_vertical_contract.py`, and both are refused by number
-  in the resolved vertical preflight (`woof.physics_compat`), before
-  anything is paid for. A column carries more layers than the ladder
-  has levels because a cap is built above the model top either way, and
-  at `p_top = 5000` Pa the two arms add the same 13 longwave layers: a
-  51-level ladder is 64 longwave layers on both, 115 levels reach the
-  bound exactly, and 116 levels are refused on both. Earlier revisions
-  of this page called 64 a wrapper cap; it is not a cap at all, it is
-  the layer count that ladder reaches. The one asymmetry is shortwave:
-  the legacy shortwave workspace is sized at run time and declares no
-  ceiling (`woof/core/rrtmg_sw.py`), while the modern arm holds both
-  streams to the same 128.
+* **Layer ceiling.** The two arms differ here. The legacy longwave arm
+  bounds a column at 128 radiation layers: `RLW_MAXLAY`, a compile-time
+  constant of the longwave chain kernel
+  (`woof/core/kernels/rrtmg_lw_chain.cu`, asserted host-side as
+  `MAX_RADIATION_LAYERS` in `woof/core/rrtmg_lw.py`), declared once as
+  `MAX_LEGACY_LONGWAVE_LAYERS` in `woof/physics_vertical_contract.py`
+  and refused by number in the resolved vertical preflight
+  (`woof.physics_compat`), before anything is paid for. The default
+  RTE+RRTMGP route has no fixed layer ceiling since 3.0.8: its solvers
+  compile to the run's own layer count and derive the Planck sources in
+  the solver, so its only bound is the kernels' 32-bit indices per
+  chunk (2,683 layers at the default 3,125-column chunk, above anything
+  the 256-level acoustic core admits); the preflight records it and the
+  solver refuses a chunk past it. Only the routes that launch the
+  stand-alone Planck-source kernel (`staged_solvers`, a strict
+  `GPUWM_WRF_EXACT=1` process) keep its fixed `pfrac[128]`, and the
+  solver refuses those by name at its first call, before any device
+  allocation. A column carries more layers than the ladder has levels
+  because a cap is built above the model top either way: at
+  `p_top = 5000` Pa both arms add 13 longwave layers, so a 51-level
+  ladder is 64 longwave layers, and on the legacy arm 115 levels reach
+  the bound exactly and 116 are refused. Earlier revisions of this page
+  called 64 a wrapper cap; it is not a cap at all, it is the layer count
+  that ladder reaches. The legacy shortwave workspace is sized at run
+  time and declares no ceiling (`woof/core/rrtmg_sw.py`).
 * **Card cost.** The full-radiation default costs roughly 1.8 GiB more
   peak envelope than the suite it replaced, and no longer fits the
   minimum 12 km layout on a 12 GiB card. The sizing refusal now names a

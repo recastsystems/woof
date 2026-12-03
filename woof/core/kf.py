@@ -176,7 +176,8 @@ def kf_phase_mode_for_microphysics(mp_physics: int) -> KFPhaseMode:
                 else KFPhaseMode.SEPARATE_SNOW if "qs" in row.species
                 else KFPhaseMode.NO_SEPARATE_SNOW)
     # WRF 4.7.1 Registry.EM_COMMON:3040: UDM declares both qi and qs.
-    if int(mp_physics) in (2, 6, 7, 8, 9, 10, 13, 14, 16, 18, 24, 26, 27, 28, 29, 30, 38, 40, 106) + SIX_MASS_TABLE_SCHEMES:
+    # NTU (56): WRF 4.7.1 Registry.EM_COMMON:3049 ntu moist:qv,qc,qr,qi,qs,qg,qh.
+    if int(mp_physics) in (2, 6, 7, 8, 9, 10, 13, 14, 16, 18, 24, 26, 27, 28, 29, 30, 38, 40, 56, 106) + SIX_MASS_TABLE_SCHEMES:
         return KFPhaseMode.SEPARATE_ICE_SNOW
     if int(mp_physics) == 1:
         return KFPhaseMode.WARM_RAIN
@@ -740,6 +741,27 @@ _KF_OLD_SPECIES = {
     30: KFOldSpecies(False, True, True, True),
     50: KFOldSpecies(False, True, False, True),
     106: KFOldSpecies(False, True, True, True),
+    # The schemes accepted after this table was written, each from its
+    # WRF 4.7.1 Registry.EM_COMMON moist package (the copy in
+    # tools/diag_wrf471_oracle/upstream/Registry).  Without a row, an
+    # accepted mp_physics under cu_physics=99 was refused at physics
+    # construction (tests/test_kf_old_health.py).
+    7: KFOldSpecies(False, True, True, True),     # :3027 nuwrf4icescheme qv,qc,qr,qi,qs,qg,qh
+    11: KFOldSpecies(False, True, True, True),    # :3031 cammgmpscheme qv,qc,qi,qr,qs
+    13: KFOldSpecies(False, True, True, True),    # :3033 sbu_ylinscheme qv,qc,qr,qi,qs
+    14: KFOldSpecies(False, True, True, True),    # :3034 wdm5scheme qv,qc,qr,qi,qs
+    15: KFOldSpecies(False, True, False, True),   # :3024 fer_mp_hires_advect qv,qc,qr,qi
+    26: KFOldSpecies(False, True, True, True),    # :3039 wdm7scheme qv,qc,qr,qi,qs,qg,qh
+    38: KFOldSpecies(False, True, True, True),    # :3042 thompsongh qv,qc,qr,qi,qs,qg
+    40: KFOldSpecies(False, True, True, True),    # :3047 morr_tm_aero qv,qc,qr,qi,qs,qg
+    51: KFOldSpecies(False, True, False, True),   # :3044 p3_1category_nc qv,qc,qr,qi
+    52: KFOldSpecies(False, True, False, True),   # :3045 p3_2category qv,qc,qr,qi,qi2
+    53: KFOldSpecies(False, True, False, True),   # :3046 p3_1cat_3mom qv,qc,qr,qi
+    55: KFOldSpecies(False, True, False, True),   # :3048 jensen_ishmael qv,qc,qr,qi,qi2,qi3
+    56: KFOldSpecies(False, True, True, True),    # :3049 ntu qv,qc,qr,qi,qs,qg,qh
+    95: KFOldSpecies(False, False, True, True),   # :3050 etampnew qv,qc,qr,qs
+    96: KFOldSpecies(False, True, True, False),   # :3052 madwrf_mp qv,qc,qi,qs
+    97: KFOldSpecies(False, True, True, True),    # :3051 gsfcgcescheme qv,qc,qr,qi,qs,qg
     # TEMPO's native moist package carries qc, qr, qi, qs and qg
     # (core/tempo.py:REQUIRED_STATE_FIELDS), on Thompson's phase contract.
     900: KFOldSpecies(False, True, True, True),

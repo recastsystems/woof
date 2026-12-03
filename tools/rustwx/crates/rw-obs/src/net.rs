@@ -3,7 +3,7 @@
 //! MRMS lives in an S3 bucket and goes through the hardened `ListObjectsV2`
 //! client; Stage-IV and the surface archive are ordinary web servers, so
 //! they need a GET and a byte ceiling and nothing else. The agent is the
-//! same one (same pure-Rust TLS, same timeouts) because two HTTP clients
+//! same one — same pure-Rust TLS, same timeouts — because two HTTP clients
 //! in one binary is two sets of timeout behavior to reason about.
 //!
 //! Every GET here goes through `rw_http`: bounded backoff with jitter on
@@ -86,7 +86,7 @@ pub fn get_text(agent: &ureq::Agent, url: &str, subject: &str) -> Result<String,
 ///
 /// Station lists carry only letters and digits and the archive's own
 /// separators, but the encoder is applied to every value rather than to the
-/// ones that look like they need it: the alternative is a rule somebody has
+/// ones that look like they need it — the alternative is a rule somebody has
 /// to re-derive each time a parameter is added.
 pub fn query_encode(value: &str) -> String {
     let mut out = String::with_capacity(value.len());

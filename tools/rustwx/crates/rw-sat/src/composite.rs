@@ -1,4 +1,4 @@
-//! GOES ABI RGB composite recipes: the pure per-pixel core extracted from
+//! GOES ABI RGB composite recipes — the pure per-pixel core extracted from
 //! the old rustwx `satellite/rgb.rs`, decoupled from the map renderer: colors
 //! are plain `[u8; 4]` RGBA and the only inputs are per-band CMI values.
 //!

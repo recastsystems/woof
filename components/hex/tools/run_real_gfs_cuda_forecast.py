@@ -89,7 +89,8 @@ GFS_STEM = "GFS-2026-03-26-00.x1.2562.cuda-port-sm120-dual-6h"
 DEFAULT_SOURCE = cpu_gfs.DEFAULT_SOURCE
 DEFAULT_GRID = cpu_gfs.DEFAULT_GRID
 DEFAULT_STATIC = cpu_gfs.DEFAULT_STATIC
-DEFAULT_GPUWM_ROOT = Path(os.environ.get("WOOF_ROOT", str(Path.home() / "woof")))
+_GPUWM_ROOT = os.environ.get("WOOF_ROOT")
+DEFAULT_GPUWM_ROOT = Path(_GPUWM_ROOT) if _GPUWM_ROOT else None
 DEFAULT_GPUWM_PROBE = ROOT / "receipts" / "cuda-ftz-sm120" / "gpuwm-probe"
 DEFAULT_FTZ_BINDING = ROOT / "receipts" / "cuda-ftz-sm120" / "binding.json"
 DEFAULT_ARTIFACT_ROOT = ROOT / "artifacts" / "cuda-gfs"
@@ -1224,6 +1225,11 @@ def execute(args: argparse.Namespace) -> int:
         )
         return 0
 
+    if args.gpuwm_root is None:
+        raise ValueError(
+            "--gpuwm-root is required: pass it explicitly, or set WOOF_ROOT to the "
+            "woof checkout that provides the dual-run capsule comparator"
+        )
     gpuwm_root = args.gpuwm_root.expanduser().resolve(strict=True)
     print("validating woof comparator and FTZ/compile authority", flush=True)
     _, comparison_authority = load_gpuwm_dualrun(gpuwm_root)

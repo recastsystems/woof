@@ -100,8 +100,8 @@ def test_its_two_downloads_are_pinned_and_hold_its_mesh_and_plan():
 
 
 def test_the_readme_names_the_12km_example_first_with_its_card():
-    readme = ((Path(d.__file__).resolve().parents[2] / "components" / "hex") / "README.md").read_text(encoding="utf-8")
+    readme = ((Path(d.__file__).resolve().parents[2] / "components" / "hex") / "docs/differentiable/hrrrv5-reference.md").read_text(encoding="utf-8")
     section = readme[readme.index("## The differentiable engine"):]
     first = re.search(r"```bash\n(.*?)```", section, re.S).group(1)
     assert f"--row {Q12}" in first and "--steps 15" in first
-    assert "RTX 5090" in section[:section.index("```bash")]
+    assert "on a 32 GB card" in section[:section.index("```bash")]

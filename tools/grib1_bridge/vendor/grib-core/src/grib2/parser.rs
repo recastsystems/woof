@@ -113,9 +113,9 @@ pub struct ProductDefinition {
     pub second_level_value: f64,
     /// Type of ensemble forecast (PDT 4.1, 4.11).
     pub ensemble_type: Option<u8>,
-    /// Perturbation number, the "number" key (PDT 4.1, 4.11).
+    /// Perturbation number — the "number" key (PDT 4.1, 4.11).
     pub perturbation_number: Option<u8>,
-    /// Number of forecasts in ensemble, the "totalNumber" key (PDT 4.1, 4.2, 4.11, 4.12).
+    /// Number of forecasts in ensemble — the "totalNumber" key (PDT 4.1, 4.2, 4.11, 4.12).
     pub num_forecasts_in_ensemble: Option<u8>,
     /// Derived forecast type (PDT 4.2, 4.12).
     pub derived_forecast_type: Option<u8>,
@@ -148,7 +148,7 @@ pub struct ProductDefinition {
     /// Optional coordinate values from the tail of Section 4 (octets 6-7
     /// declare the count NV; the values are IEEE-754 f32, one per
     /// coordinate, in the last NV*4 octets).  Hybrid-coordinate model
-    /// levels carry their half-level A (Pa) then B coefficients here,
+    /// levels carry their half-level A (Pa) then B coefficients here —
     /// ECMWF L137 publishes 276 values: 138 A, then 138 B.  Empty when
     /// NV is 0.
     pub coordinate_values: Vec<f64>,
@@ -1260,7 +1260,7 @@ fn parse_chemical_section4(sec: &[u8], template: u16) -> Result<ProductDefinitio
 /// their half-level A/B coefficients this way.  The tail can only be
 /// located when the template's fixed length is known, so an unmodeled
 /// template with NV > 0 refuses rather than reinterpreting template
-/// octets as coefficients: finite, plausible, and wrong, the failure
+/// octets as coefficients — finite, plausible, and wrong, the failure
 /// mode nothing downstream would catch.
 fn parse_section4_coordinate_values(sec: &[u8], template: u16) -> Result<Vec<f64>, String> {
     let nv = read_u16(sec, 5)? as usize;
@@ -1440,7 +1440,7 @@ fn parse_section5(sec: &[u8]) -> Result<DataRepresentation, String> {
     let template = read_u16(sec, 9)?;
     let mut dr = DataRepresentation::default();
     dr.template = template;
-    // Bytes 6-9: number of data points (u32), present in all DRS templates
+    // Bytes 6-9: number of data points (u32) — present in all DRS templates
     if sec.len() >= 10 {
         dr.section5_num_data_points = read_u32(sec, 5)?;
     }
@@ -2130,7 +2130,7 @@ mod tests {
     fn parse_section4_refuses_pv_octets_short_of_their_declared_count() {
         // NV=6 declares 24 trailing octets; the section has room for 2
         // values.  Reading the tail anyway would reinterpret template
-        // octets as coefficients: finite, plausible, wrong.
+        // octets as coefficients — finite, plausible, wrong.
         let mut sec = vec![0u8; 34 + 8];
         seed_common_section4(&mut sec, 0);
         sec[5..7].copy_from_slice(&6u16.to_be_bytes());

@@ -170,7 +170,7 @@ fn ensure_same_len(hour: &OpenHour) -> Result<(), Difference> {
 /// - payload: byte-for-byte from each file's `payload_offset` onward
 ///
 /// Returns `Ok(())` when equivalent.  The `Ok` path prints a summary line to
-/// stdout; the `Err(Difference::Found(_))` path prints nothing: the caller
+/// stdout; the `Err(Difference::Found(_))` path prints nothing — the caller
 /// prints the difference.
 pub fn compare(path_a: &Path, path_b: &Path) -> Result<(), Difference> {
     let mut hour_a = open_hour(path_a)?;
@@ -442,7 +442,7 @@ pub fn read_writer_build(path: &Path) -> Result<String, String> {
 
 /// `expected` is a sha prefix (short or full). The recorded build matches
 /// when it starts with the prefix and carries nothing beyond more sha hex
-/// digits, so `290cf4b` matches `290cf4b2fce8` but NOT `290cf4b2fce8-dirty`:
+/// digits — so `290cf4b` matches `290cf4b2fce8` but NOT `290cf4b2fce8-dirty`:
 /// a dirty build is not the claimed commit. To accept a dirty stamp
 /// deliberately, pass the full stamp including the `-dirty` suffix.
 pub fn build_matches(expected: &str, build: &str) -> bool {

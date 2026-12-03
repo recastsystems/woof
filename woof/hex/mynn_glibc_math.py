@@ -52,3 +52,19 @@ __device__ float mynn_pow(float x,float y) {
 }
 ''')
     return ''.join(parts)
+
+
+def mynn_fast_math_source():
+    """CUDA hardware binary32 math for MYNN-EDMF in opt-in fast mode."""
+    return r'''
+__device__ __forceinline__ float mynn_exp(float x) { return __expf(x); }
+__device__ __forceinline__ float mynn_log(float x) { return __logf(x); }
+__device__ __forceinline__ float mynn_log10(float x) { return __log10f(x); }
+__device__ __forceinline__ float mynn_atan(float x) { return atanf(x); }
+__device__ __forceinline__ float mynn_tanh(float x) { return tanhf(x); }
+__device__ __forceinline__ float mynn_erf(float x) { return erff(x); }
+__device__ __noinline__ float mynn_pow_slow(float x, float y) { return powf(x, y); }
+__device__ __forceinline__ float mynn_pow(float x, float y) {
+    return x > 0.0f ? exp2f(y * __log2f(x)) : mynn_pow_slow(x, y);
+}
+'''

@@ -245,7 +245,7 @@ def test_spp_specializations_leave_default_compiler_sources_frozen():
             # default PTX is byte-identical to 3.0.2: tools/kernel_ptx_identity/
             # receipts/mynn-boulac-down-sign-ml1-default.json). Previously
             # cf667898.
-            "mynn_pbl": 'ec6cc52fd9fd9456c8d0a0b16d00b6318b8381d4d9eb784bd96ca58976965455',
+            "mynn_pbl": '1c66fd271e6cafa52fb949daf70a03afd62a26dc66add9a8fcb062003686d132',
             # Match test_mp8_frozen's accepted staging source: selectable
             # GSL WRF 3.9 stability solver plus explicitly rounded ordinary
             # mynn_table interpolation. The SPP construction remains inert

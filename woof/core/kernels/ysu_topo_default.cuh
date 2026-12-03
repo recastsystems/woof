@@ -28,10 +28,19 @@
 // the ctopo-absent :1315 (`ad(1) = 1+fric`) is reached by no WRF run at all.
 // A YsuTopo with null pointers means exactly that: ctopo reads as 1.0f and
 // the :1402-1408 blend, which is u10*1 + 0*ux(1) = u10, writes nothing.
+#ifdef GPUWM_AD_MODE
+template <class _PC = const ad_t*, class _PO = ad_t*>
+#else
+template <class _PC = const real*, class _PO = real*>
+#endif
 struct YsuTopo {
-    const real *ctopo, *ctopo2;
-    real *u10o, *v10o;
+    _PC ctopo, ctopo2;
+    _PO u10o, v10o;
 };
+template <class _PC, class _PO>
+__device__ __forceinline__ YsuTopo<_PC, _PO> make_ysu_topo(_PC ctopo, _PC ctopo2, _PO u10o, _PO v10o) {
+    return YsuTopo<_PC, _PO>{ctopo, ctopo2, u10o, v10o};
+}
 
 // WRF's thx, bl_ysu.F90:419 `thx(i,k) = tx(i,k)/pi2d(i,k)`, where the driver's
 // tx is phy_prep's t_phy = th_phy*pi_phy.  So WRF's YSU never sees the model's
@@ -51,13 +60,23 @@ __device__ __forceinline__ real ysu_thx(const real *theta, const real *exner,
 // `(double)br > 0.0` emits DAZes its input too, so the subnormal is decoded
 // from its bits.  A NaN br compares false here, as in WRF, so sfcflg stays
 // true (WRF initialises it .true. and only clears it on br > 0).
-__device__ __forceinline__ double ysu_f2d(real x) {
+#ifndef AD_WIDE
+#define AD_WIDE double
+#define AD_WIDEN(x) ((double)(x))
+#define AD_NARROW(x) ((real)(x))
+#define AD_PASSIVE_VAL(x) (x)
+#endif
+__device__ __forceinline__ AD_WIDE ysu_f2d(real x) {
+#ifdef GPUWM_AD_MODE
+    return AD_WIDEN_SUBNORMAL(x);
+#else
     unsigned int ix = __float_as_uint(x);
     if (((ix >> 23) & 0xffu) == 0u) {     // zero or subnormal
         double v = (double)(ix & 0x7fffffu) * 0x1p-149;
         return (ix >> 31) ? -v : v;
     }
     return (double)x;                     // normal / inf / nan
+#endif
 }
 
 // bl_ysu.F90 get_pblh (:1586-1693, "Copied from MYNN PBL"), one column, on
@@ -114,8 +133,12 @@ __device__ real ysu_get_pblh(Col thv, Col tke, Col zq, int nz, real landsea) {
         k = k + 1;
         if (k == kte - 1) pblh_tke = YT_ZW(kts + 1);
     }
+#ifdef GPUWM_AD_MODE
+    real th = AD_NARROW(tanh(AD_WIDEN(__fdiv_rn(__fsub_rn(zi, sbl_lim), sbl_damp))));
+#else
     real th = __double2float_rn(tanh((double)__fdiv_rn(__fsub_rn(zi, sbl_lim),
                                                         sbl_damp)));
+#endif
     real wt = __fadd_rn(__fmul_rn(0.5f, th), 0.5f);
     #undef YT_THV
     #undef YT_QKE
@@ -128,8 +151,9 @@ __device__ real ysu_get_pblh(Col thv, Col tke, Col zq, int nz, real landsea) {
 // bl_ysu.F90:1402-1408: u10 = ctopo2*u10 + (1-ctopo2)*ux(1), the same for v,
 // with ux(1), vx(1) the first-level wind the call was handed.  ctopo2 = 1
 // everywhere but on hill tops.
+template <class _PC, class _PO>
 __device__ __forceinline__ void ysu_topo_blend_u10(
-        const YsuTopo &topo, const real *u10, const real *v10, real u1,
+        const YsuTopo<_PC, _PO> &topo, const real *u10, const real *v10, real u1,
         real v1, int col) {
     if (topo.u10o == nullptr) return;   // ctopo2 = 1: u10*1 + 0*ux(1) = u10
     real c2 = topo.ctopo2[col];

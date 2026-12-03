@@ -4,16 +4,16 @@
 //! byte-parity reference on the WPS path).  Three lanes own three
 //! disjoint module families off this skeleton:
 //!
-//! * **lane 1, grid math**: [`projection`] (float64 transforms, the
+//! * **lane 1 — grid math**: [`projection`] (float64 transforms, the
 //!   float32 WPS sampling twins, staggered coordinate arrays, nest and
 //!   translation arithmetic), [`corridor`] (parent-extent corridor
 //!   geometry and crop), [`npz`] (the deterministic STORED-zip NPZ the
 //!   corridor seals).
-//! * **lane 2, tile ingest + field building**: [`geog`] (WPS_GEOG
+//! * **lane 2 — tile ingest + field building**: [`geog`] (WPS_GEOG
 //!   index/tile readers, windows, coverage), [`interp`], [`smooth`],
 //!   [`sampler`] (the `_DomainSampler` port: pixel binning, gcell
 //!   accumulation, categorical fractions), [`fields`] (`build_static`).
-//! * **lane 3, high-resolution overlays**: [`raster`] (GeoTIFF decode
+//! * **lane 3 — high-resolution overlays**: [`raster`] (GeoTIFF decode
 //!   /encode, mosaic, reprojection/area-average warp), [`highres`]
 //!   (bound-raster verification, override build, USDA soil triangle,
 //!   water-mask merge with donor fill).

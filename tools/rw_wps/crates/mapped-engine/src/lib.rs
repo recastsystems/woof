@@ -1,4 +1,4 @@
-//! `gpuwm_mapped_engine`: the decode engine behind gpuwm's mapped prep.
+//! `gpuwm_mapped_engine` — the decode engine behind gpuwm's mapped prep.
 //!
 //! The seam is normative in `docs/dev/decode-vendor-design.md` §3, and this
 //! crate and `gpuwm/mapped_engine_bridge.py` both encode it.  What moved

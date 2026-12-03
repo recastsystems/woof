@@ -27,6 +27,7 @@ import numpy as np
 
 from woof.core.kernels import get_kernel
 from woof.core.mynn_pbl_gpu import (
+    _flag_launch,
     _flag_mask,
     _nonfinite,
     mynn_bl_driver_cuda,
@@ -327,8 +328,12 @@ def mynn_pbl_step(
         # staged; every other input is packed straight from its state
         # field (the same words the staging copy would have carried).
         direct = wrf471 and not scalar_diffusion_on
-        for name in (("qv", "qc", "qi", "qs") if direct else source):
-            stage[name].T[...] = source[name][:, lo:hi]
+        # One batched launch for the staging copies (the same words as the
+        # per-field assignments; perf/308-hrrr-suite-memory: 27 copy launches
+        # a chunk on the split solver).
+        from woof.core.mynn471_gpu import copy_many
+        copy_many([(stage[name].T, source[name][:, lo:hi])
+                   for name in (("qv", "qc", "qi", "qs") if direct else source)])
 
         def staged(name):
             return source[name][:, lo:hi].T if direct and name not in ("qv", "qc", "qi", "qs") else stage[name]
@@ -400,10 +405,10 @@ def mynn_pbl_step(
              out["rqiblten"], out["qc_bl"], out["qi_bl"], np.int32(count)),
         )
 
-        # The generated routes return slab views; their ~40 write-backs go
-        # out as one batched copy (woof.core.mynn471_gpu.copy_many), the
-        # same words. The default route keeps its plain assignments.
-        copies = [] if wrf471 else None
+        # Every route's write-backs go out as one batched copy
+        # (woof.core.mynn471_gpu.copy_many), the same words as the plain
+        # assignments: about 40 copy launches a chunk became one.
+        copies = []
 
         def put(target, value):
             if copies is None:
@@ -457,6 +462,9 @@ def mynn_pbl_step(
                 # both outputs before the next species builds its buffers.
                 del solved, rate
 
+    # Every view of the borrowed workspace is dead here: the chunk loop has
+    # copied each output into its state field or tendency slot.
+    work.close()
     result = dict(tendencies)
     result.update(qn_out)
     return result
@@ -489,6 +497,7 @@ def release_mynn_stream_scratch(*, device_id, stream):
     key = (device_id, int(stream.ptr))
     present = key in _VALIDITY_FLAGS
     _VALIDITY_FLAGS.pop(key, None)
+    _DEFERRED_VALIDITY_FLAGS.pop(key, None)
     return {"validity_flags": int(present)}
 
 
@@ -498,6 +507,21 @@ def _validity_flags() -> cp.ndarray:
     if flags is None:
         flags = cp.zeros(len(MYNN_PBL_TENDENCY_FIELDS), dtype=cp.int32)
         _VALIDITY_FLAGS[key] = flags
+    return flags
+
+
+_DEFERRED_VALIDITY_FLAGS: dict[tuple[int, int], cp.ndarray] = {}
+
+
+def _deferred_validity_flags() -> cp.ndarray:
+    """33 int32 words per device and stream: up to 32 verdicts and the
+    status word the health ledger reads (held for the process, like
+    :func:`_validity_flags`)."""
+    key = (int(cp.cuda.Device().id), int(cp.cuda.get_current_stream().ptr))
+    flags = _DEFERRED_VALIDITY_FLAGS.get(key)
+    if flags is None:
+        flags = cp.zeros(33, dtype=cp.int32)
+        _DEFERRED_VALIDITY_FLAGS[key] = flags
     return flags
 
 
@@ -517,6 +541,32 @@ def validate_mynn_tendencies(out: Mapping[str, cp.ndarray]) -> None:
 
     names = tuple(out)
     if not names:
+        return
+    from woof.core import health_ledger
+    if health_ledger.active() is not None and len(names) <= 32:
+        # Inside a forecast step with a health ledger: fold the words into
+        # one status word the ledger reads when the step returns, as
+        # mynn_pbl_gpu._first_refusal does for MYNN's input checks, instead
+        # of draining the launch queue on every step (perf/308-hrrr-suite-
+        # memory: the one per-step host read the MYNN path still made).
+        # Error-only, so a healthy step is unchanged; a non-finite tendency
+        # raises the same message at the drain.
+        flags = _deferred_validity_flags()
+        _flag_launch(_nonfinite(), [out[name] for name in names],
+                     flags[:len(names)])
+        status = flags[len(names):len(names) + 1].view(cp.uint32)
+        status.fill(0)
+        for bit in range(len(names)):
+            status |= (flags[bit:bit + 1] != 0).astype(cp.uint32) << cp.uint32(bit)
+
+        def describe(bits: int) -> None:
+            first = (bits & -bits).bit_length() - 1
+            raise FloatingPointError(
+                f"MYNN PBL produced a non-finite {names[first]} tendency"
+                + health_ledger.deferred_note())
+
+        health_ledger.read_status(status, site="mynn-tendency-output",
+                                  describe=describe)
         return
     mask = _flag_mask(_nonfinite(), [out[name] for name in names],
                       _validity_flags())

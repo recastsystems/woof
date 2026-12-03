@@ -557,6 +557,11 @@ VERIFY_ORACLE_TREES: tuple[str, ...] = (
     "gecros/oracle",
     "gfs_pbl/oracle",
     "keps/oracle",
+    # 3.0.8: the k-epsilon PBL's native WRF 4.7.1 captures (tools/keps_wrf471_oracle,
+    # tests/test_keps_wrf471_parity.py); nothing on a forecast path reads them.
+    # 2,430,964 compressed bytes: the woof manylinux wheel measured 100,242,130
+    # bytes with them, over the 100,000,000-byte per-file limit.
+    "keps/wrf471",
     "lake/oracle",
     "mrf/oracle",
     "mynn/oracle",

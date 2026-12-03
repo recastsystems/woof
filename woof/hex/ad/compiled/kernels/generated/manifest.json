@@ -1,0 +1,7793 @@
+{
+  "reconstruct_winds_v841_f32": {
+    "stem": "mpas_prep_gen",
+    "meta": {
+      "name": "reconstruct_winds_v841_f32",
+      "tl_name": "reconstruct_winds_v841_f32_tl",
+      "ad_name": "reconstruct_winds_v841_f32_ad",
+      "args": [
+        {
+          "name": "nlev",
+          "type": "int",
+          "role": "passive_scalar"
+        },
+        {
+          "name": "ncells",
+          "type": "int",
+          "role": "passive_scalar"
+        },
+        {
+          "name": "nedges",
+          "type": "int",
+          "role": "passive_scalar"
+        },
+        {
+          "name": "maxedges",
+          "type": "int",
+          "role": "passive_scalar"
+        },
+        {
+          "name": "normal_velocity",
+          "type": "float",
+          "role": "in",
+          "array_id": 0
+        },
+        {
+          "name": "edges_on_cell",
+          "type": "int",
+          "role": "passive_ptr"
+        },
+        {
+          "name": "n_edges_on_cell",
+          "type": "int",
+          "role": "passive_ptr"
+        },
+        {
+          "name": "coeffs_reconstruct",
+          "type": "float",
+          "role": "passive_ptr"
+        },
+        {
+          "name": "lat_cell",
+          "type": "float",
+          "role": "passive_ptr"
+        },
+        {
+          "name": "lon_cell",
+          "type": "float",
+          "role": "passive_ptr"
+        },
+        {
+          "name": "sealed_edges_on_cell",
+          "type": "int",
+          "role": "passive_ptr"
+        },
+        {
+          "name": "sealed_n_edges_on_cell",
+          "type": "int",
+          "role": "passive_ptr"
+        },
+        {
+          "name": "sealed_coeffs_reconstruct",
+          "type": "float",
+          "role": "passive_ptr"
+        },
+        {
+          "name": "sealed_lat_cell",
+          "type": "float",
+          "role": "passive_ptr"
+        },
+        {
+          "name": "sealed_lon_cell",
+          "type": "float",
+          "role": "passive_ptr"
+        },
+        {
+          "name": "x",
+          "type": "float",
+          "role": "out"
+        },
+        {
+          "name": "y",
+          "type": "float",
+          "role": "out"
+        },
+        {
+          "name": "z",
+          "type": "float",
+          "role": "out"
+        },
+        {
+          "name": "u_p",
+          "type": "float",
+          "role": "out"
+        },
+        {
+          "name": "v_p",
+          "type": "float",
+          "role": "out"
+        },
+        {
+          "name": "invalid",
+          "type": "int",
+          "role": "passive_ptr"
+        }
+      ]
+    }
+  },
+  "prep_interfaces_v841_f32": {
+    "stem": "mpas_prep_gen",
+    "meta": {
+      "name": "prep_interfaces_v841_f32",
+      "tl_name": "prep_interfaces_v841_f32_tl",
+      "ad_name": "prep_interfaces_v841_f32_ad",
+      "args": [
+        {
+          "name": "nlev",
+          "type": "int",
+          "role": "passive_scalar"
+        },
+        {
+          "name": "ncells",
+          "type": "int",
+          "role": "passive_scalar"
+        },
+        {
+          "name": "gravity",
+          "type": "float",
+          "role": "passive_scalar"
+        },
+        {
+          "name": "rho_zz",
+          "type": "float",
+          "role": "in",
+          "array_id": 0
+        },
+        {
+          "name": "zz",
+          "type": "float",
+          "role": "in",
+          "array_id": 1
+        },
+        {
+          "name": "qv_p",
+          "type": "float",
+          "role": "in",
+          "array_id": 2
+        },
+        {
+          "name": "pres_p",
+          "type": "float",
+          "role": "in",
+          "array_id": 3
+        },
+        {
+          "name": "t_p",
+          "type": "float",
+          "role": "in",
+          "array_id": 4
+        },
+        {
+          "name": "rho_p",
+          "type": "float",
+          "role": "in",
+          "array_id": 5
+        },
+        {
+          "name": "dz_p",
+          "type": "float",
+          "role": "in",
+          "array_id": 6
+        },
+        {
+          "name": "zgrid",
+          "type": "float",
+          "role": "in",
+          "array_id": 7
+        },
+        {
+          "name": "w",
+          "type": "float",
+          "role": "in",
+          "array_id": 8
+        },
+        {
+          "name": "w_p",
+          "type": "float",
+          "role": "out"
+        },
+        {
+          "name": "z_p",
+          "type": "float",
+          "role": "out"
+        },
+        {
+          "name": "t2_p",
+          "type": "float",
+          "role": "out"
+        },
+        {
+          "name": "pres2_p",
+          "type": "float",
+          "role": "out"
+        },
+        {
+          "name": "pres_hyd_p",
+          "type": "float",
+          "role": "out"
+        },
+        {
+          "name": "pres2_hyd_p",
+          "type": "float",
+          "role": "out"
+        },
+        {
+          "name": "pres_hydd_p",
+          "type": "float",
+          "role": "out"
+        },
+        {
+          "name": "pres2_hydd_p",
+          "type": "float",
+          "role": "out"
+        },
+        {
+          "name": "psfc_p",
+          "type": "float",
+          "role": "out"
+        },
+        {
+          "name": "psfc_hyd_p",
+          "type": "float",
+          "role": "out"
+        },
+        {
+          "name": "psfc_hydd_p",
+          "type": "float",
+          "role": "out"
+        },
+        {
+          "name": "znu_p",
+          "type": "float",
+          "role": "out"
+        },
+        {
+          "name": "znu_hyd_p",
+          "type": "float",
+          "role": "out"
+        },
+        {
+          "name": "plrad",
+          "type": "float",
+          "role": "out"
+        },
+        {
+          "name": "invalid",
+          "type": "int",
+          "role": "passive_ptr"
+        }
+      ]
+    }
+  },
+  "project_edges_v841_f32": {
+    "stem": "mpas_couple_gen",
+    "meta": {
+      "name": "project_edges_v841_f32",
+      "tl_name": "project_edges_v841_f32_tl",
+      "ad_name": "project_edges_v841_f32_ad",
+      "args": [
+        {
+          "name": "nlev",
+          "type": "int",
+          "role": "passive_scalar"
+        },
+        {
+          "name": "ncells",
+          "type": "int",
+          "role": "passive_scalar"
+        },
+        {
+          "name": "nedges",
+          "type": "int",
+          "role": "passive_scalar"
+        },
+        {
+          "name": "cells",
+          "type": "int",
+          "role": "passive_ptr"
+        },
+        {
+          "name": "east",
+          "type": "float",
+          "role": "in",
+          "array_id": 0
+        },
+        {
+          "name": "north",
+          "type": "float",
+          "role": "in",
+          "array_id": 1
+        },
+        {
+          "name": "normal",
+          "type": "float",
+          "role": "in",
+          "array_id": 2
+        },
+        {
+          "name": "du",
+          "type": "float",
+          "role": "in",
+          "array_id": 3
+        },
+        {
+          "name": "dv",
+          "type": "float",
+          "role": "in",
+          "array_id": 4
+        },
+        {
+          "name": "rho_edge",
+          "type": "float",
+          "role": "in",
+          "array_id": 5
+        },
+        {
+          "name": "out_ru",
+          "type": "float",
+          "role": "out"
+        },
+        {
+          "name": "invalid",
+          "type": "int",
+          "role": "passive_ptr"
+        }
+      ]
+    }
+  },
+  "commit_wsm6_state_v841_f32": {
+    "stem": "mpas_couple_gen",
+    "meta": {
+      "name": "commit_wsm6_state_v841_f32",
+      "tl_name": "commit_wsm6_state_v841_f32_tl",
+      "ad_name": "commit_wsm6_state_v841_f32_ad",
+      "args": [
+        {
+          "name": "count",
+          "type": "int",
+          "role": "passive_scalar"
+        },
+        {
+          "name": "nspecies",
+          "type": "int",
+          "role": "passive_scalar"
+        },
+        {
+          "name": "candidate_rho_theta",
+          "type": "float",
+          "role": "in",
+          "array_id": 0
+        },
+        {
+          "name": "candidate_scalars",
+          "type": "float",
+          "role": "in",
+          "array_id": 1
+        },
+        {
+          "name": "rho_theta",
+          "type": "float",
+          "role": "out"
+        },
+        {
+          "name": "scalars",
+          "type": "float",
+          "role": "out"
+        }
+      ]
+    }
+  },
+  "acoustic_cofrz_v841": {
+    "stem": "mpas_acoustic_v841",
+    "meta": {
+      "name": "acoustic_cofrz_v841",
+      "tl_name": "acoustic_cofrz_v841_tl",
+      "ad_name": "acoustic_cofrz_v841_ad",
+      "args": [
+        {
+          "name": "nlev",
+          "type": "int",
+          "role": "passive_scalar"
+        },
+        {
+          "name": "rdzw",
+          "type": "float",
+          "role": "in",
+          "array_id": 0
+        },
+        {
+          "name": "cofrz",
+          "type": "float",
+          "role": "out"
+        }
+      ]
+    }
+  },
+  "acoustic_coefficients_v841": {
+    "stem": "mpas_acoustic_v841",
+    "meta": {
+      "name": "acoustic_coefficients_v841",
+      "tl_name": "acoustic_coefficients_v841_tl",
+      "ad_name": "acoustic_coefficients_v841_ad",
+      "args": [
+        {
+          "name": "nlev",
+          "type": "int",
+          "role": "passive_scalar"
+        },
+        {
+          "name": "ncells",
+          "type": "int",
+          "role": "passive_scalar"
+        },
+        {
+          "name": "dts",
+          "type": "float",
+          "role": "passive_scalar"
+        },
+        {
+          "name": "gravity",
+          "type": "float",
+          "role": "passive_scalar"
+        },
+        {
+          "name": "rgas",
+          "type": "float",
+          "role": "passive_scalar"
+        },
+        {
+          "name": "cp",
+          "type": "float",
+          "role": "passive_scalar"
+        },
+        {
+          "name": "zz",
+          "type": "float",
+          "role": "in",
+          "array_id": 0
+        },
+        {
+          "name": "cqw",
+          "type": "float",
+          "role": "in",
+          "array_id": 1
+        },
+        {
+          "name": "exner",
+          "type": "float",
+          "role": "in",
+          "array_id": 2
+        },
+        {
+          "name": "theta",
+          "type": "float",
+          "role": "in",
+          "array_id": 3
+        },
+        {
+          "name": "rho_base",
+          "type": "float",
+          "role": "in",
+          "array_id": 4
+        },
+        {
+          "name": "rtheta_base",
+          "type": "float",
+          "role": "in",
+          "array_id": 5
+        },
+        {
+          "name": "exner_base",
+          "type": "float",
+          "role": "in",
+          "array_id": 6
+        },
+        {
+          "name": "rtheta_p",
+          "type": "float",
+          "role": "in",
+          "array_id": 7
+        },
+        {
+          "name": "qtot",
+          "type": "float",
+          "role": "in",
+          "array_id": 8
+        },
+        {
+          "name": "rdzw",
+          "type": "float",
+          "role": "in",
+          "array_id": 9
+        },
+        {
+          "name": "fzm",
+          "type": "float",
+          "role": "in",
+          "array_id": 10
+        },
+        {
+          "name": "fzp",
+          "type": "float",
+          "role": "in",
+          "array_id": 11
+        },
+        {
+          "name": "rdzu",
+          "type": "float",
+          "role": "in",
+          "array_id": 12
+        },
+        {
+          "name": "etp",
+          "type": "float",
+          "role": "in",
+          "array_id": 13
+        },
+        {
+          "name": "ewp",
+          "type": "float",
+          "role": "in",
+          "array_id": 14
+        },
+        {
+          "name": "cofwr",
+          "type": "float",
+          "role": "out"
+        },
+        {
+          "name": "cofwz",
+          "type": "float",
+          "role": "out"
+        },
+        {
+          "name": "coftz",
+          "type": "float",
+          "role": "out"
+        },
+        {
+          "name": "cofwt",
+          "type": "float",
+          "role": "out"
+        },
+        {
+          "name": "cofrz",
+          "type": "float",
+          "role": "in",
+          "array_id": 15
+        },
+        {
+          "name": "a_tri",
+          "type": "float",
+          "role": "out"
+        },
+        {
+          "name": "b_tri",
+          "type": "float",
+          "role": "out"
+        },
+        {
+          "name": "c_tri",
+          "type": "float",
+          "role": "out"
+        },
+        {
+          "name": "alpha_tri",
+          "type": "float",
+          "role": "out"
+        },
+        {
+          "name": "gamma_tri",
+          "type": "float",
+          "role": "out"
+        },
+        {
+          "name": "singular",
+          "type": "int",
+          "role": "passive_ptr"
+        }
+      ]
+    }
+  },
+  "acoustic_ru_v841": {
+    "stem": "mpas_acoustic_v841",
+    "meta": {
+      "name": "acoustic_ru_v841",
+      "tl_name": "acoustic_ru_v841_tl",
+      "ad_name": "acoustic_ru_v841_ad",
+      "args": [
+        {
+          "name": "nlev",
+          "type": "int",
+          "role": "passive_scalar"
+        },
+        {
+          "name": "nedges",
+          "type": "int",
+          "role": "passive_scalar"
+        },
+        {
+          "name": "ncells",
+          "type": "int",
+          "role": "passive_scalar"
+        },
+        {
+          "name": "small_step",
+          "type": "int",
+          "role": "passive_scalar"
+        },
+        {
+          "name": "dts",
+          "type": "float",
+          "role": "passive_scalar"
+        },
+        {
+          "name": "gravity",
+          "type": "float",
+          "role": "passive_scalar"
+        },
+        {
+          "name": "rgas",
+          "type": "float",
+          "role": "passive_scalar"
+        },
+        {
+          "name": "cp",
+          "type": "float",
+          "role": "passive_scalar"
+        },
+        {
+          "name": "cells_on_edge",
+          "type": "int",
+          "role": "passive_ptr"
+        },
+        {
+          "name": "inv_dc_edge",
+          "type": "float",
+          "role": "in",
+          "array_id": 0
+        },
+        {
+          "name": "zz",
+          "type": "float",
+          "role": "in",
+          "array_id": 1
+        },
+        {
+          "name": "exner",
+          "type": "float",
+          "role": "in",
+          "array_id": 2
+        },
+        {
+          "name": "cqu",
+          "type": "float",
+          "role": "in",
+          "array_id": 3
+        },
+        {
+          "name": "zxu",
+          "type": "float",
+          "role": "in",
+          "array_id": 4
+        },
+        {
+          "name": "tend_ru",
+          "type": "float",
+          "role": "in",
+          "array_id": 5
+        },
+        {
+          "name": "rho_pp",
+          "type": "float",
+          "role": "in",
+          "array_id": 6
+        },
+        {
+          "name": "rtheta_pp",
+          "type": "float",
+          "role": "in",
+          "array_id": 7
+        },
+        {
+          "name": "ru_p",
+          "type": "float",
+          "role": "inout",
+          "array_id": 8
+        },
+        {
+          "name": "ru_avg",
+          "type": "float",
+          "role": "inout",
+          "array_id": 9
+        }
+      ]
+    }
+  },
+  "acoustic_rs_ts_v841": {
+    "stem": "mpas_acoustic_v841",
+    "meta": {
+      "name": "acoustic_rs_ts_v841",
+      "tl_name": "acoustic_rs_ts_v841_tl",
+      "ad_name": "acoustic_rs_ts_v841_ad",
+      "args": [
+        {
+          "name": "nlev",
+          "type": "int",
+          "role": "passive_scalar"
+        },
+        {
+          "name": "ncells",
+          "type": "int",
+          "role": "passive_scalar"
+        },
+        {
+          "name": "nedges",
+          "type": "int",
+          "role": "passive_scalar"
+        },
+        {
+          "name": "max_edges",
+          "type": "int",
+          "role": "passive_scalar"
+        },
+        {
+          "name": "dts",
+          "type": "float",
+          "role": "passive_scalar"
+        },
+        {
+          "name": "n_edges_on_cell",
+          "type": "int",
+          "role": "passive_ptr"
+        },
+        {
+          "name": "edges_on_cell",
+          "type": "int",
+          "role": "passive_ptr"
+        },
+        {
+          "name": "cells_on_edge",
+          "type": "int",
+          "role": "passive_ptr"
+        },
+        {
+          "name": "edge_sign_on_cell",
+          "type": "float",
+          "role": "in",
+          "array_id": 0
+        },
+        {
+          "name": "dv_edge",
+          "type": "float",
+          "role": "in",
+          "array_id": 1
+        },
+        {
+          "name": "inv_area_cell",
+          "type": "float",
+          "role": "in",
+          "array_id": 2
+        },
+        {
+          "name": "theta_m",
+          "type": "float",
+          "role": "in",
+          "array_id": 3
+        },
+        {
+          "name": "rdzw",
+          "type": "float",
+          "role": "in",
+          "array_id": 4
+        },
+        {
+          "name": "cofrz",
+          "type": "float",
+          "role": "in",
+          "array_id": 5
+        },
+        {
+          "name": "coftz",
+          "type": "float",
+          "role": "in",
+          "array_id": 6
+        },
+        {
+          "name": "ewm",
+          "type": "float",
+          "role": "in",
+          "array_id": 7
+        },
+        {
+          "name": "ru_p",
+          "type": "float",
+          "role": "in",
+          "array_id": 8
+        },
+        {
+          "name": "rw_p",
+          "type": "float",
+          "role": "in",
+          "array_id": 9
+        },
+        {
+          "name": "rho_pp",
+          "type": "float",
+          "role": "in",
+          "array_id": 10
+        },
+        {
+          "name": "rtheta_pp",
+          "type": "float",
+          "role": "in",
+          "array_id": 11
+        },
+        {
+          "name": "tend_rho",
+          "type": "float",
+          "role": "in",
+          "array_id": 12
+        },
+        {
+          "name": "tend_rt",
+          "type": "float",
+          "role": "in",
+          "array_id": 13
+        },
+        {
+          "name": "rs",
+          "type": "float",
+          "role": "out"
+        },
+        {
+          "name": "ts",
+          "type": "float",
+          "role": "out"
+        }
+      ]
+    }
+  },
+  "acoustic_column_solve_v841": {
+    "stem": "mpas_acoustic_v841",
+    "meta": {
+      "name": "acoustic_column_solve_v841",
+      "tl_name": "acoustic_column_solve_v841_tl",
+      "ad_name": "acoustic_column_solve_v841_ad",
+      "args": [
+        {
+          "name": "nlev",
+          "type": "int",
+          "role": "passive_scalar"
+        },
+        {
+          "name": "ncells",
+          "type": "int",
+          "role": "passive_scalar"
+        },
+        {
+          "name": "dts",
+          "type": "float",
+          "role": "passive_scalar"
+        },
+        {
+          "name": "zz",
+          "type": "float",
+          "role": "in",
+          "array_id": 0
+        },
+        {
+          "name": "rho_zz",
+          "type": "float",
+          "role": "in",
+          "array_id": 1
+        },
+        {
+          "name": "fzm",
+          "type": "float",
+          "role": "in",
+          "array_id": 2
+        },
+        {
+          "name": "fzp",
+          "type": "float",
+          "role": "in",
+          "array_id": 3
+        },
+        {
+          "name": "rdzw",
+          "type": "float",
+          "role": "in",
+          "array_id": 4
+        },
+        {
+          "name": "dss",
+          "type": "float",
+          "role": "in",
+          "array_id": 5
+        },
+        {
+          "name": "w",
+          "type": "float",
+          "role": "in",
+          "array_id": 6
+        },
+        {
+          "name": "rw",
+          "type": "float",
+          "role": "in",
+          "array_id": 7
+        },
+        {
+          "name": "rw_save",
+          "type": "float",
+          "role": "in",
+          "array_id": 8
+        },
+        {
+          "name": "tend_rw",
+          "type": "float",
+          "role": "in",
+          "array_id": 9
+        },
+        {
+          "name": "rs",
+          "type": "float",
+          "role": "in",
+          "array_id": 10
+        },
+        {
+          "name": "ts",
+          "type": "float",
+          "role": "in",
+          "array_id": 11
+        },
+        {
+          "name": "cofwr",
+          "type": "float",
+          "role": "in",
+          "array_id": 12
+        },
+        {
+          "name": "cofwz",
+          "type": "float",
+          "role": "in",
+          "array_id": 13
+        },
+        {
+          "name": "coftz",
+          "type": "float",
+          "role": "in",
+          "array_id": 14
+        },
+        {
+          "name": "cofwt",
+          "type": "float",
+          "role": "in",
+          "array_id": 15
+        },
+        {
+          "name": "cofrz",
+          "type": "float",
+          "role": "in",
+          "array_id": 16
+        },
+        {
+          "name": "a_tri",
+          "type": "float",
+          "role": "in",
+          "array_id": 17
+        },
+        {
+          "name": "alpha_tri",
+          "type": "float",
+          "role": "in",
+          "array_id": 18
+        },
+        {
+          "name": "gamma_tri",
+          "type": "float",
+          "role": "in",
+          "array_id": 19
+        },
+        {
+          "name": "etp",
+          "type": "float",
+          "role": "in",
+          "array_id": 20
+        },
+        {
+          "name": "etm",
+          "type": "float",
+          "role": "in",
+          "array_id": 21
+        },
+        {
+          "name": "ewp",
+          "type": "float",
+          "role": "in",
+          "array_id": 22
+        },
+        {
+          "name": "ewm",
+          "type": "float",
+          "role": "in",
+          "array_id": 23
+        },
+        {
+          "name": "rw_p",
+          "type": "float",
+          "role": "inout",
+          "array_id": 24
+        },
+        {
+          "name": "rho_pp",
+          "type": "float",
+          "role": "inout",
+          "array_id": 25
+        },
+        {
+          "name": "rtheta_pp",
+          "type": "float",
+          "role": "inout",
+          "array_id": 26
+        },
+        {
+          "name": "ww_avg",
+          "type": "float",
+          "role": "inout",
+          "array_id": 27
+        }
+      ]
+    }
+  },
+  "acoustic_column_pre_v841": {
+    "stem": "mpas_acoustic_v841",
+    "meta": {
+      "name": "acoustic_column_pre_v841",
+      "tl_name": "acoustic_column_pre_v841_tl",
+      "ad_name": "acoustic_column_pre_v841_ad",
+      "args": [
+        {
+          "name": "nlev",
+          "type": "int",
+          "role": "passive_scalar"
+        },
+        {
+          "name": "ncells",
+          "type": "int",
+          "role": "passive_scalar"
+        },
+        {
+          "name": "dts",
+          "type": "float",
+          "role": "passive_scalar"
+        },
+        {
+          "name": "zz",
+          "type": "float",
+          "role": "in",
+          "array_id": 0
+        },
+        {
+          "name": "tend_rw",
+          "type": "float",
+          "role": "in",
+          "array_id": 1
+        },
+        {
+          "name": "rs",
+          "type": "float",
+          "role": "in",
+          "array_id": 2
+        },
+        {
+          "name": "ts",
+          "type": "float",
+          "role": "in",
+          "array_id": 3
+        },
+        {
+          "name": "cofwr",
+          "type": "float",
+          "role": "in",
+          "array_id": 4
+        },
+        {
+          "name": "cofwz",
+          "type": "float",
+          "role": "in",
+          "array_id": 5
+        },
+        {
+          "name": "cofwt",
+          "type": "float",
+          "role": "in",
+          "array_id": 6
+        },
+        {
+          "name": "etp",
+          "type": "float",
+          "role": "in",
+          "array_id": 7
+        },
+        {
+          "name": "etm",
+          "type": "float",
+          "role": "in",
+          "array_id": 8
+        },
+        {
+          "name": "ewm",
+          "type": "float",
+          "role": "in",
+          "array_id": 9
+        },
+        {
+          "name": "rw_p",
+          "type": "float",
+          "role": "inout",
+          "array_id": 10
+        },
+        {
+          "name": "rho_pp",
+          "type": "float",
+          "role": "in",
+          "array_id": 11
+        },
+        {
+          "name": "rtheta_pp",
+          "type": "float",
+          "role": "in",
+          "array_id": 12
+        },
+        {
+          "name": "ww_avg",
+          "type": "float",
+          "role": "inout",
+          "array_id": 13
+        }
+      ]
+    }
+  },
+  "acoustic_column_sweep_v841": {
+    "stem": "mpas_acoustic_v841",
+    "meta": {
+      "name": "acoustic_column_sweep_v841",
+      "tl_name": "acoustic_column_sweep_v841_tl",
+      "ad_name": "acoustic_column_sweep_v841_ad",
+      "args": [
+        {
+          "name": "nlev",
+          "type": "int",
+          "role": "passive_scalar"
+        },
+        {
+          "name": "ncells",
+          "type": "int",
+          "role": "passive_scalar"
+        },
+        {
+          "name": "dts",
+          "type": "float",
+          "role": "passive_scalar"
+        },
+        {
+          "name": "a_tri",
+          "type": "float",
+          "role": "in",
+          "array_id": 0
+        },
+        {
+          "name": "alpha_tri",
+          "type": "float",
+          "role": "in",
+          "array_id": 1
+        },
+        {
+          "name": "gamma_tri",
+          "type": "float",
+          "role": "in",
+          "array_id": 2
+        },
+        {
+          "name": "rw_p",
+          "type": "float",
+          "role": "inout",
+          "array_id": 3
+        }
+      ]
+    }
+  },
+  "acoustic_column_post_w_v841": {
+    "stem": "mpas_acoustic_v841",
+    "meta": {
+      "name": "acoustic_column_post_w_v841",
+      "tl_name": "acoustic_column_post_w_v841_tl",
+      "ad_name": "acoustic_column_post_w_v841_ad",
+      "args": [
+        {
+          "name": "nlev",
+          "type": "int",
+          "role": "passive_scalar"
+        },
+        {
+          "name": "ncells",
+          "type": "int",
+          "role": "passive_scalar"
+        },
+        {
+          "name": "dts",
+          "type": "float",
+          "role": "passive_scalar"
+        },
+        {
+          "name": "zz",
+          "type": "float",
+          "role": "in",
+          "array_id": 0
+        },
+        {
+          "name": "rho_zz",
+          "type": "float",
+          "role": "in",
+          "array_id": 1
+        },
+        {
+          "name": "fzm",
+          "type": "float",
+          "role": "in",
+          "array_id": 2
+        },
+        {
+          "name": "fzp",
+          "type": "float",
+          "role": "in",
+          "array_id": 3
+        },
+        {
+          "name": "dss",
+          "type": "float",
+          "role": "in",
+          "array_id": 4
+        },
+        {
+          "name": "w",
+          "type": "float",
+          "role": "in",
+          "array_id": 5
+        },
+        {
+          "name": "rw",
+          "type": "float",
+          "role": "in",
+          "array_id": 6
+        },
+        {
+          "name": "rw_save",
+          "type": "float",
+          "role": "in",
+          "array_id": 7
+        },
+        {
+          "name": "ewp",
+          "type": "float",
+          "role": "in",
+          "array_id": 8
+        },
+        {
+          "name": "rw_p",
+          "type": "float",
+          "role": "inout",
+          "array_id": 9
+        },
+        {
+          "name": "ww_avg",
+          "type": "float",
+          "role": "inout",
+          "array_id": 10
+        }
+      ]
+    }
+  },
+  "acoustic_column_post_rt_v841": {
+    "stem": "mpas_acoustic_v841",
+    "meta": {
+      "name": "acoustic_column_post_rt_v841",
+      "tl_name": "acoustic_column_post_rt_v841_tl",
+      "ad_name": "acoustic_column_post_rt_v841_ad",
+      "args": [
+        {
+          "name": "nlev",
+          "type": "int",
+          "role": "passive_scalar"
+        },
+        {
+          "name": "ncells",
+          "type": "int",
+          "role": "passive_scalar"
+        },
+        {
+          "name": "dts",
+          "type": "float",
+          "role": "passive_scalar"
+        },
+        {
+          "name": "rdzw",
+          "type": "float",
+          "role": "in",
+          "array_id": 0
+        },
+        {
+          "name": "rs",
+          "type": "float",
+          "role": "in",
+          "array_id": 1
+        },
+        {
+          "name": "ts",
+          "type": "float",
+          "role": "in",
+          "array_id": 2
+        },
+        {
+          "name": "coftz",
+          "type": "float",
+          "role": "in",
+          "array_id": 3
+        },
+        {
+          "name": "cofrz",
+          "type": "float",
+          "role": "in",
+          "array_id": 4
+        },
+        {
+          "name": "ewp",
+          "type": "float",
+          "role": "in",
+          "array_id": 5
+        },
+        {
+          "name": "rw_p",
+          "type": "float",
+          "role": "in",
+          "array_id": 6
+        },
+        {
+          "name": "rho_pp",
+          "type": "float",
+          "role": "out"
+        },
+        {
+          "name": "rtheta_pp",
+          "type": "float",
+          "role": "out"
+        }
+      ]
+    }
+  },
+  "acoustic_rs_ts_chunk_v841": {
+    "stem": "mpas_acoustic_v841",
+    "meta": {
+      "name": "acoustic_rs_ts_chunk_v841",
+      "tl_name": "acoustic_rs_ts_chunk_v841_tl",
+      "ad_name": "acoustic_rs_ts_chunk_v841_ad",
+      "args": [
+        {
+          "name": "nlev",
+          "type": "int",
+          "role": "passive_scalar"
+        },
+        {
+          "name": "ncells",
+          "type": "int",
+          "role": "passive_scalar"
+        },
+        {
+          "name": "nedges",
+          "type": "int",
+          "role": "passive_scalar"
+        },
+        {
+          "name": "max_edges",
+          "type": "int",
+          "role": "passive_scalar"
+        },
+        {
+          "name": "dts",
+          "type": "float",
+          "role": "passive_scalar"
+        },
+        {
+          "name": "n_edges_on_cell",
+          "type": "int",
+          "role": "passive_ptr"
+        },
+        {
+          "name": "edges_on_cell",
+          "type": "int",
+          "role": "passive_ptr"
+        },
+        {
+          "name": "cells_on_edge",
+          "type": "int",
+          "role": "passive_ptr"
+        },
+        {
+          "name": "edge_sign_on_cell",
+          "type": "float",
+          "role": "in",
+          "array_id": 0
+        },
+        {
+          "name": "dv_edge",
+          "type": "float",
+          "role": "in",
+          "array_id": 1
+        },
+        {
+          "name": "inv_area_cell",
+          "type": "float",
+          "role": "in",
+          "array_id": 2
+        },
+        {
+          "name": "theta_m",
+          "type": "float",
+          "role": "in",
+          "array_id": 3
+        },
+        {
+          "name": "rdzw",
+          "type": "float",
+          "role": "in",
+          "array_id": 4
+        },
+        {
+          "name": "cofrz",
+          "type": "float",
+          "role": "in",
+          "array_id": 5
+        },
+        {
+          "name": "coftz",
+          "type": "float",
+          "role": "in",
+          "array_id": 6
+        },
+        {
+          "name": "ewm",
+          "type": "float",
+          "role": "in",
+          "array_id": 7
+        },
+        {
+          "name": "ru_p",
+          "type": "float",
+          "role": "in",
+          "array_id": 8
+        },
+        {
+          "name": "rw_p",
+          "type": "float",
+          "role": "in",
+          "array_id": 9
+        },
+        {
+          "name": "rho_pp",
+          "type": "float",
+          "role": "in",
+          "array_id": 10
+        },
+        {
+          "name": "rtheta_pp",
+          "type": "float",
+          "role": "in",
+          "array_id": 11
+        },
+        {
+          "name": "tend_rho",
+          "type": "float",
+          "role": "in",
+          "array_id": 12
+        },
+        {
+          "name": "tend_rt",
+          "type": "float",
+          "role": "in",
+          "array_id": 13
+        },
+        {
+          "name": "rs",
+          "type": "float",
+          "role": "out"
+        },
+        {
+          "name": "ts",
+          "type": "float",
+          "role": "out"
+        },
+        {
+          "name": "lpt",
+          "type": "int",
+          "role": "passive_scalar"
+        }
+      ]
+    }
+  },
+  "tendency_w_to_omega": {
+    "stem": "mpas_acoustic",
+    "meta": {
+      "name": "tendency_w_to_omega",
+      "tl_name": "tendency_w_to_omega_tl",
+      "ad_name": "tendency_w_to_omega_ad",
+      "args": [
+        {
+          "name": "nlev",
+          "type": "int",
+          "role": "passive_scalar"
+        },
+        {
+          "name": "ncells",
+          "type": "int",
+          "role": "passive_scalar"
+        },
+        {
+          "name": "nedges",
+          "type": "int",
+          "role": "passive_scalar"
+        },
+        {
+          "name": "max_edges",
+          "type": "int",
+          "role": "passive_scalar"
+        },
+        {
+          "name": "n_edges_on_cell",
+          "type": "int",
+          "role": "passive_ptr"
+        },
+        {
+          "name": "edges_on_cell",
+          "type": "int",
+          "role": "passive_ptr"
+        },
+        {
+          "name": "edge_sign_on_cell",
+          "type": "float",
+          "role": "in",
+          "array_id": 0
+        },
+        {
+          "name": "u_tendency",
+          "type": "float",
+          "role": "in",
+          "array_id": 1
+        },
+        {
+          "name": "fzm",
+          "type": "float",
+          "role": "in",
+          "array_id": 2
+        },
+        {
+          "name": "fzp",
+          "type": "float",
+          "role": "in",
+          "array_id": 3
+        },
+        {
+          "name": "zz",
+          "type": "float",
+          "role": "in",
+          "array_id": 4
+        },
+        {
+          "name": "zb",
+          "type": "float",
+          "role": "in",
+          "array_id": 5
+        },
+        {
+          "name": "zb3",
+          "type": "float",
+          "role": "in",
+          "array_id": 6
+        },
+        {
+          "name": "omega_tendency",
+          "type": "float",
+          "role": "inout",
+          "array_id": 7
+        }
+      ]
+    }
+  },
+  "vertical_u_flux_f32": {
+    "stem": "mpas_driver_main",
+    "meta": {
+      "name": "vertical_u_flux_f32",
+      "tl_name": "vertical_u_flux_f32_tl",
+      "ad_name": "vertical_u_flux_f32_ad",
+      "args": [
+        {
+          "name": "nlev",
+          "type": "int",
+          "role": "passive_scalar"
+        },
+        {
+          "name": "ncells",
+          "type": "int",
+          "role": "passive_scalar"
+        },
+        {
+          "name": "nedges",
+          "type": "int",
+          "role": "passive_scalar"
+        },
+        {
+          "name": "u",
+          "type": "float",
+          "role": "in",
+          "array_id": 0
+        },
+        {
+          "name": "rw",
+          "type": "float",
+          "role": "in",
+          "array_id": 1
+        },
+        {
+          "name": "cells_on_edge",
+          "type": "int",
+          "role": "passive_ptr"
+        },
+        {
+          "name": "fzm",
+          "type": "float",
+          "role": "in",
+          "array_id": 2
+        },
+        {
+          "name": "fzp",
+          "type": "float",
+          "role": "in",
+          "array_id": 3
+        },
+        {
+          "name": "flux",
+          "type": "float",
+          "role": "out"
+        }
+      ]
+    }
+  },
+  "vertical_u_finish_f32": {
+    "stem": "mpas_driver_main",
+    "meta": {
+      "name": "vertical_u_finish_f32",
+      "tl_name": "vertical_u_finish_f32_tl",
+      "ad_name": "vertical_u_finish_f32_ad",
+      "args": [
+        {
+          "name": "nlev",
+          "type": "int",
+          "role": "passive_scalar"
+        },
+        {
+          "name": "nedges",
+          "type": "int",
+          "role": "passive_scalar"
+        },
+        {
+          "name": "rdzw",
+          "type": "float",
+          "role": "in",
+          "array_id": 0
+        },
+        {
+          "name": "flux",
+          "type": "float",
+          "role": "in",
+          "array_id": 1
+        },
+        {
+          "name": "result",
+          "type": "float",
+          "role": "out"
+        }
+      ]
+    }
+  },
+  "theta_edge_flux_f32": {
+    "stem": "mpas_driver_main",
+    "meta": {
+      "name": "theta_edge_flux_f32",
+      "tl_name": "theta_edge_flux_f32_tl",
+      "ad_name": "theta_edge_flux_f32_ad",
+      "args": [
+        {
+          "name": "nlev",
+          "type": "int",
+          "role": "passive_scalar"
+        },
+        {
+          "name": "ncells",
+          "type": "int",
+          "role": "passive_scalar"
+        },
+        {
+          "name": "nedges",
+          "type": "int",
+          "role": "passive_scalar"
+        },
+        {
+          "name": "width",
+          "type": "int",
+          "role": "passive_scalar"
+        },
+        {
+          "name": "rk_step",
+          "type": "int",
+          "role": "passive_scalar"
+        },
+        {
+          "name": "coefficient",
+          "type": "float",
+          "role": "passive_scalar"
+        },
+        {
+          "name": "theta",
+          "type": "float",
+          "role": "in",
+          "array_id": 0
+        },
+        {
+          "name": "theta_saved",
+          "type": "float",
+          "role": "in",
+          "array_id": 1
+        },
+        {
+          "name": "ru",
+          "type": "float",
+          "role": "in",
+          "array_id": 2
+        },
+        {
+          "name": "ru_saved",
+          "type": "float",
+          "role": "in",
+          "array_id": 3
+        },
+        {
+          "name": "dv_edge",
+          "type": "float",
+          "role": "in",
+          "array_id": 4
+        },
+        {
+          "name": "cells_on_edge",
+          "type": "int",
+          "role": "passive_ptr"
+        },
+        {
+          "name": "adv",
+          "type": "float",
+          "role": "in",
+          "array_id": 5
+        },
+        {
+          "name": "adv3",
+          "type": "float",
+          "role": "in",
+          "array_id": 6
+        },
+        {
+          "name": "n_adv",
+          "type": "int",
+          "role": "passive_ptr"
+        },
+        {
+          "name": "adv_cells",
+          "type": "int",
+          "role": "passive_ptr"
+        },
+        {
+          "name": "flux",
+          "type": "float",
+          "role": "out"
+        }
+      ]
+    }
+  },
+  "theta_vertical_flux_f32": {
+    "stem": "mpas_driver_main",
+    "meta": {
+      "name": "theta_vertical_flux_f32",
+      "tl_name": "theta_vertical_flux_f32_tl",
+      "ad_name": "theta_vertical_flux_f32_ad",
+      "args": [
+        {
+          "name": "nlev",
+          "type": "int",
+          "role": "passive_scalar"
+        },
+        {
+          "name": "ncells",
+          "type": "int",
+          "role": "passive_scalar"
+        },
+        {
+          "name": "coefficient",
+          "type": "float",
+          "role": "passive_scalar"
+        },
+        {
+          "name": "theta",
+          "type": "float",
+          "role": "in",
+          "array_id": 0
+        },
+        {
+          "name": "theta_saved",
+          "type": "float",
+          "role": "in",
+          "array_id": 1
+        },
+        {
+          "name": "rw",
+          "type": "float",
+          "role": "in",
+          "array_id": 2
+        },
+        {
+          "name": "rw_saved",
+          "type": "float",
+          "role": "in",
+          "array_id": 3
+        },
+        {
+          "name": "fzm",
+          "type": "float",
+          "role": "in",
+          "array_id": 4
+        },
+        {
+          "name": "fzp",
+          "type": "float",
+          "role": "in",
+          "array_id": 5
+        },
+        {
+          "name": "flux",
+          "type": "float",
+          "role": "out"
+        }
+      ]
+    }
+  },
+  "w_edge_flux_f32": {
+    "stem": "mpas_driver_main",
+    "meta": {
+      "name": "w_edge_flux_f32",
+      "tl_name": "w_edge_flux_f32_tl",
+      "ad_name": "w_edge_flux_f32_ad",
+      "args": [
+        {
+          "name": "nlev",
+          "type": "int",
+          "role": "passive_scalar"
+        },
+        {
+          "name": "ncells",
+          "type": "int",
+          "role": "passive_scalar"
+        },
+        {
+          "name": "nedges",
+          "type": "int",
+          "role": "passive_scalar"
+        },
+        {
+          "name": "width",
+          "type": "int",
+          "role": "passive_scalar"
+        },
+        {
+          "name": "coefficient",
+          "type": "float",
+          "role": "passive_scalar"
+        },
+        {
+          "name": "w",
+          "type": "float",
+          "role": "in",
+          "array_id": 0
+        },
+        {
+          "name": "ru",
+          "type": "float",
+          "role": "in",
+          "array_id": 1
+        },
+        {
+          "name": "fzm",
+          "type": "float",
+          "role": "in",
+          "array_id": 2
+        },
+        {
+          "name": "fzp",
+          "type": "float",
+          "role": "in",
+          "array_id": 3
+        },
+        {
+          "name": "adv",
+          "type": "float",
+          "role": "in",
+          "array_id": 4
+        },
+        {
+          "name": "adv3",
+          "type": "float",
+          "role": "in",
+          "array_id": 5
+        },
+        {
+          "name": "n_adv",
+          "type": "int",
+          "role": "passive_ptr"
+        },
+        {
+          "name": "adv_cells",
+          "type": "int",
+          "role": "passive_ptr"
+        },
+        {
+          "name": "flux",
+          "type": "float",
+          "role": "out"
+        }
+      ]
+    }
+  },
+  "theta_edge_flux_hoist_f32": {
+    "stem": "mpas_driver_main",
+    "meta": {
+      "name": "theta_edge_flux_hoist_f32",
+      "tl_name": "theta_edge_flux_hoist_f32_tl",
+      "ad_name": "theta_edge_flux_hoist_f32_ad",
+      "args": [
+        {
+          "name": "nlev",
+          "type": "int",
+          "role": "passive_scalar"
+        },
+        {
+          "name": "ncells",
+          "type": "int",
+          "role": "passive_scalar"
+        },
+        {
+          "name": "nedges",
+          "type": "int",
+          "role": "passive_scalar"
+        },
+        {
+          "name": "width",
+          "type": "int",
+          "role": "passive_scalar"
+        },
+        {
+          "name": "rk_step",
+          "type": "int",
+          "role": "passive_scalar"
+        },
+        {
+          "name": "coefficient",
+          "type": "float",
+          "role": "passive_scalar"
+        },
+        {
+          "name": "theta",
+          "type": "float",
+          "role": "in",
+          "array_id": 0
+        },
+        {
+          "name": "theta_saved",
+          "type": "float",
+          "role": "in",
+          "array_id": 1
+        },
+        {
+          "name": "ru",
+          "type": "float",
+          "role": "in",
+          "array_id": 2
+        },
+        {
+          "name": "ru_saved",
+          "type": "float",
+          "role": "in",
+          "array_id": 3
+        },
+        {
+          "name": "dv_edge",
+          "type": "float",
+          "role": "in",
+          "array_id": 4
+        },
+        {
+          "name": "cells_on_edge",
+          "type": "int",
+          "role": "passive_ptr"
+        },
+        {
+          "name": "adv",
+          "type": "float",
+          "role": "in",
+          "array_id": 5
+        },
+        {
+          "name": "adv3",
+          "type": "float",
+          "role": "in",
+          "array_id": 6
+        },
+        {
+          "name": "n_adv",
+          "type": "int",
+          "role": "passive_ptr"
+        },
+        {
+          "name": "adv_cells",
+          "type": "int",
+          "role": "passive_ptr"
+        },
+        {
+          "name": "flux",
+          "type": "float",
+          "role": "out"
+        },
+        {
+          "name": "lpt",
+          "type": "int",
+          "role": "passive_scalar"
+        }
+      ]
+    }
+  },
+  "w_edge_flux_hoist_f32": {
+    "stem": "mpas_driver_main",
+    "meta": {
+      "name": "w_edge_flux_hoist_f32",
+      "tl_name": "w_edge_flux_hoist_f32_tl",
+      "ad_name": "w_edge_flux_hoist_f32_ad",
+      "args": [
+        {
+          "name": "nlev",
+          "type": "int",
+          "role": "passive_scalar"
+        },
+        {
+          "name": "ncells",
+          "type": "int",
+          "role": "passive_scalar"
+        },
+        {
+          "name": "nedges",
+          "type": "int",
+          "role": "passive_scalar"
+        },
+        {
+          "name": "width",
+          "type": "int",
+          "role": "passive_scalar"
+        },
+        {
+          "name": "coefficient",
+          "type": "float",
+          "role": "passive_scalar"
+        },
+        {
+          "name": "w",
+          "type": "float",
+          "role": "in",
+          "array_id": 0
+        },
+        {
+          "name": "ru",
+          "type": "float",
+          "role": "in",
+          "array_id": 1
+        },
+        {
+          "name": "fzm",
+          "type": "float",
+          "role": "in",
+          "array_id": 2
+        },
+        {
+          "name": "fzp",
+          "type": "float",
+          "role": "in",
+          "array_id": 3
+        },
+        {
+          "name": "adv",
+          "type": "float",
+          "role": "in",
+          "array_id": 4
+        },
+        {
+          "name": "adv3",
+          "type": "float",
+          "role": "in",
+          "array_id": 5
+        },
+        {
+          "name": "n_adv",
+          "type": "int",
+          "role": "passive_ptr"
+        },
+        {
+          "name": "adv_cells",
+          "type": "int",
+          "role": "passive_ptr"
+        },
+        {
+          "name": "flux",
+          "type": "float",
+          "role": "out"
+        },
+        {
+          "name": "lpt",
+          "type": "int",
+          "role": "passive_scalar"
+        }
+      ]
+    }
+  },
+  "w_vertical_flux_f32": {
+    "stem": "mpas_driver_main",
+    "meta": {
+      "name": "w_vertical_flux_f32",
+      "tl_name": "w_vertical_flux_f32_tl",
+      "ad_name": "w_vertical_flux_f32_ad",
+      "args": [
+        {
+          "name": "nlev",
+          "type": "int",
+          "role": "passive_scalar"
+        },
+        {
+          "name": "ncells",
+          "type": "int",
+          "role": "passive_scalar"
+        },
+        {
+          "name": "w",
+          "type": "float",
+          "role": "in",
+          "array_id": 0
+        },
+        {
+          "name": "rw",
+          "type": "float",
+          "role": "in",
+          "array_id": 1
+        },
+        {
+          "name": "flux",
+          "type": "float",
+          "role": "out"
+        }
+      ]
+    }
+  },
+  "add_inplace_f32": {
+    "stem": "mpas_driver_main",
+    "meta": {
+      "name": "add_inplace_f32",
+      "tl_name": "add_inplace_f32_tl",
+      "ad_name": "add_inplace_f32_ad",
+      "args": [
+        {
+          "name": "nlevels",
+          "type": "int",
+          "role": "passive_scalar"
+        },
+        {
+          "name": "nowners",
+          "type": "int",
+          "role": "passive_scalar"
+        },
+        {
+          "name": "increment",
+          "type": "float",
+          "role": "in",
+          "array_id": 0
+        },
+        {
+          "name": "target",
+          "type": "float",
+          "role": "inout",
+          "array_id": 1
+        }
+      ]
+    }
+  },
+  "add_pair_inplace_f32": {
+    "stem": "mpas_driver_main",
+    "meta": {
+      "name": "add_pair_inplace_f32",
+      "tl_name": "add_pair_inplace_f32_tl",
+      "ad_name": "add_pair_inplace_f32_ad",
+      "args": [
+        {
+          "name": "nlevels",
+          "type": "int",
+          "role": "passive_scalar"
+        },
+        {
+          "name": "nowners",
+          "type": "int",
+          "role": "passive_scalar"
+        },
+        {
+          "name": "first",
+          "type": "float",
+          "role": "in",
+          "array_id": 0
+        },
+        {
+          "name": "second",
+          "type": "float",
+          "role": "in",
+          "array_id": 1
+        },
+        {
+          "name": "target",
+          "type": "float",
+          "role": "inout",
+          "array_id": 2
+        }
+      ]
+    }
+  },
+  "recover_cells_f32": {
+    "stem": "mpas_driver_main",
+    "meta": {
+      "name": "recover_cells_f32",
+      "tl_name": "recover_cells_f32_tl",
+      "ad_name": "recover_cells_f32_ad",
+      "args": [
+        {
+          "name": "nlev",
+          "type": "int",
+          "role": "passive_scalar"
+        },
+        {
+          "name": "ncells",
+          "type": "int",
+          "role": "passive_scalar"
+        },
+        {
+          "name": "stage",
+          "type": "int",
+          "role": "passive_scalar"
+        },
+        {
+          "name": "native_gnu_powf",
+          "type": "int",
+          "role": "passive_scalar"
+        },
+        {
+          "name": "rgas",
+          "type": "float",
+          "role": "passive_scalar"
+        },
+        {
+          "name": "cp",
+          "type": "float",
+          "role": "passive_scalar"
+        },
+        {
+          "name": "p0",
+          "type": "float",
+          "role": "passive_scalar"
+        },
+        {
+          "name": "rho_p_saved",
+          "type": "float",
+          "role": "in",
+          "array_id": 0
+        },
+        {
+          "name": "rtheta_p_saved",
+          "type": "float",
+          "role": "in",
+          "array_id": 1
+        },
+        {
+          "name": "rho_pp",
+          "type": "float",
+          "role": "in",
+          "array_id": 2
+        },
+        {
+          "name": "rtheta_pp",
+          "type": "float",
+          "role": "in",
+          "array_id": 3
+        },
+        {
+          "name": "has_diabatic",
+          "type": "int",
+          "role": "passive_scalar"
+        },
+        {
+          "name": "dt",
+          "type": "float",
+          "role": "passive_scalar"
+        },
+        {
+          "name": "diabatic_theta",
+          "type": "float",
+          "role": "in",
+          "array_id": 4
+        },
+        {
+          "name": "rho_base",
+          "type": "float",
+          "role": "in",
+          "array_id": 5
+        },
+        {
+          "name": "rtheta_base",
+          "type": "float",
+          "role": "in",
+          "array_id": 6
+        },
+        {
+          "name": "exner_base",
+          "type": "float",
+          "role": "in",
+          "array_id": 7
+        },
+        {
+          "name": "zz",
+          "type": "float",
+          "role": "in",
+          "array_id": 8
+        },
+        {
+          "name": "exner_saved",
+          "type": "float",
+          "role": "in",
+          "array_id": 9
+        },
+        {
+          "name": "pressure_p_saved",
+          "type": "float",
+          "role": "in",
+          "array_id": 10
+        },
+        {
+          "name": "rho",
+          "type": "float",
+          "role": "out"
+        },
+        {
+          "name": "rtheta",
+          "type": "float",
+          "role": "out"
+        },
+        {
+          "name": "rho_p",
+          "type": "float",
+          "role": "out"
+        },
+        {
+          "name": "rtheta_p",
+          "type": "float",
+          "role": "out"
+        },
+        {
+          "name": "theta",
+          "type": "float",
+          "role": "out"
+        },
+        {
+          "name": "exner",
+          "type": "float",
+          "role": "out"
+        },
+        {
+          "name": "pressure_p",
+          "type": "float",
+          "role": "out"
+        }
+      ]
+    }
+  },
+  "recover_edges_f32": {
+    "stem": "mpas_driver_main",
+    "meta": {
+      "name": "recover_edges_f32",
+      "tl_name": "recover_edges_f32_tl",
+      "ad_name": "recover_edges_f32_ad",
+      "args": [
+        {
+          "name": "nlev",
+          "type": "int",
+          "role": "passive_scalar"
+        },
+        {
+          "name": "nedges",
+          "type": "int",
+          "role": "passive_scalar"
+        },
+        {
+          "name": "acoustic_steps",
+          "type": "int",
+          "role": "passive_scalar"
+        },
+        {
+          "name": "ru_saved",
+          "type": "float",
+          "role": "in",
+          "array_id": 0
+        },
+        {
+          "name": "ru_p",
+          "type": "float",
+          "role": "in",
+          "array_id": 1
+        },
+        {
+          "name": "ru_avg_p",
+          "type": "float",
+          "role": "in",
+          "array_id": 2
+        },
+        {
+          "name": "ru",
+          "type": "float",
+          "role": "out"
+        },
+        {
+          "name": "flux_u",
+          "type": "float",
+          "role": "out"
+        }
+      ]
+    }
+  },
+  "recover_interfaces_f32": {
+    "stem": "mpas_driver_main",
+    "meta": {
+      "name": "recover_interfaces_f32",
+      "tl_name": "recover_interfaces_f32_tl",
+      "ad_name": "recover_interfaces_f32_ad",
+      "args": [
+        {
+          "name": "nlev",
+          "type": "int",
+          "role": "passive_scalar"
+        },
+        {
+          "name": "ncells",
+          "type": "int",
+          "role": "passive_scalar"
+        },
+        {
+          "name": "acoustic_steps",
+          "type": "int",
+          "role": "passive_scalar"
+        },
+        {
+          "name": "rw_saved",
+          "type": "float",
+          "role": "in",
+          "array_id": 0
+        },
+        {
+          "name": "rw_p",
+          "type": "float",
+          "role": "in",
+          "array_id": 1
+        },
+        {
+          "name": "ww_avg_p",
+          "type": "float",
+          "role": "in",
+          "array_id": 2
+        },
+        {
+          "name": "rw",
+          "type": "float",
+          "role": "out"
+        },
+        {
+          "name": "flux_w",
+          "type": "float",
+          "role": "out"
+        }
+      ]
+    }
+  },
+  "moist_cell_coefficients_v841_f32": {
+    "stem": "mpas_driver_phys",
+    "meta": {
+      "name": "moist_cell_coefficients_v841_f32",
+      "tl_name": "moist_cell_coefficients_v841_f32_tl",
+      "ad_name": "moist_cell_coefficients_v841_f32_ad",
+      "args": [
+        {
+          "name": "nlev",
+          "type": "int",
+          "role": "passive_scalar"
+        },
+        {
+          "name": "ncells",
+          "type": "int",
+          "role": "passive_scalar"
+        },
+        {
+          "name": "nmass",
+          "type": "int",
+          "role": "passive_scalar"
+        },
+        {
+          "name": "scalars",
+          "type": "float",
+          "role": "in",
+          "array_id": 0
+        },
+        {
+          "name": "qtot",
+          "type": "float",
+          "role": "out"
+        },
+        {
+          "name": "cqw",
+          "type": "float",
+          "role": "out"
+        },
+        {
+          "name": "invalid",
+          "type": "int",
+          "role": "passive_ptr"
+        }
+      ]
+    }
+  },
+  "moist_edge_coefficients_v841_f32": {
+    "stem": "mpas_driver_phys",
+    "meta": {
+      "name": "moist_edge_coefficients_v841_f32",
+      "tl_name": "moist_edge_coefficients_v841_f32_tl",
+      "ad_name": "moist_edge_coefficients_v841_f32_ad",
+      "args": [
+        {
+          "name": "nlev",
+          "type": "int",
+          "role": "passive_scalar"
+        },
+        {
+          "name": "ncells",
+          "type": "int",
+          "role": "passive_scalar"
+        },
+        {
+          "name": "nedges",
+          "type": "int",
+          "role": "passive_scalar"
+        },
+        {
+          "name": "nmass",
+          "type": "int",
+          "role": "passive_scalar"
+        },
+        {
+          "name": "cells_on_edge",
+          "type": "int",
+          "role": "passive_ptr"
+        },
+        {
+          "name": "scalars",
+          "type": "float",
+          "role": "in",
+          "array_id": 0
+        },
+        {
+          "name": "cqu",
+          "type": "float",
+          "role": "out"
+        },
+        {
+          "name": "invalid",
+          "type": "int",
+          "role": "passive_ptr"
+        }
+      ]
+    }
+  },
+  "moist_dpdz_v841_f32": {
+    "stem": "mpas_driver_phys",
+    "meta": {
+      "name": "moist_dpdz_v841_f32",
+      "tl_name": "moist_dpdz_v841_f32_tl",
+      "ad_name": "moist_dpdz_v841_f32_ad",
+      "args": [
+        {
+          "name": "nlev",
+          "type": "int",
+          "role": "passive_scalar"
+        },
+        {
+          "name": "ncells",
+          "type": "int",
+          "role": "passive_scalar"
+        },
+        {
+          "name": "gravity",
+          "type": "float",
+          "role": "passive_scalar"
+        },
+        {
+          "name": "rho_base",
+          "type": "float",
+          "role": "in",
+          "array_id": 0
+        },
+        {
+          "name": "density_perturbation",
+          "type": "float",
+          "role": "in",
+          "array_id": 1
+        },
+        {
+          "name": "qtot",
+          "type": "float",
+          "role": "in",
+          "array_id": 2
+        },
+        {
+          "name": "dpdz",
+          "type": "float",
+          "role": "out"
+        },
+        {
+          "name": "invalid",
+          "type": "int",
+          "role": "passive_ptr"
+        }
+      ]
+    }
+  },
+  "euler_w_moist_v841_f32": {
+    "stem": "mpas_driver_phys",
+    "meta": {
+      "name": "euler_w_moist_v841_f32",
+      "tl_name": "euler_w_moist_v841_f32_tl",
+      "ad_name": "euler_w_moist_v841_f32_ad",
+      "args": [
+        {
+          "name": "nlev",
+          "type": "int",
+          "role": "passive_scalar"
+        },
+        {
+          "name": "ncells",
+          "type": "int",
+          "role": "passive_scalar"
+        },
+        {
+          "name": "pressure_p",
+          "type": "float",
+          "role": "in",
+          "array_id": 0
+        },
+        {
+          "name": "dpdz",
+          "type": "float",
+          "role": "in",
+          "array_id": 1
+        },
+        {
+          "name": "cqw",
+          "type": "float",
+          "role": "in",
+          "array_id": 2
+        },
+        {
+          "name": "rdzu",
+          "type": "float",
+          "role": "in",
+          "array_id": 3
+        },
+        {
+          "name": "fzm",
+          "type": "float",
+          "role": "in",
+          "array_id": 4
+        },
+        {
+          "name": "fzp",
+          "type": "float",
+          "role": "in",
+          "array_id": 5
+        },
+        {
+          "name": "has_mixing",
+          "type": "int",
+          "role": "passive_scalar"
+        },
+        {
+          "name": "mixing",
+          "type": "float",
+          "role": "in",
+          "array_id": 6
+        },
+        {
+          "name": "result",
+          "type": "float",
+          "role": "out"
+        },
+        {
+          "name": "invalid",
+          "type": "int",
+          "role": "passive_ptr"
+        }
+      ]
+    }
+  },
+  "modified_theta_dynamics_rate_v841_f32": {
+    "stem": "mpas_driver_phys",
+    "meta": {
+      "name": "modified_theta_dynamics_rate_v841_f32",
+      "tl_name": "modified_theta_dynamics_rate_v841_f32_tl",
+      "ad_name": "modified_theta_dynamics_rate_v841_f32_ad",
+      "args": [
+        {
+          "name": "nlev",
+          "type": "int",
+          "role": "passive_scalar"
+        },
+        {
+          "name": "ncells",
+          "type": "int",
+          "role": "passive_scalar"
+        },
+        {
+          "name": "tend_rtheta",
+          "type": "float",
+          "role": "in",
+          "array_id": 0
+        },
+        {
+          "name": "tend_rho",
+          "type": "float",
+          "role": "in",
+          "array_id": 1
+        },
+        {
+          "name": "rho",
+          "type": "float",
+          "role": "in",
+          "array_id": 2
+        },
+        {
+          "name": "theta_m",
+          "type": "float",
+          "role": "in",
+          "array_id": 3
+        },
+        {
+          "name": "result",
+          "type": "float",
+          "role": "out"
+        },
+        {
+          "name": "invalid",
+          "type": "int",
+          "role": "passive_ptr"
+        }
+      ]
+    }
+  },
+  "gf_dry_theta_dynamics_rate_v841_f32": {
+    "stem": "mpas_driver_phys",
+    "meta": {
+      "name": "gf_dry_theta_dynamics_rate_v841_f32",
+      "tl_name": "gf_dry_theta_dynamics_rate_v841_f32_tl",
+      "ad_name": "gf_dry_theta_dynamics_rate_v841_f32_ad",
+      "args": [
+        {
+          "name": "nlev",
+          "type": "int",
+          "role": "passive_scalar"
+        },
+        {
+          "name": "ncells",
+          "type": "int",
+          "role": "passive_scalar"
+        },
+        {
+          "name": "rvord",
+          "type": "float",
+          "role": "passive_scalar"
+        },
+        {
+          "name": "modified_rate",
+          "type": "float",
+          "role": "in",
+          "array_id": 0
+        },
+        {
+          "name": "theta_m",
+          "type": "float",
+          "role": "in",
+          "array_id": 1
+        },
+        {
+          "name": "qv",
+          "type": "float",
+          "role": "in",
+          "array_id": 2
+        },
+        {
+          "name": "rthdynten",
+          "type": "float",
+          "role": "out"
+        },
+        {
+          "name": "rqvdynten",
+          "type": "float",
+          "role": "out"
+        },
+        {
+          "name": "invalid",
+          "type": "int",
+          "role": "passive_ptr"
+        }
+      ]
+    }
+  },
+  "vertex_diagnostics_v841_f32": {
+    "stem": "mpas_horizontal_v841",
+    "meta": {
+      "name": "vertex_diagnostics_v841_f32",
+      "tl_name": "vertex_diagnostics_v841_f32_tl",
+      "ad_name": "vertex_diagnostics_v841_f32_ad",
+      "args": [
+        {
+          "name": "normal_velocity",
+          "type": "float",
+          "role": "in",
+          "array_id": 0
+        },
+        {
+          "name": "ke_edge",
+          "type": "float",
+          "role": "in",
+          "array_id": 1
+        },
+        {
+          "name": "edges_on_vertex",
+          "type": "int",
+          "role": "passive_ptr"
+        },
+        {
+          "name": "vertices_on_edge",
+          "type": "int",
+          "role": "passive_ptr"
+        },
+        {
+          "name": "dc_edge",
+          "type": "float",
+          "role": "in",
+          "array_id": 2
+        },
+        {
+          "name": "inv_area_triangle",
+          "type": "float",
+          "role": "in",
+          "array_id": 3
+        },
+        {
+          "name": "f_vertex",
+          "type": "float",
+          "role": "in",
+          "array_id": 4
+        },
+        {
+          "name": "nlev",
+          "type": "int",
+          "role": "passive_scalar"
+        },
+        {
+          "name": "nedges",
+          "type": "int",
+          "role": "passive_scalar"
+        },
+        {
+          "name": "nvertices",
+          "type": "int",
+          "role": "passive_scalar"
+        },
+        {
+          "name": "vertex_degree",
+          "type": "int",
+          "role": "passive_scalar"
+        },
+        {
+          "name": "vorticity",
+          "type": "float",
+          "role": "out"
+        },
+        {
+          "name": "ke_vertex",
+          "type": "float",
+          "role": "out"
+        },
+        {
+          "name": "pv_vertex",
+          "type": "float",
+          "role": "out"
+        }
+      ]
+    }
+  },
+  "tangential_velocity_hoist_v841_f32": {
+    "stem": "mpas_horizontal_v841",
+    "meta": {
+      "name": "tangential_velocity_hoist_v841_f32",
+      "tl_name": "tangential_velocity_hoist_v841_f32_tl",
+      "ad_name": "tangential_velocity_hoist_v841_f32_ad",
+      "args": [
+        {
+          "name": "normal_velocity",
+          "type": "float",
+          "role": "in",
+          "array_id": 0
+        },
+        {
+          "name": "edges_on_edge",
+          "type": "int",
+          "role": "passive_ptr"
+        },
+        {
+          "name": "n_edges_on_edge",
+          "type": "int",
+          "role": "passive_ptr"
+        },
+        {
+          "name": "weights_on_edge",
+          "type": "float",
+          "role": "in",
+          "array_id": 1
+        },
+        {
+          "name": "nlev",
+          "type": "int",
+          "role": "passive_scalar"
+        },
+        {
+          "name": "nedges",
+          "type": "int",
+          "role": "passive_scalar"
+        },
+        {
+          "name": "max_edges2",
+          "type": "int",
+          "role": "passive_scalar"
+        },
+        {
+          "name": "tangential_velocity",
+          "type": "float",
+          "role": "out"
+        },
+        {
+          "name": "lpt",
+          "type": "int",
+          "role": "passive_scalar"
+        }
+      ]
+    }
+  },
+  "cell_diagnostics_v841_f32": {
+    "stem": "mpas_horizontal_v841",
+    "meta": {
+      "name": "cell_diagnostics_v841_f32",
+      "tl_name": "cell_diagnostics_v841_f32_tl",
+      "ad_name": "cell_diagnostics_v841_f32_ad",
+      "args": [
+        {
+          "name": "normal_velocity",
+          "type": "float",
+          "role": "in",
+          "array_id": 0
+        },
+        {
+          "name": "ke_edge",
+          "type": "float",
+          "role": "in",
+          "array_id": 1
+        },
+        {
+          "name": "ke_vertex",
+          "type": "float",
+          "role": "in",
+          "array_id": 2
+        },
+        {
+          "name": "edges_on_cell",
+          "type": "int",
+          "role": "passive_ptr"
+        },
+        {
+          "name": "n_edges_on_cell",
+          "type": "int",
+          "role": "passive_ptr"
+        },
+        {
+          "name": "cells_on_edge",
+          "type": "int",
+          "role": "passive_ptr"
+        },
+        {
+          "name": "vertices_on_cell",
+          "type": "int",
+          "role": "passive_ptr"
+        },
+        {
+          "name": "cells_on_vertex",
+          "type": "int",
+          "role": "passive_ptr"
+        },
+        {
+          "name": "dv_edge",
+          "type": "float",
+          "role": "in",
+          "array_id": 3
+        },
+        {
+          "name": "inv_area_cell",
+          "type": "float",
+          "role": "in",
+          "array_id": 4
+        },
+        {
+          "name": "kite_areas",
+          "type": "float",
+          "role": "in",
+          "array_id": 5
+        },
+        {
+          "name": "nlev",
+          "type": "int",
+          "role": "passive_scalar"
+        },
+        {
+          "name": "ncells",
+          "type": "int",
+          "role": "passive_scalar"
+        },
+        {
+          "name": "nedges",
+          "type": "int",
+          "role": "passive_scalar"
+        },
+        {
+          "name": "nvertices",
+          "type": "int",
+          "role": "passive_scalar"
+        },
+        {
+          "name": "max_edges",
+          "type": "int",
+          "role": "passive_scalar"
+        },
+        {
+          "name": "vertex_degree",
+          "type": "int",
+          "role": "passive_scalar"
+        },
+        {
+          "name": "divergence",
+          "type": "float",
+          "role": "out"
+        },
+        {
+          "name": "kinetic_energy",
+          "type": "float",
+          "role": "out"
+        }
+      ]
+    }
+  },
+  "pv_cell_v841_f32": {
+    "stem": "mpas_horizontal_v841",
+    "meta": {
+      "name": "pv_cell_v841_f32",
+      "tl_name": "pv_cell_v841_f32_tl",
+      "ad_name": "pv_cell_v841_f32_ad",
+      "args": [
+        {
+          "name": "pv_vertex",
+          "type": "float",
+          "role": "in",
+          "array_id": 0
+        },
+        {
+          "name": "vertices_on_cell",
+          "type": "int",
+          "role": "passive_ptr"
+        },
+        {
+          "name": "n_edges_on_cell",
+          "type": "int",
+          "role": "passive_ptr"
+        },
+        {
+          "name": "cells_on_vertex",
+          "type": "int",
+          "role": "passive_ptr"
+        },
+        {
+          "name": "kite_areas",
+          "type": "float",
+          "role": "in",
+          "array_id": 1
+        },
+        {
+          "name": "inv_area_cell",
+          "type": "float",
+          "role": "in",
+          "array_id": 2
+        },
+        {
+          "name": "nlev",
+          "type": "int",
+          "role": "passive_scalar"
+        },
+        {
+          "name": "ncells",
+          "type": "int",
+          "role": "passive_scalar"
+        },
+        {
+          "name": "nvertices",
+          "type": "int",
+          "role": "passive_scalar"
+        },
+        {
+          "name": "max_edges",
+          "type": "int",
+          "role": "passive_scalar"
+        },
+        {
+          "name": "vertex_degree",
+          "type": "int",
+          "role": "passive_scalar"
+        },
+        {
+          "name": "pv_cell",
+          "type": "float",
+          "role": "out"
+        }
+      ]
+    }
+  },
+  "pv_apvm_v841_f32": {
+    "stem": "mpas_horizontal_v841",
+    "meta": {
+      "name": "pv_apvm_v841_f32",
+      "tl_name": "pv_apvm_v841_f32_tl",
+      "ad_name": "pv_apvm_v841_f32_ad",
+      "args": [
+        {
+          "name": "normal_velocity",
+          "type": "float",
+          "role": "in",
+          "array_id": 0
+        },
+        {
+          "name": "tangential_velocity",
+          "type": "float",
+          "role": "in",
+          "array_id": 1
+        },
+        {
+          "name": "pv_vertex",
+          "type": "float",
+          "role": "in",
+          "array_id": 2
+        },
+        {
+          "name": "pv_cell",
+          "type": "float",
+          "role": "in",
+          "array_id": 3
+        },
+        {
+          "name": "vertices_on_edge",
+          "type": "int",
+          "role": "passive_ptr"
+        },
+        {
+          "name": "cells_on_edge",
+          "type": "int",
+          "role": "passive_ptr"
+        },
+        {
+          "name": "inv_dc_edge",
+          "type": "float",
+          "role": "in",
+          "array_id": 4
+        },
+        {
+          "name": "inv_dv_edge",
+          "type": "float",
+          "role": "in",
+          "array_id": 5
+        },
+        {
+          "name": "scale",
+          "type": "float",
+          "role": "passive_scalar"
+        },
+        {
+          "name": "nlev",
+          "type": "int",
+          "role": "passive_scalar"
+        },
+        {
+          "name": "ncells",
+          "type": "int",
+          "role": "passive_scalar"
+        },
+        {
+          "name": "nedges",
+          "type": "int",
+          "role": "passive_scalar"
+        },
+        {
+          "name": "nvertices",
+          "type": "int",
+          "role": "passive_scalar"
+        },
+        {
+          "name": "pv_edge",
+          "type": "float",
+          "role": "inout",
+          "array_id": 6
+        },
+        {
+          "name": "grad_pv_normal",
+          "type": "float",
+          "role": "out"
+        },
+        {
+          "name": "grad_pv_tangential",
+          "type": "float",
+          "role": "out"
+        }
+      ]
+    }
+  },
+  "mass_flux_divergence_v841_f32": {
+    "stem": "mpas_horizontal_v841",
+    "meta": {
+      "name": "mass_flux_divergence_v841_f32",
+      "tl_name": "mass_flux_divergence_v841_f32_tl",
+      "ad_name": "mass_flux_divergence_v841_f32_ad",
+      "args": [
+        {
+          "name": "rho_u",
+          "type": "float",
+          "role": "in",
+          "array_id": 0
+        },
+        {
+          "name": "edges_on_cell",
+          "type": "int",
+          "role": "passive_ptr"
+        },
+        {
+          "name": "n_edges_on_cell",
+          "type": "int",
+          "role": "passive_ptr"
+        },
+        {
+          "name": "cells_on_edge",
+          "type": "int",
+          "role": "passive_ptr"
+        },
+        {
+          "name": "dv_edge",
+          "type": "float",
+          "role": "in",
+          "array_id": 1
+        },
+        {
+          "name": "inv_area_cell",
+          "type": "float",
+          "role": "in",
+          "array_id": 2
+        },
+        {
+          "name": "nlev",
+          "type": "int",
+          "role": "passive_scalar"
+        },
+        {
+          "name": "ncells",
+          "type": "int",
+          "role": "passive_scalar"
+        },
+        {
+          "name": "nedges",
+          "type": "int",
+          "role": "passive_scalar"
+        },
+        {
+          "name": "max_edges",
+          "type": "int",
+          "role": "passive_scalar"
+        },
+        {
+          "name": "mass_divergence",
+          "type": "float",
+          "role": "out"
+        }
+      ]
+    }
+  },
+  "pressure_gradient_v841_f32": {
+    "stem": "mpas_horizontal_v841",
+    "meta": {
+      "name": "pressure_gradient_v841_f32",
+      "tl_name": "pressure_gradient_v841_f32_tl",
+      "ad_name": "pressure_gradient_v841_f32_ad",
+      "args": [
+        {
+          "name": "pressure_p",
+          "type": "float",
+          "role": "in",
+          "array_id": 0
+        },
+        {
+          "name": "dpdz",
+          "type": "float",
+          "role": "in",
+          "array_id": 1
+        },
+        {
+          "name": "cqu",
+          "type": "float",
+          "role": "in",
+          "array_id": 2
+        },
+        {
+          "name": "zz",
+          "type": "float",
+          "role": "in",
+          "array_id": 3
+        },
+        {
+          "name": "zxu",
+          "type": "float",
+          "role": "in",
+          "array_id": 4
+        },
+        {
+          "name": "cells_on_edge",
+          "type": "int",
+          "role": "passive_ptr"
+        },
+        {
+          "name": "inv_dc_edge",
+          "type": "float",
+          "role": "in",
+          "array_id": 5
+        },
+        {
+          "name": "nlev",
+          "type": "int",
+          "role": "passive_scalar"
+        },
+        {
+          "name": "ncells",
+          "type": "int",
+          "role": "passive_scalar"
+        },
+        {
+          "name": "nedges",
+          "type": "int",
+          "role": "passive_scalar"
+        },
+        {
+          "name": "tendency",
+          "type": "float",
+          "role": "out"
+        }
+      ]
+    }
+  },
+  "cell_diagnostics_chunk_v841_f32": {
+    "stem": "mpas_horizontal_v841",
+    "meta": {
+      "name": "cell_diagnostics_chunk_v841_f32",
+      "tl_name": "cell_diagnostics_chunk_v841_f32_tl",
+      "ad_name": "cell_diagnostics_chunk_v841_f32_ad",
+      "args": [
+        {
+          "name": "normal_velocity",
+          "type": "float",
+          "role": "in",
+          "array_id": 0
+        },
+        {
+          "name": "ke_edge",
+          "type": "float",
+          "role": "in",
+          "array_id": 1
+        },
+        {
+          "name": "ke_vertex",
+          "type": "float",
+          "role": "in",
+          "array_id": 2
+        },
+        {
+          "name": "edges_on_cell",
+          "type": "int",
+          "role": "passive_ptr"
+        },
+        {
+          "name": "n_edges_on_cell",
+          "type": "int",
+          "role": "passive_ptr"
+        },
+        {
+          "name": "cells_on_edge",
+          "type": "int",
+          "role": "passive_ptr"
+        },
+        {
+          "name": "vertices_on_cell",
+          "type": "int",
+          "role": "passive_ptr"
+        },
+        {
+          "name": "cells_on_vertex",
+          "type": "int",
+          "role": "passive_ptr"
+        },
+        {
+          "name": "dv_edge",
+          "type": "float",
+          "role": "in",
+          "array_id": 3
+        },
+        {
+          "name": "inv_area_cell",
+          "type": "float",
+          "role": "in",
+          "array_id": 4
+        },
+        {
+          "name": "kite_areas",
+          "type": "float",
+          "role": "in",
+          "array_id": 5
+        },
+        {
+          "name": "nlev",
+          "type": "int",
+          "role": "passive_scalar"
+        },
+        {
+          "name": "ncells",
+          "type": "int",
+          "role": "passive_scalar"
+        },
+        {
+          "name": "nedges",
+          "type": "int",
+          "role": "passive_scalar"
+        },
+        {
+          "name": "nvertices",
+          "type": "int",
+          "role": "passive_scalar"
+        },
+        {
+          "name": "max_edges",
+          "type": "int",
+          "role": "passive_scalar"
+        },
+        {
+          "name": "vertex_degree",
+          "type": "int",
+          "role": "passive_scalar"
+        },
+        {
+          "name": "divergence",
+          "type": "float",
+          "role": "out"
+        },
+        {
+          "name": "kinetic_energy",
+          "type": "float",
+          "role": "out"
+        },
+        {
+          "name": "lpt",
+          "type": "int",
+          "role": "passive_scalar"
+        }
+      ]
+    }
+  },
+  "pv_cell_chunk_v841_f32": {
+    "stem": "mpas_horizontal_v841",
+    "meta": {
+      "name": "pv_cell_chunk_v841_f32",
+      "tl_name": "pv_cell_chunk_v841_f32_tl",
+      "ad_name": "pv_cell_chunk_v841_f32_ad",
+      "args": [
+        {
+          "name": "pv_vertex",
+          "type": "float",
+          "role": "in",
+          "array_id": 0
+        },
+        {
+          "name": "vertices_on_cell",
+          "type": "int",
+          "role": "passive_ptr"
+        },
+        {
+          "name": "n_edges_on_cell",
+          "type": "int",
+          "role": "passive_ptr"
+        },
+        {
+          "name": "cells_on_vertex",
+          "type": "int",
+          "role": "passive_ptr"
+        },
+        {
+          "name": "kite_areas",
+          "type": "float",
+          "role": "in",
+          "array_id": 1
+        },
+        {
+          "name": "inv_area_cell",
+          "type": "float",
+          "role": "in",
+          "array_id": 2
+        },
+        {
+          "name": "nlev",
+          "type": "int",
+          "role": "passive_scalar"
+        },
+        {
+          "name": "ncells",
+          "type": "int",
+          "role": "passive_scalar"
+        },
+        {
+          "name": "nvertices",
+          "type": "int",
+          "role": "passive_scalar"
+        },
+        {
+          "name": "max_edges",
+          "type": "int",
+          "role": "passive_scalar"
+        },
+        {
+          "name": "vertex_degree",
+          "type": "int",
+          "role": "passive_scalar"
+        },
+        {
+          "name": "pv_cell",
+          "type": "float",
+          "role": "out"
+        },
+        {
+          "name": "lpt",
+          "type": "int",
+          "role": "passive_scalar"
+        }
+      ]
+    }
+  },
+  "mass_flux_divergence_chunk_v841_f32": {
+    "stem": "mpas_horizontal_v841",
+    "meta": {
+      "name": "mass_flux_divergence_chunk_v841_f32",
+      "tl_name": "mass_flux_divergence_chunk_v841_f32_tl",
+      "ad_name": "mass_flux_divergence_chunk_v841_f32_ad",
+      "args": [
+        {
+          "name": "rho_u",
+          "type": "float",
+          "role": "in",
+          "array_id": 0
+        },
+        {
+          "name": "edges_on_cell",
+          "type": "int",
+          "role": "passive_ptr"
+        },
+        {
+          "name": "n_edges_on_cell",
+          "type": "int",
+          "role": "passive_ptr"
+        },
+        {
+          "name": "cells_on_edge",
+          "type": "int",
+          "role": "passive_ptr"
+        },
+        {
+          "name": "dv_edge",
+          "type": "float",
+          "role": "in",
+          "array_id": 1
+        },
+        {
+          "name": "inv_area_cell",
+          "type": "float",
+          "role": "in",
+          "array_id": 2
+        },
+        {
+          "name": "nlev",
+          "type": "int",
+          "role": "passive_scalar"
+        },
+        {
+          "name": "ncells",
+          "type": "int",
+          "role": "passive_scalar"
+        },
+        {
+          "name": "nedges",
+          "type": "int",
+          "role": "passive_scalar"
+        },
+        {
+          "name": "max_edges",
+          "type": "int",
+          "role": "passive_scalar"
+        },
+        {
+          "name": "mass_divergence",
+          "type": "float",
+          "role": "out"
+        },
+        {
+          "name": "lpt",
+          "type": "int",
+          "role": "passive_scalar"
+        }
+      ]
+    }
+  },
+  "edge_fields_from_saved_u_f32": {
+    "stem": "mpas_horizontal",
+    "meta": {
+      "name": "edge_fields_from_saved_u_f32",
+      "tl_name": "edge_fields_from_saved_u_f32_tl",
+      "ad_name": "edge_fields_from_saved_u_f32_ad",
+      "args": [
+        {
+          "name": "rho",
+          "type": "float",
+          "role": "in",
+          "array_id": 0
+        },
+        {
+          "name": "normal_velocity",
+          "type": "float",
+          "role": "in",
+          "array_id": 1
+        },
+        {
+          "name": "dc_edge",
+          "type": "float",
+          "role": "in",
+          "array_id": 2
+        },
+        {
+          "name": "dv_edge",
+          "type": "float",
+          "role": "in",
+          "array_id": 3
+        },
+        {
+          "name": "cells_on_edge",
+          "type": "int",
+          "role": "passive_ptr"
+        },
+        {
+          "name": "nlev",
+          "type": "int",
+          "role": "passive_scalar"
+        },
+        {
+          "name": "ncells",
+          "type": "int",
+          "role": "passive_scalar"
+        },
+        {
+          "name": "nedges",
+          "type": "int",
+          "role": "passive_scalar"
+        },
+        {
+          "name": "rho_edge",
+          "type": "float",
+          "role": "out"
+        },
+        {
+          "name": "ke_edge",
+          "type": "float",
+          "role": "out"
+        }
+      ]
+    }
+  },
+  "tangential_velocity_f32": {
+    "stem": "mpas_horizontal",
+    "meta": {
+      "name": "tangential_velocity_f32",
+      "tl_name": "tangential_velocity_f32_tl",
+      "ad_name": "tangential_velocity_f32_ad",
+      "args": [
+        {
+          "name": "normal_velocity",
+          "type": "float",
+          "role": "in",
+          "array_id": 0
+        },
+        {
+          "name": "edges_on_edge",
+          "type": "int",
+          "role": "passive_ptr"
+        },
+        {
+          "name": "n_edges_on_edge",
+          "type": "int",
+          "role": "passive_ptr"
+        },
+        {
+          "name": "weights_on_edge",
+          "type": "float",
+          "role": "in",
+          "array_id": 1
+        },
+        {
+          "name": "nlev",
+          "type": "int",
+          "role": "passive_scalar"
+        },
+        {
+          "name": "nedges",
+          "type": "int",
+          "role": "passive_scalar"
+        },
+        {
+          "name": "max_edges2",
+          "type": "int",
+          "role": "passive_scalar"
+        },
+        {
+          "name": "tangential_velocity",
+          "type": "float",
+          "role": "out"
+        }
+      ]
+    }
+  },
+  "pv_edge_base_f32": {
+    "stem": "mpas_horizontal",
+    "meta": {
+      "name": "pv_edge_base_f32",
+      "tl_name": "pv_edge_base_f32_tl",
+      "ad_name": "pv_edge_base_f32_ad",
+      "args": [
+        {
+          "name": "pv_vertex",
+          "type": "float",
+          "role": "in",
+          "array_id": 0
+        },
+        {
+          "name": "vertices_on_edge",
+          "type": "int",
+          "role": "passive_ptr"
+        },
+        {
+          "name": "nlev",
+          "type": "int",
+          "role": "passive_scalar"
+        },
+        {
+          "name": "nedges",
+          "type": "int",
+          "role": "passive_scalar"
+        },
+        {
+          "name": "nvertices",
+          "type": "int",
+          "role": "passive_scalar"
+        },
+        {
+          "name": "pv_edge",
+          "type": "float",
+          "role": "out"
+        }
+      ]
+    }
+  },
+  "density_tendency_f32": {
+    "stem": "mpas_horizontal",
+    "meta": {
+      "name": "density_tendency_f32",
+      "tl_name": "density_tendency_f32_tl",
+      "ad_name": "density_tendency_f32_ad",
+      "args": [
+        {
+          "name": "mass_divergence",
+          "type": "float",
+          "role": "in",
+          "array_id": 0
+        },
+        {
+          "name": "rho_w",
+          "type": "float",
+          "role": "in",
+          "array_id": 1
+        },
+        {
+          "name": "rdzw",
+          "type": "float",
+          "role": "in",
+          "array_id": 2
+        },
+        {
+          "name": "physics_tendency",
+          "type": "float",
+          "role": "in",
+          "array_id": 3
+        },
+        {
+          "name": "has_physics",
+          "type": "int",
+          "role": "passive_scalar"
+        },
+        {
+          "name": "nlev",
+          "type": "int",
+          "role": "passive_scalar"
+        },
+        {
+          "name": "ncells",
+          "type": "int",
+          "role": "passive_scalar"
+        },
+        {
+          "name": "tendency",
+          "type": "float",
+          "role": "out"
+        }
+      ]
+    }
+  },
+  "divergence_damping_f32": {
+    "stem": "mpas_horizontal",
+    "meta": {
+      "name": "divergence_damping_f32",
+      "tl_name": "divergence_damping_f32_tl",
+      "ad_name": "divergence_damping_f32_ad",
+      "args": [
+        {
+          "name": "theta_m",
+          "type": "float",
+          "role": "in",
+          "array_id": 0
+        },
+        {
+          "name": "rtheta_pp",
+          "type": "float",
+          "role": "in",
+          "array_id": 1
+        },
+        {
+          "name": "rtheta_pp_old",
+          "type": "float",
+          "role": "in",
+          "array_id": 2
+        },
+        {
+          "name": "cells_on_edge",
+          "type": "int",
+          "role": "passive_ptr"
+        },
+        {
+          "name": "spec_zone_mask_edge",
+          "type": "float",
+          "role": "in",
+          "array_id": 3
+        },
+        {
+          "name": "coefficient",
+          "type": "float",
+          "role": "passive_scalar"
+        },
+        {
+          "name": "n_cells_solve",
+          "type": "int",
+          "role": "passive_scalar"
+        },
+        {
+          "name": "nlev",
+          "type": "int",
+          "role": "passive_scalar"
+        },
+        {
+          "name": "ncells",
+          "type": "int",
+          "role": "passive_scalar"
+        },
+        {
+          "name": "nedges",
+          "type": "int",
+          "role": "passive_scalar"
+        },
+        {
+          "name": "rho_u_perturbation",
+          "type": "float",
+          "role": "inout",
+          "array_id": 4
+        }
+      ]
+    }
+  },
+  "reference_wind_edge_v841_f32": {
+    "stem": "mpas_dynamics_v841",
+    "meta": {
+      "name": "reference_wind_edge_v841_f32",
+      "tl_name": "reference_wind_edge_v841_f32_tl",
+      "ad_name": "reference_wind_edge_v841_f32_ad",
+      "args": [
+        {
+          "name": "nlev",
+          "type": "int",
+          "role": "passive_scalar"
+        },
+        {
+          "name": "nedges",
+          "type": "int",
+          "role": "passive_scalar"
+        },
+        {
+          "name": "angle_edge",
+          "type": "float",
+          "role": "in",
+          "array_id": 0
+        },
+        {
+          "name": "u_init",
+          "type": "float",
+          "role": "in",
+          "array_id": 1
+        },
+        {
+          "name": "v_init",
+          "type": "float",
+          "role": "in",
+          "array_id": 2
+        },
+        {
+          "name": "reference_u",
+          "type": "float",
+          "role": "out"
+        }
+      ]
+    }
+  },
+  "vector_momentum_v841_f32": {
+    "stem": "mpas_dynamics_v841",
+    "meta": {
+      "name": "vector_momentum_v841_f32",
+      "tl_name": "vector_momentum_v841_f32_tl",
+      "ad_name": "vector_momentum_v841_f32_ad",
+      "args": [
+        {
+          "name": "nlev",
+          "type": "int",
+          "role": "passive_scalar"
+        },
+        {
+          "name": "ncells",
+          "type": "int",
+          "role": "passive_scalar"
+        },
+        {
+          "name": "nedges",
+          "type": "int",
+          "role": "passive_scalar"
+        },
+        {
+          "name": "max_edges2",
+          "type": "int",
+          "role": "passive_scalar"
+        },
+        {
+          "name": "u",
+          "type": "float",
+          "role": "in",
+          "array_id": 0
+        },
+        {
+          "name": "rho_edge",
+          "type": "float",
+          "role": "in",
+          "array_id": 1
+        },
+        {
+          "name": "pv_edge",
+          "type": "float",
+          "role": "in",
+          "array_id": 2
+        },
+        {
+          "name": "kinetic",
+          "type": "float",
+          "role": "in",
+          "array_id": 3
+        },
+        {
+          "name": "mass_divergence",
+          "type": "float",
+          "role": "in",
+          "array_id": 4
+        },
+        {
+          "name": "cells_on_edge",
+          "type": "int",
+          "role": "passive_ptr"
+        },
+        {
+          "name": "edges_on_edge",
+          "type": "int",
+          "role": "passive_ptr"
+        },
+        {
+          "name": "n_edges_on_edge",
+          "type": "int",
+          "role": "passive_ptr"
+        },
+        {
+          "name": "weights_on_edge",
+          "type": "float",
+          "role": "in",
+          "array_id": 5
+        },
+        {
+          "name": "inv_dc_edge",
+          "type": "float",
+          "role": "in",
+          "array_id": 6
+        },
+        {
+          "name": "reference_u",
+          "type": "float",
+          "role": "in",
+          "array_id": 7
+        },
+        {
+          "name": "f_edge",
+          "type": "float",
+          "role": "in",
+          "array_id": 8
+        },
+        {
+          "name": "initial_tendency",
+          "type": "float",
+          "role": "in",
+          "array_id": 9
+        },
+        {
+          "name": "has_initial",
+          "type": "int",
+          "role": "passive_scalar"
+        },
+        {
+          "name": "result",
+          "type": "float",
+          "role": "out"
+        }
+      ]
+    }
+  },
+  "vector_momentum_hoist_v841_f32": {
+    "stem": "mpas_dynamics_v841",
+    "meta": {
+      "name": "vector_momentum_hoist_v841_f32",
+      "tl_name": "vector_momentum_hoist_v841_f32_tl",
+      "ad_name": "vector_momentum_hoist_v841_f32_ad",
+      "args": [
+        {
+          "name": "nlev",
+          "type": "int",
+          "role": "passive_scalar"
+        },
+        {
+          "name": "ncells",
+          "type": "int",
+          "role": "passive_scalar"
+        },
+        {
+          "name": "nedges",
+          "type": "int",
+          "role": "passive_scalar"
+        },
+        {
+          "name": "max_edges2",
+          "type": "int",
+          "role": "passive_scalar"
+        },
+        {
+          "name": "u",
+          "type": "float",
+          "role": "in",
+          "array_id": 0
+        },
+        {
+          "name": "rho_edge",
+          "type": "float",
+          "role": "in",
+          "array_id": 1
+        },
+        {
+          "name": "pv_edge",
+          "type": "float",
+          "role": "in",
+          "array_id": 2
+        },
+        {
+          "name": "kinetic",
+          "type": "float",
+          "role": "in",
+          "array_id": 3
+        },
+        {
+          "name": "mass_divergence",
+          "type": "float",
+          "role": "in",
+          "array_id": 4
+        },
+        {
+          "name": "cells_on_edge",
+          "type": "int",
+          "role": "passive_ptr"
+        },
+        {
+          "name": "edges_on_edge",
+          "type": "int",
+          "role": "passive_ptr"
+        },
+        {
+          "name": "n_edges_on_edge",
+          "type": "int",
+          "role": "passive_ptr"
+        },
+        {
+          "name": "weights_on_edge",
+          "type": "float",
+          "role": "in",
+          "array_id": 5
+        },
+        {
+          "name": "inv_dc_edge",
+          "type": "float",
+          "role": "in",
+          "array_id": 6
+        },
+        {
+          "name": "reference_u",
+          "type": "float",
+          "role": "in",
+          "array_id": 7
+        },
+        {
+          "name": "f_edge",
+          "type": "float",
+          "role": "in",
+          "array_id": 8
+        },
+        {
+          "name": "initial_tendency",
+          "type": "float",
+          "role": "in",
+          "array_id": 9
+        },
+        {
+          "name": "has_initial",
+          "type": "int",
+          "role": "passive_scalar"
+        },
+        {
+          "name": "result",
+          "type": "float",
+          "role": "out"
+        },
+        {
+          "name": "lpt",
+          "type": "int",
+          "role": "passive_scalar"
+        }
+      ]
+    }
+  },
+  "theta_finish_v841_f32": {
+    "stem": "mpas_dynamics_v841",
+    "meta": {
+      "name": "theta_finish_v841_f32",
+      "tl_name": "theta_finish_v841_f32_tl",
+      "ad_name": "theta_finish_v841_f32_ad",
+      "args": [
+        {
+          "name": "nlev",
+          "type": "int",
+          "role": "passive_scalar"
+        },
+        {
+          "name": "ncells",
+          "type": "int",
+          "role": "passive_scalar"
+        },
+        {
+          "name": "nedges",
+          "type": "int",
+          "role": "passive_scalar"
+        },
+        {
+          "name": "max_edges",
+          "type": "int",
+          "role": "passive_scalar"
+        },
+        {
+          "name": "n_edges_on_cell",
+          "type": "int",
+          "role": "passive_ptr"
+        },
+        {
+          "name": "edges_on_cell",
+          "type": "int",
+          "role": "passive_ptr"
+        },
+        {
+          "name": "acoustic_sign",
+          "type": "float",
+          "role": "in",
+          "array_id": 0
+        },
+        {
+          "name": "inv_area_cell",
+          "type": "float",
+          "role": "in",
+          "array_id": 1
+        },
+        {
+          "name": "rdzw",
+          "type": "float",
+          "role": "in",
+          "array_id": 2
+        },
+        {
+          "name": "edge_flux",
+          "type": "float",
+          "role": "in",
+          "array_id": 3
+        },
+        {
+          "name": "vertical_flux",
+          "type": "float",
+          "role": "in",
+          "array_id": 4
+        },
+        {
+          "name": "result",
+          "type": "float",
+          "role": "out"
+        }
+      ]
+    }
+  },
+  "theta_finish_corrected_v841_f32": {
+    "stem": "mpas_dynamics_v841",
+    "meta": {
+      "name": "theta_finish_corrected_v841_f32",
+      "tl_name": "theta_finish_corrected_v841_f32_tl",
+      "ad_name": "theta_finish_corrected_v841_f32_ad",
+      "args": [
+        {
+          "name": "nlev",
+          "type": "int",
+          "role": "passive_scalar"
+        },
+        {
+          "name": "ncells",
+          "type": "int",
+          "role": "passive_scalar"
+        },
+        {
+          "name": "nedges",
+          "type": "int",
+          "role": "passive_scalar"
+        },
+        {
+          "name": "max_edges",
+          "type": "int",
+          "role": "passive_scalar"
+        },
+        {
+          "name": "n_edges_on_cell",
+          "type": "int",
+          "role": "passive_ptr"
+        },
+        {
+          "name": "edges_on_cell",
+          "type": "int",
+          "role": "passive_ptr"
+        },
+        {
+          "name": "acoustic_sign",
+          "type": "float",
+          "role": "in",
+          "array_id": 0
+        },
+        {
+          "name": "inv_area_cell",
+          "type": "float",
+          "role": "in",
+          "array_id": 1
+        },
+        {
+          "name": "rdzw",
+          "type": "float",
+          "role": "in",
+          "array_id": 2
+        },
+        {
+          "name": "edge_flux",
+          "type": "float",
+          "role": "in",
+          "array_id": 3
+        },
+        {
+          "name": "vertical_flux",
+          "type": "float",
+          "role": "in",
+          "array_id": 4
+        },
+        {
+          "name": "ru",
+          "type": "float",
+          "role": "in",
+          "array_id": 5
+        },
+        {
+          "name": "ru_saved",
+          "type": "float",
+          "role": "in",
+          "array_id": 6
+        },
+        {
+          "name": "theta_saved",
+          "type": "float",
+          "role": "in",
+          "array_id": 7
+        },
+        {
+          "name": "dv_edge",
+          "type": "float",
+          "role": "in",
+          "array_id": 8
+        },
+        {
+          "name": "cells_on_edge",
+          "type": "int",
+          "role": "passive_ptr"
+        },
+        {
+          "name": "result",
+          "type": "float",
+          "role": "out"
+        }
+      ]
+    }
+  },
+  "theta_finish_corrected_chunk_v841_f32": {
+    "stem": "mpas_dynamics_v841",
+    "meta": {
+      "name": "theta_finish_corrected_chunk_v841_f32",
+      "tl_name": "theta_finish_corrected_chunk_v841_f32_tl",
+      "ad_name": "theta_finish_corrected_chunk_v841_f32_ad",
+      "args": [
+        {
+          "name": "nlev",
+          "type": "int",
+          "role": "passive_scalar"
+        },
+        {
+          "name": "ncells",
+          "type": "int",
+          "role": "passive_scalar"
+        },
+        {
+          "name": "nedges",
+          "type": "int",
+          "role": "passive_scalar"
+        },
+        {
+          "name": "max_edges",
+          "type": "int",
+          "role": "passive_scalar"
+        },
+        {
+          "name": "n_edges_on_cell",
+          "type": "int",
+          "role": "passive_ptr"
+        },
+        {
+          "name": "edges_on_cell",
+          "type": "int",
+          "role": "passive_ptr"
+        },
+        {
+          "name": "acoustic_sign",
+          "type": "float",
+          "role": "in",
+          "array_id": 0
+        },
+        {
+          "name": "inv_area_cell",
+          "type": "float",
+          "role": "in",
+          "array_id": 1
+        },
+        {
+          "name": "rdzw",
+          "type": "float",
+          "role": "in",
+          "array_id": 2
+        },
+        {
+          "name": "edge_flux",
+          "type": "float",
+          "role": "in",
+          "array_id": 3
+        },
+        {
+          "name": "vertical_flux",
+          "type": "float",
+          "role": "in",
+          "array_id": 4
+        },
+        {
+          "name": "ru",
+          "type": "float",
+          "role": "in",
+          "array_id": 5
+        },
+        {
+          "name": "ru_saved",
+          "type": "float",
+          "role": "in",
+          "array_id": 6
+        },
+        {
+          "name": "theta_saved",
+          "type": "float",
+          "role": "in",
+          "array_id": 7
+        },
+        {
+          "name": "dv_edge",
+          "type": "float",
+          "role": "in",
+          "array_id": 8
+        },
+        {
+          "name": "cells_on_edge",
+          "type": "int",
+          "role": "passive_ptr"
+        },
+        {
+          "name": "result",
+          "type": "float",
+          "role": "out"
+        },
+        {
+          "name": "lpt",
+          "type": "int",
+          "role": "passive_scalar"
+        }
+      ]
+    }
+  },
+  "w_finish_v841_f32": {
+    "stem": "mpas_dynamics_v841",
+    "meta": {
+      "name": "w_finish_v841_f32",
+      "tl_name": "w_finish_v841_f32_tl",
+      "ad_name": "w_finish_v841_f32_ad",
+      "args": [
+        {
+          "name": "nlev",
+          "type": "int",
+          "role": "passive_scalar"
+        },
+        {
+          "name": "ncells",
+          "type": "int",
+          "role": "passive_scalar"
+        },
+        {
+          "name": "nedges",
+          "type": "int",
+          "role": "passive_scalar"
+        },
+        {
+          "name": "max_edges",
+          "type": "int",
+          "role": "passive_scalar"
+        },
+        {
+          "name": "n_edges_on_cell",
+          "type": "int",
+          "role": "passive_ptr"
+        },
+        {
+          "name": "edges_on_cell",
+          "type": "int",
+          "role": "passive_ptr"
+        },
+        {
+          "name": "acoustic_sign",
+          "type": "float",
+          "role": "in",
+          "array_id": 0
+        },
+        {
+          "name": "inv_area_cell",
+          "type": "float",
+          "role": "in",
+          "array_id": 1
+        },
+        {
+          "name": "rdzu",
+          "type": "float",
+          "role": "in",
+          "array_id": 2
+        },
+        {
+          "name": "edge_flux",
+          "type": "float",
+          "role": "in",
+          "array_id": 3
+        },
+        {
+          "name": "vertical_flux",
+          "type": "float",
+          "role": "in",
+          "array_id": 4
+        },
+        {
+          "name": "result",
+          "type": "float",
+          "role": "out"
+        }
+      ]
+    }
+  },
+  "split_flux_first_v841_f32": {
+    "stem": "mpas_dynamics_v841",
+    "meta": {
+      "name": "split_flux_first_v841_f32",
+      "tl_name": "split_flux_first_v841_f32_tl",
+      "ad_name": "split_flux_first_v841_f32_ad",
+      "args": [
+        {
+          "name": "nlevels",
+          "type": "int",
+          "role": "passive_scalar"
+        },
+        {
+          "name": "nowners",
+          "type": "int",
+          "role": "passive_scalar"
+        },
+        {
+          "name": "current",
+          "type": "float",
+          "role": "in",
+          "array_id": 0
+        },
+        {
+          "name": "accumulator",
+          "type": "float",
+          "role": "out"
+        }
+      ]
+    }
+  },
+  "split_flux_add_v841_f32": {
+    "stem": "mpas_dynamics_v841",
+    "meta": {
+      "name": "split_flux_add_v841_f32",
+      "tl_name": "split_flux_add_v841_f32_tl",
+      "ad_name": "split_flux_add_v841_f32_ad",
+      "args": [
+        {
+          "name": "nlevels",
+          "type": "int",
+          "role": "passive_scalar"
+        },
+        {
+          "name": "nowners",
+          "type": "int",
+          "role": "passive_scalar"
+        },
+        {
+          "name": "current",
+          "type": "float",
+          "role": "in",
+          "array_id": 0
+        },
+        {
+          "name": "accumulator",
+          "type": "float",
+          "role": "inout",
+          "array_id": 1
+        }
+      ]
+    }
+  },
+  "split_flux_finish_v841_f32": {
+    "stem": "mpas_dynamics_v841",
+    "meta": {
+      "name": "split_flux_finish_v841_f32",
+      "tl_name": "split_flux_finish_v841_f32_tl",
+      "ad_name": "split_flux_finish_v841_f32_ad",
+      "args": [
+        {
+          "name": "nlevels",
+          "type": "int",
+          "role": "passive_scalar"
+        },
+        {
+          "name": "nowners",
+          "type": "int",
+          "role": "passive_scalar"
+        },
+        {
+          "name": "reciprocal",
+          "type": "float",
+          "role": "passive_scalar"
+        },
+        {
+          "name": "accumulator",
+          "type": "float",
+          "role": "in",
+          "array_id": 0
+        },
+        {
+          "name": "average",
+          "type": "float",
+          "role": "out"
+        }
+      ]
+    }
+  },
+  "finish_chunk_v841_f32": {
+    "stem": "mpas_dynamics_v841",
+    "meta": {
+      "name": "finish_chunk_v841_f32",
+      "tl_name": "finish_chunk_v841_f32_tl",
+      "ad_name": "finish_chunk_v841_f32_ad",
+      "args": [
+        {
+          "name": "nlev",
+          "type": "int",
+          "role": "passive_scalar"
+        },
+        {
+          "name": "ncells",
+          "type": "int",
+          "role": "passive_scalar"
+        },
+        {
+          "name": "nedges",
+          "type": "int",
+          "role": "passive_scalar"
+        },
+        {
+          "name": "max_edges",
+          "type": "int",
+          "role": "passive_scalar"
+        },
+        {
+          "name": "n_edges_on_cell",
+          "type": "int",
+          "role": "passive_ptr"
+        },
+        {
+          "name": "edges_on_cell",
+          "type": "int",
+          "role": "passive_ptr"
+        },
+        {
+          "name": "acoustic_sign",
+          "type": "float",
+          "role": "in",
+          "array_id": 0
+        },
+        {
+          "name": "inv_area_cell",
+          "type": "float",
+          "role": "in",
+          "array_id": 1
+        },
+        {
+          "name": "rdz",
+          "type": "float",
+          "role": "in",
+          "array_id": 2
+        },
+        {
+          "name": "edge_flux",
+          "type": "float",
+          "role": "in",
+          "array_id": 3
+        },
+        {
+          "name": "vertical_flux",
+          "type": "float",
+          "role": "in",
+          "array_id": 4
+        },
+        {
+          "name": "result",
+          "type": "float",
+          "role": "out"
+        },
+        {
+          "name": "w_rows",
+          "type": "int",
+          "role": "passive_scalar"
+        },
+        {
+          "name": "lpt",
+          "type": "int",
+          "role": "passive_scalar"
+        }
+      ]
+    }
+  },
+  "transport_edge_values": {
+    "stem": "mpas_transport_v841",
+    "meta": {
+      "name": "transport_edge_values",
+      "tl_name": "transport_edge_values_tl",
+      "ad_name": "transport_edge_values_ad",
+      "args": [
+        {
+          "name": "ntracers",
+          "type": "int",
+          "role": "passive_scalar"
+        },
+        {
+          "name": "nlev",
+          "type": "int",
+          "role": "passive_scalar"
+        },
+        {
+          "name": "ncells",
+          "type": "int",
+          "role": "passive_scalar"
+        },
+        {
+          "name": "nedges",
+          "type": "int",
+          "role": "passive_scalar"
+        },
+        {
+          "name": "width",
+          "type": "int",
+          "role": "passive_scalar"
+        },
+        {
+          "name": "coefficient",
+          "type": "float",
+          "role": "passive_scalar"
+        },
+        {
+          "name": "stage",
+          "type": "float",
+          "role": "in",
+          "array_id": 0
+        },
+        {
+          "name": "velocity",
+          "type": "float",
+          "role": "in",
+          "array_id": 1
+        },
+        {
+          "name": "adv",
+          "type": "float",
+          "role": "in",
+          "array_id": 2
+        },
+        {
+          "name": "adv3",
+          "type": "float",
+          "role": "in",
+          "array_id": 3
+        },
+        {
+          "name": "n_adv",
+          "type": "int",
+          "role": "passive_ptr"
+        },
+        {
+          "name": "adv_cells",
+          "type": "int",
+          "role": "passive_ptr"
+        },
+        {
+          "name": "edge_values",
+          "type": "float",
+          "role": "out"
+        }
+      ]
+    }
+  },
+  "transport_vertical_flux": {
+    "stem": "mpas_transport_v841",
+    "meta": {
+      "name": "transport_vertical_flux",
+      "tl_name": "transport_vertical_flux_tl",
+      "ad_name": "transport_vertical_flux_ad",
+      "args": [
+        {
+          "name": "ntracers",
+          "type": "int",
+          "role": "passive_scalar"
+        },
+        {
+          "name": "nlev",
+          "type": "int",
+          "role": "passive_scalar"
+        },
+        {
+          "name": "ncells",
+          "type": "int",
+          "role": "passive_scalar"
+        },
+        {
+          "name": "coefficient",
+          "type": "float",
+          "role": "passive_scalar"
+        },
+        {
+          "name": "stage",
+          "type": "float",
+          "role": "in",
+          "array_id": 0
+        },
+        {
+          "name": "velocity",
+          "type": "float",
+          "role": "in",
+          "array_id": 1
+        },
+        {
+          "name": "fzm",
+          "type": "float",
+          "role": "in",
+          "array_id": 2
+        },
+        {
+          "name": "fzp",
+          "type": "float",
+          "role": "in",
+          "array_id": 3
+        },
+        {
+          "name": "vertical_flux",
+          "type": "float",
+          "role": "out"
+        }
+      ]
+    }
+  },
+  "fct_minmax_source": {
+    "stem": "mpas_transport_v841",
+    "meta": {
+      "name": "fct_minmax_source",
+      "tl_name": "fct_minmax_source_tl",
+      "ad_name": "fct_minmax_source_ad",
+      "args": [
+        {
+          "name": "ntracers",
+          "type": "int",
+          "role": "passive_scalar"
+        },
+        {
+          "name": "nlev",
+          "type": "int",
+          "role": "passive_scalar"
+        },
+        {
+          "name": "ncells",
+          "type": "int",
+          "role": "passive_scalar"
+        },
+        {
+          "name": "max_edges",
+          "type": "int",
+          "role": "passive_scalar"
+        },
+        {
+          "name": "dt",
+          "type": "float",
+          "role": "passive_scalar"
+        },
+        {
+          "name": "n_edges_on_cell",
+          "type": "int",
+          "role": "passive_ptr"
+        },
+        {
+          "name": "cells_on_cell",
+          "type": "int",
+          "role": "passive_ptr"
+        },
+        {
+          "name": "old",
+          "type": "float",
+          "role": "in",
+          "array_id": 0
+        },
+        {
+          "name": "source",
+          "type": "float",
+          "role": "in",
+          "array_id": 1
+        },
+        {
+          "name": "rho_old",
+          "type": "float",
+          "role": "in",
+          "array_id": 2
+        },
+        {
+          "name": "source_old",
+          "type": "float",
+          "role": "out"
+        },
+        {
+          "name": "minimum",
+          "type": "float",
+          "role": "out"
+        },
+        {
+          "name": "maximum",
+          "type": "float",
+          "role": "out"
+        }
+      ]
+    }
+  },
+  "fct_scale": {
+    "stem": "mpas_transport_v841",
+    "meta": {
+      "name": "fct_scale",
+      "tl_name": "fct_scale_tl",
+      "ad_name": "fct_scale_ad",
+      "args": [
+        {
+          "name": "ntracers",
+          "type": "int",
+          "role": "passive_scalar"
+        },
+        {
+          "name": "nlev",
+          "type": "int",
+          "role": "passive_scalar"
+        },
+        {
+          "name": "ncells",
+          "type": "int",
+          "role": "passive_scalar"
+        },
+        {
+          "name": "minimum",
+          "type": "float",
+          "role": "in",
+          "array_id": 0
+        },
+        {
+          "name": "maximum",
+          "type": "float",
+          "role": "in",
+          "array_id": 1
+        },
+        {
+          "name": "target_density",
+          "type": "float",
+          "role": "in",
+          "array_id": 2
+        },
+        {
+          "name": "mass",
+          "type": "float",
+          "role": "in",
+          "array_id": 3
+        },
+        {
+          "name": "scale_in",
+          "type": "float",
+          "role": "inout",
+          "array_id": 4
+        },
+        {
+          "name": "scale_out",
+          "type": "float",
+          "role": "inout",
+          "array_id": 5
+        }
+      ]
+    }
+  },
+  "fct_limit_horizontal": {
+    "stem": "mpas_transport_v841",
+    "meta": {
+      "name": "fct_limit_horizontal",
+      "tl_name": "fct_limit_horizontal_tl",
+      "ad_name": "fct_limit_horizontal_ad",
+      "args": [
+        {
+          "name": "ntracers",
+          "type": "int",
+          "role": "passive_scalar"
+        },
+        {
+          "name": "nlev",
+          "type": "int",
+          "role": "passive_scalar"
+        },
+        {
+          "name": "ncells",
+          "type": "int",
+          "role": "passive_scalar"
+        },
+        {
+          "name": "nedges",
+          "type": "int",
+          "role": "passive_scalar"
+        },
+        {
+          "name": "cells_on_edge",
+          "type": "int",
+          "role": "passive_ptr"
+        },
+        {
+          "name": "scale_in",
+          "type": "float",
+          "role": "in",
+          "array_id": 0
+        },
+        {
+          "name": "scale_out",
+          "type": "float",
+          "role": "in",
+          "array_id": 1
+        },
+        {
+          "name": "residual",
+          "type": "float",
+          "role": "inout",
+          "array_id": 2
+        }
+      ]
+    }
+  },
+  "fct_limit_vertical": {
+    "stem": "mpas_transport_v841",
+    "meta": {
+      "name": "fct_limit_vertical",
+      "tl_name": "fct_limit_vertical_tl",
+      "ad_name": "fct_limit_vertical_ad",
+      "args": [
+        {
+          "name": "ntracers",
+          "type": "int",
+          "role": "passive_scalar"
+        },
+        {
+          "name": "nlev",
+          "type": "int",
+          "role": "passive_scalar"
+        },
+        {
+          "name": "ncells",
+          "type": "int",
+          "role": "passive_scalar"
+        },
+        {
+          "name": "scale_in",
+          "type": "float",
+          "role": "in",
+          "array_id": 0
+        },
+        {
+          "name": "scale_out",
+          "type": "float",
+          "role": "in",
+          "array_id": 1
+        },
+        {
+          "name": "residual",
+          "type": "float",
+          "role": "inout",
+          "array_id": 2
+        }
+      ]
+    }
+  },
+  "fct_vertical_low_order_v841": {
+    "stem": "mpas_transport_v841",
+    "meta": {
+      "name": "fct_vertical_low_order_v841",
+      "tl_name": "fct_vertical_low_order_v841_tl",
+      "ad_name": "fct_vertical_low_order_v841_ad",
+      "args": [
+        {
+          "name": "ntracers",
+          "type": "int",
+          "role": "passive_scalar"
+        },
+        {
+          "name": "nlev",
+          "type": "int",
+          "role": "passive_scalar"
+        },
+        {
+          "name": "ncells",
+          "type": "int",
+          "role": "passive_scalar"
+        },
+        {
+          "name": "dt",
+          "type": "float",
+          "role": "passive_scalar"
+        },
+        {
+          "name": "source_old",
+          "type": "float",
+          "role": "in",
+          "array_id": 0
+        },
+        {
+          "name": "rho_old",
+          "type": "float",
+          "role": "in",
+          "array_id": 1
+        },
+        {
+          "name": "vertical_velocity",
+          "type": "float",
+          "role": "in",
+          "array_id": 2
+        },
+        {
+          "name": "rdzw",
+          "type": "float",
+          "role": "in",
+          "array_id": 3
+        },
+        {
+          "name": "high_vertical",
+          "type": "float",
+          "role": "in",
+          "array_id": 4
+        },
+        {
+          "name": "mass",
+          "type": "float",
+          "role": "out"
+        },
+        {
+          "name": "vertical_residual",
+          "type": "float",
+          "role": "out"
+        },
+        {
+          "name": "scale_in",
+          "type": "float",
+          "role": "out"
+        },
+        {
+          "name": "scale_out",
+          "type": "float",
+          "role": "out"
+        }
+      ]
+    }
+  },
+  "transport_interpolate_target_v841": {
+    "stem": "mpas_transport_v841",
+    "meta": {
+      "name": "transport_interpolate_target_v841",
+      "tl_name": "transport_interpolate_target_v841_tl",
+      "ad_name": "transport_interpolate_target_v841_ad",
+      "args": [
+        {
+          "name": "nvalues",
+          "type": "int",
+          "role": "passive_scalar"
+        },
+        {
+          "name": "weight",
+          "type": "float",
+          "role": "passive_scalar"
+        },
+        {
+          "name": "rho_old",
+          "type": "float",
+          "role": "in",
+          "array_id": 0
+        },
+        {
+          "name": "rho_new",
+          "type": "float",
+          "role": "in",
+          "array_id": 1
+        },
+        {
+          "name": "target",
+          "type": "float",
+          "role": "out"
+        }
+      ]
+    }
+  },
+  "transport_standard_finish_v841": {
+    "stem": "mpas_transport_v841",
+    "meta": {
+      "name": "transport_standard_finish_v841",
+      "tl_name": "transport_standard_finish_v841_tl",
+      "ad_name": "transport_standard_finish_v841_ad",
+      "args": [
+        {
+          "name": "ntracers",
+          "type": "int",
+          "role": "passive_scalar"
+        },
+        {
+          "name": "nlev",
+          "type": "int",
+          "role": "passive_scalar"
+        },
+        {
+          "name": "ncells",
+          "type": "int",
+          "role": "passive_scalar"
+        },
+        {
+          "name": "nedges",
+          "type": "int",
+          "role": "passive_scalar"
+        },
+        {
+          "name": "max_edges",
+          "type": "int",
+          "role": "passive_scalar"
+        },
+        {
+          "name": "dt",
+          "type": "float",
+          "role": "passive_scalar"
+        },
+        {
+          "name": "n_edges_on_cell",
+          "type": "int",
+          "role": "passive_ptr"
+        },
+        {
+          "name": "edges_on_cell",
+          "type": "int",
+          "role": "passive_ptr"
+        },
+        {
+          "name": "acoustic_sign",
+          "type": "float",
+          "role": "in",
+          "array_id": 0
+        },
+        {
+          "name": "inv_area_cell",
+          "type": "float",
+          "role": "in",
+          "array_id": 1
+        },
+        {
+          "name": "velocity",
+          "type": "float",
+          "role": "in",
+          "array_id": 2
+        },
+        {
+          "name": "edge_values",
+          "type": "float",
+          "role": "in",
+          "array_id": 3
+        },
+        {
+          "name": "vertical_flux",
+          "type": "float",
+          "role": "in",
+          "array_id": 4
+        },
+        {
+          "name": "rdzw",
+          "type": "float",
+          "role": "in",
+          "array_id": 5
+        },
+        {
+          "name": "old",
+          "type": "float",
+          "role": "in",
+          "array_id": 6
+        },
+        {
+          "name": "rho_old",
+          "type": "float",
+          "role": "in",
+          "array_id": 7
+        },
+        {
+          "name": "target_density",
+          "type": "float",
+          "role": "in",
+          "array_id": 8
+        },
+        {
+          "name": "source",
+          "type": "float",
+          "role": "in",
+          "array_id": 9
+        },
+        {
+          "name": "output",
+          "type": "float",
+          "role": "out"
+        }
+      ]
+    }
+  },
+  "transport_target_density_v841": {
+    "stem": "mpas_transport_v841",
+    "meta": {
+      "name": "transport_target_density_v841",
+      "tl_name": "transport_target_density_v841_tl",
+      "ad_name": "transport_target_density_v841_ad",
+      "args": [
+        {
+          "name": "nlev",
+          "type": "int",
+          "role": "passive_scalar"
+        },
+        {
+          "name": "ncells",
+          "type": "int",
+          "role": "passive_scalar"
+        },
+        {
+          "name": "nedges",
+          "type": "int",
+          "role": "passive_scalar"
+        },
+        {
+          "name": "max_edges",
+          "type": "int",
+          "role": "passive_scalar"
+        },
+        {
+          "name": "advance_density",
+          "type": "int",
+          "role": "passive_scalar"
+        },
+        {
+          "name": "dt",
+          "type": "float",
+          "role": "passive_scalar"
+        },
+        {
+          "name": "n_edges_on_cell",
+          "type": "int",
+          "role": "passive_ptr"
+        },
+        {
+          "name": "edges_on_cell",
+          "type": "int",
+          "role": "passive_ptr"
+        },
+        {
+          "name": "acoustic_sign",
+          "type": "float",
+          "role": "in",
+          "array_id": 0
+        },
+        {
+          "name": "dv_edge",
+          "type": "float",
+          "role": "in",
+          "array_id": 1
+        },
+        {
+          "name": "inv_area_cell",
+          "type": "float",
+          "role": "in",
+          "array_id": 2
+        },
+        {
+          "name": "velocity",
+          "type": "float",
+          "role": "in",
+          "array_id": 3
+        },
+        {
+          "name": "vertical_velocity",
+          "type": "float",
+          "role": "in",
+          "array_id": 4
+        },
+        {
+          "name": "rdzw",
+          "type": "float",
+          "role": "in",
+          "array_id": 5
+        },
+        {
+          "name": "rho_old",
+          "type": "float",
+          "role": "in",
+          "array_id": 6
+        },
+        {
+          "name": "rho_new",
+          "type": "float",
+          "role": "in",
+          "array_id": 7
+        },
+        {
+          "name": "target_density",
+          "type": "float",
+          "role": "out"
+        }
+      ]
+    }
+  },
+  "transport_edge_values_mono_v841": {
+    "stem": "mpas_transport_v841",
+    "meta": {
+      "name": "transport_edge_values_mono_v841",
+      "tl_name": "transport_edge_values_mono_v841_tl",
+      "ad_name": "transport_edge_values_mono_v841_ad",
+      "args": [
+        {
+          "name": "ntracers",
+          "type": "int",
+          "role": "passive_scalar"
+        },
+        {
+          "name": "nlev",
+          "type": "int",
+          "role": "passive_scalar"
+        },
+        {
+          "name": "ncells",
+          "type": "int",
+          "role": "passive_scalar"
+        },
+        {
+          "name": "nedges",
+          "type": "int",
+          "role": "passive_scalar"
+        },
+        {
+          "name": "width",
+          "type": "int",
+          "role": "passive_scalar"
+        },
+        {
+          "name": "coefficient",
+          "type": "float",
+          "role": "passive_scalar"
+        },
+        {
+          "name": "stage",
+          "type": "float",
+          "role": "in",
+          "array_id": 0
+        },
+        {
+          "name": "velocity",
+          "type": "float",
+          "role": "in",
+          "array_id": 1
+        },
+        {
+          "name": "adv",
+          "type": "float",
+          "role": "in",
+          "array_id": 2
+        },
+        {
+          "name": "adv3",
+          "type": "float",
+          "role": "in",
+          "array_id": 3
+        },
+        {
+          "name": "n_adv",
+          "type": "int",
+          "role": "passive_ptr"
+        },
+        {
+          "name": "adv_cells",
+          "type": "int",
+          "role": "passive_ptr"
+        },
+        {
+          "name": "edge_values",
+          "type": "float",
+          "role": "out"
+        }
+      ]
+    }
+  },
+  "fct_edge_residual_v841": {
+    "stem": "mpas_transport_v841",
+    "meta": {
+      "name": "fct_edge_residual_v841",
+      "tl_name": "fct_edge_residual_v841_tl",
+      "ad_name": "fct_edge_residual_v841_ad",
+      "args": [
+        {
+          "name": "ntracers",
+          "type": "int",
+          "role": "passive_scalar"
+        },
+        {
+          "name": "nlev",
+          "type": "int",
+          "role": "passive_scalar"
+        },
+        {
+          "name": "ncells",
+          "type": "int",
+          "role": "passive_scalar"
+        },
+        {
+          "name": "nedges",
+          "type": "int",
+          "role": "passive_scalar"
+        },
+        {
+          "name": "dt",
+          "type": "float",
+          "role": "passive_scalar"
+        },
+        {
+          "name": "source_old",
+          "type": "float",
+          "role": "in",
+          "array_id": 0
+        },
+        {
+          "name": "velocity",
+          "type": "float",
+          "role": "in",
+          "array_id": 1
+        },
+        {
+          "name": "dv_edge",
+          "type": "float",
+          "role": "in",
+          "array_id": 2
+        },
+        {
+          "name": "cells_on_edge",
+          "type": "int",
+          "role": "passive_ptr"
+        },
+        {
+          "name": "high_flux",
+          "type": "float",
+          "role": "in",
+          "array_id": 3
+        },
+        {
+          "name": "upwind_flux",
+          "type": "float",
+          "role": "out"
+        },
+        {
+          "name": "horizontal_residual",
+          "type": "float",
+          "role": "out"
+        }
+      ]
+    }
+  },
+  "fct_horizontal_low_order_v841": {
+    "stem": "mpas_transport_v841",
+    "meta": {
+      "name": "fct_horizontal_low_order_v841",
+      "tl_name": "fct_horizontal_low_order_v841_tl",
+      "ad_name": "fct_horizontal_low_order_v841_ad",
+      "args": [
+        {
+          "name": "ntracers",
+          "type": "int",
+          "role": "passive_scalar"
+        },
+        {
+          "name": "nlev",
+          "type": "int",
+          "role": "passive_scalar"
+        },
+        {
+          "name": "ncells",
+          "type": "int",
+          "role": "passive_scalar"
+        },
+        {
+          "name": "nedges",
+          "type": "int",
+          "role": "passive_scalar"
+        },
+        {
+          "name": "max_edges",
+          "type": "int",
+          "role": "passive_scalar"
+        },
+        {
+          "name": "n_edges_on_cell",
+          "type": "int",
+          "role": "passive_ptr"
+        },
+        {
+          "name": "edges_on_cell",
+          "type": "int",
+          "role": "passive_ptr"
+        },
+        {
+          "name": "acoustic_sign",
+          "type": "float",
+          "role": "in",
+          "array_id": 0
+        },
+        {
+          "name": "inv_area_cell",
+          "type": "float",
+          "role": "in",
+          "array_id": 1
+        },
+        {
+          "name": "upwind_flux",
+          "type": "float",
+          "role": "in",
+          "array_id": 2
+        },
+        {
+          "name": "horizontal_residual",
+          "type": "float",
+          "role": "in",
+          "array_id": 3
+        },
+        {
+          "name": "mass",
+          "type": "float",
+          "role": "inout",
+          "array_id": 4
+        },
+        {
+          "name": "scale_in",
+          "type": "float",
+          "role": "inout",
+          "array_id": 5
+        },
+        {
+          "name": "scale_out",
+          "type": "float",
+          "role": "inout",
+          "array_id": 6
+        }
+      ]
+    }
+  },
+  "fct_finish_v841": {
+    "stem": "mpas_transport_v841",
+    "meta": {
+      "name": "fct_finish_v841",
+      "tl_name": "fct_finish_v841_tl",
+      "ad_name": "fct_finish_v841_ad",
+      "args": [
+        {
+          "name": "ntracers",
+          "type": "int",
+          "role": "passive_scalar"
+        },
+        {
+          "name": "nlev",
+          "type": "int",
+          "role": "passive_scalar"
+        },
+        {
+          "name": "ncells",
+          "type": "int",
+          "role": "passive_scalar"
+        },
+        {
+          "name": "nedges",
+          "type": "int",
+          "role": "passive_scalar"
+        },
+        {
+          "name": "max_edges",
+          "type": "int",
+          "role": "passive_scalar"
+        },
+        {
+          "name": "n_edges_on_cell",
+          "type": "int",
+          "role": "passive_ptr"
+        },
+        {
+          "name": "edges_on_cell",
+          "type": "int",
+          "role": "passive_ptr"
+        },
+        {
+          "name": "acoustic_sign",
+          "type": "float",
+          "role": "in",
+          "array_id": 0
+        },
+        {
+          "name": "inv_area_cell",
+          "type": "float",
+          "role": "in",
+          "array_id": 1
+        },
+        {
+          "name": "rdzw",
+          "type": "float",
+          "role": "in",
+          "array_id": 2
+        },
+        {
+          "name": "horizontal_residual",
+          "type": "float",
+          "role": "in",
+          "array_id": 3
+        },
+        {
+          "name": "vertical_residual",
+          "type": "float",
+          "role": "in",
+          "array_id": 4
+        },
+        {
+          "name": "target_density",
+          "type": "float",
+          "role": "in",
+          "array_id": 5
+        },
+        {
+          "name": "mass",
+          "type": "float",
+          "role": "in",
+          "array_id": 6
+        },
+        {
+          "name": "output",
+          "type": "float",
+          "role": "out"
+        }
+      ]
+    }
+  },
+  "transport_edge_values_hoist_v841": {
+    "stem": "mpas_transport_v841",
+    "meta": {
+      "name": "transport_edge_values_hoist_v841",
+      "tl_name": "transport_edge_values_hoist_v841_tl",
+      "ad_name": "transport_edge_values_hoist_v841_ad",
+      "args": [
+        {
+          "name": "ntracers",
+          "type": "int",
+          "role": "passive_scalar"
+        },
+        {
+          "name": "nlev",
+          "type": "int",
+          "role": "passive_scalar"
+        },
+        {
+          "name": "ncells",
+          "type": "int",
+          "role": "passive_scalar"
+        },
+        {
+          "name": "nedges",
+          "type": "int",
+          "role": "passive_scalar"
+        },
+        {
+          "name": "width",
+          "type": "int",
+          "role": "passive_scalar"
+        },
+        {
+          "name": "coefficient",
+          "type": "float",
+          "role": "passive_scalar"
+        },
+        {
+          "name": "stage",
+          "type": "float",
+          "role": "in",
+          "array_id": 0
+        },
+        {
+          "name": "velocity",
+          "type": "float",
+          "role": "in",
+          "array_id": 1
+        },
+        {
+          "name": "adv",
+          "type": "float",
+          "role": "in",
+          "array_id": 2
+        },
+        {
+          "name": "adv3",
+          "type": "float",
+          "role": "in",
+          "array_id": 3
+        },
+        {
+          "name": "n_adv",
+          "type": "int",
+          "role": "passive_ptr"
+        },
+        {
+          "name": "adv_cells",
+          "type": "int",
+          "role": "passive_ptr"
+        },
+        {
+          "name": "edge_values",
+          "type": "float",
+          "role": "out"
+        },
+        {
+          "name": "lpt",
+          "type": "int",
+          "role": "passive_scalar"
+        }
+      ]
+    }
+  },
+  "transport_standard_finish_elem_v841": {
+    "stem": "mpas_transport_v841",
+    "meta": {
+      "name": "transport_standard_finish_elem_v841",
+      "tl_name": "transport_standard_finish_elem_v841_tl",
+      "ad_name": "transport_standard_finish_elem_v841_ad",
+      "args": [
+        {
+          "name": "ntracers",
+          "type": "int",
+          "role": "passive_scalar"
+        },
+        {
+          "name": "nlev",
+          "type": "int",
+          "role": "passive_scalar"
+        },
+        {
+          "name": "ncells",
+          "type": "int",
+          "role": "passive_scalar"
+        },
+        {
+          "name": "nedges",
+          "type": "int",
+          "role": "passive_scalar"
+        },
+        {
+          "name": "max_edges",
+          "type": "int",
+          "role": "passive_scalar"
+        },
+        {
+          "name": "dt",
+          "type": "float",
+          "role": "passive_scalar"
+        },
+        {
+          "name": "n_edges_on_cell",
+          "type": "int",
+          "role": "passive_ptr"
+        },
+        {
+          "name": "edges_on_cell",
+          "type": "int",
+          "role": "passive_ptr"
+        },
+        {
+          "name": "acoustic_sign",
+          "type": "float",
+          "role": "in",
+          "array_id": 0
+        },
+        {
+          "name": "inv_area_cell",
+          "type": "float",
+          "role": "in",
+          "array_id": 1
+        },
+        {
+          "name": "velocity",
+          "type": "float",
+          "role": "in",
+          "array_id": 2
+        },
+        {
+          "name": "edge_values",
+          "type": "float",
+          "role": "in",
+          "array_id": 3
+        },
+        {
+          "name": "vertical_flux",
+          "type": "float",
+          "role": "in",
+          "array_id": 4
+        },
+        {
+          "name": "rdzw",
+          "type": "float",
+          "role": "in",
+          "array_id": 5
+        },
+        {
+          "name": "old",
+          "type": "float",
+          "role": "in",
+          "array_id": 6
+        },
+        {
+          "name": "rho_old",
+          "type": "float",
+          "role": "in",
+          "array_id": 7
+        },
+        {
+          "name": "target_density",
+          "type": "float",
+          "role": "in",
+          "array_id": 8
+        },
+        {
+          "name": "source",
+          "type": "float",
+          "role": "in",
+          "array_id": 9
+        },
+        {
+          "name": "output",
+          "type": "float",
+          "role": "out"
+        }
+      ]
+    }
+  },
+  "transport_target_density_elem_v841": {
+    "stem": "mpas_transport_v841",
+    "meta": {
+      "name": "transport_target_density_elem_v841",
+      "tl_name": "transport_target_density_elem_v841_tl",
+      "ad_name": "transport_target_density_elem_v841_ad",
+      "args": [
+        {
+          "name": "nlev",
+          "type": "int",
+          "role": "passive_scalar"
+        },
+        {
+          "name": "ncells",
+          "type": "int",
+          "role": "passive_scalar"
+        },
+        {
+          "name": "nedges",
+          "type": "int",
+          "role": "passive_scalar"
+        },
+        {
+          "name": "max_edges",
+          "type": "int",
+          "role": "passive_scalar"
+        },
+        {
+          "name": "advance_density",
+          "type": "int",
+          "role": "passive_scalar"
+        },
+        {
+          "name": "dt",
+          "type": "float",
+          "role": "passive_scalar"
+        },
+        {
+          "name": "n_edges_on_cell",
+          "type": "int",
+          "role": "passive_ptr"
+        },
+        {
+          "name": "edges_on_cell",
+          "type": "int",
+          "role": "passive_ptr"
+        },
+        {
+          "name": "acoustic_sign",
+          "type": "float",
+          "role": "in",
+          "array_id": 0
+        },
+        {
+          "name": "dv_edge",
+          "type": "float",
+          "role": "in",
+          "array_id": 1
+        },
+        {
+          "name": "inv_area_cell",
+          "type": "float",
+          "role": "in",
+          "array_id": 2
+        },
+        {
+          "name": "velocity",
+          "type": "float",
+          "role": "in",
+          "array_id": 3
+        },
+        {
+          "name": "vertical_velocity",
+          "type": "float",
+          "role": "in",
+          "array_id": 4
+        },
+        {
+          "name": "rdzw",
+          "type": "float",
+          "role": "in",
+          "array_id": 5
+        },
+        {
+          "name": "rho_old",
+          "type": "float",
+          "role": "in",
+          "array_id": 6
+        },
+        {
+          "name": "rho_new",
+          "type": "float",
+          "role": "in",
+          "array_id": 7
+        },
+        {
+          "name": "target_density",
+          "type": "float",
+          "role": "out"
+        }
+      ]
+    }
+  },
+  "transport_edge_values_mono_hoist_v841": {
+    "stem": "mpas_transport_v841",
+    "meta": {
+      "name": "transport_edge_values_mono_hoist_v841",
+      "tl_name": "transport_edge_values_mono_hoist_v841_tl",
+      "ad_name": "transport_edge_values_mono_hoist_v841_ad",
+      "args": [
+        {
+          "name": "ntracers",
+          "type": "int",
+          "role": "passive_scalar"
+        },
+        {
+          "name": "nlev",
+          "type": "int",
+          "role": "passive_scalar"
+        },
+        {
+          "name": "ncells",
+          "type": "int",
+          "role": "passive_scalar"
+        },
+        {
+          "name": "nedges",
+          "type": "int",
+          "role": "passive_scalar"
+        },
+        {
+          "name": "width",
+          "type": "int",
+          "role": "passive_scalar"
+        },
+        {
+          "name": "coefficient",
+          "type": "float",
+          "role": "passive_scalar"
+        },
+        {
+          "name": "stage",
+          "type": "float",
+          "role": "in",
+          "array_id": 0
+        },
+        {
+          "name": "velocity",
+          "type": "float",
+          "role": "in",
+          "array_id": 1
+        },
+        {
+          "name": "adv",
+          "type": "float",
+          "role": "in",
+          "array_id": 2
+        },
+        {
+          "name": "adv3",
+          "type": "float",
+          "role": "in",
+          "array_id": 3
+        },
+        {
+          "name": "n_adv",
+          "type": "int",
+          "role": "passive_ptr"
+        },
+        {
+          "name": "adv_cells",
+          "type": "int",
+          "role": "passive_ptr"
+        },
+        {
+          "name": "edge_values",
+          "type": "float",
+          "role": "out"
+        },
+        {
+          "name": "lpt",
+          "type": "int",
+          "role": "passive_scalar"
+        }
+      ]
+    }
+  },
+  "fct_minmax_source_elem_v841": {
+    "stem": "mpas_transport_v841",
+    "meta": {
+      "name": "fct_minmax_source_elem_v841",
+      "tl_name": "fct_minmax_source_elem_v841_tl",
+      "ad_name": "fct_minmax_source_elem_v841_ad",
+      "args": [
+        {
+          "name": "ntracers",
+          "type": "int",
+          "role": "passive_scalar"
+        },
+        {
+          "name": "nlev",
+          "type": "int",
+          "role": "passive_scalar"
+        },
+        {
+          "name": "ncells",
+          "type": "int",
+          "role": "passive_scalar"
+        },
+        {
+          "name": "max_edges",
+          "type": "int",
+          "role": "passive_scalar"
+        },
+        {
+          "name": "dt",
+          "type": "float",
+          "role": "passive_scalar"
+        },
+        {
+          "name": "n_edges_on_cell",
+          "type": "int",
+          "role": "passive_ptr"
+        },
+        {
+          "name": "cells_on_cell",
+          "type": "int",
+          "role": "passive_ptr"
+        },
+        {
+          "name": "old",
+          "type": "float",
+          "role": "in",
+          "array_id": 0
+        },
+        {
+          "name": "source",
+          "type": "float",
+          "role": "in",
+          "array_id": 1
+        },
+        {
+          "name": "rho_old",
+          "type": "float",
+          "role": "in",
+          "array_id": 2
+        },
+        {
+          "name": "source_old",
+          "type": "float",
+          "role": "out"
+        },
+        {
+          "name": "minimum",
+          "type": "float",
+          "role": "out"
+        },
+        {
+          "name": "maximum",
+          "type": "float",
+          "role": "out"
+        }
+      ]
+    }
+  },
+  "fct_edge_residual_elem_v841": {
+    "stem": "mpas_transport_v841",
+    "meta": {
+      "name": "fct_edge_residual_elem_v841",
+      "tl_name": "fct_edge_residual_elem_v841_tl",
+      "ad_name": "fct_edge_residual_elem_v841_ad",
+      "args": [
+        {
+          "name": "ntracers",
+          "type": "int",
+          "role": "passive_scalar"
+        },
+        {
+          "name": "nlev",
+          "type": "int",
+          "role": "passive_scalar"
+        },
+        {
+          "name": "ncells",
+          "type": "int",
+          "role": "passive_scalar"
+        },
+        {
+          "name": "nedges",
+          "type": "int",
+          "role": "passive_scalar"
+        },
+        {
+          "name": "dt",
+          "type": "float",
+          "role": "passive_scalar"
+        },
+        {
+          "name": "source_old",
+          "type": "float",
+          "role": "in",
+          "array_id": 0
+        },
+        {
+          "name": "velocity",
+          "type": "float",
+          "role": "in",
+          "array_id": 1
+        },
+        {
+          "name": "dv_edge",
+          "type": "float",
+          "role": "in",
+          "array_id": 2
+        },
+        {
+          "name": "cells_on_edge",
+          "type": "int",
+          "role": "passive_ptr"
+        },
+        {
+          "name": "high_flux",
+          "type": "float",
+          "role": "in",
+          "array_id": 3
+        },
+        {
+          "name": "upwind_flux",
+          "type": "float",
+          "role": "out"
+        },
+        {
+          "name": "horizontal_residual",
+          "type": "float",
+          "role": "out"
+        }
+      ]
+    }
+  },
+  "fct_horizontal_low_order_scale_elem_v841": {
+    "stem": "mpas_transport_v841",
+    "meta": {
+      "name": "fct_horizontal_low_order_scale_elem_v841",
+      "tl_name": "fct_horizontal_low_order_scale_elem_v841_tl",
+      "ad_name": "fct_horizontal_low_order_scale_elem_v841_ad",
+      "args": [
+        {
+          "name": "ntracers",
+          "type": "int",
+          "role": "passive_scalar"
+        },
+        {
+          "name": "nlev",
+          "type": "int",
+          "role": "passive_scalar"
+        },
+        {
+          "name": "ncells",
+          "type": "int",
+          "role": "passive_scalar"
+        },
+        {
+          "name": "nedges",
+          "type": "int",
+          "role": "passive_scalar"
+        },
+        {
+          "name": "max_edges",
+          "type": "int",
+          "role": "passive_scalar"
+        },
+        {
+          "name": "n_edges_on_cell",
+          "type": "int",
+          "role": "passive_ptr"
+        },
+        {
+          "name": "edges_on_cell",
+          "type": "int",
+          "role": "passive_ptr"
+        },
+        {
+          "name": "acoustic_sign",
+          "type": "float",
+          "role": "in",
+          "array_id": 0
+        },
+        {
+          "name": "inv_area_cell",
+          "type": "float",
+          "role": "in",
+          "array_id": 1
+        },
+        {
+          "name": "upwind_flux",
+          "type": "float",
+          "role": "in",
+          "array_id": 2
+        },
+        {
+          "name": "horizontal_residual",
+          "type": "float",
+          "role": "in",
+          "array_id": 3
+        },
+        {
+          "name": "mass",
+          "type": "float",
+          "role": "inout",
+          "array_id": 4
+        },
+        {
+          "name": "scale_in",
+          "type": "float",
+          "role": "inout",
+          "array_id": 5
+        },
+        {
+          "name": "scale_out",
+          "type": "float",
+          "role": "inout",
+          "array_id": 6
+        },
+        {
+          "name": "minimum",
+          "type": "float",
+          "role": "in",
+          "array_id": 7
+        },
+        {
+          "name": "maximum",
+          "type": "float",
+          "role": "in",
+          "array_id": 8
+        },
+        {
+          "name": "target_density",
+          "type": "float",
+          "role": "in",
+          "array_id": 9
+        }
+      ]
+    }
+  },
+  "fct_limit_horizontal_elem_v841": {
+    "stem": "mpas_transport_v841",
+    "meta": {
+      "name": "fct_limit_horizontal_elem_v841",
+      "tl_name": "fct_limit_horizontal_elem_v841_tl",
+      "ad_name": "fct_limit_horizontal_elem_v841_ad",
+      "args": [
+        {
+          "name": "ntracers",
+          "type": "int",
+          "role": "passive_scalar"
+        },
+        {
+          "name": "nlev",
+          "type": "int",
+          "role": "passive_scalar"
+        },
+        {
+          "name": "ncells",
+          "type": "int",
+          "role": "passive_scalar"
+        },
+        {
+          "name": "nedges",
+          "type": "int",
+          "role": "passive_scalar"
+        },
+        {
+          "name": "cells_on_edge",
+          "type": "int",
+          "role": "passive_ptr"
+        },
+        {
+          "name": "scale_in",
+          "type": "float",
+          "role": "in",
+          "array_id": 0
+        },
+        {
+          "name": "scale_out",
+          "type": "float",
+          "role": "in",
+          "array_id": 1
+        },
+        {
+          "name": "residual",
+          "type": "float",
+          "role": "inout",
+          "array_id": 2
+        }
+      ]
+    }
+  },
+  "fct_limit_vertical_elem_v841": {
+    "stem": "mpas_transport_v841",
+    "meta": {
+      "name": "fct_limit_vertical_elem_v841",
+      "tl_name": "fct_limit_vertical_elem_v841_tl",
+      "ad_name": "fct_limit_vertical_elem_v841_ad",
+      "args": [
+        {
+          "name": "ntracers",
+          "type": "int",
+          "role": "passive_scalar"
+        },
+        {
+          "name": "nlev",
+          "type": "int",
+          "role": "passive_scalar"
+        },
+        {
+          "name": "ncells",
+          "type": "int",
+          "role": "passive_scalar"
+        },
+        {
+          "name": "scale_in",
+          "type": "float",
+          "role": "in",
+          "array_id": 0
+        },
+        {
+          "name": "scale_out",
+          "type": "float",
+          "role": "in",
+          "array_id": 1
+        },
+        {
+          "name": "residual",
+          "type": "float",
+          "role": "inout",
+          "array_id": 2
+        }
+      ]
+    }
+  },
+  "fct_finish_elem_v841": {
+    "stem": "mpas_transport_v841",
+    "meta": {
+      "name": "fct_finish_elem_v841",
+      "tl_name": "fct_finish_elem_v841_tl",
+      "ad_name": "fct_finish_elem_v841_ad",
+      "args": [
+        {
+          "name": "ntracers",
+          "type": "int",
+          "role": "passive_scalar"
+        },
+        {
+          "name": "nlev",
+          "type": "int",
+          "role": "passive_scalar"
+        },
+        {
+          "name": "ncells",
+          "type": "int",
+          "role": "passive_scalar"
+        },
+        {
+          "name": "nedges",
+          "type": "int",
+          "role": "passive_scalar"
+        },
+        {
+          "name": "max_edges",
+          "type": "int",
+          "role": "passive_scalar"
+        },
+        {
+          "name": "n_edges_on_cell",
+          "type": "int",
+          "role": "passive_ptr"
+        },
+        {
+          "name": "edges_on_cell",
+          "type": "int",
+          "role": "passive_ptr"
+        },
+        {
+          "name": "acoustic_sign",
+          "type": "float",
+          "role": "in",
+          "array_id": 0
+        },
+        {
+          "name": "inv_area_cell",
+          "type": "float",
+          "role": "in",
+          "array_id": 1
+        },
+        {
+          "name": "rdzw",
+          "type": "float",
+          "role": "in",
+          "array_id": 2
+        },
+        {
+          "name": "horizontal_residual",
+          "type": "float",
+          "role": "in",
+          "array_id": 3
+        },
+        {
+          "name": "vertical_residual",
+          "type": "float",
+          "role": "in",
+          "array_id": 4
+        },
+        {
+          "name": "target_density",
+          "type": "float",
+          "role": "in",
+          "array_id": 5
+        },
+        {
+          "name": "mass",
+          "type": "float",
+          "role": "in",
+          "array_id": 6
+        },
+        {
+          "name": "output",
+          "type": "float",
+          "role": "out"
+        }
+      ]
+    }
+  },
+  "recover_pressure_f32": {
+    "stem": "mpas_recovery",
+    "meta": {
+      "name": "recover_pressure_f32",
+      "tl_name": "recover_pressure_f32_tl",
+      "ad_name": "recover_pressure_f32_ad",
+      "args": [
+        {
+          "name": "rho",
+          "type": "float",
+          "role": "in",
+          "array_id": 0
+        },
+        {
+          "name": "rtheta",
+          "type": "float",
+          "role": "in",
+          "array_id": 1
+        },
+        {
+          "name": "rho_base",
+          "type": "float",
+          "role": "in",
+          "array_id": 2
+        },
+        {
+          "name": "rtheta_base",
+          "type": "float",
+          "role": "in",
+          "array_id": 3
+        },
+        {
+          "name": "exner_base",
+          "type": "float",
+          "role": "in",
+          "array_id": 4
+        },
+        {
+          "name": "zz",
+          "type": "float",
+          "role": "in",
+          "array_id": 5
+        },
+        {
+          "name": "theta",
+          "type": "float",
+          "role": "out"
+        },
+        {
+          "name": "exner",
+          "type": "float",
+          "role": "out"
+        },
+        {
+          "name": "pressure",
+          "type": "float",
+          "role": "out"
+        },
+        {
+          "name": "rho_p",
+          "type": "float",
+          "role": "out"
+        },
+        {
+          "name": "rtheta_p",
+          "type": "float",
+          "role": "out"
+        },
+        {
+          "name": "pressure_p",
+          "type": "float",
+          "role": "out"
+        },
+        {
+          "name": "rgas",
+          "type": "float",
+          "role": "passive_scalar"
+        },
+        {
+          "name": "cp",
+          "type": "float",
+          "role": "passive_scalar"
+        },
+        {
+          "name": "p0",
+          "type": "float",
+          "role": "passive_scalar"
+        },
+        {
+          "name": "nlev",
+          "type": "int",
+          "role": "passive_scalar"
+        },
+        {
+          "name": "ncells",
+          "type": "int",
+          "role": "passive_scalar"
+        }
+      ]
+    }
+  },
+  "recover_edge_velocity_f32": {
+    "stem": "mpas_recovery",
+    "meta": {
+      "name": "recover_edge_velocity_f32",
+      "tl_name": "recover_edge_velocity_f32_tl",
+      "ad_name": "recover_edge_velocity_f32_ad",
+      "args": [
+        {
+          "name": "rho",
+          "type": "float",
+          "role": "in",
+          "array_id": 0
+        },
+        {
+          "name": "ru",
+          "type": "float",
+          "role": "in",
+          "array_id": 1
+        },
+        {
+          "name": "cells_on_edge",
+          "type": "int",
+          "role": "passive_ptr"
+        },
+        {
+          "name": "u",
+          "type": "float",
+          "role": "out"
+        },
+        {
+          "name": "nlev",
+          "type": "int",
+          "role": "passive_scalar"
+        },
+        {
+          "name": "ncells",
+          "type": "int",
+          "role": "passive_scalar"
+        },
+        {
+          "name": "nedges",
+          "type": "int",
+          "role": "passive_scalar"
+        }
+      ]
+    }
+  },
+  "recover_terrain_w_f32": {
+    "stem": "mpas_recovery",
+    "meta": {
+      "name": "recover_terrain_w_f32",
+      "tl_name": "recover_terrain_w_f32_tl",
+      "ad_name": "recover_terrain_w_f32_ad",
+      "args": [
+        {
+          "name": "rho",
+          "type": "float",
+          "role": "in",
+          "array_id": 0
+        },
+        {
+          "name": "ru",
+          "type": "float",
+          "role": "in",
+          "array_id": 1
+        },
+        {
+          "name": "rw",
+          "type": "float",
+          "role": "in",
+          "array_id": 2
+        },
+        {
+          "name": "zz",
+          "type": "float",
+          "role": "in",
+          "array_id": 3
+        },
+        {
+          "name": "fzm",
+          "type": "float",
+          "role": "in",
+          "array_id": 4
+        },
+        {
+          "name": "fzp",
+          "type": "float",
+          "role": "in",
+          "array_id": 5
+        },
+        {
+          "name": "edges_on_cell",
+          "type": "int",
+          "role": "passive_ptr"
+        },
+        {
+          "name": "n_edges_on_cell",
+          "type": "int",
+          "role": "passive_ptr"
+        },
+        {
+          "name": "edge_sign_on_cell",
+          "type": "float",
+          "role": "in",
+          "array_id": 6
+        },
+        {
+          "name": "zb_cell",
+          "type": "float",
+          "role": "in",
+          "array_id": 7
+        },
+        {
+          "name": "zb3_cell",
+          "type": "float",
+          "role": "in",
+          "array_id": 8
+        },
+        {
+          "name": "w",
+          "type": "float",
+          "role": "out"
+        },
+        {
+          "name": "nlev",
+          "type": "int",
+          "role": "passive_scalar"
+        },
+        {
+          "name": "ncells",
+          "type": "int",
+          "role": "passive_scalar"
+        },
+        {
+          "name": "nedges",
+          "type": "int",
+          "role": "passive_scalar"
+        },
+        {
+          "name": "max_edges",
+          "type": "int",
+          "role": "passive_scalar"
+        },
+        {
+          "name": "cf1",
+          "type": "float",
+          "role": "passive_scalar"
+        },
+        {
+          "name": "cf2",
+          "type": "float",
+          "role": "passive_scalar"
+        },
+        {
+          "name": "cf3",
+          "type": "float",
+          "role": "passive_scalar"
+        }
+      ]
+    }
+  },
+  "recover_edge_f32": {
+    "stem": "mpas_recover_edge",
+    "meta": {
+      "name": "recover_edge_f32",
+      "tl_name": "recover_edge_f32_tl",
+      "ad_name": "recover_edge_f32_ad",
+      "args": [
+        {
+          "name": "rho",
+          "type": "float",
+          "role": "in",
+          "array_id": 0
+        },
+        {
+          "name": "rho_u",
+          "type": "float",
+          "role": "in",
+          "array_id": 1
+        },
+        {
+          "name": "dc_edge",
+          "type": "float",
+          "role": "in",
+          "array_id": 2
+        },
+        {
+          "name": "dv_edge",
+          "type": "float",
+          "role": "in",
+          "array_id": 3
+        },
+        {
+          "name": "cells_on_edge",
+          "type": "int",
+          "role": "passive_ptr"
+        },
+        {
+          "name": "nlev",
+          "type": "int",
+          "role": "passive_scalar"
+        },
+        {
+          "name": "ncells",
+          "type": "int",
+          "role": "passive_scalar"
+        },
+        {
+          "name": "nedges",
+          "type": "int",
+          "role": "passive_scalar"
+        },
+        {
+          "name": "normal_velocity",
+          "type": "float",
+          "role": "out"
+        },
+        {
+          "name": "rho_edge",
+          "type": "float",
+          "role": "out"
+        },
+        {
+          "name": "ke_edge",
+          "type": "float",
+          "role": "out"
+        }
+      ]
+    }
+  },
+  "smagorinsky_v841_f32": {
+    "stem": "mpas_mixing_v841",
+    "meta": {
+      "name": "smagorinsky_v841_f32",
+      "tl_name": "smagorinsky_v841_f32_tl",
+      "ad_name": "smagorinsky_v841_f32_ad",
+      "args": [
+        {
+          "name": "normal_velocity",
+          "type": "float",
+          "role": "in",
+          "array_id": 0
+        },
+        {
+          "name": "tangential_velocity",
+          "type": "float",
+          "role": "in",
+          "array_id": 1
+        },
+        {
+          "name": "edges_on_cell",
+          "type": "int",
+          "role": "passive_ptr"
+        },
+        {
+          "name": "n_edges_on_cell",
+          "type": "int",
+          "role": "passive_ptr"
+        },
+        {
+          "name": "coef_c2",
+          "type": "float",
+          "role": "in",
+          "array_id": 2
+        },
+        {
+          "name": "coef_s2",
+          "type": "float",
+          "role": "in",
+          "array_id": 3
+        },
+        {
+          "name": "coef_cs",
+          "type": "float",
+          "role": "in",
+          "array_id": 4
+        },
+        {
+          "name": "strain_scale",
+          "type": "float",
+          "role": "passive_scalar"
+        },
+        {
+          "name": "ceiling",
+          "type": "float",
+          "role": "passive_scalar"
+        },
+        {
+          "name": "nlev",
+          "type": "int",
+          "role": "passive_scalar"
+        },
+        {
+          "name": "ncells",
+          "type": "int",
+          "role": "passive_scalar"
+        },
+        {
+          "name": "nedges",
+          "type": "int",
+          "role": "passive_scalar"
+        },
+        {
+          "name": "max_edges",
+          "type": "int",
+          "role": "passive_scalar"
+        },
+        {
+          "name": "kdiff",
+          "type": "float",
+          "role": "out"
+        }
+      ]
+    }
+  },
+  "momentum_filter_seed_v841_f32": {
+    "stem": "mpas_mixing_v841",
+    "meta": {
+      "name": "momentum_filter_seed_v841_f32",
+      "tl_name": "momentum_filter_seed_v841_f32_tl",
+      "ad_name": "momentum_filter_seed_v841_f32_ad",
+      "args": [
+        {
+          "name": "rho_edge",
+          "type": "float",
+          "role": "in",
+          "array_id": 0
+        },
+        {
+          "name": "divergence",
+          "type": "float",
+          "role": "in",
+          "array_id": 1
+        },
+        {
+          "name": "vorticity",
+          "type": "float",
+          "role": "in",
+          "array_id": 2
+        },
+        {
+          "name": "kdiff",
+          "type": "float",
+          "role": "in",
+          "array_id": 3
+        },
+        {
+          "name": "del2",
+          "type": "float",
+          "role": "in",
+          "array_id": 4
+        },
+        {
+          "name": "cells_on_edge",
+          "type": "int",
+          "role": "passive_ptr"
+        },
+        {
+          "name": "vertices_on_edge",
+          "type": "int",
+          "role": "passive_ptr"
+        },
+        {
+          "name": "dc_edge",
+          "type": "float",
+          "role": "in",
+          "array_id": 5
+        },
+        {
+          "name": "dv_edge",
+          "type": "float",
+          "role": "in",
+          "array_id": 6
+        },
+        {
+          "name": "nlev",
+          "type": "int",
+          "role": "passive_scalar"
+        },
+        {
+          "name": "ncells",
+          "type": "int",
+          "role": "passive_scalar"
+        },
+        {
+          "name": "nedges",
+          "type": "int",
+          "role": "passive_scalar"
+        },
+        {
+          "name": "nvertices",
+          "type": "int",
+          "role": "passive_scalar"
+        },
+        {
+          "name": "delsq_u",
+          "type": "float",
+          "role": "out"
+        },
+        {
+          "name": "tendency",
+          "type": "float",
+          "role": "inout",
+          "array_id": 7
+        }
+      ]
+    }
+  },
+  "laplacian_divergence_v841_f32": {
+    "stem": "mpas_mixing_v841",
+    "meta": {
+      "name": "laplacian_divergence_v841_f32",
+      "tl_name": "laplacian_divergence_v841_f32_tl",
+      "ad_name": "laplacian_divergence_v841_f32_ad",
+      "args": [
+        {
+          "name": "delsq_u",
+          "type": "float",
+          "role": "in",
+          "array_id": 0
+        },
+        {
+          "name": "edges_on_cell",
+          "type": "int",
+          "role": "passive_ptr"
+        },
+        {
+          "name": "n_edges_on_cell",
+          "type": "int",
+          "role": "passive_ptr"
+        },
+        {
+          "name": "cells_on_edge",
+          "type": "int",
+          "role": "passive_ptr"
+        },
+        {
+          "name": "dv_edge",
+          "type": "float",
+          "role": "in",
+          "array_id": 1
+        },
+        {
+          "name": "area_cell",
+          "type": "float",
+          "role": "in",
+          "array_id": 2
+        },
+        {
+          "name": "nlev",
+          "type": "int",
+          "role": "passive_scalar"
+        },
+        {
+          "name": "ncells",
+          "type": "int",
+          "role": "passive_scalar"
+        },
+        {
+          "name": "nedges",
+          "type": "int",
+          "role": "passive_scalar"
+        },
+        {
+          "name": "max_edges",
+          "type": "int",
+          "role": "passive_scalar"
+        },
+        {
+          "name": "delsq_divergence",
+          "type": "float",
+          "role": "out"
+        }
+      ]
+    }
+  },
+  "laplacian_vorticity_v841_f32": {
+    "stem": "mpas_mixing_v841",
+    "meta": {
+      "name": "laplacian_vorticity_v841_f32",
+      "tl_name": "laplacian_vorticity_v841_f32_tl",
+      "ad_name": "laplacian_vorticity_v841_f32_ad",
+      "args": [
+        {
+          "name": "delsq_u",
+          "type": "float",
+          "role": "in",
+          "array_id": 0
+        },
+        {
+          "name": "edges_on_vertex",
+          "type": "int",
+          "role": "passive_ptr"
+        },
+        {
+          "name": "vertices_on_edge",
+          "type": "int",
+          "role": "passive_ptr"
+        },
+        {
+          "name": "dc_edge",
+          "type": "float",
+          "role": "in",
+          "array_id": 1
+        },
+        {
+          "name": "area_triangle",
+          "type": "float",
+          "role": "in",
+          "array_id": 2
+        },
+        {
+          "name": "nlev",
+          "type": "int",
+          "role": "passive_scalar"
+        },
+        {
+          "name": "nedges",
+          "type": "int",
+          "role": "passive_scalar"
+        },
+        {
+          "name": "nvertices",
+          "type": "int",
+          "role": "passive_scalar"
+        },
+        {
+          "name": "vertex_degree",
+          "type": "int",
+          "role": "passive_scalar"
+        },
+        {
+          "name": "delsq_vorticity",
+          "type": "float",
+          "role": "out"
+        }
+      ]
+    }
+  },
+  "momentum_filter_lap4_v841_f32": {
+    "stem": "mpas_mixing_v841",
+    "meta": {
+      "name": "momentum_filter_lap4_v841_f32",
+      "tl_name": "momentum_filter_lap4_v841_f32_tl",
+      "ad_name": "momentum_filter_lap4_v841_f32_ad",
+      "args": [
+        {
+          "name": "rho_edge",
+          "type": "float",
+          "role": "in",
+          "array_id": 0
+        },
+        {
+          "name": "delsq_divergence",
+          "type": "float",
+          "role": "in",
+          "array_id": 1
+        },
+        {
+          "name": "delsq_vorticity",
+          "type": "float",
+          "role": "in",
+          "array_id": 2
+        },
+        {
+          "name": "del4",
+          "type": "float",
+          "role": "in",
+          "array_id": 3
+        },
+        {
+          "name": "cells_on_edge",
+          "type": "int",
+          "role": "passive_ptr"
+        },
+        {
+          "name": "vertices_on_edge",
+          "type": "int",
+          "role": "passive_ptr"
+        },
+        {
+          "name": "dc_edge",
+          "type": "float",
+          "role": "in",
+          "array_id": 4
+        },
+        {
+          "name": "dv_edge",
+          "type": "float",
+          "role": "in",
+          "array_id": 5
+        },
+        {
+          "name": "h4",
+          "type": "float",
+          "role": "passive_scalar"
+        },
+        {
+          "name": "div_factor",
+          "type": "float",
+          "role": "passive_scalar"
+        },
+        {
+          "name": "nlev",
+          "type": "int",
+          "role": "passive_scalar"
+        },
+        {
+          "name": "ncells",
+          "type": "int",
+          "role": "passive_scalar"
+        },
+        {
+          "name": "nedges",
+          "type": "int",
+          "role": "passive_scalar"
+        },
+        {
+          "name": "nvertices",
+          "type": "int",
+          "role": "passive_scalar"
+        },
+        {
+          "name": "tendency",
+          "type": "float",
+          "role": "inout",
+          "array_id": 6
+        }
+      ]
+    }
+  },
+  "theta_filter_lap2_v841_f32": {
+    "stem": "mpas_mixing_v841",
+    "meta": {
+      "name": "theta_filter_lap2_v841_f32",
+      "tl_name": "theta_filter_lap2_v841_f32_tl",
+      "ad_name": "theta_filter_lap2_v841_f32_ad",
+      "args": [
+        {
+          "name": "theta_m",
+          "type": "float",
+          "role": "in",
+          "array_id": 0
+        },
+        {
+          "name": "rho_edge",
+          "type": "float",
+          "role": "in",
+          "array_id": 1
+        },
+        {
+          "name": "kdiff",
+          "type": "float",
+          "role": "in",
+          "array_id": 2
+        },
+        {
+          "name": "del2",
+          "type": "float",
+          "role": "in",
+          "array_id": 3
+        },
+        {
+          "name": "edges_on_cell",
+          "type": "int",
+          "role": "passive_ptr"
+        },
+        {
+          "name": "n_edges_on_cell",
+          "type": "int",
+          "role": "passive_ptr"
+        },
+        {
+          "name": "cells_on_edge",
+          "type": "int",
+          "role": "passive_ptr"
+        },
+        {
+          "name": "dc_edge",
+          "type": "float",
+          "role": "in",
+          "array_id": 4
+        },
+        {
+          "name": "dv_edge",
+          "type": "float",
+          "role": "in",
+          "array_id": 5
+        },
+        {
+          "name": "area_cell",
+          "type": "float",
+          "role": "in",
+          "array_id": 6
+        },
+        {
+          "name": "nlev",
+          "type": "int",
+          "role": "passive_scalar"
+        },
+        {
+          "name": "ncells",
+          "type": "int",
+          "role": "passive_scalar"
+        },
+        {
+          "name": "nedges",
+          "type": "int",
+          "role": "passive_scalar"
+        },
+        {
+          "name": "max_edges",
+          "type": "int",
+          "role": "passive_scalar"
+        },
+        {
+          "name": "delsq_theta",
+          "type": "float",
+          "role": "out"
+        },
+        {
+          "name": "tendency",
+          "type": "float",
+          "role": "out"
+        }
+      ]
+    }
+  },
+  "theta_filter_lap4_v841_f32": {
+    "stem": "mpas_mixing_v841",
+    "meta": {
+      "name": "theta_filter_lap4_v841_f32",
+      "tl_name": "theta_filter_lap4_v841_f32_tl",
+      "ad_name": "theta_filter_lap4_v841_f32_ad",
+      "args": [
+        {
+          "name": "delsq_theta",
+          "type": "float",
+          "role": "in",
+          "array_id": 0
+        },
+        {
+          "name": "del4",
+          "type": "float",
+          "role": "in",
+          "array_id": 1
+        },
+        {
+          "name": "edges_on_cell",
+          "type": "int",
+          "role": "passive_ptr"
+        },
+        {
+          "name": "n_edges_on_cell",
+          "type": "int",
+          "role": "passive_ptr"
+        },
+        {
+          "name": "cells_on_edge",
+          "type": "int",
+          "role": "passive_ptr"
+        },
+        {
+          "name": "dc_edge",
+          "type": "float",
+          "role": "in",
+          "array_id": 2
+        },
+        {
+          "name": "dv_edge",
+          "type": "float",
+          "role": "in",
+          "array_id": 3
+        },
+        {
+          "name": "area_cell",
+          "type": "float",
+          "role": "in",
+          "array_id": 4
+        },
+        {
+          "name": "h4",
+          "type": "float",
+          "role": "passive_scalar"
+        },
+        {
+          "name": "nlev",
+          "type": "int",
+          "role": "passive_scalar"
+        },
+        {
+          "name": "ncells",
+          "type": "int",
+          "role": "passive_scalar"
+        },
+        {
+          "name": "max_edges",
+          "type": "int",
+          "role": "passive_scalar"
+        },
+        {
+          "name": "tendency",
+          "type": "float",
+          "role": "inout",
+          "array_id": 5
+        }
+      ]
+    }
+  },
+  "w_filter_lap2_v841_f32": {
+    "stem": "mpas_mixing_v841",
+    "meta": {
+      "name": "w_filter_lap2_v841_f32",
+      "tl_name": "w_filter_lap2_v841_f32_tl",
+      "ad_name": "w_filter_lap2_v841_f32_ad",
+      "args": [
+        {
+          "name": "vertical_velocity",
+          "type": "float",
+          "role": "in",
+          "array_id": 0
+        },
+        {
+          "name": "rho_edge",
+          "type": "float",
+          "role": "in",
+          "array_id": 1
+        },
+        {
+          "name": "kdiff",
+          "type": "float",
+          "role": "in",
+          "array_id": 2
+        },
+        {
+          "name": "del2",
+          "type": "float",
+          "role": "in",
+          "array_id": 3
+        },
+        {
+          "name": "edges_on_cell",
+          "type": "int",
+          "role": "passive_ptr"
+        },
+        {
+          "name": "n_edges_on_cell",
+          "type": "int",
+          "role": "passive_ptr"
+        },
+        {
+          "name": "cells_on_edge",
+          "type": "int",
+          "role": "passive_ptr"
+        },
+        {
+          "name": "dc_edge",
+          "type": "float",
+          "role": "in",
+          "array_id": 4
+        },
+        {
+          "name": "dv_edge",
+          "type": "float",
+          "role": "in",
+          "array_id": 5
+        },
+        {
+          "name": "factors",
+          "type": "int4",
+          "role": "passive_ptr"
+        },
+        {
+          "name": "nlev",
+          "type": "int",
+          "role": "passive_scalar"
+        },
+        {
+          "name": "ncells",
+          "type": "int",
+          "role": "passive_scalar"
+        },
+        {
+          "name": "nedges",
+          "type": "int",
+          "role": "passive_scalar"
+        },
+        {
+          "name": "max_edges",
+          "type": "int",
+          "role": "passive_scalar"
+        },
+        {
+          "name": "delsq_w",
+          "type": "float",
+          "role": "out"
+        },
+        {
+          "name": "tendency",
+          "type": "float",
+          "role": "out"
+        }
+      ]
+    }
+  },
+  "w_filter_lap4_v841_f32": {
+    "stem": "mpas_mixing_v841",
+    "meta": {
+      "name": "w_filter_lap4_v841_f32",
+      "tl_name": "w_filter_lap4_v841_f32_tl",
+      "ad_name": "w_filter_lap4_v841_f32_ad",
+      "args": [
+        {
+          "name": "delsq_w",
+          "type": "float",
+          "role": "in",
+          "array_id": 0
+        },
+        {
+          "name": "del4",
+          "type": "float",
+          "role": "in",
+          "array_id": 1
+        },
+        {
+          "name": "edges_on_cell",
+          "type": "int",
+          "role": "passive_ptr"
+        },
+        {
+          "name": "n_edges_on_cell",
+          "type": "int",
+          "role": "passive_ptr"
+        },
+        {
+          "name": "cells_on_edge",
+          "type": "int",
+          "role": "passive_ptr"
+        },
+        {
+          "name": "dc_edge",
+          "type": "float",
+          "role": "in",
+          "array_id": 2
+        },
+        {
+          "name": "dv_edge",
+          "type": "float",
+          "role": "in",
+          "array_id": 3
+        },
+        {
+          "name": "area_cell",
+          "type": "float",
+          "role": "in",
+          "array_id": 4
+        },
+        {
+          "name": "h4",
+          "type": "float",
+          "role": "passive_scalar"
+        },
+        {
+          "name": "nlev",
+          "type": "int",
+          "role": "passive_scalar"
+        },
+        {
+          "name": "ncells",
+          "type": "int",
+          "role": "passive_scalar"
+        },
+        {
+          "name": "max_edges",
+          "type": "int",
+          "role": "passive_scalar"
+        },
+        {
+          "name": "tendency",
+          "type": "float",
+          "role": "inout",
+          "array_id": 5
+        }
+      ]
+    }
+  },
+  "external_tendency_f32": {
+    "stem": "mpas_external_tendency",
+    "meta": {
+      "name": "external_tendency_f32",
+      "tl_name": "external_tendency_f32_tl",
+      "ad_name": "external_tendency_f32_ad",
+      "args": [
+        {
+          "name": "n",
+          "type": "int",
+          "role": "passive_scalar"
+        },
+        {
+          "name": "ext",
+          "type": "float",
+          "role": "in",
+          "array_id": 0
+        },
+        {
+          "name": "tend",
+          "type": "float",
+          "role": "inout",
+          "array_id": 1
+        }
+      ]
+    }
+  }
+}

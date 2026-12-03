@@ -1,0 +1,32 @@
+{
+  "source": "gpuwm/core/kernels/milbrandt2_zet.cu",
+  "source_sha256": "7a235994f253c6bbadd390f666223328a6252b6ac7bdcbaa74616cf28ac7e49a",
+  "scalar_type": "float",
+  "kernels": [
+    {
+      "name": "milbrandt2_zet",
+      "tl_name": "milbrandt2_zet_tl",
+      "ad_name": "milbrandt2_zet_ad",
+      "args": [
+        {"name": "T", "type": "float", "role": "in", "array_id": 0},
+        {"name": "QR", "type": "float", "role": "in", "array_id": 1},
+        {"name": "QI", "type": "float", "role": "in", "array_id": 2},
+        {"name": "QN", "type": "float", "role": "in", "array_id": 3},
+        {"name": "QG", "type": "float", "role": "in", "array_id": 4},
+        {"name": "QH", "type": "float", "role": "in", "array_id": 5},
+        {"name": "NR", "type": "float", "role": "in", "array_id": 6},
+        {"name": "NY", "type": "float", "role": "in", "array_id": 7},
+        {"name": "NN", "type": "float", "role": "in", "array_id": 8},
+        {"name": "NG", "type": "float", "role": "in", "array_id": 9},
+        {"name": "NH", "type": "float", "role": "in", "array_id": 10},
+        {"name": "pres", "type": "float", "role": "in", "array_id": 11},
+        {"name": "ZET", "type": "float", "role": "out"},
+        {"name": "ck", "type": "float", "role": "in", "array_id": 12},
+        {"name": "concentration_space", "type": "int", "role": "passive_scalar"},
+        {"name": "nz", "type": "int", "role": "passive_scalar"},
+        {"name": "ny", "type": "int", "role": "passive_scalar"},
+        {"name": "nx", "type": "int", "role": "passive_scalar"}
+      ]
+    }
+  ]
+}

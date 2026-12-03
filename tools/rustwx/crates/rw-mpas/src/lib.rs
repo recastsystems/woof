@@ -50,6 +50,7 @@ pub mod history;
 pub mod hostprep;
 pub mod hosttables;
 pub mod init;
+pub mod keep;
 pub mod rrfs_init;
 pub mod lbc;
 pub mod rrfs_lbc;

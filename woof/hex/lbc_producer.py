@@ -9,8 +9,9 @@ from .lbc_stream import atomic_json, checked_marker, file_name, FORMAT, READY, S
 
 #: ``--physics-mode`` of the boundary door (physics.mode, the shared key of woof.hex.correct_mode).
 #: ``correct`` is this door's default: boundary edge winds are extrapolated below and above the
-#: first-guess column the way the initial conditions are (IN4), and every boundary file must carry its
-#: own valid time (IN5).  ``exact`` reproduces native init_atmosphere v8.4.2 case 9.
+#: first-guess column the way the initial conditions are (IN4), every boundary file must carry its
+#: own valid time (IN5), and first-guess relative humidity the horizontal stencil returned below 0 is read
+#: as 0 (IN6).  ``exact`` reproduces native init_atmosphere v8.4.2 case 9.
 LBC_PHYSICS_MODES = ("correct", "exact")
 
 
@@ -18,22 +19,30 @@ def lbc_physics_mode(engine, mode):
     """``(argv, record)``: the rw_mpas_lbc arguments for one physics mode and the correct-mode record
     for the door receipt (``None`` in exact mode).
 
-    ``exact`` adds nothing, so an exact run passes the argument vector this door always passed and
-    the engine writes the same bytes.  ``correct`` asks the engine first: an rw_mpas_lbc built before
+    Both modes ask the engine first.  ``exact`` is named to an engine that speaks ``--physics-mode``
+    and adds nothing for one that does not (which writes native case 9 anyway).  THE BREAKAGE THIS
+    PREVENTS (hex 0.7.0): rw_mpas_lbc reads a missing ``--physics-mode`` as ``correct``
+    (``config_physics_mode``'s default), and this door used to pass nothing in exact mode, so an exact
+    boundary series got IN4 and IN5 (and, from the rebuilt 0.7.0 engine, IN6) while its receipt said
+    nothing of them.  In ``correct`` mode, an rw_mpas_lbc built before
     ``--physics-mode`` existed reads unknown flags without complaint, so it would silently write the
     native case-9 boundary winds.  Such an engine is not handed the flag; the run writes the native
-    case-9 series and its record names IN4 and IN5 as gaps, printed loudly (woof.hex.correct_mode: a
+    case-9 series and its record names IN4, IN5 and IN6 as gaps, printed loudly (woof.hex.correct_mode: a
     correction the run cannot apply is a named gap, never a refusal).  The record never says a
     correction was applied when the engine could not apply it.
     """
     from .hrrr_intermediate import IntermediateRefusal
     from . import correct_mode
-    if mode == "exact":
-        return [], None
-    if mode != "correct":
+    if mode not in LBC_PHYSICS_MODES:
         raise IntermediateRefusal(f"--physics-mode {mode!r} is not one of {LBC_PHYSICS_MODES}")
-    probe = subprocess.run([str(engine), "--abi"], capture_output=True, text=True, timeout=60)
-    if probe.returncode != 0 or "--physics-mode" not in probe.stdout:
+    try:
+        probe = subprocess.run([str(engine), "--abi"], capture_output=True, text=True, timeout=60)
+        speaks = probe.returncode == 0 and "--physics-mode" in probe.stdout
+    except OSError:
+        speaks = False
+    if mode == "exact":
+        return (["--physics-mode", "exact"] if speaks else []), None
+    if not speaks:
         gaps = [correct_mode.CorrectionGap(
             finding, "engine rw_mpas_lbc",
             f"{engine} does not speak --physics-mode (its --abi does not name it); the boundary series "
@@ -42,6 +51,49 @@ def lbc_physics_mode(engine, mode):
             "correct", gaps=correct_mode.report_gaps(gaps, context="boundary door"))
     return ["--physics-mode", "correct"], correct_mode.receipt_block(
         "correct", applied=correct_mode.LBC_FINDINGS)
+
+
+def engine_receipts_of(path):
+    """The engine receipts one boundary run wrote at ``path``: the engine's own receipt, or each part's when
+    the door ran one process per group of times (``gpuwm-hex.lbc-engine-parts/v1``); [] when there is none."""
+    path = Path(path)
+    if not path.is_file():
+        return []
+    document = json.loads(path.read_text(encoding="utf-8"))
+    if document.get("schema") == "gpuwm-hex.lbc-engine-parts/v1":
+        return list(document.get("parts") or [])
+    return [document]
+
+
+def settle_lbc_record(record, engine_receipts):
+    """The correct-mode record after the run: ``applied`` keeps the findings every engine receipt lists under
+    ``corrections``; a finding the engine did not list becomes a named gap, printed loudly.
+
+    THE BREAKAGE THIS PREVENTS (hex 0.7.0, IN6): the ``--abi`` probe tells an engine that speaks
+    ``--physics-mode`` from one that does not, not which findings it carries.  The rw_mpas_lbc this wheel
+    bundles carries IN4, IN5 and IN6; one built before IN6 (named by ``WOOF_HEX_RW_MPAS_LBC``, or found in a
+    woof bridge directory) carries IN4 and IN5 only, and without this the receipt would say IN6 was applied
+    while the boundary files kept the negative water vapour.  A record with nothing applied, an exact run and
+    a run whose receipts are missing or list no corrections are returned as they are.
+    """
+    if not record or record.get("mode") != "correct" or not record.get("applied"):
+        return record
+    listed = [receipt.get("corrections") if isinstance(receipt, dict) else None for receipt in engine_receipts]
+    if not listed or any(not isinstance(corrections, list) for corrections in listed):
+        return record
+    carried = set.intersection(*(set(corrections) for corrections in listed))
+    missing = [finding for finding in record["applied"] if finding not in carried]
+    if not missing:
+        return record
+    from . import correct_mode
+    gaps = [correct_mode.CorrectionGap(
+        finding, "engine rw_mpas_lbc",
+        "the engine's receipt does not list it under corrections (an rw_mpas_lbc built before it)")
+        for finding in missing]
+    return correct_mode.receipt_block(
+        "correct", applied=[finding for finding in record["applied"] if finding in carried],
+        skipped=record.get("skipped", ()),
+        gaps=[*record.get("gaps", []), *correct_mode.report_gaps(gaps, context="boundary door")])
 
 
 def lbc_physics_mode_args(engine, mode):
@@ -59,9 +111,10 @@ def run_stream(arguments, engine):
     output = Path(arguments.out_dir).absolute()
     output.mkdir(parents=True, exist_ok=True)
     times = [start + timedelta(hours=hour) for hour in range(int(span / 3600) + 1)]
-    physics, correct_record = lbc_physics_mode(engine, getattr(arguments, "physics_mode", "exact"))
+    physics, correct_record = lbc_physics_mode(engine, getattr(arguments, "physics_mode", "correct"))
     atomic_json(output / "lbc-series.json", {"schema": SERIES, "valid_times": [t.strftime(FORMAT) for t in times]})
     files = []
+    receipts = []
     try:
         for hour, moment in enumerate(times):
             met = Path(arguments.met_dir).absolute() / f"MET:{moment:%Y-%m-%d_%H}"
@@ -74,6 +127,10 @@ def run_stream(arguments, engine):
             admitted = checked_marker(marker, schema="gpuwm-hex.intermediate.hour/v1")
             if admitted != met:
                 raise IntermediateRefusal(f"{marker}: unexpected MET path; refuses the wrong boundary hour")
+            from .hrrr_intermediate import dry_boundary_refusal, first_guess_moisture_refusal
+            refusal = first_guess_moisture_refusal([met], arguments.use_spechumd)
+            if refusal:
+                raise IntermediateRefusal(refusal)
             staging = output / f".hour-{hour:04d}"
             staging.mkdir()
             argv = [str(engine), "--grid", str(Path(arguments.grid).absolute()), "--out-dir", str(staging),
@@ -91,8 +148,13 @@ def run_stream(arguments, engine):
             if completed.returncode:
                 raise IntermediateRefusal(f"rw_mpas_lbc exited {completed.returncode}; log {output / f'lbc-hour-{hour:04d}.log'}")
             produced = staging / file_name(moment.strftime(FORMAT))
+            refusal = dry_boundary_refusal([produced])
+            if refusal:
+                raise IntermediateRefusal(refusal)
             destination = output / produced.name
             produced.replace(destination)
+            if (staging / "receipt.json").is_file():
+                receipts.append(json.loads((staging / "receipt.json").read_text(encoding="utf-8")))
             document = {"schema": READY, **attrs, "path": str(destination),
                         "bytes": destination.stat().st_size, "sha256": sha256(destination)}
             atomic_json(destination.with_name(destination.name + ".ready.json"), document)
@@ -100,6 +162,7 @@ def run_stream(arguments, engine):
             time_ledger.emit("prep.lbc.hour", "end", attrs={**attrs, "status": "complete"})
             time_ledger.emit("prep.lbc.hour", attrs=document)
             print(f"READY {destination}", flush=True)
+        correct_record = settle_lbc_record(correct_record, receipts)
         atomic_json(output / "lbc-door-receipt.json", {"schema": "gpuwm-hex.lbc-door/v1", "streamed": True, "files": files,
                                                         **({"correct_mode": correct_record} if correct_record else {})})
     except BaseException as error:

@@ -1439,7 +1439,7 @@ fn partial_extract_at_forecast_hour_matches_statistical_window_end() {
 /// accumulation, and both end at hour h so both tie on the end-hour forecast
 /// score. Selection of the run total must NOT depend on which message comes
 /// first in the file: HRRR orders the run total first (accidentally correct),
-/// RRFS-A orders the window first, which silently stored the 1 h window as
+/// RRFS-A orders the window first — which silently stored the 1 h window as
 /// `apcp_run_total`. The run-total selection must prefer the accumulation
 /// that starts at the run start (hour 0) in BOTH file orders, and the
 /// trailing re-select at h−1 must still find the window.
@@ -1492,7 +1492,7 @@ fn qpf_run_total_prefers_zero_start_accumulation_in_either_file_order() {
 
     // The trailing-window re-select at h−1 = 1 must still find the WINDOW
     // (its start hour matches exactly; the run total's start and end both
-    // miss), in both orders.
+    // miss) — in both orders.
     for messages in [
         vec![window.clone(), run_total.clone()],
         vec![run_total, window],

@@ -1154,6 +1154,404 @@ extern "C" __global__ void transport_standard_finish_regional_v841(
         output[index] = mpas_mul(numerator, rho_new_inv);
     }
 }
+
+extern "C" __global__ void acoustic_damp_and_ru_regional_v841(
+    const int nlev, const int nedges, const int ncells,
+    const float dts, const float gravity, const float rgas, const float cp,
+    const float damp_coeff, const int n_cells_solve,
+    const int *cells_on_edge_sentinel, const int *cells_on_edge_padded,
+    const float *inv_dc_edge, const float *spec_zone_mask_edge,
+    const float *theta_m,
+    const float *zz, const float *exner, const float *cqu,
+    const float *zxu, const float *tend_ru,
+    const float *rho_pp, const float *rtheta_pp, const float *rtheta_pp_old,
+    float *ru_p, float *ru_avg, int *invalid, const int lpt)
+{
+    const int nchunks = (nlev + lpt - 1) / lpt;
+    const int idx = blockDim.x * blockIdx.x + threadIdx.x;
+    if (idx >= nedges * nchunks) return;
+    const int edge = idx % nedges;
+    const int k0 = (idx / nedges) * lpt;
+    const int k1 = (k0 + lpt < nlev) ? (k0 + lpt) : nlev;
+    const int c0 = cells_on_edge_sentinel[2 * edge];
+    const int c1 = cells_on_edge_sentinel[2 * edge + 1];
+    const int d0 = cells_on_edge_padded[2 * edge];
+    const int d1 = cells_on_edge_padded[2 * edge + 1];
+    const float spec = spec_zone_mask_edge[edge];
+    const float one = 1.0f;
+    const float one_minus_spec = mpas_sub(one, spec);
+    const bool do_damp = !(d0 >= n_cells_solve && d1 >= n_cells_solve);
+    const bool sentinel = (c0 < 0 || c1 < 0);
+    if (sentinel && spec != one) atomicExch(invalid, 1);
+    const float inv_dc = inv_dc_edge[edge];
+    const float half = 0.5f;
+    const float rcv = mpas_div(rgas, mpas_sub(cp, rgas));
+    const float csquared = mpas_mul(cp, rcv);
+    for (int k = k0; k < k1; ++k) {
+        const int index = RE2(k, edge, nedges);
+        float ru = ru_p[index];
+        if (sentinel) {
+            if (do_damp) {
+                const int id0 = RC2(k, d0, ncells);
+                const int id1 = RC2(k, d1, ncells);
+                const float delta0 = mpas_sub(rtheta_pp[id0], rtheta_pp_old[id0]);
+                const float delta1 = mpas_sub(rtheta_pp[id1], rtheta_pp_old[id1]);
+                const float denom = mpas_add(theta_m[id0], theta_m[id1]);
+                ru = mpas_add(ru, mpas_div(mpas_mul(mpas_mul(damp_coeff,
+                    mpas_sub(delta0, delta1)), one_minus_spec), denom));
+            }
+            ru = mpas_add(ru, mpas_mul(dts, tend_ru[index]));
+            ru_p[index] = ru;
+            ru_avg[index] = mpas_add(ru_avg[index], ru);
+            continue;
+        }
+        const int ic0 = RC2(k, c0, ncells);
+        const int ic1 = RC2(k, c1, ncells);
+        const float rt0 = rtheta_pp[ic0];
+        const float rt1 = rtheta_pp[ic1];
+        if (do_damp) {
+            const float delta0 = mpas_sub(rt0, rtheta_pp_old[ic0]);
+            const float delta1 = mpas_sub(rt1, rtheta_pp_old[ic1]);
+            const float denom = mpas_add(theta_m[ic0], theta_m[ic1]);
+            ru = mpas_add(ru, mpas_div(mpas_mul(mpas_mul(damp_coeff,
+                mpas_sub(delta0, delta1)), one_minus_spec), denom));
+        }
+        const float normal = mpas_mul(mpas_sub(rt1, rt0), inv_dc);
+        const float normalized = mpas_div(normal, mpas_mul(half, mpas_add(zz[ic1], zz[ic0])));
+        float pgrad = mpas_mul(cqu[index], half);
+        pgrad = mpas_mul(pgrad, csquared);
+        pgrad = mpas_mul(pgrad, mpas_add(exner[ic0], exner[ic1]));
+        pgrad = mpas_mul(pgrad, normalized);
+        const float terrain = mpas_mul(mpas_mul(mpas_mul(half, zxu[index]), gravity),
+            mpas_add(rho_pp[ic0], rho_pp[ic1]));
+        pgrad = mpas_add(pgrad, terrain);
+        ru = mpas_add(ru, mpas_mul(dts, mpas_sub(tend_ru[index], mpas_mul(one_minus_spec, pgrad))));
+        ru_p[index] = ru;
+        ru_avg[index] = mpas_add(ru_avg[index], ru);
+    }
+}
+
+extern "C" __global__ void acoustic_column_solve_fused_regional_v841(
+    const int nlev, const int ncells, const float dts,
+    const float *zz, const float *rho_zz,
+    const float *fzm, const float *fzp, const float *rdzw,
+    const float *dss, const float *w, const float *rw, const float *rw_save,
+    const float *tend_rw, const float *tend_rho, const float *tend_rt,
+    const float *rs, const float *ts,
+    const float *spec_zone_mask_cell,
+    const float *cofwr, const float *cofwz, const float *coftz,
+    const float *cofwt, const float *cofrz,
+    const float *a_tri, const float *alpha_tri, const float *gamma_tri,
+    const float *etp, const float *etm, const float *ewp, const float *ewm,
+    float *rw_p, float *rho_pp, float *rtheta_pp, float *ww_avg)
+{
+    const int cell = blockDim.x * blockIdx.x + threadIdx.x;
+    if (cell >= ncells) return;
+    if (spec_zone_mask_cell[cell] != 0.0f) {
+        for (int k = 0; k < nlev; ++k) {
+            const int i = RC2(k, cell, ncells);
+            rho_pp[i] = mpas_add(rho_pp[i], mpas_mul(dts, tend_rho[i]));
+            rtheta_pp[i] = mpas_add(rtheta_pp[i], mpas_mul(dts, tend_rt[i]));
+            const float rw_new = mpas_add(rw_p[i], mpas_mul(dts, tend_rw[i]));
+            rw_p[i] = rw_new;
+            ww_avg[i] = mpas_add(ww_avg[i], mpas_mul(ewp[k], rw_new));
+        }
+        return;
+    }
+    const float dts2 = mpas_mul(dts, dts);
+    float rwp[145];
+    rwp[0] = rw_p[RC2(0, cell, ncells)];
+    rwp[nlev] = rw_p[RC2(nlev, cell, ncells)];
+
+    for (int k = 1; k < nlev; ++k) {
+        const int i = RC2(k, cell, ncells);
+        const int im = RC2(k - 1, cell, ncells);
+        const float cur_rw = rw_p[i];
+        ww_avg[i] = mpas_add(ww_avg[i], mpas_mul(ewm[k], cur_rw));
+
+        const float theta_implicit = mpas_sub(
+            mpas_mul(mpas_mul(etp[k], zz[i]), ts[i]),
+            mpas_mul(mpas_mul(etp[k - 1], zz[im]), ts[im]));
+        const float theta_explicit = mpas_sub(
+            mpas_mul(mpas_mul(etm[k], zz[i]), rtheta_pp[i]),
+            mpas_mul(mpas_mul(etm[k - 1], zz[im]), rtheta_pp[im]));
+        const float density_implicit = mpas_add(
+            mpas_mul(etp[k], rs[i]), mpas_mul(etp[k - 1], rs[im]));
+        const float density_explicit = mpas_add(
+            mpas_mul(etm[k], rho_pp[i]),
+            mpas_mul(etm[k - 1], rho_pp[im]));
+        const float heat_upper = mpas_add(
+            mpas_mul(etp[k], ts[i]), mpas_mul(etm[k], rtheta_pp[i]));
+        const float heat_lower = mpas_add(
+            mpas_mul(etp[k - 1], ts[im]),
+            mpas_mul(etm[k - 1], rtheta_pp[im]));
+
+        float inner = mpas_sub(tend_rw[i], mpas_mul(cofwz[i],
+            mpas_add(theta_implicit, theta_explicit)));
+        inner = mpas_sub(inner, mpas_mul(cofwr[i],
+            mpas_add(density_implicit, density_explicit)));
+        inner = mpas_add(inner, mpas_mul(cofwt[i], heat_upper));
+        inner = mpas_add(inner, mpas_mul(cofwt[im], heat_lower));
+        rwp[k] = mpas_add(cur_rw, mpas_mul(dts, inner));
+    }
+
+    for (int k = 1; k < nlev; ++k) {
+        const int i = RC2(k, cell, ncells);
+        rwp[k] = mpas_mul(mpas_sub(rwp[k], mpas_mul(mpas_mul(
+            dts2, a_tri[i]), rwp[k - 1])), alpha_tri[i]);
+    }
+    for (int k = nlev - 1; k >= 0; --k) {
+        const int i = RC2(k, cell, ncells);
+        rwp[k] = mpas_sub(rwp[k], mpas_mul(gamma_tri[i], rwp[k + 1]));
+    }
+    rw_p[RC2(0, cell, ncells)] = rwp[0];
+
+    for (int k = 1; k < nlev; ++k) {
+        const int i = RC2(k, cell, ncells);
+        const int im = RC2(k - 1, cell, ncells);
+        const float delta_saved = mpas_sub(rw_save[i], rw[i]);
+        const float zz_interface = mpas_add(
+            mpas_mul(fzm[k], zz[i]), mpas_mul(fzp[k], zz[im]));
+        const float rho_interface = mpas_add(
+            mpas_mul(fzm[k], rho_zz[i]), mpas_mul(fzp[k], rho_zz[im]));
+        float value = mpas_add(rwp[k], delta_saved);
+        value = mpas_sub(value, mpas_mul(mpas_mul(mpas_mul(mpas_mul(
+            dts, dss[i]), zz_interface), rho_interface), w[i]));
+        value = mpas_div(value, mpas_add(1.0f, mpas_mul(dts, dss[i])));
+        const float rw_final = mpas_sub(value, delta_saved);
+        rwp[k] = rw_final;
+        rw_p[i] = rw_final;
+        ww_avg[i] = mpas_add(ww_avg[i], mpas_mul(ewp[k], rw_final));
+    }
+    for (int k = 0; k < nlev; ++k) {
+        const int i = RC2(k, cell, ncells);
+        rho_pp[i] = mpas_sub(rs[i], mpas_mul(mpas_mul(dts, cofrz[k]),
+            mpas_sub(mpas_mul(ewp[k + 1], rwp[k + 1]),
+                mpas_mul(ewp[k], rwp[k]))));
+        rtheta_pp[i] = mpas_sub(ts[i], mpas_mul(mpas_mul(dts, rdzw[k]),
+            mpas_sub(mpas_mul(mpas_mul(ewp[k + 1],
+                    coftz[RC2(k + 1, cell, ncells)]),
+                rwp[k + 1]),
+                mpas_mul(mpas_mul(ewp[k], coftz[i]), rwp[k]))));
+    }
+}
+
+#define REG_HOIST_ADV 10
+#define REG_HOIST_CELL 8
+
+extern "C" __global__ void transport_edge_values_regional_hoist_v841(
+    const int ntracers, const int nlev, const int ncells,
+    const int nedges, const int width, const float coefficient,
+    const int *bdy_mask_edge, const float *dv_edge,
+    const int *cells_on_edge,
+    const float *stage, const float *velocity,
+    const float *adv, const float *adv3,
+    const int *n_adv, const int *adv_cells,
+    float *edge_values, const int lpt)
+{
+    const int nchunks = (nlev + lpt - 1) / lpt;
+    const int element = blockDim.x * blockIdx.x + threadIdx.x;
+    if (element >= nedges * nchunks) return;
+    const int edge = element % nedges;
+    const int k0 = (element / nedges) * lpt;
+    const int k1 = (k0 + lpt < nlev) ? (k0 + lpt) : nlev;
+    const int mask = bdy_mask_edge[edge];
+    if (mask > REGIONAL_N_RELAX_ZONE) {
+        for (int k = k0; k < k1; ++k) {
+            for (int tracer = 0; tracer < ntracers; ++tracer) {
+                edge_values[RQE3(tracer, k, edge, nlev, nedges)] = 0.0f;
+            }
+        }
+        return;
+    }
+    if (mask >= REGIONAL_N_RELAX_ZONE - 1) {
+        const int cell1 = cells_on_edge[2 * edge];
+        const int cell2 = cells_on_edge[2 * edge + 1];
+        const float dv = dv_edge[edge];
+        for (int k = k0; k < k1; ++k) {
+            const float vel = velocity[RE2(k, edge, nedges)];
+            const float direction = mpas_copysign(0.5f, vel);
+            const float u_positive = mpas_mul(dv, mpas_abs(mpas_add(direction, 0.5f)));
+            const float u_negative = mpas_mul(dv, mpas_abs(mpas_sub(direction, 0.5f)));
+            for (int tracer = 0; tracer < ntracers; ++tracer) {
+                edge_values[RQE3(tracer, k, edge, nlev, nedges)] = mpas_add(
+                    mpas_mul(u_positive, stage[RQ3(tracer, k, cell1, nlev, ncells)]),
+                    mpas_mul(u_negative, stage[RQ3(tracer, k, cell2, nlev, ncells)]));
+            }
+        }
+        return;
+    }
+    const int count = n_adv[edge];
+    const bool hoisted = count <= REG_HOIST_ADV;
+    int cl[REG_HOIST_ADV];
+    float b[REG_HOIST_ADV];
+    float t[REG_HOIST_ADV];
+#pragma unroll
+    for (int slot = 0; slot < REG_HOIST_ADV; ++slot) {
+        const bool live = hoisted && slot < count;
+        cl[slot] = live ? adv_cells[RADV(edge, slot, width)] : 0;
+        b[slot] = live ? adv[RADV(edge, slot, width)] : 0.0f;
+        t[slot] = live ? adv3[RADV(edge, slot, width)] : 0.0f;
+    }
+    for (int k = k0; k < k1; ++k) {
+        const float velocity_sign = mpas_copysign(1.0f, velocity[RE2(k, edge, nedges)]);
+        for (int tracer = 0; tracer < ntracers; ++tracer) {
+            float value = 0.0f;
+            bool ftz_sensitive = false;
+            if (hoisted) {
+#pragma unroll
+                for (int slot = 0; slot < REG_HOIST_ADV; ++slot) {
+                    if (slot < count) {
+                        const float base_weight = b[slot];
+                        const float third_weight = t[slot];
+                        const float stage_value = stage[RQ3(tracer, k, cl[slot], nlev, ncells)];
+                        const float correction = coefficient * velocity_sign * third_weight;
+                        const float weight = base_weight + correction;
+                        const float contribution = weight * stage_value;
+                        const float next = value + contribution;
+#if MPAS_FTZ_FALLBACK_ENABLED
+                        const unsigned int coefficient_mag = mpas_f32_magnitude_bits(coefficient);
+                        const unsigned int third_mag = mpas_f32_magnitude_bits(third_weight);
+                        const unsigned int correction_mag = mpas_f32_magnitude_bits(correction);
+                        const unsigned int base_mag = mpas_f32_magnitude_bits(base_weight);
+                        const unsigned int weight_mag = mpas_f32_magnitude_bits(weight);
+                        const unsigned int stage_mag = mpas_f32_magnitude_bits(stage_value);
+                        const unsigned int contribution_mag = mpas_f32_magnitude_bits(contribution);
+                        const unsigned int value_mag = mpas_f32_magnitude_bits(value);
+                        const unsigned int next_mag = mpas_f32_magnitude_bits(next);
+                        ftz_sensitive = ftz_sensitive
+                            || (base_mag != 0u && (base_mag >> 23) == 0u)
+                            || (third_mag != 0u && (third_mag >> 23) == 0u)
+                            || (stage_mag != 0u && (stage_mag >> 23) == 0u)
+                            || (correction_mag == 0u && coefficient_mag != 0u && third_mag != 0u)
+                            || (correction_mag != 0u && (correction_mag >> 23) == 0u)
+                            || (weight_mag != 0u && (weight_mag >> 23) == 0u)
+                            || (contribution_mag == 0u && weight_mag != 0u && stage_mag != 0u)
+                            || (contribution_mag != 0u && (contribution_mag >> 23) == 0u)
+                            || (value_mag != 0u && (value_mag >> 23) == 0u)
+                            || (next_mag != 0u && (next_mag >> 23) == 0u);
+#endif
+                        value = next;
+                    }
+                }
+            } else {
+                for (int slot = 0; slot < count; ++slot) {
+                    const int cell = adv_cells[RADV(edge, slot, width)];
+                    const float base_weight = adv[RADV(edge, slot, width)];
+                    const float third_weight = adv3[RADV(edge, slot, width)];
+                    const float stage_value = stage[RQ3(tracer, k, cell, nlev, ncells)];
+                    const float correction = coefficient * velocity_sign * third_weight;
+                    const float weight = base_weight + correction;
+                    const float contribution = weight * stage_value;
+                    const float next = value + contribution;
+#if MPAS_FTZ_FALLBACK_ENABLED
+                    const unsigned int coefficient_mag = mpas_f32_magnitude_bits(coefficient);
+                    const unsigned int third_mag = mpas_f32_magnitude_bits(third_weight);
+                    const unsigned int correction_mag = mpas_f32_magnitude_bits(correction);
+                    const unsigned int base_mag = mpas_f32_magnitude_bits(base_weight);
+                    const unsigned int weight_mag = mpas_f32_magnitude_bits(weight);
+                    const unsigned int stage_mag = mpas_f32_magnitude_bits(stage_value);
+                    const unsigned int contribution_mag = mpas_f32_magnitude_bits(contribution);
+                    const unsigned int value_mag = mpas_f32_magnitude_bits(value);
+                    const unsigned int next_mag = mpas_f32_magnitude_bits(next);
+                    ftz_sensitive = ftz_sensitive
+                        || (base_mag != 0u && (base_mag >> 23) == 0u)
+                        || (third_mag != 0u && (third_mag >> 23) == 0u)
+                        || (stage_mag != 0u && (stage_mag >> 23) == 0u)
+                        || (correction_mag == 0u && coefficient_mag != 0u && third_mag != 0u)
+                        || (correction_mag != 0u && (correction_mag >> 23) == 0u)
+                        || (weight_mag != 0u && (weight_mag >> 23) == 0u)
+                        || (contribution_mag == 0u && weight_mag != 0u && stage_mag != 0u)
+                        || (contribution_mag != 0u && (contribution_mag >> 23) == 0u)
+                        || (value_mag != 0u && (value_mag >> 23) == 0u)
+                        || (next_mag != 0u && (next_mag >> 23) == 0u);
+#endif
+                    value = next;
+                }
+            }
+            if (ftz_sensitive) {
+                value = 0.0f;
+                for (int slot = 0; slot < count; ++slot) {
+                    const int cell = hoisted ? cl[slot] : adv_cells[RADV(edge, slot, width)];
+                    const float bw = hoisted ? b[slot] : adv[RADV(edge, slot, width)];
+                    const float tw = hoisted ? t[slot] : adv3[RADV(edge, slot, width)];
+                    const float weight = mpas_add(bw, mpas_mul(mpas_mul(coefficient, velocity_sign), tw));
+                    value = mpas_add(value, mpas_mul(weight, stage[RQ3(tracer, k, cell, nlev, ncells)]));
+                }
+            }
+            edge_values[RQE3(tracer, k, edge, nlev, nedges)] = value;
+        }
+    }
+}
+
+extern "C" __global__ void transport_standard_finish_regional_hoist_v841(
+    const int ntracers, const int nlev, const int ncells,
+    const int nedges, const int max_edges, const float dt,
+    const int *bdy_mask_cell,
+    const int *n_edges_on_cell, const int *edges_on_cell,
+    const float *acoustic_sign, const float *inv_area_cell,
+    const float *velocity, const float *edge_values,
+    const float *vertical_flux, const float *rdzw,
+    const float *old, const float *rho_old, const float *target_density,
+    const float *source, const float *stage, float *output)
+{
+    const int element = blockDim.x * blockIdx.x + threadIdx.x;
+    if (element >= nlev * ncells) return;
+    const int cell = element % ncells;
+    const int k = element / ncells;
+    if (bdy_mask_cell[cell] > REGIONAL_N_RELAX_ZONE) {
+        for (int tracer = 0; tracer < ntracers; ++tracer) {
+            const int index = RQ3(tracer, k, cell, nlev, ncells);
+            output[index] = stage[index];
+        }
+        return;
+    }
+    const int count = n_edges_on_cell[cell];
+    const bool hoisted = count <= REG_HOIST_CELL;
+    int ed[REG_HOIST_CELL];
+    float sv[REG_HOIST_CELL];
+#pragma unroll
+    for (int slot = 0; slot < REG_HOIST_CELL; ++slot) {
+        const bool live = hoisted && slot < count;
+        const int edge = live ? edges_on_cell[RCES(cell, slot, max_edges)] : 0;
+        ed[slot] = edge;
+        sv[slot] = live ? mpas_mul(-acoustic_sign[RCES(cell, slot, max_edges)],
+            velocity[RE2(k, edge, nedges)]) : 0.0f;
+    }
+    const float inv_area = inv_area_cell[cell];
+    const float rdzw_k = rdzw[k];
+    const float rho_old_k = rho_old[RC2(k, cell, ncells)];
+    const float rho_new_inv = mpas_div(1.0f, target_density[RC2(k, cell, ncells)]);
+    for (int tracer = 0; tracer < ntracers; ++tracer) {
+        const int index = RQ3(tracer, k, cell, nlev, ncells);
+        float horizontal = 0.0f;
+        if (hoisted) {
+#pragma unroll
+            for (int slot = 0; slot < REG_HOIST_CELL; ++slot) {
+                if (slot < count) {
+                    horizontal = mpas_add(horizontal, mpas_mul(sv[slot],
+                        edge_values[RQE3(tracer, k, ed[slot], nlev, nedges)]));
+                }
+            }
+        } else {
+            for (int slot = 0; slot < count; ++slot) {
+                const int edge = edges_on_cell[RCES(cell, slot, max_edges)];
+                const float sign = -acoustic_sign[RCES(cell, slot, max_edges)];
+                horizontal = mpas_add(horizontal, mpas_mul(mpas_mul(
+                    sign, velocity[RE2(k, edge, nedges)]),
+                    edge_values[RQE3(tracer, k, edge, nlev, nedges)]));
+            }
+        }
+        const float tendency = mpas_add(mpas_mul(horizontal, inv_area), source[index]);
+        const float vertical = mpas_mul(rdzw_k, mpas_sub(
+            vertical_flux[RQI3(tracer, k + 1, cell, nlev, ncells)],
+            vertical_flux[RQI3(tracer, k, cell, nlev, ncells)]));
+        const float numerator = mpas_add(
+            mpas_mul(old[index], rho_old_k),
+            mpas_mul(dt, mpas_sub(tendency, vertical)));
+        output[index] = mpas_mul(numerator, rho_new_inv);
+    }
+}
 """
 
 
@@ -1239,15 +1637,19 @@ REGIONAL_KERNELS: tuple[str, ...] = (
     "regional_bdy_set_scalars_v841",
     "regional_clamp_negative_scalars_v841",
     "acoustic_ru_regional_v841",
+    "acoustic_damp_and_ru_regional_v841",
     "acoustic_rs_ts_regional_v841",
     "acoustic_rs_ts_slot_regional_v841",
     "acoustic_column_solve_regional_v841",
+    "acoustic_column_solve_fused_regional_v841",
     "acoustic_column_pre_regional_v841",
     "acoustic_column_sweep_regional_v841",
     "acoustic_column_post_w_regional_v841",
     "acoustic_column_post_rt_regional_v841",
     "transport_edge_values_regional_v841",
     "transport_standard_finish_regional_v841",
+    "transport_edge_values_regional_hoist_v841",
+    "transport_standard_finish_regional_hoist_v841",
 )
 
 

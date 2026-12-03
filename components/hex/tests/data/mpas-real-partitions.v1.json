@@ -1,0 +1,1173 @@
+{
+ "schema": "gpuwm-hex.test.real-partitions/v1",
+ "about": "Real partitions of real global meshes, from the forecast door's own builder (hexcore.drivers.samehost_layouts_v841.build_assets: METIS k-way, seed 841, K=3 halo rings; builder partition-assets-v841/5), built on CPU 2026-11-25/26. Each rank: cells it owns, cells, edges and vertices it holds (halo included), and the halo ring sizes. x1.1024002 (24 km) and x1.2621442 (15 km) are the NCAR quasi-uniform meshes; x1.13km_uniform is this project's generator's 13 km globe.",
+ "meshes": {
+  "x1.2621442": {
+   "cells": 2621442,
+   "edges": 7864320,
+   "vertices": 5242880,
+   "grid_sha256": "3d14d3eb280c0b7cbf1150004f7b3d819373c55ce2459851ede9e45188243f47",
+   "ranks": {
+    "1": {
+     "cut_edges": 0,
+     "partitions": [
+      {
+       "n_owned_cells": 2621442,
+       "n_local_cells": 2621442,
+       "n_owned_edges": 7864320,
+       "n_local_edges": 7864320,
+       "n_owned_vertices": 5242880,
+       "n_local_vertices": 5242880,
+       "ring_sizes": [
+        2621442
+       ]
+      }
+     ]
+    },
+    "2": {
+     "cut_edges": 5684,
+     "partitions": [
+      {
+       "n_owned_cells": 1310723,
+       "n_local_cells": 1319249,
+       "n_owned_edges": 3932221,
+       "n_local_edges": 3960586,
+       "n_owned_vertices": 2621514,
+       "n_local_vertices": 2641338,
+       "ring_sizes": [
+        1310723,
+        2842,
+        2842,
+        2842
+       ]
+      },
+      {
+       "n_owned_cells": 1310719,
+       "n_local_cells": 1319243,
+       "n_owned_edges": 3932099,
+       "n_local_edges": 3960567,
+       "n_owned_vertices": 2621366,
+       "n_local_vertices": 2641325,
+       "ring_sizes": [
+        1310719,
+        2842,
+        2841,
+        2841
+       ]
+      }
+     ]
+    },
+    "3": {
+     "cut_edges": 8721,
+     "partitions": [
+      {
+       "n_owned_cells": 873808,
+       "n_local_cells": 882061,
+       "n_owned_edges": 2621226,
+       "n_local_edges": 2648935,
+       "n_owned_vertices": 1747363,
+       "n_local_vertices": 1766875,
+       "ring_sizes": [
+        873808,
+        2749,
+        2751,
+        2753
+       ]
+      },
+      {
+       "n_owned_cells": 873805,
+       "n_local_cells": 882700,
+       "n_owned_edges": 2621503,
+       "n_local_edges": 2651066,
+       "n_owned_vertices": 1747730,
+       "n_local_vertices": 1768367,
+       "ring_sizes": [
+        873805,
+        2963,
+        2965,
+        2967
+       ]
+      },
+      {
+       "n_owned_cells": 873829,
+       "n_local_cells": 882871,
+       "n_owned_edges": 2621591,
+       "n_local_edges": 2651628,
+       "n_owned_vertices": 1747787,
+       "n_local_vertices": 1768758,
+       "ring_sizes": [
+        873829,
+        3012,
+        3014,
+        3016
+       ]
+      }
+     ]
+    },
+    "4": {
+     "cut_edges": 11483,
+     "partitions": [
+      {
+       "n_owned_cells": 655363,
+       "n_local_cells": 663472,
+       "n_owned_edges": 1965951,
+       "n_local_edges": 1993120,
+       "n_owned_vertices": 1310650,
+       "n_local_vertices": 1329649,
+       "ring_sizes": [
+        655363,
+        2701,
+        2703,
+        2705
+       ]
+      },
+      {
+       "n_owned_cells": 655356,
+       "n_local_cells": 664285,
+       "n_owned_edges": 1966011,
+       "n_local_edges": 1995834,
+       "n_owned_vertices": 1310708,
+       "n_local_vertices": 1331550,
+       "ring_sizes": [
+        655356,
+        2974,
+        2976,
+        2979
+       ]
+      },
+      {
+       "n_owned_cells": 655351,
+       "n_local_cells": 664258,
+       "n_owned_edges": 1966430,
+       "n_local_edges": 1995748,
+       "n_owned_vertices": 1311054,
+       "n_local_vertices": 1331491,
+       "ring_sizes": [
+        655351,
+        2965,
+        2969,
+        2973
+       ]
+      },
+      {
+       "n_owned_cells": 655372,
+       "n_local_cells": 663920,
+       "n_owned_edges": 1965928,
+       "n_local_edges": 1994611,
+       "n_owned_vertices": 1310468,
+       "n_local_vertices": 1330692,
+       "ring_sizes": [
+        655372,
+        2849,
+        2848,
+        2851
+       ]
+      }
+     ]
+    },
+    "5": {
+     "cut_edges": 13087,
+     "partitions": [
+      {
+       "n_owned_cells": 524280,
+       "n_local_cells": 531972,
+       "n_owned_edges": 1572899,
+       "n_local_edges": 1598485,
+       "n_owned_vertices": 1048699,
+       "n_local_vertices": 1066514,
+       "ring_sizes": [
+        524280,
+        2560,
+        2564,
+        2568
+       ]
+      },
+      {
+       "n_owned_cells": 524296,
+       "n_local_cells": 532371,
+       "n_owned_edges": 1573196,
+       "n_local_edges": 1599808,
+       "n_owned_vertices": 1048956,
+       "n_local_vertices": 1067438,
+       "ring_sizes": [
+        524296,
+        2689,
+        2692,
+        2694
+       ]
+      },
+      {
+       "n_owned_cells": 524292,
+       "n_local_cells": 531618,
+       "n_owned_edges": 1572621,
+       "n_local_edges": 1597299,
+       "n_owned_vertices": 1048352,
+       "n_local_vertices": 1065682,
+       "ring_sizes": [
+        524292,
+        2439,
+        2442,
+        2445
+       ]
+      },
+      {
+       "n_owned_cells": 524283,
+       "n_local_cells": 532216,
+       "n_owned_edges": 1572677,
+       "n_local_edges": 1599295,
+       "n_owned_vertices": 1048329,
+       "n_local_vertices": 1067080,
+       "ring_sizes": [
+        524283,
+        2642,
+        2644,
+        2647
+       ]
+      },
+      {
+       "n_owned_cells": 524291,
+       "n_local_cells": 532599,
+       "n_owned_edges": 1572927,
+       "n_local_edges": 1600571,
+       "n_owned_vertices": 1048544,
+       "n_local_vertices": 1067973,
+       "ring_sizes": [
+        524291,
+        2766,
+        2769,
+        2773
+       ]
+      }
+     ]
+    },
+    "6": {
+     "cut_edges": 14743,
+     "partitions": [
+      {
+       "n_owned_cells": 436898,
+       "n_local_cells": 444260,
+       "n_owned_edges": 1310731,
+       "n_local_edges": 1335239,
+       "n_owned_vertices": 873756,
+       "n_local_vertices": 890980,
+       "ring_sizes": [
+        436898,
+        2450,
+        2454,
+        2458
+       ]
+      },
+      {
+       "n_owned_cells": 436937,
+       "n_local_cells": 444566,
+       "n_owned_edges": 1310647,
+       "n_local_edges": 1336246,
+       "n_owned_vertices": 873760,
+       "n_local_vertices": 891681,
+       "ring_sizes": [
+        436937,
+        2539,
+        2543,
+        2547
+       ]
+      },
+      {
+       "n_owned_cells": 436926,
+       "n_local_cells": 444135,
+       "n_owned_edges": 1310993,
+       "n_local_edges": 1334813,
+       "n_owned_vertices": 874095,
+       "n_local_vertices": 890679,
+       "ring_sizes": [
+        436926,
+        2399,
+        2403,
+        2407
+       ]
+      },
+      {
+       "n_owned_cells": 436898,
+       "n_local_cells": 444107,
+       "n_owned_edges": 1310577,
+       "n_local_edges": 1334731,
+       "n_owned_vertices": 873700,
+       "n_local_vertices": 890625,
+       "ring_sizes": [
+        436898,
+        2398,
+        2403,
+        2408
+       ]
+      },
+      {
+       "n_owned_cells": 436890,
+       "n_local_cells": 444157,
+       "n_owned_edges": 1310557,
+       "n_local_edges": 1334896,
+       "n_owned_vertices": 873640,
+       "n_local_vertices": 890740,
+       "ring_sizes": [
+        436890,
+        2420,
+        2422,
+        2425
+       ]
+      },
+      {
+       "n_owned_cells": 436893,
+       "n_local_cells": 444550,
+       "n_owned_edges": 1310815,
+       "n_local_edges": 1336207,
+       "n_owned_vertices": 873929,
+       "n_local_vertices": 891658,
+       "ring_sizes": [
+        436893,
+        2549,
+        2552,
+        2556
+       ]
+      }
+     ]
+    },
+    "8": {
+     "cut_edges": 17540,
+     "partitions": [
+      {
+       "n_owned_cells": 327675,
+       "n_local_cells": 333862,
+       "n_owned_edges": 982904,
+       "n_local_edges": 1003655,
+       "n_owned_vertices": 655185,
+       "n_local_vertices": 669794,
+       "ring_sizes": [
+        327675,
+        2058,
+        2062,
+        2067
+       ]
+      },
+      {
+       "n_owned_cells": 327682,
+       "n_local_cells": 334021,
+       "n_owned_edges": 983116,
+       "n_local_edges": 1004181,
+       "n_owned_vertices": 655464,
+       "n_local_vertices": 670161,
+       "ring_sizes": [
+        327682,
+        2109,
+        2113,
+        2117
+       ]
+      },
+      {
+       "n_owned_cells": 327677,
+       "n_local_cells": 334331,
+       "n_owned_edges": 982977,
+       "n_local_edges": 1005218,
+       "n_owned_vertices": 655277,
+       "n_local_vertices": 670888,
+       "ring_sizes": [
+        327677,
+        2213,
+        2218,
+        2223
+       ]
+      },
+      {
+       "n_owned_cells": 327681,
+       "n_local_cells": 334359,
+       "n_owned_edges": 983191,
+       "n_local_edges": 1005308,
+       "n_owned_vertices": 655478,
+       "n_local_vertices": 670950,
+       "ring_sizes": [
+        327681,
+        2222,
+        2226,
+        2230
+       ]
+      },
+      {
+       "n_owned_cells": 327697,
+       "n_local_cells": 334402,
+       "n_owned_edges": 983102,
+       "n_local_edges": 1005446,
+       "n_owned_vertices": 655479,
+       "n_local_vertices": 671045,
+       "ring_sizes": [
+        327697,
+        2231,
+        2235,
+        2239
+       ]
+      },
+      {
+       "n_owned_cells": 327684,
+       "n_local_cells": 334953,
+       "n_owned_edges": 983001,
+       "n_local_edges": 1007286,
+       "n_owned_vertices": 655286,
+       "n_local_vertices": 672334,
+       "ring_sizes": [
+        327684,
+        2420,
+        2423,
+        2426
+       ]
+      },
+      {
+       "n_owned_cells": 327664,
+       "n_local_cells": 334140,
+       "n_owned_edges": 982996,
+       "n_local_edges": 1004585,
+       "n_owned_vertices": 655374,
+       "n_local_vertices": 670446,
+       "ring_sizes": [
+        327664,
+        2155,
+        2158,
+        2163
+       ]
+      },
+      {
+       "n_owned_cells": 327682,
+       "n_local_cells": 334147,
+       "n_owned_edges": 983033,
+       "n_local_edges": 1004602,
+       "n_owned_vertices": 655337,
+       "n_local_vertices": 670456,
+       "ring_sizes": [
+        327682,
+        2150,
+        2155,
+        2160
+       ]
+      }
+     ]
+    }
+   }
+  },
+  "x1.1024002": {
+   "cells": 1024002,
+   "edges": 3072000,
+   "vertices": 2048000,
+   "grid_sha256": "5e36ad734caf1065607be95f44562a5f7d23e918c8ed98f3a4d0e463f8220fa0",
+   "ranks": {
+    "1": {
+     "cut_edges": 0,
+     "partitions": [
+      {
+       "n_owned_cells": 1024002,
+       "n_local_cells": 1024002,
+       "n_owned_edges": 3072000,
+       "n_local_edges": 3072000,
+       "n_owned_vertices": 2048000,
+       "n_local_vertices": 2048000,
+       "ring_sizes": [
+        1024002
+       ]
+      }
+     ]
+    },
+    "2": {
+     "cut_edges": 3520,
+     "partitions": [
+      {
+       "n_owned_cells": 512007,
+       "n_local_cells": 517286,
+       "n_owned_edges": 1536037,
+       "n_local_edges": 1553613,
+       "n_owned_vertices": 1024006,
+       "n_local_vertices": 1036328,
+       "ring_sizes": [
+        512007,
+        1760,
+        1760,
+        1759
+       ]
+      },
+      {
+       "n_owned_cells": 511995,
+       "n_local_cells": 517275,
+       "n_owned_edges": 1535963,
+       "n_local_edges": 1553582,
+       "n_owned_vertices": 1023994,
+       "n_local_vertices": 1036308,
+       "ring_sizes": [
+        511995,
+        1760,
+        1760,
+        1760
+       ]
+      }
+     ]
+    },
+    "3": {
+     "cut_edges": 5477,
+     "partitions": [
+      {
+       "n_owned_cells": 341331,
+       "n_local_cells": 346542,
+       "n_owned_edges": 1024227,
+       "n_local_edges": 1041364,
+       "n_owned_vertices": 682893,
+       "n_local_vertices": 694823,
+       "ring_sizes": [
+        341331,
+        1735,
+        1737,
+        1739
+       ]
+      },
+      {
+       "n_owned_cells": 341335,
+       "n_local_cells": 347319,
+       "n_owned_edges": 1024037,
+       "n_local_edges": 1043952,
+       "n_owned_vertices": 682715,
+       "n_local_vertices": 696634,
+       "ring_sizes": [
+        341335,
+        1994,
+        1994,
+        1996
+       ]
+      },
+      {
+       "n_owned_cells": 341336,
+       "n_local_cells": 346595,
+       "n_owned_edges": 1023736,
+       "n_local_edges": 1041539,
+       "n_owned_vertices": 682392,
+       "n_local_vertices": 694945,
+       "ring_sizes": [
+        341336,
+        1751,
+        1753,
+        1755
+       ]
+      }
+     ]
+    },
+    "4": {
+     "cut_edges": 6965,
+     "partitions": [
+      {
+       "n_owned_cells": 255996,
+       "n_local_cells": 261391,
+       "n_owned_edges": 767924,
+       "n_local_edges": 785976,
+       "n_owned_vertices": 511932,
+       "n_local_vertices": 524586,
+       "ring_sizes": [
+        255996,
+        1795,
+        1798,
+        1802
+       ]
+      },
+      {
+       "n_owned_cells": 256004,
+       "n_local_cells": 260981,
+       "n_owned_edges": 768134,
+       "n_local_edges": 784603,
+       "n_owned_vertices": 512128,
+       "n_local_vertices": 523623,
+       "ring_sizes": [
+        256004,
+        1657,
+        1659,
+        1661
+       ]
+      },
+      {
+       "n_owned_cells": 255999,
+       "n_local_cells": 260930,
+       "n_owned_edges": 768055,
+       "n_local_edges": 784434,
+       "n_owned_vertices": 512054,
+       "n_local_vertices": 523505,
+       "ring_sizes": [
+        255999,
+        1642,
+        1644,
+        1645
+       ]
+      },
+      {
+       "n_owned_cells": 256003,
+       "n_local_cells": 261646,
+       "n_owned_edges": 767887,
+       "n_local_edges": 786824,
+       "n_owned_vertices": 511886,
+       "n_local_vertices": 525179,
+       "ring_sizes": [
+        256003,
+        1877,
+        1881,
+        1885
+       ]
+      }
+     ]
+    },
+    "5": {
+     "cut_edges": 8039,
+     "partitions": [
+      {
+       "n_owned_cells": 204796,
+       "n_local_cells": 209761,
+       "n_owned_edges": 614131,
+       "n_local_edges": 630942,
+       "n_owned_vertices": 409323,
+       "n_local_vertices": 421182,
+       "ring_sizes": [
+        204796,
+        1652,
+        1655,
+        1658
+       ]
+      },
+      {
+       "n_owned_cells": 204805,
+       "n_local_cells": 209523,
+       "n_owned_edges": 614474,
+       "n_local_edges": 630144,
+       "n_owned_vertices": 409678,
+       "n_local_vertices": 420622,
+       "ring_sizes": [
+        204805,
+        1571,
+        1572,
+        1575
+       ]
+      },
+      {
+       "n_owned_cells": 204795,
+       "n_local_cells": 209556,
+       "n_owned_edges": 614633,
+       "n_local_edges": 630260,
+       "n_owned_vertices": 409855,
+       "n_local_vertices": 420705,
+       "ring_sizes": [
+        204795,
+        1583,
+        1587,
+        1591
+       ]
+      },
+      {
+       "n_owned_cells": 204802,
+       "n_local_cells": 209656,
+       "n_owned_edges": 614435,
+       "n_local_edges": 630589,
+       "n_owned_vertices": 409625,
+       "n_local_vertices": 420934,
+       "ring_sizes": [
+        204802,
+        1615,
+        1618,
+        1621
+       ]
+      },
+      {
+       "n_owned_cells": 204804,
+       "n_local_cells": 209695,
+       "n_owned_edges": 614327,
+       "n_local_edges": 630719,
+       "n_owned_vertices": 409519,
+       "n_local_vertices": 421025,
+       "ring_sizes": [
+        204804,
+        1627,
+        1630,
+        1634
+       ]
+      }
+     ]
+    },
+    "6": {
+     "cut_edges": 9053,
+     "partitions": [
+      {
+       "n_owned_cells": 170660,
+       "n_local_cells": 175058,
+       "n_owned_edges": 511752,
+       "n_local_edges": 526645,
+       "n_owned_vertices": 341098,
+       "n_local_vertices": 351588,
+       "ring_sizes": [
+        170660,
+        1462,
+        1466,
+        1470
+       ]
+      },
+      {
+       "n_owned_cells": 170668,
+       "n_local_cells": 174961,
+       "n_owned_edges": 512131,
+       "n_local_edges": 526317,
+       "n_owned_vertices": 341457,
+       "n_local_vertices": 351357,
+       "ring_sizes": [
+        170668,
+        1428,
+        1431,
+        1434
+       ]
+      },
+      {
+       "n_owned_cells": 170670,
+       "n_local_cells": 175814,
+       "n_owned_edges": 512088,
+       "n_local_edges": 529163,
+       "n_owned_vertices": 341420,
+       "n_local_vertices": 353350,
+       "ring_sizes": [
+        170670,
+        1711,
+        1714,
+        1719
+       ]
+      },
+      {
+       "n_owned_cells": 170658,
+       "n_local_cells": 175122,
+       "n_owned_edges": 512089,
+       "n_local_edges": 526859,
+       "n_owned_vertices": 341434,
+       "n_local_vertices": 351738,
+       "ring_sizes": [
+        170658,
+        1484,
+        1488,
+        1492
+       ]
+      },
+      {
+       "n_owned_cells": 170668,
+       "n_local_cells": 175259,
+       "n_owned_edges": 512004,
+       "n_local_edges": 527312,
+       "n_owned_vertices": 341343,
+       "n_local_vertices": 352054,
+       "ring_sizes": [
+        170668,
+        1527,
+        1530,
+        1534
+       ]
+      },
+      {
+       "n_owned_cells": 170678,
+       "n_local_cells": 175049,
+       "n_owned_edges": 511936,
+       "n_local_edges": 526609,
+       "n_owned_vertices": 341248,
+       "n_local_vertices": 351561,
+       "ring_sizes": [
+        170678,
+        1453,
+        1457,
+        1461
+       ]
+      }
+     ]
+    },
+    "8": {
+     "cut_edges": 10711,
+     "partitions": [
+      {
+       "n_owned_cells": 128061,
+       "n_local_cells": 132121,
+       "n_owned_edges": 383888,
+       "n_local_edges": 397723,
+       "n_owned_vertices": 255829,
+       "n_local_vertices": 265603,
+       "ring_sizes": [
+        128061,
+        1349,
+        1353,
+        1358
+       ]
+      },
+      {
+       "n_owned_cells": 127959,
+       "n_local_cells": 132000,
+       "n_owned_edges": 384131,
+       "n_local_edges": 397352,
+       "n_owned_vertices": 256194,
+       "n_local_vertices": 265353,
+       "ring_sizes": [
+        127959,
+        1343,
+        1347,
+        1351
+       ]
+      },
+      {
+       "n_owned_cells": 127997,
+       "n_local_cells": 131921,
+       "n_owned_edges": 384108,
+       "n_local_edges": 397078,
+       "n_owned_vertices": 256117,
+       "n_local_vertices": 265158,
+       "ring_sizes": [
+        127997,
+        1303,
+        1308,
+        1313
+       ]
+      },
+      {
+       "n_owned_cells": 127962,
+       "n_local_cells": 131967,
+       "n_owned_edges": 383881,
+       "n_local_edges": 397241,
+       "n_owned_vertices": 255905,
+       "n_local_vertices": 265275,
+       "ring_sizes": [
+        127962,
+        1331,
+        1335,
+        1339
+       ]
+      },
+      {
+       "n_owned_cells": 128020,
+       "n_local_cells": 131953,
+       "n_owned_edges": 383937,
+       "n_local_edges": 397177,
+       "n_owned_vertices": 255921,
+       "n_local_vertices": 265225,
+       "ring_sizes": [
+        128020,
+        1306,
+        1311,
+        1316
+       ]
+      },
+      {
+       "n_owned_cells": 128001,
+       "n_local_cells": 132148,
+       "n_owned_edges": 384042,
+       "n_local_edges": 397831,
+       "n_owned_vertices": 256038,
+       "n_local_vertices": 265684,
+       "ring_sizes": [
+        128001,
+        1379,
+        1382,
+        1386
+       ]
+      },
+      {
+       "n_owned_cells": 127992,
+       "n_local_cells": 132147,
+       "n_owned_edges": 384048,
+       "n_local_edges": 397833,
+       "n_owned_vertices": 256034,
+       "n_local_vertices": 265687,
+       "ring_sizes": [
+        127992,
+        1380,
+        1385,
+        1390
+       ]
+      },
+      {
+       "n_owned_cells": 128010,
+       "n_local_cells": 132036,
+       "n_owned_edges": 383965,
+       "n_local_edges": 397455,
+       "n_owned_vertices": 255962,
+       "n_local_vertices": 265420,
+       "ring_sizes": [
+        128010,
+        1338,
+        1342,
+        1346
+       ]
+      }
+     ]
+    }
+   }
+  },
+  "x1.13km_uniform": {
+   "cells": 3485322,
+   "edges": 10455960,
+   "vertices": 6970640,
+   "grid_sha256": "ba96d1a5fd2a9dc86be5fbcd0e1822b22ae066d04888e04d919109ccd4edbc54",
+   "ranks": {
+    "4": {
+     "cut_edges": 13370,
+     "partitions": [
+      {
+       "n_owned_cells": 871328,
+       "n_local_cells": 880694,
+       "n_owned_edges": 2613882,
+       "n_local_edges": 2645204,
+       "n_owned_vertices": 1742551,
+       "n_local_vertices": 1764511,
+       "ring_sizes": [
+        871328,
+        3120,
+        3122,
+        3124
+       ]
+      },
+      {
+       "n_owned_cells": 871332,
+       "n_local_cells": 881512,
+       "n_owned_edges": 2613717,
+       "n_local_edges": 2647934,
+       "n_owned_vertices": 1742379,
+       "n_local_vertices": 1766423,
+       "ring_sizes": [
+        871332,
+        3390,
+        3393,
+        3397
+       ]
+      },
+      {
+       "n_owned_cells": 871330,
+       "n_local_cells": 881296,
+       "n_owned_edges": 2615163,
+       "n_local_edges": 2647213,
+       "n_owned_vertices": 1743836,
+       "n_local_vertices": 1765918,
+       "ring_sizes": [
+        871330,
+        3319,
+        3322,
+        3325
+       ]
+      },
+      {
+       "n_owned_cells": 871332,
+       "n_local_cells": 881980,
+       "n_owned_edges": 2613198,
+       "n_local_edges": 2649492,
+       "n_owned_vertices": 1741874,
+       "n_local_vertices": 1767513,
+       "ring_sizes": [
+        871332,
+        3547,
+        3549,
+        3552
+       ]
+      }
+     ]
+    },
+    "6": {
+     "cut_edges": 16984,
+     "partitions": [
+      {
+       "n_owned_cells": 580892,
+       "n_local_cells": 589502,
+       "n_owned_edges": 1743122,
+       "n_local_edges": 1771381,
+       "n_owned_vertices": 1162235,
+       "n_local_vertices": 1181880,
+       "ring_sizes": [
+        580892,
+        2866,
+        2870,
+        2874
+       ]
+      },
+      {
+       "n_owned_cells": 580888,
+       "n_local_cells": 589839,
+       "n_owned_edges": 1743455,
+       "n_local_edges": 1772505,
+       "n_owned_vertices": 1162565,
+       "n_local_vertices": 1182667,
+       "ring_sizes": [
+        580888,
+        2980,
+        2984,
+        2987
+       ]
+      },
+      {
+       "n_owned_cells": 580871,
+       "n_local_cells": 589139,
+       "n_owned_edges": 1741351,
+       "n_local_edges": 1770178,
+       "n_owned_vertices": 1160484,
+       "n_local_vertices": 1181040,
+       "ring_sizes": [
+        580871,
+        2752,
+        2756,
+        2760
+       ]
+      },
+      {
+       "n_owned_cells": 580888,
+       "n_local_cells": 589367,
+       "n_owned_edges": 1742198,
+       "n_local_edges": 1770932,
+       "n_owned_vertices": 1161314,
+       "n_local_vertices": 1181566,
+       "ring_sizes": [
+        580888,
+        2823,
+        2826,
+        2830
+       ]
+      },
+      {
+       "n_owned_cells": 580896,
+       "n_local_cells": 589596,
+       "n_owned_edges": 1741869,
+       "n_local_edges": 1771691,
+       "n_owned_vertices": 1160963,
+       "n_local_vertices": 1182096,
+       "ring_sizes": [
+        580896,
+        2897,
+        2900,
+        2903
+       ]
+      },
+      {
+       "n_owned_cells": 580887,
+       "n_local_cells": 588933,
+       "n_owned_edges": 1743965,
+       "n_local_edges": 1769486,
+       "n_owned_vertices": 1163079,
+       "n_local_vertices": 1180554,
+       "ring_sizes": [
+        580887,
+        2678,
+        2682,
+        2686
+       ]
+      }
+     ]
+    },
+    "8": {
+     "cut_edges": 20121,
+     "partitions": [
+      {
+       "n_owned_cells": 435673,
+       "n_local_cells": 442972,
+       "n_owned_edges": 1307551,
+       "n_local_edges": 1331354,
+       "n_owned_vertices": 871872,
+       "n_local_vertices": 888383,
+       "ring_sizes": [
+        435673,
+        2429,
+        2433,
+        2437
+       ]
+      },
+      {
+       "n_owned_cells": 435665,
+       "n_local_cells": 443060,
+       "n_owned_edges": 1306036,
+       "n_local_edges": 1331650,
+       "n_owned_vertices": 870368,
+       "n_local_vertices": 888591,
+       "ring_sizes": [
+        435665,
+        2461,
+        2465,
+        2469
+       ]
+      },
+      {
+       "n_owned_cells": 435666,
+       "n_local_cells": 443067,
+       "n_owned_edges": 1307233,
+       "n_local_edges": 1331675,
+       "n_owned_vertices": 871565,
+       "n_local_vertices": 888609,
+       "ring_sizes": [
+        435666,
+        2462,
+        2467,
+        2472
+       ]
+      },
+      {
+       "n_owned_cells": 435641,
+       "n_local_cells": 443043,
+       "n_owned_edges": 1306174,
+       "n_local_edges": 1331603,
+       "n_owned_vertices": 870536,
+       "n_local_vertices": 888561,
+       "ring_sizes": [
+        435641,
+        2463,
+        2467,
+        2472
+       ]
+      },
+      {
+       "n_owned_cells": 435658,
+       "n_local_cells": 443225,
+       "n_owned_edges": 1308386,
+       "n_local_edges": 1332204,
+       "n_owned_vertices": 872735,
+       "n_local_vertices": 888980,
+       "ring_sizes": [
+        435658,
+        2518,
+        2522,
+        2527
+       ]
+      },
+      {
+       "n_owned_cells": 435668,
+       "n_local_cells": 443505,
+       "n_owned_edges": 1306775,
+       "n_local_edges": 1333132,
+       "n_owned_vertices": 871109,
+       "n_local_vertices": 889628,
+       "ring_sizes": [
+        435668,
+        2609,
+        2612,
+        2616
+       ]
+      },
+      {
+       "n_owned_cells": 435668,
+       "n_local_cells": 443188,
+       "n_owned_edges": 1306209,
+       "n_local_edges": 1332075,
+       "n_owned_vertices": 870540,
+       "n_local_vertices": 888888,
+       "ring_sizes": [
+        435668,
+        2503,
+        2507,
+        2510
+       ]
+      },
+      {
+       "n_owned_cells": 435683,
+       "n_local_cells": 443776,
+       "n_owned_edges": 1307596,
+       "n_local_edges": 1334032,
+       "n_owned_vertices": 871915,
+       "n_local_vertices": 890257,
+       "ring_sizes": [
+        435683,
+        2694,
+        2697,
+        2702
+       ]
+      }
+     ]
+    }
+   }
+  }
+ }
+}

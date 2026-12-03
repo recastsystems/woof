@@ -244,6 +244,11 @@ def private_host_kinds() -> frozenset[str]:
 # the engine's own local DA and are never matched, which is the allowance for
 # the public local-DA names.  Every pattern is assembled from fragments so
 # this file carries none of them.
+#: A source whose licence we may not ship under, its case and the folders it was studied in, and a setting
+#: attributed to its configuration (the breakage: a gfs_v17 setting cited that source's case file in shipped
+#: data, 1 Dec 2026).  The patterns live in the private markers file; every public file is read for them.
+RESTRICTED_SOURCE_MARKERS = tuple(getattr(_PRIVATE, "RESTRICTED_SOURCE_MARKERS", ()))
+
 DA_TOOLING_MARKERS = tuple(getattr(_PRIVATE, "DA_TOOLING_MARKERS", ()))
 DA_TOOLING_ALLOWED_PHRASES = tuple(getattr(_PRIVATE, "DA_TOOLING_ALLOWED_PHRASES", ()))
 DA_TOOLING_ALLOWED_FILES = dict(getattr(_PRIVATE, "DA_TOOLING_ALLOWED_FILES", {}))

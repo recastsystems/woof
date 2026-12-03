@@ -992,7 +992,7 @@ pub fn extract_fields_from_grib2(
 /// getting strict all-or-nothing semantics from the original function.
 ///
 /// The only `Err` path here is a genuinely malformed selector or a
-/// decode error on a matched message, neither of which is the "this
+/// decode error on a matched message — neither of which is the "this
 /// model doesn't expose that field at init time" case that the strict
 /// variant treats identically.
 pub fn extract_fields_from_grib2_partial(
@@ -1094,7 +1094,7 @@ pub struct ExtractedFieldValues {
     pub grid_index: usize,
 }
 
-/// One distinct coordinate grid realized by a values-only extraction:
+/// One distinct coordinate grid realized by a values-only extraction —
 /// bit-identical to the `grid` every `SelectedField2D` sharing the same
 /// GRIB `GridDefinition` would have carried, materialized once instead of
 /// cloned per field.
@@ -1107,7 +1107,7 @@ pub struct SharedExtractionGrid {
 /// Values-only sibling of [`PartialExtraction`] for callers (the store
 /// ingest) that hold many fields from one file at once: per-field values
 /// plus each distinct grid exactly once. A full HRRR `prs` extraction
-/// carries ~195 fields on one 15 MB grid: the per-field clones of the
+/// carries ~195 fields on one 15 MB grid — the per-field clones of the
 /// `SelectedField2D` shape cost ~2.8 GB at peak, this shape costs 15 MB.
 #[derive(Debug, Clone)]
 pub struct PartialValuesExtraction {
@@ -1159,7 +1159,7 @@ pub fn extract_fields_partial_from_model_bytes_at_forecast_hour(
 /// Values-only sibling of
 /// [`extract_fields_partial_from_model_bytes_at_forecast_hour`]: the same
 /// model dispatch, the same selector matching and message scoring, the same
-/// per-field value normalization, but each distinct coordinate grid is
+/// per-field value normalization — but each distinct coordinate grid is
 /// returned exactly once in [`PartialValuesExtraction::grids`] instead of
 /// being cloned into every field.
 pub fn extract_field_values_partial_from_model_bytes_at_forecast_hour(
@@ -2073,13 +2073,13 @@ fn default_product_template_match_score(
                 // A surface file may carry BOTH the run-total (0→h) and the
                 // trailing-window ((h−1)→h) accumulation; both end at hour h
                 // and tie on the end-hour forecast score, so without this the
-                // winner is file order (HRRR puts the run total first, by
+                // winner is file order (HRRR puts the run total first — by
                 // luck correct; RRFS-A puts the window first, which silently
                 // stored the 1 h window as `apcp_run_total`, caught live on
                 // f002 2026-06-11). Prefer the accumulation that starts at
                 // the run start. The trailing-window selection is unaffected:
                 // it re-selects at h−1, where only the window's start hour
-                // matches (the run total's start and end both miss), the
+                // matches (the run total's start and end both miss) — the
                 // start-mismatch penalty still leaves it the only candidate.
                 let starts_at_run_start = time_value_to_hours(
                     message.product.time_range_unit,
@@ -2636,7 +2636,7 @@ impl TryFrom<FieldSelector> for StructuredMessageSelector {
 }
 
 /// Upper-air levels the structured extractor will select: every 25 hPa from
-/// 100 to 1000 inclusive, the operational plot levels plus the dense
+/// 100 to 1000 inclusive — the operational plot levels plus the dense
 /// store-ingest grid. Levels a product file does not carry surface as
 /// partial-extraction misses, not errors.
 ///
@@ -2687,7 +2687,7 @@ impl LevelMatch {
 ///
 /// The grid-side work in `build_selected_field` (`grid_latlon`, the lat/lon
 /// `flip_rows` for scan-mode bit 0x40, and the per-row longitude
-/// normalization/rotation) reads *only* `message.grid`: `nx`, `ny`, and
+/// normalization/rotation) reads *only* `message.grid` — `nx`, `ny`, and
 /// `scan_mode` are themselves `GridDefinition` fields. The parser does not
 /// retain the raw section 3 bytes, so the key is instead composed from
 /// **every** field of the parsed `GridDefinition` (f64s compared by bit
@@ -2776,7 +2776,7 @@ struct GridMemoEntry {
 /// Per-extraction-call grid memo: each distinct `GridDefinition` resolves to
 /// one slot (coordinate grid + row wraps + projection). The slot indices are
 /// the `grid_index` values a values-only extraction hands out, and the
-/// `SelectedField2D` lane clones its per-field grid out of the same slots:
+/// `SelectedField2D` lane clones its per-field grid out of the same slots —
 /// one implementation, two output shapes.
 struct GridMemo {
     index: HashMap<GridMemoKey, usize>,

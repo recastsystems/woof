@@ -98,8 +98,8 @@ declare -A pinned=(
   # 4.8.0 tree without the same version question reopening.
   #
   # PROVENANCE, corrected: this digest is not an upstream fetch. It is
-  # ~/WRF+L on this box, which is a v4.6.1 tree and matches three of the
-  # four pins outright. Earlier searches looked only at ~/WRF (4.8.0) and
+  # <WRF+L tree> on this box, which is a v4.6.1 tree and matches three of the
+  # four pins outright. Earlier searches looked only at <WRF tree> (4.8.0) and
   # concluded no v4.6.1 source was present.
   ["phys/module_cumulus_driver.F"]="d73eb4b670599e0bbf98a3661b5dbf17413aed01139d18fa1a84161578dc31e3"
 )

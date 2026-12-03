@@ -218,7 +218,7 @@ fn test_nc4_same_size_dims() {
     let path = skip_if_missing!("netcdf4", "same_size_dims.nc");
     let file = netcdf_reader::NcFile::open(&path).unwrap();
 
-    // Both dimensions are size 10: DIMENSION_LIST should resolve them correctly
+    // Both dimensions are size 10 — DIMENSION_LIST should resolve them correctly
     let var = file.variable("temperature").unwrap();
     assert_eq!(var.dimensions().len(), 2);
 

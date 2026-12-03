@@ -458,6 +458,18 @@ pub enum CanonicalField {
     LightningThreat2,
     LightningThreat3,
     Pr92FlashRate,
+    /// The model's own convective available potential energy, as its
+    /// diagnostics write it (MPAS-A's `cape`), J/kg.
+    ModelCape,
+    /// The model's own convective inhibition (MPAS-A's `cin`), J/kg,
+    /// held negative as every CIN chart is.
+    ModelCin,
+    /// Outgoing longwave radiation at the top of the atmosphere, W/m^2.
+    OutgoingLongwaveRadiationFlux,
+    /// The model's own grid-scale (microphysics) snow and ice that reached
+    /// the ground since the run began, liquid equivalent, mm (MPAS and WRF
+    /// `snownc`/SNOWNC).
+    GridScaleSnowAccumulation,
 }
 
 impl CanonicalField {
@@ -541,6 +553,10 @@ impl CanonicalField {
             Self::LightningThreat2 => "lightning_threat_2",
             Self::LightningThreat3 => "lightning_threat_3",
             Self::Pr92FlashRate => "pr92_flash_rate",
+            Self::ModelCape => "model_cape",
+            Self::ModelCin => "model_cin",
+            Self::OutgoingLongwaveRadiationFlux => "outgoing_longwave_radiation_flux",
+            Self::GridScaleSnowAccumulation => "grid_scale_snow_accumulation",
 
             Self::CloudWaterMixingRatio => "cloud_water_mixing_ratio",
             Self::RainWaterMixingRatio => "rain_water_mixing_ratio",
@@ -632,6 +648,10 @@ impl CanonicalField {
             Self::LightningThreat2 => "Lightning threat LTG2",
             Self::LightningThreat3 => "Lightning threat LTG3",
             Self::Pr92FlashRate => "PR92 maximum-updraft flash rate",
+            Self::ModelCape => "Model CAPE",
+            Self::ModelCin => "Model CIN",
+            Self::OutgoingLongwaveRadiationFlux => "Outgoing Longwave Radiation",
+            Self::GridScaleSnowAccumulation => "Grid-scale Snow Accumulation",
 
             Self::CloudWaterMixingRatio => "Cloud Water Mixing Ratio",
             Self::RainWaterMixingRatio => "Rain Water Mixing Ratio",
@@ -711,6 +731,9 @@ impl CanonicalField {
             Self::LightningThreat2 => "flashes km^-2 (5 min)^-1",
             Self::LightningThreat3 => "flashes km^-2 (5 min)^-1",
             Self::Pr92FlashRate => "flashes s^-1 cell^-1",
+            Self::ModelCape | Self::ModelCin => "J/kg",
+            Self::OutgoingLongwaveRadiationFlux => "W/m^2",
+            Self::GridScaleSnowAccumulation => "mm",
 
             Self::CloudWaterMixingRatio
             | Self::RainWaterMixingRatio

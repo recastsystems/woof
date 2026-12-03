@@ -12,9 +12,21 @@ import numpy as np
 SCHEMA = "gpuwm-hex.samehost-checkpoint/v1"
 
 
-def identity(*, host, grid_sha256, layouts_sha256, part_sha256):
+#: Constructor receipt fields that name where a run's files are, not what they hold. THE BREAKAGE THIS PREVENTS
+#: (1 Dec 2026): a multi-rank resume into a new work dir was refused on 'init_path' alone (the work dir's
+#: forecast.physics-init.nc), so a checkpoint could be resumed only in the folder that wrote it.
+_PATH_FIELDS = ("init_path",)
+
+
+def identity(*, host, grid_sha256, layouts_sha256, part_sha256, with_paths=False):
+    """What a rank checkpoint must share with the run that resumes it. ``with_paths`` is the digest before the
+    path fields were left out, which :func:`validate` still accepts from a checkpoint written then."""
     from woof.hex.stochastic import StochasticConfig
     stochastic = StochasticConfig.parse(host.get("stochastic"))
+    receipt = dict(host.get("constructor_receipt", {}))
+    if not with_paths:
+        for name in _PATH_FIELDS:
+            receipt.pop(name, None)
     result = {
         "grid_sha256": grid_sha256, "layouts_sha256": layouts_sha256,
         "part_sha256": part_sha256,
@@ -24,18 +36,64 @@ def identity(*, host, grid_sha256, layouts_sha256, part_sha256):
         "physics_backend": host.get("physics_backend"),
         "seam_options": dict(host.get("seam_options", {})),
         "constructor_sha256": hashlib.sha256(json.dumps(
-            host.get("constructor_receipt", {}), sort_keys=True, default=str).encode()).hexdigest(),
+            receipt, sort_keys=True, default=str).encode()).hexdigest(),
     }
     if stochastic.enabled:
         result["stochastic"] = stochastic.state_json()
     return result
 
 
-def validate(checkpoint, *, expected, schedule, rank_count):
+def identity_detail(*, host):
+    """The plain values behind :func:`identity`'s two digests (the configuration and the constructor receipt), as
+    JSON text, kept in the checkpoint so a refused resume names the field that differs (:func:`identity_diff`)."""
+    return {
+        "configuration": json.loads(json.dumps(asdict(host["config"]), sort_keys=True, default=str)),
+        "constructor": json.loads(json.dumps(host.get("constructor_receipt", {}), sort_keys=True, default=str)),
+    }
+
+
+def _leaves(prefix, value, out):
+    if isinstance(value, dict):
+        for key in sorted(value):
+            _leaves(f"{prefix}/{key}" if prefix else str(key), value[key], out)
+    elif isinstance(value, list) and value and any(isinstance(item, (dict, list)) for item in value):
+        for index, item in enumerate(value):
+            _leaves(f"{prefix}/{index}", item, out)
+    else:
+        out[prefix] = value
+
+
+def identity_diff(written, expected, written_detail=None, expected_detail=None, limit=8):
+    """The identity keys that differ and, where both details are at hand, the configuration or constructor fields
+    behind a differing digest: '<key>: <checkpoint value> != <this run>' lines."""
+    lines = []
+    written = written if isinstance(written, dict) else {}
+    for key in sorted(set(written) | set(expected)):
+        if written.get(key) != expected.get(key):
+            lines.append(key)
+    sections = {"configuration_sha256": "configuration", "constructor_sha256": "constructor"}
+    if isinstance(written_detail, dict) and isinstance(expected_detail, dict):
+        for key in [k for k in lines if k in sections]:
+            a, b = {}, {}
+            _leaves("", written_detail.get(sections[key], {}), a)
+            _leaves("", expected_detail.get(sections[key], {}), b)
+            fields = [f for f in sorted(set(a) | set(b)) if a.get(f) != b.get(f)]
+            lines.extend(f"{sections[key]}/{f}: {str(a.get(f))[:120]!s} != {str(b.get(f))[:120]!s}"
+                         for f in fields[:limit])
+            if len(fields) > limit:
+                lines.append(f"{sections[key]}: {len(fields) - limit} more fields differ")
+    return lines
+
+
+def validate(checkpoint, *, expected, schedule, rank_count, detail=None, earlier=None):
+    """``earlier``: this run's identity as a checkpoint written before the path fields left it would carry
+    (``identity(..., with_paths=True)``); such a checkpoint resumes in its own work dir as it did."""
     if not isinstance(checkpoint, dict) or checkpoint.get("schema") != SCHEMA:
         raise ValueError("same-host restart needs a rank-local checkpoint; a single-card checkpoint lacks rank halo and physics state")
-    if checkpoint.get("identity") != expected:
-        raise ValueError("same-host checkpoint mesh, partition, configuration or species differ; its local arrays would resume on different columns or physics")
+    if checkpoint.get("identity") != expected and (earlier is None or checkpoint.get("identity") != earlier):
+        differs = identity_diff(checkpoint.get("identity"), expected, checkpoint.get("identity_detail"), detail)
+        raise ValueError("same-host checkpoint mesh, partition, configuration or species differ; its local arrays would "
+                         "resume on different columns or physics. Differs: " + "; ".join(differs))
     if len(checkpoint.get("ranks", [])) != rank_count:
         raise ValueError("same-host checkpoint rank count differs from the requested partition")
     step = int(checkpoint["step"])
@@ -90,8 +148,8 @@ def restore_forcing(entry, stack):
     return carrier
 
 
-def write(path, *, entries, expected, step, schedule, dt, extra=None):
-    payload = {"schema": SCHEMA, "identity": expected, "ranks": entries,
+def write(path, *, entries, expected, step, schedule, dt, extra=None, detail=None):
+    payload = {"schema": SCHEMA, "identity": expected, "identity_detail": detail, "ranks": entries,
                "step": step, "valid_time": schedule["valid_times"][step], "dt_seconds": dt}
     # ``extra``: records a restart reads besides the rank state (the IAU window, woof.hex.iau_native).
     payload.update(extra or {})

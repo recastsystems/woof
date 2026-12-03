@@ -530,7 +530,7 @@ fn every_wind_maximum_window_names_its_hourly_snapshot_fold() {
 
 /// The store-render scale helper reproduces the per-family scales the GRIB
 /// compute kernels attach: QPF/wind/snapshot products get the family's
-/// discrete scale, UH products the Uh weather preset, for every supported
+/// discrete scale, UH products the Uh weather preset — for every supported
 /// product, so store-rendered windowed PNGs style identically.
 #[test]
 fn windowed_product_scale_matches_the_kernel_families() {

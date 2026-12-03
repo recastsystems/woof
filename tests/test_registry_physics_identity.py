@@ -1466,11 +1466,11 @@ def test_without_the_configuration_an_added_knob_is_named(monkeypatch):
     # These declarations belong only to options this fixture does not select.
     # Keep the list explicit so a newly dropped active part still fails.
     unread = {
-        "aercu_fct", "bmj_rad_feedback", "cam_abs_freq_s", "co2tf",
+        "bmj_rad_feedback", "cam_abs_freq_s", "co2tf",
         "convtrans_avglen_m", "cu_diag", "cugd_avedx", "ensdim",
         "fractional_seaice", "ifsnow", "maxens", "maxens2", "maxens3",
         "maxiens", "mfshconv", "mynn_sfclay_variant", "nsas_dx_factor",
-        "num_urban_hi", "ocean_mld_climatology", "ruc_2m_diagnostic",
+        "num_urban_hi", "ruc_2m_diagnostic",
         "ruc_irrigation", "ruc_qvg_cold_start", "ruc_snow", "ruc_soilprop",
         "sas_pgcon", "scalar_pblmix", "sf_lake_physics",
         "thompson_fork_snow_fall", "thompson_version", "urban_fvg",
@@ -1483,6 +1483,9 @@ def test_without_the_configuration_an_added_knob_is_named(monkeypatch):
         "opt_scf",
         "snicar_fresh_grain_opt",
     }
+    # aercu_fct and ocean_mld_climatology left this set when they took their
+    # citations (3.0.8): aercu_fct is then an active part as aercu_opt is,
+    # and ocean_mld_climatology an added one, as the other ocean rows are.
     assert unread <= set(added)
     added = sorted(set(added) - unread)
     assert {"mosaic_cat", "use_rap_aero_icbc", "tracer_opt", "acc_phy_tend"} <= set(added)

@@ -1,0 +1,83 @@
+{
+  "source": "gpuwm/core/kernels/global_rotation.cu",
+  "source_sha256": "ead2de23816a465c991df6be01f3017eb268ccea20cc2d8c6236fab2e166f152",
+  "scalar_type": "float",
+  "kernels": [
+    {
+      "name": "global_rotation_halo",
+      "tl_name": "global_rotation_halo_tl",
+      "ad_name": "global_rotation_halo_ad",
+      "args": [
+        {"name": "nx", "type": "int", "role": "passive_scalar"},
+        {"name": "ny", "type": "int", "role": "passive_scalar"},
+        {"name": "nz", "type": "int", "role": "passive_scalar"},
+        {"name": "f", "type": "float", "role": "in", "array_id": 0},
+        {"name": "e", "type": "float", "role": "in", "array_id": 1},
+        {"name": "cosa", "type": "float", "role": "in", "array_id": 2},
+        {"name": "latitude", "type": "float", "role": "in", "array_id": 3},
+        {"name": "rv", "type": "float", "role": "in", "array_id": 4},
+        {"name": "rw", "type": "float", "role": "in", "array_id": 5},
+        {"name": "halo", "type": "float", "role": "out"}
+      ]
+    },
+    {
+      "name": "global_coriolis",
+      "tl_name": "global_coriolis_tl",
+      "ad_name": "global_coriolis_ad",
+      "args": [
+        {"name": "nx", "type": "int", "role": "passive_scalar"},
+        {"name": "ny", "type": "int", "role": "passive_scalar"},
+        {"name": "nz", "type": "int", "role": "passive_scalar"},
+        {"name": "ru", "type": "float", "role": "in", "array_id": 0},
+        {"name": "rv", "type": "float", "role": "in", "array_id": 1},
+        {"name": "rw", "type": "float", "role": "in", "array_id": 2},
+        {"name": "tx", "type": "float", "role": "in", "array_id": 3},
+        {"name": "ty", "type": "float", "role": "in", "array_id": 4},
+        {"name": "ux", "type": "float", "role": "in", "array_id": 5},
+        {"name": "uy", "type": "float", "role": "in", "array_id": 6},
+        {"name": "vx", "type": "float", "role": "in", "array_id": 7},
+        {"name": "vy", "type": "float", "role": "in", "array_id": 8},
+        {"name": "f", "type": "float", "role": "in", "array_id": 9},
+        {"name": "e", "type": "float", "role": "in", "array_id": 10},
+        {"name": "sina", "type": "float", "role": "in", "array_id": 11},
+        {"name": "cosa", "type": "float", "role": "in", "array_id": 12},
+        {"name": "fnm", "type": "float", "role": "in", "array_id": 13},
+        {"name": "fnp", "type": "float", "role": "in", "array_id": 14},
+        {"name": "halo", "type": "float", "role": "in", "array_id": 15},
+        {"name": "rut", "type": "float", "role": "inout", "array_id": 16},
+        {"name": "rvt", "type": "float", "role": "inout", "array_id": 17},
+        {"name": "rwt", "type": "float", "role": "inout", "array_id": 18}
+      ]
+    },
+    {
+      "name": "global_curvature",
+      "tl_name": "global_curvature_tl",
+      "ad_name": "global_curvature_ad",
+      "args": [
+        {"name": "nx", "type": "int", "role": "passive_scalar"},
+        {"name": "ny", "type": "int", "role": "passive_scalar"},
+        {"name": "nz", "type": "int", "role": "passive_scalar"},
+        {"name": "reradius", "type": "float", "role": "passive_scalar"},
+        {"name": "degrad", "type": "float", "role": "passive_scalar"},
+        {"name": "ru", "type": "float", "role": "in", "array_id": 0},
+        {"name": "rv", "type": "float", "role": "in", "array_id": 1},
+        {"name": "rw", "type": "float", "role": "in", "array_id": 2},
+        {"name": "u", "type": "float", "role": "in", "array_id": 3},
+        {"name": "v", "type": "float", "role": "in", "array_id": 4},
+        {"name": "tx", "type": "float", "role": "in", "array_id": 5},
+        {"name": "ty", "type": "float", "role": "in", "array_id": 6},
+        {"name": "ux", "type": "float", "role": "in", "array_id": 7},
+        {"name": "uy", "type": "float", "role": "in", "array_id": 8},
+        {"name": "vx", "type": "float", "role": "in", "array_id": 9},
+        {"name": "vy", "type": "float", "role": "in", "array_id": 10},
+        {"name": "latitude", "type": "float", "role": "in", "array_id": 11},
+        {"name": "fnm", "type": "float", "role": "in", "array_id": 12},
+        {"name": "fnp", "type": "float", "role": "in", "array_id": 13},
+        {"name": "halo", "type": "float", "role": "in", "array_id": 14},
+        {"name": "rut", "type": "float", "role": "inout", "array_id": 15},
+        {"name": "rvt", "type": "float", "role": "inout", "array_id": 16},
+        {"name": "rwt", "type": "float", "role": "inout", "array_id": 17}
+      ]
+    }
+  ]
+}

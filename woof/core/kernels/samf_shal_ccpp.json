@@ -1,0 +1,1470 @@
+{
+ "routine": "samfshalcnv_run",
+ "kernel": "samf_shal_ccpp",
+ "params": [
+  {
+   "name": "im",
+   "ctype": "int",
+   "array": false
+  },
+  {
+   "name": "km",
+   "ctype": "int",
+   "array": false
+  },
+  {
+   "name": "nn",
+   "ctype": "int",
+   "array": false
+  },
+  {
+   "name": "itc",
+   "ctype": "int",
+   "array": false
+  },
+  {
+   "name": "ntc",
+   "ctype": "int",
+   "array": false
+  },
+  {
+   "name": "cliq",
+   "ctype": "double",
+   "array": false
+  },
+  {
+   "name": "cp",
+   "ctype": "double",
+   "array": false
+  },
+  {
+   "name": "cvap",
+   "ctype": "double",
+   "array": false
+  },
+  {
+   "name": "eps",
+   "ctype": "double",
+   "array": false
+  },
+  {
+   "name": "epsm1",
+   "ctype": "double",
+   "array": false
+  },
+  {
+   "name": "fv",
+   "ctype": "double",
+   "array": false
+  },
+  {
+   "name": "grav",
+   "ctype": "double",
+   "array": false
+  },
+  {
+   "name": "hvap",
+   "ctype": "double",
+   "array": false
+  },
+  {
+   "name": "rd",
+   "ctype": "double",
+   "array": false
+  },
+  {
+   "name": "rv",
+   "ctype": "double",
+   "array": false
+  },
+  {
+   "name": "t0c",
+   "ctype": "double",
+   "array": false
+  },
+  {
+   "name": "delt",
+   "ctype": "double",
+   "array": false
+  },
+  {
+   "name": "ntk",
+   "ctype": "int",
+   "array": false
+  },
+  {
+   "name": "ntr",
+   "ctype": "int",
+   "array": false
+  },
+  {
+   "name": "delp",
+   "ctype": "double",
+   "array": true,
+   "rank": 2,
+   "col": true,
+   "optional": false,
+   "intent": "in"
+  },
+  {
+   "name": "delp__e2",
+   "ctype": "int",
+   "array": false,
+   "extent_of": "delp",
+   "dim": 2
+  },
+  {
+   "name": "first_time_step",
+   "ctype": "bool",
+   "array": false
+  },
+  {
+   "name": "restart",
+   "ctype": "bool",
+   "array": false
+  },
+  {
+   "name": "tmf",
+   "ctype": "double",
+   "array": true,
+   "rank": 3,
+   "col": true,
+   "optional": false,
+   "intent": "in"
+  },
+  {
+   "name": "tmf__e2",
+   "ctype": "int",
+   "array": false,
+   "extent_of": "tmf",
+   "dim": 2
+  },
+  {
+   "name": "tmf__e3",
+   "ctype": "int",
+   "array": false,
+   "extent_of": "tmf",
+   "dim": 3
+  },
+  {
+   "name": "qmicro",
+   "ctype": "double",
+   "array": true,
+   "rank": 2,
+   "col": true,
+   "optional": true,
+   "intent": "in"
+  },
+  {
+   "name": "qmicro__e2",
+   "ctype": "int",
+   "array": false,
+   "extent_of": "qmicro",
+   "dim": 2
+  },
+  {
+   "name": "progsigma",
+   "ctype": "bool",
+   "array": false
+  },
+  {
+   "name": "progomega",
+   "ctype": "bool",
+   "array": false
+  },
+  {
+   "name": "prslp",
+   "ctype": "double",
+   "array": true,
+   "rank": 2,
+   "col": true,
+   "optional": false,
+   "intent": "in"
+  },
+  {
+   "name": "prslp__e2",
+   "ctype": "int",
+   "array": false,
+   "extent_of": "prslp",
+   "dim": 2
+  },
+  {
+   "name": "psp",
+   "ctype": "double",
+   "array": true,
+   "rank": 1,
+   "col": true,
+   "optional": false,
+   "intent": "in"
+  },
+  {
+   "name": "phil",
+   "ctype": "double",
+   "array": true,
+   "rank": 2,
+   "col": true,
+   "optional": false,
+   "intent": "in"
+  },
+  {
+   "name": "phil__e2",
+   "ctype": "int",
+   "array": false,
+   "extent_of": "phil",
+   "dim": 2
+  },
+  {
+   "name": "tkeh",
+   "ctype": "double",
+   "array": true,
+   "rank": 2,
+   "col": true,
+   "optional": false,
+   "intent": "inout"
+  },
+  {
+   "name": "tkeh__e2",
+   "ctype": "int",
+   "array": false,
+   "extent_of": "tkeh",
+   "dim": 2
+  },
+  {
+   "name": "qtr",
+   "ctype": "double",
+   "array": true,
+   "rank": 3,
+   "col": true,
+   "optional": false,
+   "intent": "in"
+  },
+  {
+   "name": "qtr__e2",
+   "ctype": "int",
+   "array": false,
+   "extent_of": "qtr",
+   "dim": 2
+  },
+  {
+   "name": "qtr__e3",
+   "ctype": "int",
+   "array": false,
+   "extent_of": "qtr",
+   "dim": 3
+  },
+  {
+   "name": "dqtr",
+   "ctype": "double",
+   "array": true,
+   "rank": 3,
+   "col": true,
+   "optional": false,
+   "intent": "out"
+  },
+  {
+   "name": "dqtr__e2",
+   "ctype": "int",
+   "array": false,
+   "extent_of": "dqtr",
+   "dim": 2
+  },
+  {
+   "name": "dqtr__e3",
+   "ctype": "int",
+   "array": false,
+   "extent_of": "dqtr",
+   "dim": 3
+  },
+  {
+   "name": "prevsq",
+   "ctype": "double",
+   "array": true,
+   "rank": 2,
+   "col": true,
+   "optional": true,
+   "intent": "in"
+  },
+  {
+   "name": "prevsq__e2",
+   "ctype": "int",
+   "array": false,
+   "extent_of": "prevsq",
+   "dim": 2
+  },
+  {
+   "name": "q",
+   "ctype": "double",
+   "array": true,
+   "rank": 2,
+   "col": true,
+   "optional": false,
+   "intent": "in"
+  },
+  {
+   "name": "q__e2",
+   "ctype": "int",
+   "array": false,
+   "extent_of": "q",
+   "dim": 2
+  },
+  {
+   "name": "q1",
+   "ctype": "double",
+   "array": true,
+   "rank": 2,
+   "col": true,
+   "optional": false,
+   "intent": "in"
+  },
+  {
+   "name": "q1__e2",
+   "ctype": "int",
+   "array": false,
+   "extent_of": "q1",
+   "dim": 2
+  },
+  {
+   "name": "t1",
+   "ctype": "double",
+   "array": true,
+   "rank": 2,
+   "col": true,
+   "optional": false,
+   "intent": "in"
+  },
+  {
+   "name": "t1__e2",
+   "ctype": "int",
+   "array": false,
+   "extent_of": "t1",
+   "dim": 2
+  },
+  {
+   "name": "u1",
+   "ctype": "double",
+   "array": true,
+   "rank": 2,
+   "col": true,
+   "optional": false,
+   "intent": "in"
+  },
+  {
+   "name": "u1__e2",
+   "ctype": "int",
+   "array": false,
+   "extent_of": "u1",
+   "dim": 2
+  },
+  {
+   "name": "v1",
+   "ctype": "double",
+   "array": true,
+   "rank": 2,
+   "col": true,
+   "optional": false,
+   "intent": "in"
+  },
+  {
+   "name": "v1__e2",
+   "ctype": "int",
+   "array": false,
+   "extent_of": "v1",
+   "dim": 2
+  },
+  {
+   "name": "fscav",
+   "ctype": "double",
+   "array": true,
+   "rank": 1,
+   "col": false,
+   "optional": false,
+   "intent": "in"
+  },
+  {
+   "name": "rn",
+   "ctype": "double",
+   "array": true,
+   "rank": 1,
+   "col": true,
+   "optional": false,
+   "intent": "out"
+  },
+  {
+   "name": "kbot",
+   "ctype": "int",
+   "array": true,
+   "rank": 1,
+   "col": true,
+   "optional": false,
+   "intent": "out"
+  },
+  {
+   "name": "ktop",
+   "ctype": "int",
+   "array": true,
+   "rank": 1,
+   "col": true,
+   "optional": false,
+   "intent": "out"
+  },
+  {
+   "name": "kcnv",
+   "ctype": "int",
+   "array": true,
+   "rank": 1,
+   "col": true,
+   "optional": false,
+   "intent": "inout"
+  },
+  {
+   "name": "islimsk",
+   "ctype": "int",
+   "array": true,
+   "rank": 1,
+   "col": true,
+   "optional": false,
+   "intent": "in"
+  },
+  {
+   "name": "garea",
+   "ctype": "double",
+   "array": true,
+   "rank": 1,
+   "col": true,
+   "optional": false,
+   "intent": "in"
+  },
+  {
+   "name": "cscale",
+   "ctype": "double",
+   "array": false
+  },
+  {
+   "name": "ten_t",
+   "ctype": "double",
+   "array": true,
+   "rank": 2,
+   "col": true,
+   "optional": false,
+   "intent": "out"
+  },
+  {
+   "name": "ten_t__e2",
+   "ctype": "int",
+   "array": false,
+   "extent_of": "ten_t",
+   "dim": 2
+  },
+  {
+   "name": "ten_u",
+   "ctype": "double",
+   "array": true,
+   "rank": 2,
+   "col": true,
+   "optional": false,
+   "intent": "out"
+  },
+  {
+   "name": "ten_u__e2",
+   "ctype": "int",
+   "array": false,
+   "extent_of": "ten_u",
+   "dim": 2
+  },
+  {
+   "name": "ten_v",
+   "ctype": "double",
+   "array": true,
+   "rank": 2,
+   "col": true,
+   "optional": false,
+   "intent": "out"
+  },
+  {
+   "name": "ten_v__e2",
+   "ctype": "int",
+   "array": false,
+   "extent_of": "ten_v",
+   "dim": 2
+  },
+  {
+   "name": "ten_q",
+   "ctype": "double",
+   "array": true,
+   "rank": 3,
+   "col": true,
+   "optional": false,
+   "intent": "out"
+  },
+  {
+   "name": "ten_q__e2",
+   "ctype": "int",
+   "array": false,
+   "extent_of": "ten_q",
+   "dim": 2
+  },
+  {
+   "name": "ten_q__e3",
+   "ctype": "int",
+   "array": false,
+   "extent_of": "ten_q",
+   "dim": 3
+  },
+  {
+   "name": "dot",
+   "ctype": "double",
+   "array": true,
+   "rank": 2,
+   "col": true,
+   "optional": false,
+   "intent": "in"
+  },
+  {
+   "name": "dot__e2",
+   "ctype": "int",
+   "array": false,
+   "extent_of": "dot",
+   "dim": 2
+  },
+  {
+   "name": "ncloud",
+   "ctype": "int",
+   "array": false
+  },
+  {
+   "name": "hpbl",
+   "ctype": "double",
+   "array": true,
+   "rank": 1,
+   "col": true,
+   "optional": false,
+   "intent": "in"
+  },
+  {
+   "name": "ud_mf",
+   "ctype": "double",
+   "array": true,
+   "rank": 2,
+   "col": true,
+   "optional": false,
+   "intent": "inout"
+  },
+  {
+   "name": "ud_mf__e2",
+   "ctype": "int",
+   "array": false,
+   "extent_of": "ud_mf",
+   "dim": 2
+  },
+  {
+   "name": "dt_mf",
+   "ctype": "double",
+   "array": true,
+   "rank": 2,
+   "col": true,
+   "optional": false,
+   "intent": "inout"
+  },
+  {
+   "name": "dt_mf__e2",
+   "ctype": "int",
+   "array": false,
+   "extent_of": "dt_mf",
+   "dim": 2
+  },
+  {
+   "name": "cnvw",
+   "ctype": "double",
+   "array": true,
+   "rank": 2,
+   "col": true,
+   "optional": false,
+   "intent": "inout"
+  },
+  {
+   "name": "cnvw__e2",
+   "ctype": "int",
+   "array": false,
+   "extent_of": "cnvw",
+   "dim": 2
+  },
+  {
+   "name": "cnvc",
+   "ctype": "double",
+   "array": true,
+   "rank": 2,
+   "col": true,
+   "optional": false,
+   "intent": "inout"
+  },
+  {
+   "name": "cnvc__e2",
+   "ctype": "int",
+   "array": false,
+   "extent_of": "cnvc",
+   "dim": 2
+  },
+  {
+   "name": "clam",
+   "ctype": "double",
+   "array": false
+  },
+  {
+   "name": "c0s",
+   "ctype": "double",
+   "array": false
+  },
+  {
+   "name": "c1",
+   "ctype": "double",
+   "array": false
+  },
+  {
+   "name": "evef",
+   "ctype": "double",
+   "array": false
+  },
+  {
+   "name": "pgcon",
+   "ctype": "double",
+   "array": false
+  },
+  {
+   "name": "asolfac",
+   "ctype": "double",
+   "array": false
+  },
+  {
+   "name": "hwrf_samfshal",
+   "ctype": "bool",
+   "array": false
+  },
+  {
+   "name": "sigmain",
+   "ctype": "double",
+   "array": true,
+   "rank": 2,
+   "col": true,
+   "optional": true,
+   "intent": "in"
+  },
+  {
+   "name": "sigmain__e2",
+   "ctype": "int",
+   "array": false,
+   "extent_of": "sigmain",
+   "dim": 2
+  },
+  {
+   "name": "sigmaout",
+   "ctype": "double",
+   "array": true,
+   "rank": 2,
+   "col": true,
+   "optional": true,
+   "intent": "inout"
+  },
+  {
+   "name": "sigmaout__e2",
+   "ctype": "int",
+   "array": false,
+   "extent_of": "sigmaout",
+   "dim": 2
+  },
+  {
+   "name": "omegain",
+   "ctype": "double",
+   "array": true,
+   "rank": 2,
+   "col": true,
+   "optional": true,
+   "intent": "in"
+  },
+  {
+   "name": "omegain__e2",
+   "ctype": "int",
+   "array": false,
+   "extent_of": "omegain",
+   "dim": 2
+  },
+  {
+   "name": "omegaout",
+   "ctype": "double",
+   "array": true,
+   "rank": 2,
+   "col": true,
+   "optional": true,
+   "intent": "inout"
+  },
+  {
+   "name": "omegaout__e2",
+   "ctype": "int",
+   "array": false,
+   "extent_of": "omegaout",
+   "dim": 2
+  },
+  {
+   "name": "betadcu",
+   "ctype": "double",
+   "array": false
+  },
+  {
+   "name": "betamcu",
+   "ctype": "double",
+   "array": false
+  },
+  {
+   "name": "betascu",
+   "ctype": "double",
+   "array": false
+  },
+  {
+   "name": "lbb1",
+   "ctype": "double",
+   "array": false
+  },
+  {
+   "name": "lbb2",
+   "ctype": "double",
+   "array": false
+  },
+  {
+   "name": "lbb3",
+   "ctype": "double",
+   "array": false
+  },
+  {
+   "name": "dt_decay",
+   "ctype": "double",
+   "array": false
+  },
+  {
+   "name": "cat_adj_shal",
+   "ctype": "double",
+   "array": false
+  }
+ ],
+ "wp": "d",
+ "defreal": "d",
+ "locals": {
+  "progsigma_calc": [
+   {
+    "name": "form",
+    "ctype": "double",
+    "dims": [
+     [
+      "1",
+      "km"
+     ]
+    ]
+   },
+   {
+    "name": "dp",
+    "ctype": "double",
+    "dims": [
+     [
+      "1",
+      "km"
+     ]
+    ]
+   },
+   {
+    "name": "inbu",
+    "ctype": "double",
+    "dims": [
+     [
+      "1",
+      "km"
+     ]
+    ]
+   }
+  ],
+  "samfshalcnv_run": [
+   {
+    "name": "kb",
+    "ctype": "int",
+    "dims": []
+   },
+   {
+    "name": "kbcon1",
+    "ctype": "int",
+    "dims": []
+   },
+   {
+    "name": "ktcon",
+    "ctype": "int",
+    "dims": []
+   },
+   {
+    "name": "del",
+    "ctype": "double",
+    "dims": [
+     [
+      "1",
+      "km"
+     ]
+    ]
+   },
+   {
+    "name": "prsl",
+    "ctype": "double",
+    "dims": [
+     [
+      "1",
+      "km"
+     ]
+    ]
+   },
+   {
+    "name": "po",
+    "ctype": "double",
+    "dims": [
+     [
+      "1",
+      "km"
+     ]
+    ]
+   },
+   {
+    "name": "delebar",
+    "ctype": "double",
+    "dims": [
+     [
+      "1",
+      "ntr"
+     ]
+    ]
+   },
+   {
+    "name": "omega_u",
+    "ctype": "double",
+    "dims": [
+     [
+      "1",
+      "km"
+     ]
+    ]
+   },
+   {
+    "name": "zdqca",
+    "ctype": "double",
+    "dims": [
+     [
+      "1",
+      "km"
+     ]
+    ]
+   },
+   {
+    "name": "tmfq",
+    "ctype": "double",
+    "dims": [
+     [
+      "1",
+      "km"
+     ]
+    ]
+   },
+   {
+    "name": "zeta",
+    "ctype": "double",
+    "dims": [
+     [
+      "1",
+      "km"
+     ]
+    ]
+   },
+   {
+    "name": "dbyo1",
+    "ctype": "double",
+    "dims": [
+     [
+      "1",
+      "km"
+     ]
+    ]
+   },
+   {
+    "name": "sigmab",
+    "ctype": "double",
+    "dims": []
+   },
+   {
+    "name": "qadv",
+    "ctype": "double",
+    "dims": [
+     [
+      "1",
+      "km"
+     ]
+    ]
+   },
+   {
+    "name": "omegain_loc",
+    "ctype": "double",
+    "dims": [
+     [
+      "1",
+      "km"
+     ]
+    ]
+   },
+   {
+    "name": "omegaout_loc",
+    "ctype": "double",
+    "dims": [
+     [
+      "1",
+      "km"
+     ]
+    ]
+   },
+   {
+    "name": "sigmain_loc",
+    "ctype": "double",
+    "dims": [
+     [
+      "1",
+      "km"
+     ]
+    ]
+   },
+   {
+    "name": "sigmaout_loc",
+    "ctype": "double",
+    "dims": [
+     [
+      "1",
+      "km"
+     ]
+    ]
+   },
+   {
+    "name": "qmicro_loc",
+    "ctype": "double",
+    "dims": [
+     [
+      "1",
+      "km"
+     ]
+    ]
+   },
+   {
+    "name": "pfld",
+    "ctype": "double",
+    "dims": [
+     [
+      "1",
+      "km"
+     ]
+    ]
+   },
+   {
+    "name": "to",
+    "ctype": "double",
+    "dims": [
+     [
+      "1",
+      "km"
+     ]
+    ]
+   },
+   {
+    "name": "qo",
+    "ctype": "double",
+    "dims": [
+     [
+      "1",
+      "km"
+     ]
+    ]
+   },
+   {
+    "name": "uo",
+    "ctype": "double",
+    "dims": [
+     [
+      "1",
+      "km"
+     ]
+    ]
+   },
+   {
+    "name": "vo",
+    "ctype": "double",
+    "dims": [
+     [
+      "1",
+      "km"
+     ]
+    ]
+   },
+   {
+    "name": "qeso",
+    "ctype": "double",
+    "dims": [
+     [
+      "1",
+      "km"
+     ]
+    ]
+   },
+   {
+    "name": "ctr",
+    "ctype": "double",
+    "dims": [
+     [
+      "1",
+      "km"
+     ],
+     [
+      "1",
+      "ntr"
+     ]
+    ]
+   },
+   {
+    "name": "ctro",
+    "ctype": "double",
+    "dims": [
+     [
+      "1",
+      "km"
+     ],
+     [
+      "1",
+      "ntr"
+     ]
+    ]
+   },
+   {
+    "name": "chem_c",
+    "ctype": "double",
+    "dims": [
+     [
+      "1",
+      "km"
+     ],
+     [
+      "1",
+      "ntc"
+     ]
+    ]
+   },
+   {
+    "name": "chem_pw",
+    "ctype": "double",
+    "dims": [
+     [
+      "1",
+      "km"
+     ],
+     [
+      "1",
+      "ntc"
+     ]
+    ]
+   },
+   {
+    "name": "wet_dep",
+    "ctype": "double",
+    "dims": [
+     [
+      "1",
+      "km"
+     ],
+     [
+      "1",
+      "ntc"
+     ]
+    ]
+   },
+   {
+    "name": "wu2",
+    "ctype": "double",
+    "dims": [
+     [
+      "1",
+      "km"
+     ]
+    ]
+   },
+   {
+    "name": "buo",
+    "ctype": "double",
+    "dims": [
+     [
+      "1",
+      "km"
+     ]
+    ]
+   },
+   {
+    "name": "drag",
+    "ctype": "double",
+    "dims": [
+     [
+      "1",
+      "km"
+     ]
+    ]
+   },
+   {
+    "name": "wush",
+    "ctype": "double",
+    "dims": [
+     [
+      "1",
+      "km"
+     ]
+    ]
+   },
+   {
+    "name": "dellal",
+    "ctype": "double",
+    "dims": [
+     [
+      "1",
+      "km"
+     ]
+    ]
+   },
+   {
+    "name": "dbyo",
+    "ctype": "double",
+    "dims": [
+     [
+      "1",
+      "km"
+     ]
+    ]
+   },
+   {
+    "name": "zo",
+    "ctype": "double",
+    "dims": [
+     [
+      "1",
+      "km"
+     ]
+    ]
+   },
+   {
+    "name": "xlamue",
+    "ctype": "double",
+    "dims": [
+     [
+      "1",
+      "km"
+     ]
+    ]
+   },
+   {
+    "name": "rh",
+    "ctype": "double",
+    "dims": [
+     [
+      "1",
+      "km"
+     ]
+    ]
+   },
+   {
+    "name": "heo",
+    "ctype": "double",
+    "dims": [
+     [
+      "1",
+      "km"
+     ]
+    ]
+   },
+   {
+    "name": "heso",
+    "ctype": "double",
+    "dims": [
+     [
+      "1",
+      "km"
+     ]
+    ]
+   },
+   {
+    "name": "dellah",
+    "ctype": "double",
+    "dims": [
+     [
+      "1",
+      "km"
+     ]
+    ]
+   },
+   {
+    "name": "dellaq",
+    "ctype": "double",
+    "dims": [
+     [
+      "1",
+      "km"
+     ]
+    ]
+   },
+   {
+    "name": "dellae",
+    "ctype": "double",
+    "dims": [
+     [
+      "1",
+      "km"
+     ],
+     [
+      "1",
+      "ntr"
+     ]
+    ]
+   },
+   {
+    "name": "dellau",
+    "ctype": "double",
+    "dims": [
+     [
+      "1",
+      "km"
+     ]
+    ]
+   },
+   {
+    "name": "dellav",
+    "ctype": "double",
+    "dims": [
+     [
+      "1",
+      "km"
+     ]
+    ]
+   },
+   {
+    "name": "hcko",
+    "ctype": "double",
+    "dims": [
+     [
+      "1",
+      "km"
+     ]
+    ]
+   },
+   {
+    "name": "ucko",
+    "ctype": "double",
+    "dims": [
+     [
+      "1",
+      "km"
+     ]
+    ]
+   },
+   {
+    "name": "vcko",
+    "ctype": "double",
+    "dims": [
+     [
+      "1",
+      "km"
+     ]
+    ]
+   },
+   {
+    "name": "qcko",
+    "ctype": "double",
+    "dims": [
+     [
+      "1",
+      "km"
+     ]
+    ]
+   },
+   {
+    "name": "qrcko",
+    "ctype": "double",
+    "dims": [
+     [
+      "1",
+      "km"
+     ]
+    ]
+   },
+   {
+    "name": "ecko",
+    "ctype": "double",
+    "dims": [
+     [
+      "1",
+      "km"
+     ],
+     [
+      "1",
+      "ntr"
+     ]
+    ]
+   },
+   {
+    "name": "ercko",
+    "ctype": "double",
+    "dims": [
+     [
+      "1",
+      "km"
+     ],
+     [
+      "1",
+      "ntr"
+     ]
+    ]
+   },
+   {
+    "name": "eta",
+    "ctype": "double",
+    "dims": [
+     [
+      "1",
+      "km"
+     ]
+    ]
+   },
+   {
+    "name": "zi",
+    "ctype": "double",
+    "dims": [
+     [
+      "1",
+      "km"
+     ]
+    ]
+   },
+   {
+    "name": "pwo",
+    "ctype": "double",
+    "dims": [
+     [
+      "1",
+      "km"
+     ]
+    ]
+   },
+   {
+    "name": "c0t",
+    "ctype": "double",
+    "dims": [
+     [
+      "1",
+      "km"
+     ]
+    ]
+   },
+   {
+    "name": "cnvwt",
+    "ctype": "double",
+    "dims": [
+     [
+      "1",
+      "km"
+     ]
+    ]
+   },
+   {
+    "name": "q_diff",
+    "ctype": "double",
+    "dims": [
+     [
+      "0",
+      "km-1"
+     ]
+    ]
+   },
+   {
+    "name": "e_diff",
+    "ctype": "double",
+    "dims": [
+     [
+      "0",
+      "km-1"
+     ],
+     [
+      "1",
+      "ntr"
+     ]
+    ]
+   },
+   {
+    "name": "flxtvd",
+    "ctype": "double",
+    "dims": [
+     [
+      "1",
+      "km-1"
+     ]
+    ]
+   },
+   {
+    "name": "cnvflg",
+    "ctype": "int",
+    "dims": []
+   },
+   {
+    "name": "new_t1",
+    "ctype": "double",
+    "dims": [
+     [
+      "1",
+      "km"
+     ]
+    ]
+   },
+   {
+    "name": "new_u1",
+    "ctype": "double",
+    "dims": [
+     [
+      "1",
+      "km"
+     ]
+    ]
+   },
+   {
+    "name": "new_v1",
+    "ctype": "double",
+    "dims": [
+     [
+      "1",
+      "km"
+     ]
+    ]
+   },
+   {
+    "name": "new_q1",
+    "ctype": "double",
+    "dims": [
+     [
+      "1",
+      "km"
+     ]
+    ]
+   },
+   {
+    "name": "new_qtr",
+    "ctype": "double",
+    "dims": [
+     [
+      "1",
+      "km"
+     ],
+     [
+      "1",
+      "nn"
+     ]
+    ]
+   }
+  ]
+ }
+}

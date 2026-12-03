@@ -3661,7 +3661,7 @@ def run_prepared_tree(
         compute_capability=current_compute_capability(),
         census=kernel_cache_census)
     compile_notice = _compile_state.notice
-    if compile_notice is not None:
+    if compile_notice is not None and _compile_state.compiling:
         step_log.announce_kernel_compile(
             reason=_compile_state.reason,
             compute_capability=_compile_state.compute_capability,
@@ -3995,6 +3995,9 @@ def run_prepared_tree(
         # status -- the first field run of the published wheel watched
         # that silence and concluded a hang.  One line and one status
         # flip, only when the kernel cache says the compile is coming.
+        if compile_notice is not None and not _compile_state.compiling:
+            print(compile_notice, flush=True)
+            compile_notice = None
         if compile_notice is not None:
             print(compile_notice, flush=True)
             _atomic_json(progress_path, {
@@ -6003,12 +6006,12 @@ def main(argv=None, *, observer=None) -> int:
                 print("prepared_domain_tree_forecast: first-frame plot join "
                       f"failed: {type(render_error).__name__}: {render_error}",
                       file=sys.stderr)
-    prepared_single._finish_owned_columns(columns)
+    columns_summary = prepared_single._finish_owned_columns(columns)
     if report.get("schema") == "gpuwm-ensemble-run.v1":
         print(json.dumps({"schema": report["schema"], "status": report["status"],
             "members": report["request"]["members"], "completed_seconds": report["completed_seconds"],
             "ensemble_manifest": str(outdir / "ensemble-run.json")}, sort_keys=True))
-        return 0
+        return prepared_single._columns_exit(columns_summary)
     print(
         json.dumps(
             {
@@ -6025,7 +6028,7 @@ def main(argv=None, *, observer=None) -> int:
             sort_keys=True,
         )
     )
-    return 0
+    return prepared_single._columns_exit(columns_summary)
 
 
 if __name__ == "__main__":

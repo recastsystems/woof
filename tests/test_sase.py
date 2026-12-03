@@ -5,6 +5,8 @@ is FP64 NumPy; no GPU marker appears in this file by design.
 """
 from __future__ import annotations
 
+from types import SimpleNamespace
+
 import numpy as np
 import pytest
 
@@ -693,11 +695,16 @@ def test_km_opt_zero_is_admitted_with_the_written_acknowledgement(pbl):
 
     from woof.core import dycore
 
+    from woof.forecast_gpu import ForecastGPURequired
+
     cfg = _unmixed_cfg(bl_pbl_physics=pbl)
     assert validate_run_config(cfg) is cfg
     # The dycore agrees: whatever stops a bare stub afterwards, it is no
-    # longer km_opt (same contract as the SASE half of this pair).
-    with pytest.raises((ValueError, AttributeError, TypeError)) as excinfo:
+    # longer km_opt (same contract as the SASE half of this pair). On a host
+    # with no card that is the GPU requirement, which step() asks after the
+    # km_opt gate (9099745c4d).
+    with pytest.raises((ValueError, AttributeError, TypeError,
+                        ForecastGPURequired)) as excinfo:
         dycore.step(SimpleNamespace(h_diabatic=None), cfg)
     assert "km_opt" not in str(excinfo.value)
 
@@ -1458,7 +1465,15 @@ def test_sase_moist_n2_is_not_exempt_from_the_restart_config_match(tmp_path):
     # closed-world assertion below therefore names every member.
     assert restart.CONFIG_DIAGNOSTIC_FIELDS == frozenset(
         {"nwp_diagnostics", "tke_budget", "sase_flux_diag", "hmix_k_diag",
-         "surface_energy_diag", "thompson_cloud_surface_booking"}), (
+         "surface_energy_diag", "thompson_cloud_surface_booking",
+         "hailcast_opt", "haildt", "hailcast_version", "uh_layers"}), (
+        # hailcast_opt and haildt joined at 97e9a3ca06, hailcast_version at
+        # 750066b249: HAILCAST (woof/core/hail.py, a diagnostic in WRF,
+        # module_diag_hailcast.F) writes only its own hail scratch and history
+        # words, and a resume keeps the checkpoint's stone model
+        # (tests/test_hail_diagnostic.py). uh_layers joined at 2dbdd996a5:
+        # three updraft-helicity maxima, output only (tests/test_uh_layers.py,
+        # tests/test_uh_lifecycle.py).
         # thompson_cloud_surface_booking (correct mode WB1, development branch)
         # joined with its own inertness proof
         # (tests/test_correct_mode_water_budget.py
@@ -1667,6 +1682,9 @@ class _DelegatingNumpyShim:
     """cp-module stand-in that forwards every attribute to numpy."""
 
     ndarray = np.ndarray
+    # NumPy has no runtime; PhysicsDriver._couple_pbl_slot asks whether the
+    # runtime is HIP (c896f599e1, the AMD backend). This stand-in is CUDA.
+    cuda = SimpleNamespace(runtime=SimpleNamespace(is_hip=False))
 
     def __getattr__(self, name):
         return getattr(np, name)
@@ -1857,10 +1875,20 @@ def _sase_shim_driver(monkeypatch, calls, mix_rates=(3.0e-5, 1.0e-7,
     zeros3 = np.zeros((nz, ny, nx), np.float32)
     zeros2 = np.zeros((ny, nx), np.float32)
 
+    from woof.core.physics_inventory import radiation_boundary_flux_names
+
     def radiation(**kw):
         calls.append("radiation")
+        # RRTMG-family radiation publishes its top/bottom fluxes and the
+        # driver refuses a result without them (the 2.9.1 accumulator).
+        fluxes = {name: zeros2.copy()
+                  for name in radiation_boundary_flux_names(cfg)} or None
+        # As RRTMG does, it also returns the radiation-time GSW and COSZEN
+        # the driver carries (and refuses to go without).
         return physics.RadiationResult(zeros3.copy(), zeros3.copy(),
-                                       zeros2.copy(), zeros2.copy())
+                                       zeros2.copy(), zeros2.copy(),
+                                       gsw=zeros2.copy(), coszen=zeros2.copy(),
+                                       boundary_fluxes=fluxes)
 
     # The admitted SASE configuration no longer pins a radiation scheme
     # (the closure does not read one), so the radiation callable is
@@ -2347,8 +2375,12 @@ def test_dycore_admits_km_opt_zero_only_with_sase():
     # The admitted SASE configuration PASSES the km_opt gate.  What it
     # fails on afterwards depends on how far a bare stub gets through the
     # rest of the dycore's validation, which is not this test's subject:
-    # the assertion is only that whatever stops it is no longer km_opt.
-    with pytest.raises((ValueError, AttributeError, TypeError)) as excinfo:
+    # the assertion is only that whatever stops it is no longer km_opt
+    # (on a host with no card, the GPU requirement step() asks after it).
+    from woof.forecast_gpu import ForecastGPURequired
+
+    with pytest.raises((ValueError, AttributeError, TypeError,
+                        ForecastGPURequired)) as excinfo:
         dycore.step(SimpleNamespace(h_diabatic=None), _sase_cfg())
     assert "km_opt" not in str(excinfo.value)
 

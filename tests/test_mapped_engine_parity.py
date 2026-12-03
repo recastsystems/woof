@@ -2629,6 +2629,21 @@ def test_the_compose_registry_covers_every_registered_composition_source():
         "rrfs-ens": "no staged member+companion bytes; the row recipe "
                     "hands one supplement role and this composition binds "
                     "two",
+        # Registered for 3.0.0 (27daec6b33 and the hurricane line's
+        # ba5f12d375) with no compose golden: the staging tree holds no
+        # bytes of theirs (no gem-*, gfs or hafs directory beside the ones
+        # the rows above read), so a row would be permanently skipped.  Each
+        # becomes a row, with its golden, once its pair is staged and
+        # measured with `tools/extract_mapped_engine_goldens.py --kind
+        # compose`.
+        "gem-hrdps": "no staged MSC Datamart HRDPS rotated-lat-lon pair",
+        "gem-rdps": "no staged MSC Datamart RDPS rotated-lat-lon pair",
+        "gfs-pressure": "no staged GFS pgrb2.0p25 pair (the staged 0.25-degree "
+                        "pair is GDAS, a different profile)",
+        "hafs-a": "no staged HAFS-A atm.grb2 parent/storm-nest pair with its "
+                  "same-cycle GDAS soil donor",
+        "hafs-b": "no staged HAFS-B atm.grb2 parent/storm-nest pair with its "
+                  "same-cycle GDAS soil donor",
     }
     # Inference products are generated with a same-cycle donor, rather than
     # published objects in this battery's agency staging corpus. Whole-job

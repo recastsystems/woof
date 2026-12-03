@@ -7,6 +7,7 @@ from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
 import importlib.util
+import re
 import sys
 import numpy as np
 import pytest
@@ -186,9 +187,9 @@ def test_hailcast_negative_fitted_impact_speed_stays_finite():
     profiles = [cp.asarray(row.copy()) for row in values[:11*nz].reshape(11, nz)]
     terrain, duration = [cp.asarray([v], dtype=cp.float32) for v in values[11*nz:]]
     outputs = [cp.zeros(1, dtype=cp.float32) for _ in range(9)]
-    get_kernel('hail', 'hailcast_columns')(
-        (1,), (1,), (*profiles, terrain, duration, *outputs,
-                    np.int32(1), np.int32(1), np.int32(nz)))
+    workspace = cp.zeros(hail.workspace_shape(nz, 1), dtype=cp.float32)
+    hail.launch_hailcast('wrf_461', profiles, terrain, duration, outputs,
+                         1, 1, nz, workspace)
     actual = np.array([value.get()[0] for value in outputs])
     assert np.isfinite(actual).all()
     np.testing.assert_array_equal(actual[:4], np.zeros(4))
@@ -227,12 +228,55 @@ def test_both_generations_match_their_fortran_on_real_storm_columns(version):
     prof = fx['profiles']; n = prof.shape[1]; nz = prof.shape[2]
     profiles = [cp.asarray(np.ascontiguousarray(prof[v].T)) for v in range(11)]
     outputs = [cp.zeros(n, dtype=cp.float32) for _ in range(9)]
-    get_kernel('hail', hail.HAILCAST_KERNELS[version])(
-        ((n + 31) // 32,), (32,), (*profiles, cp.asarray(fx['ht']), cp.asarray(fx['wdur']),
-                                    *outputs, np.int32(n), np.int32(1), np.int32(nz)))
+    workspace = cp.zeros(hail.workspace_shape(nz, n), dtype=cp.float32)
+    hail.launch_hailcast(version, profiles, cp.asarray(fx['ht']), cp.asarray(fx['wdur']),
+                         outputs, n, 1, nz, workspace)
     actual = np.stack([o.get() for o in outputs[:5]], 1)
     want = fx[version]
     np.testing.assert_allclose(actual, want, rtol=.005, atol=.1)
     assert np.array_equal(actual.max(1) > 0, want.max(1) > 0)
     landed = (want.max(1) > 0).sum()
     assert (landed == n) if version == 'wrf_39_noaa' else (0 < landed < n // 2)
+
+
+def test_the_stone_model_keeps_its_columns_in_the_workspace_it_is_handed():
+    """Both generations declare the seven level arrays the launcher sizes.
+
+    THE BREAKAGE: held as per-thread local arrays (HailStorage<float,256>),
+    HAILCAST's column was a 7,392 B frame that the CUDA driver backs for the
+    card's whole resident-thread capacity at the first launch -- 1.55 GiB on
+    an RTX 5090, about 1.8 GB on a 188-SM card -- however few columns
+    integrate a stone, which took full CONUS HRRR off one 96 GB card.
+    """
+    root = Path(__file__).resolve().parents[1] / 'woof/core/kernels'
+    for header in ('hailcast_wrf.cuh', 'hailcast_wrf39.cuh'):
+        text = (root / header).read_text()
+        assert f'COLUMN_WORKSPACE_ARRAYS={hail.HAILCAST_WORKSPACE_ARRAYS};' in text
+        assert text.count('=column_workspace(') == hail.HAILCAST_WORKSPACE_ARRAYS
+        assert not re.search(r'HailStorage<float,\s*NZ>', text)
+    cfg = _cfg(mp_physics=8, moist=True, dx=3000, dy=3000)
+    shape = hail.scratch_shapes(cfg)['hail_column_workspace']
+    assert shape == (7, cfg.nz, hail.hailcast_threads(cfg.nx * cfg.ny))
+    assert hail.hailcast_threads(10**6) == hail.HAILCAST_WORKSPACE_THREADS
+    assert hail.hailcast_threads(33) == 64
+    # A domain that only writes the GSD diagnostics integrates no stone.
+    gsd = replace(cfg, hailcast_opt=0, gsd_diagnostics=1)
+    assert 'hail_column_workspace' not in hail.scratch_shapes(gsd)
+
+
+@requires_gpu
+def test_hailcast_launches_reserve_no_local_memory_backing_store():
+    """The stone model's frame stays under the default stack on this card."""
+    import cupy as cp
+    from woof.core.kernels import get_kernel, kernel_local_size_bytes
+    stack = int(cp.cuda.runtime.deviceGetLimit(0))
+    for name in hail.HAILCAST_KERNELS.values():
+        assert kernel_local_size_bytes(get_kernel('hail', name)) <= min(stack, 1024)
+
+
+def test_a_short_workspace_is_refused_before_the_launch():
+    nz, n = 49, 70000
+    short = np.zeros((7, nz, hail.hailcast_threads(n) - 32), dtype=np.float32)
+    with pytest.raises(ValueError, match='write past their column slices'):
+        hail.launch_hailcast('wrf_39_noaa', [None] * 11, None, None, [None] * 9,
+                             n, 1, nz, short)

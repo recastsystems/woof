@@ -888,8 +888,10 @@ def prepare_thompson_column_batch(state, cfg, *, members, ny, nx, dt,
         state.scratch(packed_shape, field.name)
     state.use_theta_m = int(getattr(cfg, "use_theta_m", 0))
     if state.use_theta_m:
-        base = state.scratch((nz, members * ny, nx), "mp_theta_m_base")
-        source = state.thb[:, None, None, None] if state.thb.ndim == 1 else state.thb[:, None]
+        # Admitted and shape/dtype-checked by the loop above (the packed
+        # bank plan owns it; DomainState never allocates this slot).
+        base = state.existing_scratch("mp_theta_m_base")
+        source =state.thb[:, None, None, None] if state.thb.ndim == 1 else state.thb[:, None]
         array_module.copyto(base.reshape(nz, members, ny, nx), source)
     if members == 1:
         prepare = None
@@ -1153,6 +1155,57 @@ class PreparedPhysicsCoupling:
         return self.couple(cfg=cfg, rates=rates, du=du, dv=dv)
 
 
+def _stock_method(original):
+    """The stock function behind an engine seam marker, and the marker's name.
+
+    ``woof.core.ad_seams.seam`` wraps a stock method in a pass-through that
+    calls it through a closure. Rebinding the wrapper's globals leaves the
+    stock body's own globals in place, so a member binding made on the
+    wrapper would silently keep the ordinary launch. The binding is made on
+    the stock body and the result carries the same seam name again. Any
+    other wrapper is one no audit has read, and is refused.
+    """
+    name = getattr(original, "__ad_seam__", None)
+    if name is None:
+        return original, None
+    from woof.core import ad_seams
+    stock, code = getattr(original, "__wrapped__", None), original.__code__
+    if (stock is None or code.co_name != "marked"
+            or code.co_filename != ad_seams.seam.__code__.co_filename
+            or ad_seams.names().get(name) != stock.__qualname__):
+        raise ValueError(f"stock physics method {original.__name__} has a wrapper no binding audit has read")
+    return stock, name
+
+
+def _marked_again(function, stock, seam_name):
+    """Give a rebound stock body its stock name and, if it had one, its seam."""
+    function.__qualname__ = stock.__qualname__
+    function.__doc__ = stock.__doc__
+    if seam_name is None:
+        return function
+    from woof.core import ad_seams
+    return ad_seams.seam(seam_name)(function)
+
+
+def rebind_stock_globals(original, replacements, *, audit=None):
+    """``original``'s stock code with private global ``replacements``.
+
+    With ``audit`` set, every replaced name must be a global the stock body
+    reads; otherwise the stated sentence is raised.
+    """
+    from types import FunctionType
+    stock, seam_name = _stock_method(original)
+    if audit is not None and any(name not in stock.__code__.co_names for name in replacements):
+        raise ValueError(audit)
+    namespace = dict(stock.__globals__)
+    namespace.update(replacements)
+    function = FunctionType(stock.__code__, namespace, stock.__name__,
+                            stock.__defaults__, stock.__closure__)
+    function.__kwdefaults__ = stock.__kwdefaults__
+    function.__annotations__ = stock.__annotations__
+    return _marked_again(function, stock, seam_name)
+
+
 def bind_column_driver_coupling(driver, *, pbl_coupling, radiation_coupling,
                                 cumulus_coupling=None):
     """Bind an owned PhysicsDriver's persistent coupling seams privately.
@@ -1164,7 +1217,7 @@ def bind_column_driver_coupling(driver, *, pbl_coupling, radiation_coupling,
     remain the caller's responsibilities; this is not a complete forecast
     driver constructor.
     """
-    from types import FunctionType, MethodType
+    from types import MethodType
     from woof.core.physics import PhysicsDriver
     if not isinstance(driver, PhysicsDriver):
         raise TypeError("column coupling requires an owned PhysicsDriver")
@@ -1193,15 +1246,9 @@ def bind_column_driver_coupling(driver, *, pbl_coupling, radiation_coupling,
         bindings += [(name, "couple_column_tendencies", cumulus_coupling.couple_column_tendencies)
                      for name in ("_run_cumulus", "recouple_cumulus_tendencies")]
     for name, replacement, provider in bindings:
-        original = getattr(PhysicsDriver, name)
-        if replacement not in original.__code__.co_names:
-            raise ValueError(f"stock physics method {name} changed its coupling seam; a new binding audit is required")
-        namespace = dict(original.__globals__)
-        namespace[replacement] = provider
-        function = FunctionType(original.__code__, namespace, original.__name__,
-                                original.__defaults__, original.__closure__)
-        function.__kwdefaults__ = original.__kwdefaults__
-        function.__annotations__ = original.__annotations__
+        function = rebind_stock_globals(
+            getattr(PhysicsDriver, name), {replacement: provider},
+            audit=f"stock physics method {name} changed its coupling seam; a new binding audit is required")
         setattr(driver, name, MethodType(function, driver))
     driver._ensemble_persistent_couplers = (pbl_coupling, radiation_coupling) + (
         (cumulus_coupling,) if cumulus_coupling is not None else ())
@@ -1498,11 +1545,9 @@ def bind_owned_default_column_driver(driver, cfg, atmosphere, *, members, ny, nx
                                cumulus_coupling=cumulus_coupling)
     for method, global_name, entry in (("_run_sfclay", "launch_sfclay", native_sfclay),
                                       ("_run_noah", "launch_noah", native_noah)):
-        original = getattr(PhysicsDriver, method)
-        namespace = dict(original.__globals__)
-        namespace[global_name] = entry
-        function = FunctionType(original.__code__, namespace, original.__name__, original.__defaults__, original.__closure__)
-        function.__kwdefaults__ = original.__kwdefaults__
+        function = rebind_stock_globals(
+            getattr(PhysicsDriver, method), {global_name: entry},
+            audit=f"stock physics method {method} changed its launch seam; a new binding audit is required")
         setattr(driver, method, MethodType(function, driver))
     original = PhysicsDriver._run_ysu
     # The 2.9.1 exact chain routes YSU's RTHRATEN through
@@ -1512,7 +1557,15 @@ def bind_owned_default_column_driver(driver, cfg, atmosphere, *, members, ny, nx
     if getattr(driver, "_wrf_rthraten", None) is not None:
         raise ValueError("the packed YSU producer sums the LW and SW heating rows; "
                          "a strict process's coupled RTHRATEN has no packed producer")
-    tree = ast.parse(textwrap.dedent(inspect.getsource(original)))
+    stock, seam_name = _stock_method(original)
+    tree = ast.parse(textwrap.dedent(inspect.getsource(stock)))
+    # The stock source carries its seam marker; the marker is put back on the
+    # rebuilt method below under the stock name, never executed from the text.
+    marker = ([] if seam_name is None else
+              [ast.dump(ast.parse(f"_ad_seam({seam_name!r})", mode="eval").body, include_attributes=False)])
+    if [ast.dump(node, include_attributes=False) for node in tree.body[0].decorator_list] != marker:
+        raise ValueError("YSU's decorators changed; its preallocated producer needs a new source audit")
+    tree.body[0].decorator_list = []
     target = ast.dump(ast.parse("cp.ascontiguousarray(self.radiation_theta_forcing())", mode="eval").body, include_attributes=False)
     replacements = [0]
 
@@ -1527,10 +1580,10 @@ def bind_owned_default_column_driver(driver, cfg, atmosphere, *, members, ny, nx
     if replacements != [1]:
         raise ValueError("YSU's held radiation sum changed; its preallocated producer needs a new source audit")
     ast.fix_missing_locations(tree)
-    namespace = dict(original.__globals__)
+    namespace = dict(stock.__globals__)
     namespace.update(launch_ysu=native_ysu, __ensemble_sum_radiation=sum_radiation)
     exec(compile(tree, "<admitted-default-ysu-column-driver>", "exec"), namespace)
-    setattr(driver, "_run_ysu", MethodType(namespace["_run_ysu"], driver))
+    setattr(driver, "_run_ysu", MethodType(_marked_again(namespace["_run_ysu"], stock, seam_name), driver))
 
     def held_zero(original, coupling):
         return PhysicsTendencies(coupling.outputs["ru"], coupling.outputs["rv"],

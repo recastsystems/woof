@@ -76,7 +76,7 @@ def test_the_exact_options_cost_is_the_one_measured_through_the_command():
     for text in (bl["taped"]["what"], bl["tape-free"]["saves"]):
         assert "289.6" in text and "260.8" in text and "239.5" in text and "180.5" in text   # the newest card run
         assert "53 s" not in text and "67 s" not in text
-    readme = ((Path(d.__file__).resolve().parents[2] / "components" / "hex") / "README.md").read_text()
+    readme = ((Path(d.__file__).resolve().parents[2] / "components" / "hex") / "docs/differentiable/hrrrv5-reference.md").read_text()
     assert ("Against the default route of the build before this one it cost 50 s more on a first gradient and 80 s\n"
             "more on a further target") in readme   # the build before's card job
     assert "53 s more for a\nlater gradient" not in readme and "the script reads 172.6 s" not in readme

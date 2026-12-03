@@ -161,3 +161,39 @@ def test_members_with_a_different_level_order_are_refused(tmp_path):
 def test_more_source_levels_than_declared_are_refused(tmp_path):
     with pytest.raises(ValueError, match="more source levels than declared"):
         init_gpu.horizontal_batch(_FakeKernels(), [_member(tmp_path, "a", 1.0)], _mesh(), nfg=1, nsoil=4)
+
+
+# ---------------------------------------------------------------- negative RH from the horizontal stencil
+def test_negative_relhum_reads_as_zero_and_every_other_value_keeps_its_bits():
+    rh = np.array([[[-3.8, 0.0, -0.0, np.nan, 41.5, -1.0e-30, 100.25]]], "f4")
+    before = rh.view("u4").copy()
+    assert physics.zero_negative_relhum(rh) == 2
+    after = rh.view("u4")
+    zero = np.float32(0.0).view("u4")
+    assert after[0, 0, 0] == zero and after[0, 0, 5] == zero
+    keep = [1, 2, 3, 4, 6]
+    assert np.array_equal(after[0, 0, keep], before[0, 0, keep]), "a non-negative value, -0.0 or NaN moved"
+    assert physics.zero_negative_relhum(rh) == 0
+
+
+def test_the_device_batch_floors_relhum_before_any_kernel_reads_it():
+    """physics_batch reads the first guess's RH through the floor before it compiles or launches anything (the
+    rw_mpas_init order). Before the fix the device columns took the stencil's negative RH into water vapour."""
+
+    class _Stop(Exception):
+        pass
+
+    class _Kernels:
+        cp = np
+
+        def compile(self, source):
+            raise _Stop
+
+    nb, nc, nf = 1, 3, 2
+    fg = {"t": np.full((nb, nc, nf), 280.0, "f4"), "u": np.zeros((nb, 4, nf), "f4"),
+          "st": np.zeros((nb, nc, 4), "f4"), "vert_level": np.array([200100.0, 85000.0], "f4"),
+          "rh": np.array([[[50.0, -2.5], [-0.0, 30.0], [-1.0e-3, 0.0]]], "f4")}
+    with pytest.raises(_Stop):
+        physics.physics_batch(_Kernels(), fg, {"nz": 3}, start_time="2026-11-27_06:00:00")
+    assert float(fg["rh"].min()) >= 0.0
+    assert fg["rh"].view("u4")[0, 1, 0] == np.float32(-0.0).view("u4"), "a signed zero keeps its bits"

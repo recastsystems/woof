@@ -370,6 +370,42 @@ def test_the_engine_writes_single_digit_cycle_hours_and_they_parse():
     ) == ("d02-3km", "composite_reflectivity", render_layout.UNDATED)
 
 
+def test_a_delivered_map_writes_its_cycle_hour_in_two_digits(tmp_path):
+    """3.0.8 usability round: ``arwen_wrf_20261128_3z_f003.png`` sat beside
+    ``..._12z_...``.  The rebrand seam pads the hour; every reader of the
+    name still files, keys and dates it as before."""
+
+    from woof.pair_compose import product_name
+    from woof.render import _place_engine_output, _rebrand_engine_output
+
+    flat = tmp_path / "flat"
+    flat.mkdir()
+    engine = flat / "rustwx_wrf_20261128_3z_f003_d01-3km_composite_reflectivity.png"
+    engine.write_bytes(b"\x89PNG")
+    assert _rebrand_engine_output(engine).name == (
+        "arwen_wrf_20261128_03z_f003_d01-3km_composite_reflectivity.png")
+    two = flat / "rustwx_wrf_20261128_12z_f003_d01-3km_composite_reflectivity.png"
+    two.write_bytes(b"\x89PNG")
+    assert _rebrand_engine_output(two).name == (
+        "arwen_wrf_20261128_12z_f003_d01-3km_composite_reflectivity.png")
+
+    nested = tmp_path / "nested"
+    nested.mkdir()
+    engine = nested / "rustwx_wrf_20261128_0z_f001_d01-3km_2m_temperature.png"
+    engine.write_bytes(b"\x89PNG")
+    placed = _place_engine_output(engine, nested, "d01-3km", render_layout.NESTED)
+    assert placed == (nested / "d01-3km" / "2m_temperature" / "2026-11-28"
+                      / "arwen_wrf_20261128_00z_f001.png")
+    assert render_layout.engine_name(placed.name, domain="d01-3km",
+                                     product="2m_temperature") == (
+        "arwen_wrf_20261128_00z_f001_d01-3km_2m_temperature.png")
+    assert product_name(placed) == "d01-3km_2m_temperature"
+    assert render_layout.parse_engine_output(
+        "arwen_wrf_20261128_03z_f021_d01-3km_total_qpf.png") == (
+        "d01-3km", "total_qpf", "2026-11-29")
+    assert render_layout.padded_cycle_hour("not-an-engine-file.png") == "not-an-engine-file.png"
+
+
 def test_the_caller_supplied_domain_token_anchors_the_split():
     """The caller's token splits the tail; the filename names the folder.
 
@@ -535,13 +571,15 @@ def test_a_06z_case_is_filed_nested_not_silently_left_flat(monkeypatch,
         [wrfout], products="all", timeidx=None, outdir=out,
         size=(800, 600), source_label="WOOF-ArWen test")
     assert failures == [] and skipped == []
+    # Filed under the delivered name, whose cycle hour is written in two
+    # digits (render_layout.padded_cycle_hour) since 3.0.8.
     assert sorted(p.relative_to(out).as_posix() for p in written) == sorted((
         "d02-3km/composite_reflectivity/2026-04-16/"
-        "arwen_wrf_20260416_6z_f000.png",
+        "arwen_wrf_20260416_06z_f000.png",
         "d02-3km/composite_reflectivity/2026-04-16/"
-        "arwen_wrf_20260416_6z_f001.png",
+        "arwen_wrf_20260416_06z_f001.png",
         "d02-3km/2m_temperature/2026-04-16/"
-        "arwen_wrf_20260416_6z_f000.png"))
+        "arwen_wrf_20260416_06z_f000.png"))
     # Nothing loose in the case root: the 06Z defect was ALL of these
     # staying exactly here.
     assert [p.name for p in out.glob("*.png")] == []
@@ -580,7 +618,7 @@ def test_an_engine_output_that_defeats_the_parse_lands_flat_but_loudly(
     # as every engine output is) and is still in the returned list.
     assert sorted(p.relative_to(out).as_posix() for p in written) == sorted((
         "d02-3km/composite_reflectivity/2026-04-16/"
-        "arwen_wrf_20260416_6z_f000.png",
+        "arwen_wrf_20260416_06z_f000.png",
         "arwen_scratch_note.png"))
     assert (out / "arwen_scratch_note.png").is_file()
 

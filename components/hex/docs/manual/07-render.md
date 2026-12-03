@@ -105,3 +105,22 @@ diagnosis.
 nothing rendered. `2`: a named refusal. An engine's own `SKIPPED` under
 `--products all` is relayed per frame and recorded in the manifest; only
 `FAILED` fails the run.
+
+## 7.7 Drawing again from the kept store: `woof hex redraw`
+
+Every run keeps its **store** by default: every plane of every hour on every view of its mesh (the globe and one
+grid per spacing tier), under `<out>/products/<case>/store/`. The forecast door keeps it hour by hour while the
+forecast runs (`<out>/store.log`), and the product stage completes it. Any product, hour and view is drawn again from
+it alone, after the history files are gone:
+
+```
+woof hex redraw RUN/fc --list                                       # views, hours, planes, coverage
+woof hex redraw RUN/fc --products 500mb_height_winds --hours 0-12 --view global --out maps/
+woof hex redraw RUN/fc --products all --view all --out maps/         # every product, hour and view
+woof hex redraw RUN/fc --products composite_reflectivity --bare-frame -180,180,-90,90 --out frames/
+woof hex store RUN/fc --follow                                      # keep a running forecast's hours by hand
+```
+
+A product the store cannot draw is refused, naming the plane it lacks, before anything is drawn. The heavy products
+(the ECAPE family) are neither kept nor drawn without `--heavy`. What the store holds, what it cannot hold and what
+that would take: [the kept store](../store.md).

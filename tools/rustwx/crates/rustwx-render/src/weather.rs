@@ -320,6 +320,21 @@ impl WeatherProduct {
         }
     }
 
+    /// The product's note for a map with nothing to draw (`MapRenderRequest::empty_note`); `None` keeps the
+    /// renderer's generic note. Each note states why such a map is empty, so a cold day does not read as a failed
+    /// render:
+    /// - SB/ML/MU CIN and the LFC are missing exactly where the parcel has no LFC, and every value they can take has a
+    ///   colour on their scale, so an empty map means no parcel reached its LFC.
+    /// - The EL is missing where the parcel has no LFC, and its scale starts at 4 km, so an empty map means no EL
+    ///   reached 4 km.
+    pub fn empty_note(self) -> Option<&'static str> {
+        match self {
+            Self::Sbcin | Self::Mlcin | Self::Mucin | Self::Lfc => Some("No parcel reaches its LFC"),
+            Self::El => Some("No equilibrium level reaches 4 km"),
+            _ => None,
+        }
+    }
+
     pub fn scale_preset(self) -> WeatherPreset {
         match self {
             Self::Sbcape | Self::Mlcape | Self::Mucape => WeatherPreset::Cape,

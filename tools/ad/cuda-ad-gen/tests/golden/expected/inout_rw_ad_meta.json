@@ -1,0 +1,17 @@
+{
+  "source": "tools/ad/cuda-ad-gen/tests/golden/inout_rw.cu",
+  "source_sha256": "0000000000000000000000000000000000000000000000000000000000000000",
+  "scalar_type": "float",
+  "kernels": [
+    {
+      "name": "inout_rw",
+      "tl_name": "inout_rw_tl",
+      "ad_name": "inout_rw_ad",
+      "args": [
+        {"name": "a", "type": "float", "role": "inout", "array_id": 0},
+        {"name": "b", "type": "float", "role": "in", "array_id": 1},
+        {"name": "n", "type": "int", "role": "passive_scalar"}
+      ]
+    }
+  ]
+}

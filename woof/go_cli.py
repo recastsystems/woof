@@ -1732,8 +1732,6 @@ def proof_digests(prepared_root: Path) -> dict:
     not compute a digest the runner will then compare against itself.
     """
 
-    from woof.fetch import sha256_file
-
     proof_path = Path(prepared_root) / "proof.json"
     if not proof_path.is_file():
         raise GoRefusal(
@@ -1742,17 +1740,26 @@ def proof_digests(prepared_root: Path) -> dict:
     payload = json.loads(proof_path.read_text(encoding="utf-8"))
     cache = payload.get("prepared_cache")
     content = cache.get("content_sha256") if isinstance(cache, dict) else None
-    manifest_digest = payload.get("input_manifest_sha256")
-    if not isinstance(content, str) or not isinstance(manifest_digest, str):
+    if not isinstance(content, str):
         raise GoRefusal(
             f"{proof_path} carries no single prepared-cache identity, "
             "which is what a multi-domain hierarchy product looks like.  "
             "Its runner is woof-prepared-tree-forecast (module form: "
             "python -m woof.prepared_domain_tree_forecast); see "
             f"{MANUAL_CHAIN}")
-    return {"proof": sha256_file(proof_path),
-            "source_manifest": manifest_digest,
-            "prepared_content": content}
+    # A mapped route (aifs, icon-global, ...) records no top-level
+    # input_manifest_sha256: its manifest is the evidence copy the runner
+    # re-hashes.  The triple is the one `woof sim` binds, read by the same
+    # function, instead of calling a single-domain proof a hierarchy
+    # product (jacobbieker/woof#72).
+    from woof.stage_cli import StageRefusal, single_domain_digests
+
+    try:
+        digests = single_domain_digests(
+            {"document": proof_path, "payload": payload, "layout": "single"})
+    except StageRefusal as refusal:
+        raise GoRefusal(str(refusal)) from None
+    return dict(digests)
 
 
 def head_digests(prepared_root: Path, head_sha256: str) -> dict:
@@ -5585,6 +5592,63 @@ def _at_flag_lake_ice(args, config: Path, payload: dict) -> tuple[Path, dict]:
     return out, loaded
 
 
+def _at_flag_lake_state(args, config: Path, payload: dict) -> tuple[Path, dict]:
+    """The config with ``woof go --lake-state`` written into every [[domain]].
+
+    The CONFIG route reads where its lakes start from per domain
+    (``lake_state_source`` / ``lake_state_path``, woof.config); the flag
+    was refused on this route as a WRF-input control, so the documented
+    ``woof go CONFIG --lake-state observed`` could not run and the refusal
+    named no way to ask for it.  The config is re-stated as --lake-ice does it.
+    """
+
+    choice = getattr(args, "lake_state", None)
+    path = getattr(args, "lake_state_path", None)
+    if choice is None and path is None:
+        return config, payload
+    flag = " ".join(part for part in (
+        f"--lake-state {choice}" if choice is not None else "",
+        f"--lake-state-path {path}" if path is not None else "") if part)
+    keys = {}
+    if choice is not None:
+        keys["lake_state_source"] = str(choice)
+    if path is not None:
+        keys["lake_state_path"] = str(Path(path).expanduser().resolve())
+    if _prepared_launch(args):
+        # Breakage it prevents: a prepared bundle's config is hash-bound, so
+        # the flag would be read by nothing.
+        raise GoRefusal(
+            f"{flag} is a choice of the source configuration, and this launch "
+            "runs a prepared bundle. Next: woof go CONFIG with the flag, or "
+            "set lake_state_source in each [[domain]] of the source configuration.")
+    if "case_data" in payload:
+        raise GoRefusal(
+            f"{flag} re-states the config's [[domain]] tables in a copy, and this "
+            "config names its input files in [case_data], which a copy cannot "
+            f"carry. Next: set {', '.join(f'{k} = {v!r}' for k, v in keys.items())} "
+            f"in each [[domain]] of {config} and launch it again.")
+    fetch_table = payload.get("fetch")
+    if not isinstance(fetch_table, dict) or not {"source", "cycle"} <= fetch_table.keys():
+        raise GoRefusal(
+            f"{flag} re-states a fetching config's [[domain]] tables, and {config} "
+            f"has no [fetch] source and cycle. Next: set "
+            f"{', '.join(f'{k} = {v!r}' for k, v in keys.items())} in each [[domain]] of it.")
+    domains = payload.get("domain")
+    if isinstance(domains, list) and domains and all(
+            isinstance(d, dict) and all(d.get(k) == v for k, v in keys.items()) for d in domains):
+        return config, payload
+
+    def edit(raw):
+        raw["domain"] = [{**dict(d), **keys} for d in (raw.get("domain") or [])]
+
+    out, loaded = _restated_fetching_config(
+        args, config, fetch_table, flag=flag,
+        subdir=Path("lake-state") / str(choice or "path"), edit=edit)
+    print(f"go: {flag}: {config} re-stated with "
+          f"{', '.join(f'{k} = {v!r}' for k, v in keys.items())} in every [[domain]], as {out}")
+    return out, loaded
+
+
 def unread_gfs_ingest_note(payload: dict, *, source_root=None) -> str | None:
     """One WARNING for GFS-route ``[ingest]`` keys the launch's route never reads.
 
@@ -5731,6 +5795,175 @@ def _record_launch_tiles(prepared_root: Path, exp, config: Path) -> None:
           f"recorded beside the prepared bundle ({LAUNCH_TILES_NAME}), so "
           "`woof go ... --prepared-root` streams its forecast the same way "
           "(--tiles on that launch overrides it)")
+
+
+#: What a ``--prepare-only`` launch leaves in the run folder it prepared:
+#: the configuration it prepared (by digest), where the bundle is, and the
+#: experiment config and WPS namelist it binds.  The next ``woof go`` of
+#: the same configuration into the same ``--outdir`` reads it and forecasts
+#: that bundle (:func:`_resume_prepare_only`).  Breakage it closes: the
+#: documented two-step, ``woof go run.toml --prepare-only`` and then
+#: ``woof go run.toml``, was refused on its second step ("out/authority
+#: already exists", 3.0.8 usability round, rows 10 and 11), so every
+#: prepared folder needed a hand-typed ``--prepared-root`` and a new folder.
+PREPARE_ONLY_RECORD = "prepare-only.json"
+PREPARE_ONLY_SCHEMA = "gpuwm-go-prepare-only-v1"
+
+#: The child of a prepared run folder its resumed forecast writes into: a
+#: fresh folder beside ``prepared/``, so the forecast owns new output and
+#: never an input's directory (runplan._validate_prepared_output).
+RESUMED_FORECAST_DIR = "forecast"
+
+
+def _typed_go_config(args) -> Path:
+    """The configuration path the reader typed, before any flag re-stated it."""
+
+    return Path(getattr(args, "go_typed_config", None) or args.config)
+
+
+def _go_command_without_prepare_only(args) -> list[str]:
+    """The command that forecasts what this ``--prepare-only`` run prepared.
+
+    It is the command the reader typed with ``--prepare-only`` taken out,
+    so every flag they gave (``--outdir``, ``--run-stamp``, ``--lake-state``
+    and the rest) is repeated as typed and the next launch re-states the
+    configuration exactly as this one did.  A caller that did not type it
+    (a test, a hosting program) gets the folder-locating flags composed.
+    """
+
+    typed = list(sys.argv[1:])
+    if "go" in typed and "--prepare-only" in typed:
+        return ["woof", *(token for token in typed if token != "--prepare-only")]
+    command = ["woof", "go", str(_typed_go_config(args))]
+    for key, flag in (("outdir", "--outdir"), ("data_dir", "--data-dir"),
+                      ("geog_root", "--geog-root")):
+        value = getattr(args, key, None)
+        if value is not None:
+            command += [flag, str(value)]
+    if not run_stamp_module.run_stamp_enabled(args):
+        command += ["--run-stamp", "off"]
+    return command
+
+
+def _prepare_only_finished(args, *, config: Path, run_dir: Path,
+                           prepared_root: Path, experiment_config,
+                           wps_namelist) -> int:
+    """Where every ``--prepare-only`` route ends: one record, one report, one next step.
+
+    The GFS chain (:func:`_go_prepared_main`) and the native source routes
+    (:func:`_prepare_only_launch`) each printed their PREPARED line and
+    stopped, and only some routes said what to type next (3.0.8 usability
+    round: the GFS route printed no next command).  Both end here now, so
+    the record the next launch resumes from and the command it names are
+    written by one function for every route.
+    """
+
+    run_dir, prepared_root = Path(run_dir), Path(prepared_root)
+    record = {
+        "schema": PREPARE_ONLY_SCHEMA,
+        "config": {"path": str(Path(config).resolve()),
+                   "sha256": _file_sha256(Path(config))},
+        "prepared_root": str(prepared_root.resolve()),
+        "experiment_config": (None if experiment_config is None
+                              else str(Path(experiment_config).resolve())),
+        "wps_namelist": (None if wps_namelist is None
+                         else str(Path(wps_namelist).resolve())),
+    }
+    try:
+        (run_dir / PREPARE_ONLY_RECORD).write_text(
+            json.dumps(record, indent=1, sort_keys=True) + "\n", encoding="utf-8")
+    except OSError as error:
+        # The bundle is prepared either way; only the resume is lost, and
+        # the --prepared-root route still forecasts it.
+        print(f"warning: could not record the preparation for the next "
+              f"woof go ({error}); forecast it with --prepared-root "
+              f"{prepared_root}", file=sys.stderr)
+    print(json.dumps({"status": "PREPARED", "prepared_root": str(prepared_root),
+                      "experiment_config": (None if experiment_config is None
+                                            else str(experiment_config)),
+                      "wps_namelist": (None if wps_namelist is None
+                                       else str(wps_namelist))},
+                     sort_keys=True), flush=True)
+    # On stderr, after the report: callers read the PREPARED line off
+    # stdout (woof.nwpsuite.prepare reads the last JSON line there).
+    print("next:\n  " + printable(_go_command_without_prepare_only(args))
+          + "\n  Forecasts this preparation and renders its maps; nothing is "
+          "fetched or prepared again.", file=sys.stderr, flush=True)
+    return 0
+
+
+def _read_prepare_only_record(folder: Path) -> dict | None:
+    try:
+        record = json.loads((Path(folder) / PREPARE_ONLY_RECORD).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    if not isinstance(record, dict) or record.get("schema") != PREPARE_ONLY_SCHEMA:
+        return None
+    return record
+
+
+def _resume_prepare_only(args, config: Path) -> Path | None:
+    """Bind a launch to the ``--prepare-only`` preparation its folder holds.
+
+    Asked of a plain launch (no ``--prepared-root``, ``--restart`` or
+    ``--wps-namelist``): the run folder this launch would write into --
+    ``--outdir`` itself under ``--run-stamp off`` or when it names a run
+    folder, else the case folder's latest run -- is read for the record
+    :func:`_prepare_only_finished` left there.  When it holds a preparation
+    of THIS configuration (by digest) that no forecast has used, the launch
+    becomes ``--prepared-root <that bundle>`` with its output in
+    ``<folder>/forecast``, and the experiment config the bundle binds is
+    returned for the run plan.  A preparation of another configuration in
+    the folder this launch would write into is refused by name.  Anything
+    else returns ``None`` and the launch is the one it always was.
+    """
+
+    if any(getattr(args, key, None) is not None
+           for key in ("prepared_root", "restart", "wps_namelist")):
+        return None
+    case_root = (Path(args.outdir) if getattr(args, "outdir", None) is not None
+                 else Path(config).parent / f"{Path(config).stem}-go")
+    stamp = run_stamp_module.run_stamp_enabled(args)
+    named = not stamp or run_stamp_module.owning_run(case_root) is not None
+    folder = case_root if named else run_stamp_module.latest(case_root)
+    if folder is None:
+        return None
+    record = _read_prepare_only_record(folder)
+    if record is None:
+        return None
+    forecast = Path(folder) / RESUMED_FORECAST_DIR
+    if forecast.exists():
+        # A forecast has already used this preparation; the launch's own
+        # rules decide (a stamped launch claims a new folder; an unstamped
+        # one is refused for the authority it would overwrite).
+        return None
+    prepared = Path(record.get("prepared_root") or "")
+    launched = _file_sha256(Path(config))
+    recorded = (record.get("config") or {})
+    if launched != recorded.get("sha256"):
+        if not named:
+            # A stamped launch claims a folder of its own beside it.
+            return None
+        # Breakage it prevents: a forecast of a bundle prepared for another
+        # configuration, or an overwrite of that preparation's folder.
+        raise GoRefusal(
+            f"{folder} holds the --prepare-only preparation of "
+            f"{recorded.get('path')} (sha256 {recorded.get('sha256')}); {config} "
+            f"is not that configuration (sha256 {launched}): it was edited "
+            "since, or it is another one. Next: forecast that preparation with "
+            f"woof go {_quote(recorded.get('path'))} and the same --outdir, or "
+            "give this configuration an --outdir of its own.")
+    if not prepared.is_dir():
+        return None
+    args.prepared_root = str(prepared)
+    if getattr(args, "wps_namelist", None) is None and record.get("wps_namelist"):
+        args.wps_namelist = record["wps_namelist"]
+    args.outdir = str(forecast)
+    print(f"go: resuming the --prepare-only preparation in {folder}: nothing "
+          f"is fetched or prepared again; the forecast and its maps go to "
+          f"{forecast}", flush=True)
+    bound = record.get("experiment_config")
+    return Path(bound) if bound else None
 
 
 def _extend_outdir(args, config: Path, payload: dict) -> None:
@@ -5984,6 +6217,18 @@ _KERNEL_PREWARM: dict = {}
 _KERNEL_PREWARM_WAIT_S = 30.0
 
 
+def _local_card_gap() -> str | None:
+    """Why this machine has no CUDA device to warm kernels for, or None when it has one.
+
+    A CPU-only preparation (no card, or ``CUDA_VISIBLE_DEVICES`` empty) used to
+    spawn the pre-warm anyway; the child died on ``cudaErrorNoDevice`` and left
+    a traceback in kernel-prewarm.log for a run that was fine (3.0.8).  Counting
+    devices opens no context."""
+    from woof.forecast_gpu import kernel_device_gap
+
+    return kernel_device_gap()
+
+
 def _kernel_prewarm_status(plan, status, reason=None, **attrs):
     """A start, skip or child result is always visible in the run's timeline."""
     from woof.timeline.ledger import Ledger
@@ -6125,7 +6370,7 @@ class SpeedHooks:
 
             if reason is None:
                 reason = ("WOOF_KERNEL_PLAN is off" if not plan_enabled() else
-                          "no local GPU" if no_local_gpu() else None)
+                          "no local GPU" if no_local_gpu() else _local_card_gap())
             if reason is not None:
                 _kernel_prewarm_status(plan, "not started", reason)
                 return None
@@ -6340,6 +6585,11 @@ def _go_config_main(args, *, observer=None) -> int:
                         "configuration launches retain their stage workers")
     if getattr(args, "allow_shared_gpu", False):
         raise GoRefusal("--allow-shared-gpu currently requires WRF inputs")
+    # Only the WRF-input door translates this flag (woof.wrfinput_go); on a
+    # configuration launch it was dropped silently and the run took an
+    # exclusive, supervised card (jacobbieker/woof#634).
+    if getattr(args, "native_shared_gpu", False):
+        raise GoRefusal("--native-shared-gpu requires WRF inputs")
     if getattr(args, "benchmark", False):
         raise GoRefusal("--benchmark requires WRF inputs")
     if getattr(args, "run_seconds", None) is not None:
@@ -6547,8 +6797,11 @@ def _recipe_flag_cycle(args, payload: dict) -> str | None:
 
 def recipe_readiness(request, payload: dict, experiment, *, cycle: str | None,
                      posting: dict, transport: str | None = None,
-                     no_probe: bool = False) -> tuple[dict, int]:
+                     no_probe: bool = False, max_lag_hours: int | None = None) -> tuple[dict, int]:
     """``--readiness`` for a recipe: every member's window, answered, run nothing.
+
+    ``max_lag_hours`` is ``--max-lag-hours``, so the roster asked about is
+    the one the run will plan (:func:`woof.ensemble.recipe_door.plan_recipe`).
 
     A readiness document answers for one fetch window, and a recipe
     fetches one per member.  Each member's window is asked the way the
@@ -6583,7 +6836,7 @@ def recipe_readiness(request, payload: dict, experiment, *, cycle: str | None,
         if code == readiness.REFUSED_EXIT or not base.get("cycle"):
             return base, code
         cycle = str(base["cycle"])
-    recipe = recipe_door.plan_recipe(request, payload, experiment, cycle=cycle)
+    recipe = recipe_door.plan_recipe(request, payload, experiment, cycle=cycle, max_lag_hours=max_lag_hours)
     answers = []
     for member in recipe.members:
         table = recipe_door.member_fetch(payload, experiment, recipe, member)
@@ -6637,13 +6890,15 @@ def _recipe_readiness(args, request, config: Path, payload: dict,
     """``woof go CONFIG --readiness`` on the recipe route: answered, run nothing."""
 
     from woof import source_readiness as readiness
+    from woof.ensemble import recipe_door
     from woof.experiment import load_experiment
 
     document, code = recipe_readiness(
         request, payload, load_experiment(config), cycle=cycle,
         posting={key: value for key, value in posting.items() if key != "transport"},
         transport=posting.get("transport"),
-        no_probe=bool(getattr(args, "no_probe", False)))
+        no_probe=bool(getattr(args, "no_probe", False)),
+        max_lag_hours=recipe_door.max_lag_hours_flag(args))
     readiness.print_document(document)
     members = (document.get("recipe") or {}).get("members")
     print(f"go: readiness {document['state']}"
@@ -6752,6 +7007,8 @@ def _go_launch(args, *, observer=None) -> int:
     from woof.runplan import prepared_chain_for_source
 
     config = Path(args.config)
+    # Before any flag re-states it: the path the next command names.
+    args.go_typed_config = config
     if not config.is_file():
         # A folder is not "missing": saying so sent the reader looking for
         # a path that is right there.
@@ -6799,6 +7056,7 @@ def _go_launch(args, *, observer=None) -> int:
     _hydro_cycle_applied(args)
     config, payload = _at_flag_tiles(args, config, payload)
     config, payload = _at_flag_lake_ice(args, config, payload)
+    config, payload = _at_flag_lake_state(args, config, payload)
     unread = unread_gfs_ingest_note(payload, source_root=getattr(args, "data_dir", None))
     if unread is not None:
         print(unread, file=sys.stderr)
@@ -6833,8 +7091,11 @@ def _go_launch(args, *, observer=None) -> int:
         # or --prepared-root, because that branch sat above this one.
         return _prepare_only_launch(args, config=config, payload=payload,
                                     observer=observer)
+    prepared_here = (None if "case_data" in payload
+                     else _resume_prepare_only(args, config))
     resumed_config = (_checkpoint_run_bindings(args, config)
-                      or _prepared_run_bindings(args, config))
+                      or _prepared_run_bindings(args, config)
+                      or prepared_here)
     if ("case_data" in payload or getattr(args, "prepared_root", None) is not None
             or getattr(args, "restart", None) is not None
             or getattr(args, "wps_namelist", None) is not None):
@@ -7025,10 +7286,11 @@ def _prepare_only_launch(args, *, config, payload, observer=None):
     # The published authority the bundle's source manifest names: a caller
     # that forecasts later (woof suite's prepare stage) binds these files
     # by name and digest, so they are reported rather than re-derived.
-    print(json.dumps({"status": "PREPARED", "prepared_root": result["prepared_root"],
-                      "experiment_config": result.get("experiment_config"),
-                      "wps_namelist": result.get("wps_namelist")}, sort_keys=True))
-    return 0
+    return _prepare_only_finished(
+        args, config=config, run_dir=output,
+        prepared_root=Path(result["prepared_root"]),
+        experiment_config=result.get("experiment_config"),
+        wps_namelist=result.get("wps_namelist"))
 
 
 def _disk_admission(plan: dict, args) -> None:
@@ -7710,12 +7972,13 @@ def _go_prepared_main(args, *, observer=None) -> int:
             authority = Path(plan["authority"])
             from woof.hydro.retention import pin_current
             pin_current(plan["prepared"])
-            print(json.dumps({"status": "PREPARED", "prepared_root": str(plan["prepared"]),
-                              "experiment_config": str(authority / "experiment.toml")
-                              if (authority / "experiment.toml").is_file() else None,
-                              "wps_namelist": str(authority / "namelist.wps")
-                              if (authority / "namelist.wps").is_file() else None}, sort_keys=True))
-            return 0
+            return _prepare_only_finished(
+                args, config=Path(plan["config"]), run_dir=Path(plan["root"]),
+                prepared_root=Path(plan["prepared"]),
+                experiment_config=(authority / "experiment.toml"
+                                   if (authority / "experiment.toml").is_file() else None),
+                wps_namelist=(authority / "namelist.wps"
+                              if (authority / "namelist.wps").is_file() else None))
         rendered = _render_stage(plan, explain=explain,
                                  observer=observer)
     except GoRefusal:

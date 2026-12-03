@@ -1,0 +1,21 @@
+{
+  "source_sha256": "7ffbbdd4ed3ee4dc5ba8e391a014b435286e33b8bd2744f63237067cd1c1dbe8",
+  "image_sha256": "b0271b37b8dca6e01f998114dc837fcb9b832f5cbab114f9157c660ee6e277f7",
+  "mode": "fast",
+  "nz": 50,
+  "arch": "sm_120",
+  "command": [
+    "nvcc",
+    "--cubin",
+    "-std=c++17",
+    "-arch=sm_120",
+    "--ftz=false",
+    "--fmad=true",
+    "--prec-div=true",
+    "--prec-sqrt=true",
+    "--split-compile=4",
+    "sm_120-nz50-fast-7ffbbdd4ed3ee4dc.cu",
+    "-o",
+    "sm_120-nz50-fast-7ffbbdd4ed3ee4dc.cubin"
+  ]
+}

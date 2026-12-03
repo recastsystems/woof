@@ -1,0 +1,51 @@
+{
+  "source": "gpuwm/core/kernels/afwa_buoyancy.cu",
+  "source_sha256": "f381d71e019b0212f9f6c7aebaacf92689c4a30f4ca27bd2be2149a2031e7723",
+  "scalar_type": "float",
+  "kernels": [
+    {
+      "name": "afwa_buoy_integrate",
+      "tl_name": "afwa_buoy_integrate_tl",
+      "ad_name": "afwa_buoy_integrate_ad",
+      "args": [
+        {"name": "p", "type": "float", "role": "in", "array_id": 0},
+        {"name": "z", "type": "float", "role": "in", "array_id": 1},
+        {"name": "ht", "type": "float", "role": "in", "array_id": 2},
+        {"name": "meta", "type": "float", "role": "in", "array_id": 3},
+        {"name": "work_dtv", "type": "float", "role": "in", "array_id": 4},
+        {"name": "work_b", "type": "float", "role": "in", "array_id": 5},
+        {"name": "cape", "type": "float", "role": "out"},
+        {"name": "cin", "type": "float", "role": "out"},
+        {"name": "zlfc", "type": "float", "role": "out"},
+        {"name": "plfc", "type": "float", "role": "out"},
+        {"name": "lidx", "type": "float", "role": "out"},
+        {"name": "capemu", "type": "float", "role": "out"},
+        {"name": "cinmu", "type": "float", "role": "out"},
+        {"name": "nz", "type": "int", "role": "passive_scalar"},
+        {"name": "n", "type": "int", "role": "passive_scalar"}
+      ]
+    },
+    {
+      "name": "afwa_severe_buoy_integrate",
+      "tl_name": "afwa_severe_buoy_integrate_tl",
+      "ad_name": "afwa_severe_buoy_integrate_ad",
+      "args": [
+        {"name": "p", "type": "float", "role": "in", "array_id": 0},
+        {"name": "z", "type": "float", "role": "in", "array_id": 1},
+        {"name": "ht", "type": "float", "role": "in", "array_id": 2},
+        {"name": "meta", "type": "float", "role": "in", "array_id": 3},
+        {"name": "work_dtv", "type": "float", "role": "in", "array_id": 4},
+        {"name": "work_b", "type": "float", "role": "in", "array_id": 5},
+        {"name": "cape", "type": "float", "role": "out"},
+        {"name": "cin", "type": "float", "role": "out"},
+        {"name": "zlfc", "type": "float", "role": "out"},
+        {"name": "plfc", "type": "float", "role": "out"},
+        {"name": "lidx", "type": "float", "role": "out"},
+        {"name": "capemu", "type": "float", "role": "out"},
+        {"name": "cinmu", "type": "float", "role": "out"},
+        {"name": "nz", "type": "int", "role": "passive_scalar"},
+        {"name": "n", "type": "int", "role": "passive_scalar"}
+      ]
+    }
+  ]
+}

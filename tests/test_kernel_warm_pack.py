@@ -170,7 +170,8 @@ def test_unbound_requests_and_shared_header_trees_are_checked_once(tmp_path, mon
     headers = tmp_path / 'include'
     headers.mkdir()
     header = headers / 'host.h'
-    header.write_text('#include "../outside.h"\n')
+    # A macro naming a header outside the roots is computed: never bound (a literal include is, by its bytes).
+    header.write_text('#define OUTSIDE "../outside.h"\n')
     from pathlib import Path
     original = Path.read_bytes
     reads = []
@@ -193,6 +194,20 @@ def test_unbound_requests_and_shared_header_trees_are_checked_once(tmp_path, mon
     assert len(reads) == 2
 
 
+def test_python_bytecode_under_an_include_root_is_not_bound(tmp_path):
+    """A Python package directory passed as an include root gains __pycache__ as the process imports; binding it
+    made a shipped image miss in the run that wrote the bytecode (3.0.8, the regional adjoint's YSU/Noah units)."""
+    from woof.kernel_dependencies import include_tree_dependencies
+    (tmp_path / 'unit.cuh').write_text('#define UNIT 1' + chr(10))
+    (tmp_path / 'handlers.py').write_text('x = 1' + chr(10))
+    before = include_tree_dependencies(['-I' + str(tmp_path)], {})
+    (tmp_path / '__pycache__').mkdir()
+    (tmp_path / '__pycache__' / 'handlers.cpython-312.pyc').write_bytes(b'bytecode')
+    assert include_tree_dependencies(['-I' + str(tmp_path)], {}) == before
+    (tmp_path / 'unit.cuh').write_text('#define UNIT 2' + chr(10))
+    assert include_tree_dependencies(['-I' + str(tmp_path)], {}) != before
+
+
 def test_header_escape_snapshot_binds_the_complete_search_roots(tmp_path):
     from woof.kernel_dependencies import include_tree_dependencies
     headers = tmp_path / 'include'
@@ -202,11 +217,39 @@ def test_header_escape_snapshot_binds_the_complete_search_roots(tmp_path):
     snapshots = {}
     narrow = ['-I' + str(headers)]
     wide = [*narrow, '-I' + str(tmp_path)]
-    with pytest.raises(ValueError, match='may escape'):
-        include_tree_dependencies(narrow, snapshots)
-    assert len(include_tree_dependencies(wide, snapshots)) == 2
-    with pytest.raises(ValueError, match='may escape'):
-        include_tree_dependencies(narrow, snapshots)
+    bound = include_tree_dependencies(narrow, snapshots)
+    assert len(bound) == 1 and len(include_tree_dependencies(wide, snapshots)) == 2
+    assert include_tree_dependencies(narrow, snapshots) == bound
+
+
+def test_a_literal_include_outside_the_roots_is_bound_by_its_bytes(tmp_path):
+    """TEMPO's headers include ``../glibc_flt64.cuh`` beside their folder: refused as an escape, every TEMPO image
+    was left out of the packs and the TEMPO driver compiled for 26 s in a fresh install's first forecast (3.0.8,
+    row 7).  The escaped file and what it includes beside it are bound by bytes; a root naming nothing outside
+    binds exactly as before."""
+    import hashlib
+    from woof.compiler_metadata import _digest
+    from woof.kernel_dependencies import include_tree_dependencies
+    kernels = tmp_path / 'kernels'
+    tempo = kernels / 'tempo325'
+    tempo.mkdir(parents=True)
+    (tempo / 'tempo_common.cuh').write_text('#include "../glibc_flt64.cuh"\n')
+    (kernels / 'glibc_flt64.cuh').write_text('#include "flt64_tables.cuh"\n#include <stdint.h>\n')
+    (kernels / 'flt64_tables.cuh').write_text('// tables\n')
+    options = ['-I' + str(tempo)]
+    first = include_tree_dependencies(options, {})
+    assert include_tree_dependencies(options, {}) == first
+    (kernels / 'flt64_tables.cuh').write_text('// tables, changed\n')
+    second = include_tree_dependencies(options, {})
+    assert second != first
+    (kernels / 'glibc_flt64.cuh').write_text('#include "flt64_tables.cuh"\n// changed\n')
+    assert include_tree_dependencies(options, {}) != second
+    plain = tmp_path / 'plain'
+    plain.mkdir()
+    (plain / 'unit.cuh').write_text('#include "beside.cuh"\n')
+    (plain / 'beside.cuh').write_text('// inside the root\n')
+    rows = [(name, hashlib.sha256((plain / name).read_bytes()).hexdigest()) for name in ('beside.cuh', 'unit.cuh')]
+    assert include_tree_dependencies(['-I' + str(plain)], {}) == [dict(tree_sha256=_digest(rows))]
 
 
 def test_escaped_windows_linker_string_is_not_an_absolute_include(tmp_path):
@@ -214,6 +257,20 @@ def test_escaped_windows_linker_string_is_not_an_absolute_include(tmp_path):
     (tmp_path / 'nvtx.h').write_text(
         r'#define EXPORT _Pragma("comment(linker, \"/EXPORT:\" __FUNCTION__)")' + '\n')
     assert len(include_tree_dependencies(['-I' + str(tmp_path)], {})) == 1
+
+
+def test_plain_windows_linker_string_is_not_an_absolute_include(tmp_path):
+    """The NVTX PyTorch 2.15.0's cuda-toolkit 13.2.2 installs (nvtx3/nvToolsExt.h) spells the pragma with a plain
+    string. Read as an absolute header, it unbound every image in a recast-woof[gpu-cu13,regional-torch] install (3.0.8)."""
+    from woof.kernel_dependencies import include_tree_dependencies
+    (tmp_path / 'nvToolsExt.h').write_text(
+        '#define NVTX_EXPORT_UNMANGLED_FUNCTION_NAME __pragma(comment(linker, "/EXPORT:" __FUNCTION__ "="'
+        ' __FUNCDNAME__))\n')
+    assert len(include_tree_dependencies(['-I' + str(tmp_path)], {})) == 1
+    # A macro whose whole body names a header outside the roots is still a computed escape.
+    (tmp_path / 'computed.h').write_text('#define OUTSIDE "../outside.h" /* then #include OUTSIDE */\n')
+    with pytest.raises(ValueError, match='may escape'):
+        include_tree_dependencies(['-I' + str(tmp_path)], {})
 
 
 def test_header_parser_does_not_hide_directive_after_comment_like_string(tmp_path):

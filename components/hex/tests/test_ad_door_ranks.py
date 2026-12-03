@@ -154,6 +154,7 @@ def test_without_cards_or_on_a_row_with_no_split_the_door_is_as_before(cards, tm
     ctx = cards["seen"].pop("ctx")
     assert ctx.split is None and ctx.cards == ["0"]
     monkeypatch.delenv("CUDA_VISIBLE_DEVICES")
+    monkeypatch.setattr(d, "FULL_ROWS_REFUSED", None)   # the full row's own refusal is tested beside its fix
     _context(["--row", "hrrrv5-full-x1.40962", "--cards", "0,1", "--out", str(tmp_path / "o")], "adjoint-test")
     ctx = cards["seen"].pop("ctx")
     assert ctx.split is None and ctx.cards == ["0"]

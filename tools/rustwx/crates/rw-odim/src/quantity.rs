@@ -131,8 +131,8 @@ pub const CANONICAL_VELOCITY: &str = "VEL";
 
 /// Which ODIM quantity claims each canonical token, best first.
 ///
-/// The pack has one consumer vocabulary (`REF` and `VEL`, the tokens
-/// `gpuwm.obs.superob` filters on) and a producer that wrote its archive's
+/// The pack has one consumer vocabulary — `REF` and `VEL`, the tokens
+/// `gpuwm.obs.superob` filters on — and a producer that wrote its archive's
 /// own spellings instead would have every gate silently skipped by a
 /// consumer that still counted the sweep as used. So the translation happens
 /// here, at the writer, and it is an ordered preference rather than a kind

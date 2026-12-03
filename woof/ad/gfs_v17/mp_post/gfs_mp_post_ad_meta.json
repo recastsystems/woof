@@ -1,0 +1,71 @@
+{
+  "source": "gpuwm/core/kernels/gfs_mp_post.cu",
+  "source_sha256": "1c4fca6c237414865680ebba1e369c4f07cc55ec7e70169954056babaca93cdc",
+  "scalar_type": "double",
+  "kernels": [
+    {
+      "name": "gfs_mp_generic_post_tempo",
+      "tl_name": "gfs_mp_generic_post_tempo_tl",
+      "ad_name": "gfs_mp_generic_post_tempo_ad",
+      "args": [
+        {"name": "ncol", "type": "int", "role": "passive_scalar"},
+        {"name": "levs", "type": "int", "role": "passive_scalar"},
+        {"name": "nncl", "type": "int", "role": "passive_scalar"},
+        {"name": "nbuckets", "type": "int", "role": "passive_scalar"},
+        {"name": "dtp", "type": "double", "role": "passive_scalar"},
+        {"name": "dtf", "type": "double", "role": "passive_scalar"},
+        {"name": "frain", "type": "double", "role": "passive_scalar"},
+        {"name": "rainmin", "type": "double", "role": "passive_scalar"},
+        {"name": "con_g", "type": "double", "role": "passive_scalar"},
+        {"name": "con_t0c", "type": "double", "role": "passive_scalar"},
+        {"name": "rainc", "type": "double", "role": "in", "array_id": 0},
+        {"name": "rain1", "type": "double", "role": "in", "array_id": 1},
+        {"name": "rain0", "type": "double", "role": "in", "array_id": 2},
+        {"name": "snow0", "type": "double", "role": "in", "array_id": 3},
+        {"name": "ice0", "type": "double", "role": "in", "array_id": 4},
+        {"name": "graupel0", "type": "double", "role": "in", "array_id": 5},
+        {"name": "tsfc", "type": "double", "role": "in", "array_id": 6},
+        {"name": "t2m", "type": "double", "role": "in", "array_id": 7},
+        {"name": "dpt2m", "type": "double", "role": "in", "array_id": 8},
+        {"name": "u10m", "type": "double", "role": "in", "array_id": 9},
+        {"name": "v10m", "type": "double", "role": "in", "array_id": 10},
+        {"name": "lsmask", "type": "double", "role": "passive_ptr"},
+        {"name": "prsl", "type": "double", "role": "in", "array_id": 11},
+        {"name": "del", "type": "double", "role": "in", "array_id": 12},
+        {"name": "q", "type": "double", "role": "in", "array_id": 13},
+        {"name": "phil", "type": "double", "role": "in", "array_id": 14},
+        {"name": "gt0", "type": "double", "role": "in", "array_id": 15},
+        {"name": "htop", "type": "int", "role": "passive_ptr"},
+        {"name": "refl_10cm", "type": "double", "role": "inout", "array_id": 16},
+        {"name": "rain", "type": "double", "role": "out"},
+        {"name": "tprcp", "type": "double", "role": "out"},
+        {"name": "ice", "type": "double", "role": "out"},
+        {"name": "snow", "type": "double", "role": "out"},
+        {"name": "graupel", "type": "double", "role": "out"},
+        {"name": "srflag", "type": "double", "role": "out"},
+        {"name": "prv", "type": "double", "role": "out"},
+        {"name": "acc", "type": "double", "role": "inout", "array_id": 17},
+        {"name": "buckets", "type": "double", "role": "inout", "array_id": 18},
+        {"name": "pwat", "type": "double", "role": "out"}
+      ]
+    },
+    {
+      "name": "gfs_maximum_hourly",
+      "tl_name": "gfs_maximum_hourly_tl",
+      "ad_name": "gfs_maximum_hourly_ad",
+      "args": [
+        {"name": "ncol", "type": "int", "role": "passive_scalar"},
+        {"name": "reset", "type": "int", "role": "passive_scalar"},
+        {"name": "dtp", "type": "double", "role": "passive_scalar"},
+        {"name": "u10m", "type": "double", "role": "in", "array_id": 0},
+        {"name": "v10m", "type": "double", "role": "in", "array_id": 1},
+        {"name": "pgr", "type": "double", "role": "in", "array_id": 2},
+        {"name": "gt0", "type": "double", "role": "in", "array_id": 3},
+        {"name": "t2m", "type": "double", "role": "in", "array_id": 4},
+        {"name": "q2m", "type": "double", "role": "in", "array_id": 5},
+        {"name": "rain", "type": "double", "role": "in", "array_id": 6},
+        {"name": "mx", "type": "double", "role": "inout", "array_id": 7}
+      ]
+    }
+  ]
+}

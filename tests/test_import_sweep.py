@@ -31,8 +31,11 @@ from __future__ import annotations
 
 import importlib
 import importlib.util
+import os
 import pathlib
 import re
+import shutil
+import subprocess
 import sys
 
 import pytest
@@ -82,6 +85,73 @@ def test_a_declared_extra_is_tolerated_and_nothing_else_is() -> None:
         is None
     assert tolerated(ModuleNotFoundError("nameless")) is None
     assert tolerated(ValueError("a module-scope constant is wrong")) is None
+
+
+def test_a_refusal_raised_from_a_missing_extra_is_that_extra() -> None:
+    """woof.ad.torch refuses with its own ImportError raised FROM torch's absence; the sweep failed on every
+    install without PyTorch (exit 1, seen by WOOF 1.2's suite on 35cacda87c).  A plain ImportError, or one
+    chained from a base dependency or an internal module, is still a fault."""
+
+    def chained(cause: ModuleNotFoundError) -> ImportError:
+        try:
+            try:
+                raise cause
+            except ModuleNotFoundError as exc:
+                raise ImportError("woof.ad.torch needs PyTorch, an optional extra") from exc
+        except ImportError as error:
+            return error
+
+    assert tolerated(chained(ModuleNotFoundError("no torch", name="torch"))) == OPTIONAL_MODULES["torch"]
+    assert tolerated(chained(ModuleNotFoundError("no netCDF4", name="netCDF4"))) is None
+    assert tolerated(chained(ModuleNotFoundError("no gpuwm.x", name="gpuwm.x"))) is None
+    assert tolerated(ImportError("woof.ad.torch needs PyTorch")) is None
+
+
+def test_the_sweep_reports_a_refusal_raised_from_a_missing_extra(
+        tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch,
+        capsys: pytest.CaptureFixture) -> None:
+    """The whole sweep, not only `tolerated`: the report keyed the absence by
+    the refusal's own ``name``, which is None, and the sweep crashed with an
+    AttributeError and no verdict on every install without PyTorch."""
+
+    monkeypatch.syspath_prepend(str(tmp_path))
+    _declare_the_absent_extra(monkeypatch)
+    _package_of(tmp_path, "sweeprefusal", refuses=(
+        "try:\n"
+        f"    import {ABSENT_EXTRA}\n"
+        "except ModuleNotFoundError as exc:\n"
+        "    raise ImportError('needs an optional extra') from exc\n"),
+        fine="VALUE = 1\n")
+    for module in [name for name in sys.modules if name.startswith("sweeprefusal")]:
+        monkeypatch.delitem(sys.modules, module, raising=False)
+
+    walked, absences, failures = sweep(("sweeprefusal",))
+
+    assert not failures, [str(failure) for failure in failures]
+    assert absences == {ABSENT_EXTRA: ["sweeprefusal.refuses"]}, absences
+    assert main(["sweeprefusal"]) == 0
+    assert f"absent, declared optional: {ABSENT_EXTRA}" in capsys.readouterr().out
+
+
+def test_the_sweep_passes_on_an_installed_layout(tmp_path: pathlib.Path) -> None:
+    """An installed wheel carries tilestream/conftest.py and no tests/, and
+    that conftest raises ImportError by design there; importing it failed the
+    sweep on every install.  This runs the sweep in a fresh interpreter over
+    the shipped tilestream files laid out as site-packages lays them out."""
+
+    site = tmp_path / "site-packages"
+    package = site / "tilestream"
+    package.mkdir(parents=True)
+    for leaf in ("__init__.py", "conftest.py"):
+        shutil.copyfile(REPOSITORY_ROOT / "tilestream" / leaf, package / leaf)
+    env = dict(os.environ)
+    env["PYTHONPATH"] = os.pathsep.join([str(site), str(REPOSITORY_ROOT)])
+    done = subprocess.run(
+        [sys.executable, "-c",
+         "import sys, tools.import_sweep as s; sys.exit(s.main(['tilestream']))"],
+        cwd=tmp_path, env=env, capture_output=True, text=True, timeout=120)
+    assert done.returncode == 0, done.stdout + done.stderr
+    assert "not imported, not a library module: tilestream.conftest" in done.stdout, done.stdout
 
 
 def _synthetic_package(root: pathlib.Path, name: str) -> None:

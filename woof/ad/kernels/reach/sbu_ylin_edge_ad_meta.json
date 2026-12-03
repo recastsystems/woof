@@ -1,0 +1,30 @@
+{
+  "source": "gpuwm/core/kernels/sbu_ylin_edge.cu",
+  "source_sha256": "06bf80613a810c6ca01461074c9a02690b8561e405fc630cb0c18568b86c210a",
+  "scalar_type": "float",
+  "kernels": [
+    {
+      "name": "sbu_ylin_edge_rimi",
+      "tl_name": "sbu_ylin_edge_rimi_tl",
+      "ad_name": "sbu_ylin_edge_rimi_ad",
+      "args": [
+        {"name": "alt", "type": "float", "role": "in", "array_id": 0},
+        {"name": "qc", "type": "float", "role": "in", "array_id": 1},
+        {"name": "qs", "type": "float", "role": "in", "array_id": 2},
+        {"name": "qi", "type": "float", "role": "in", "array_id": 3},
+        {"name": "qir", "type": "float", "role": "in", "array_id": 4},
+        {"name": "qib", "type": "float", "role": "in", "array_id": 5},
+        {"name": "mub", "type": "float", "role": "in", "array_id": 6},
+        {"name": "mup", "type": "float", "role": "in", "array_id": 7},
+        {"name": "c1", "type": "float", "role": "in", "array_id": 8},
+        {"name": "c2", "type": "float", "role": "in", "array_id": 9},
+        {"name": "out", "type": "float", "role": "out"},
+        {"name": "snow_present", "type": "int", "role": "passive_scalar"},
+        {"name": "source_mp", "type": "int", "role": "passive_scalar"},
+        {"name": "coupled", "type": "int", "role": "passive_scalar"},
+        {"name": "nz", "type": "int", "role": "passive_scalar"},
+        {"name": "ncol", "type": "int", "role": "passive_scalar"}
+      ]
+    }
+  ]
+}

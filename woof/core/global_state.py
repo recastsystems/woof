@@ -1,6 +1,66 @@
 """Bind native spherical fields to the ordinary domain and restart owner."""
 import numpy as np
 
+VERTICAL_PROFILES = ('znw','znu','dnw','rdnw','dn','rdn','fnm','fnp',
+                     'c1h','c2h','c3h','c4h','c1f','c2f','c3f','c4f')
+
+
+def scratch_slots(nx, ny, nz):
+    """Every ``DomainState.scratch`` slot the dry spherical driver requests.
+
+    ``{slot: (shape, dtype name)}``: build_stepper's padded profiles and
+    scalars, every GlobalHydrostaticStepper owner allocation (the five
+    PolarFFT workspaces it hands its allocator included: float64 work,
+    complex128 spectrum, int32 active rows) and global_forecast
+    .history_fields' two zero planes.  metric_ux/metric_uy are absent
+    because build_stepper always supplies ux/uy.  preflight
+    .scratch_slot_registry prices exactly this table for a polar config;
+    tests/test_preflight.py::test_global_rk_scratch_requests_match_registry
+    runs the real build_stepper and history_fields with DomainState.scratch
+    instrumented and requires the requested (slot, shape, dtype) set to
+    equal it in both directions.
+    """
+    from woof.core.global_step import WORK_ARRAYS
+    slots={}
+    def rk(name,shape,dtype='float32'):
+        slots['global_rk_'+name]=(tuple(int(v) for v in shape),dtype)
+    for name in VERTICAL_PROFILES:
+        rk('padded_'+name,(nz+1,))
+    rk('scalars',(8,))
+    for names in ('c1h c2h c1f c2f dnw fnm fnp rdnw','rdnw fnm fnp',
+                  'c1h c2h dnw fnm fnp rdnw','c1h c2h c3h c4h c3f c4f dnw rdnw rdn',
+                  'c1f c2f','fnm fnp'):
+        rk('profiles_'+names.replace(' ','_'),(len(names.split()),nz+1))
+    rk('hydro_constants',(6,))
+    rk('acoustic_hydro_profiles',(4,nz))
+    for factor in (1/3,.5,1):
+        rk('w_constants_'+str(factor),(7,))
+    half=nx//2+1
+    for kind,rows,levels in (('scalar',ny,nz),('u',ny,nz),('v',ny+1,nz),
+                             ('w',ny,nz+1),('mass',ny,1)):
+        rk(f'fft_{kind}_weights',(rows,half))
+        rk(f'fft_{kind}_active',(rows,),'int32')
+        rk(f'fft_{kind}_work',(rows*levels,nx),'float64')
+        rk(f'fft_{kind}_spectrum',(rows*levels,half),'complex128')
+    rk('vlat',(ny+1,nx))
+    shapes={'s':(nz,ny,nx),'u':(nz,ny,nx+1),'v':(nz,ny+1,nx),
+            'w':(nz+1,ny,nx),'m':(ny,nx),'mu':(ny,nx+1),'mv':(ny+1,nx)}
+    for name,kind in WORK_ARRAYS:
+        rk(name,shapes[kind])
+    rk('moist',(0,nz,ny,nx))
+    rk('height_halo',(ny+2,nx+2))
+    for name,levels in (('p',nz),('pb',nz),('al',nz),('alt',nz),('ph',nz+1),('ts',nz)):
+        rk(name+'_halo',(levels,ny+2,nx+2))
+    rk('mudf_halo',(ny+2,nx+2))
+    for name,levels,rows in (('ru',nz,ny),('rv',nz,ny+1),('ww',nz+1,ny),('q',nz,ny),('qv',nz,ny+1)):
+        rk(name+'_zonal',(levels,rows,nx+7))
+    rk('rotation_halo',(4*ny+nz*(ny+1)+(nz+1)*ny,))
+    rk('sina',(ny,nx))
+    rk('cosa',(ny,nx))
+    rk('history_qv',(nz,ny,nx))
+    rk('history_glw',(ny,nx))
+    return slots
+
 
 def validate_config(cfg):
     """Direct domain callers obey the same equations as the stock importer."""
@@ -73,8 +133,7 @@ def build_stepper(state,cfg):
         lat=state.global_lat,tx=state.global_tx,ty=state.msft,
         ux=state.global_ux,uy=state.msfu,vx=state.msfv,vy=state.global_vy,
         vxinv=state.msfv_inv,f=state.f,e=state.e,rthraten=state.global_rthraten)
-    for name in ('znw','znu','dnw','rdnw','dn','rdn','fnm','fnp',
-                 'c1h','c2h','c3h','c4h','c1f','c2f','c3f','c4f'):
+    for name in VERTICAL_PROFILES:
         value=getattr(state,name)
         padded=state.scratch((cfg.nz+1,), 'global_rk_padded_'+name)
         padded.fill(0);padded[:value.size]=value;fields[name]=padded

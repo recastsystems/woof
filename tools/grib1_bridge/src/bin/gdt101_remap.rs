@@ -290,6 +290,27 @@ mod integration_tests {
         bytes[8..16].copy_from_slice(&n.to_be_bytes());
         bytes
     }
+    /// The same record with one 8-bit simply packed value per cell:
+    /// value = (reference + code) / 10^decimal, so a fixture's cells can sit
+    /// at distinct coordinates.
+    fn coded_record(codes: &[u8], reference: f32, decimal: u16, discipline: u8, category: u8,
+                    parameter: u8, level_type: u8, level_value: u32) -> Vec<u8> {
+        let constant = constant_record(codes.len(), reference, discipline, category,
+                                       parameter, level_type, level_value);
+        let e = core101::envelope(&constant).unwrap();
+        let mut s5 = e.sections[5].unwrap().to_vec();
+        s5[17..19].copy_from_slice(&decimal.to_be_bytes());
+        s5[19] = 8;
+        let mut s7 = section(7, 5 + codes.len());
+        s7[5..].copy_from_slice(codes);
+        let mut bytes = vec![0; 16];
+        bytes[..4].copy_from_slice(b"GRIB"); bytes[6] = discipline; bytes[7] = 2;
+        for n in [1, 3, 4] { bytes.extend(e.sections[n].unwrap()); }
+        bytes.extend(s5); bytes.extend(e.sections[6].unwrap()); bytes.extend(s7);
+        bytes.extend(b"7777"); let n = bytes.len() as u64;
+        bytes[8..16].copy_from_slice(&n.to_be_bytes());
+        bytes
+    }
     fn constant_native(count: usize) -> Vec<u8> {
         constant_record(count, 285., 0, 0, 0, 100, 85000)
     }
@@ -329,8 +350,10 @@ mod integration_tests {
     /// them in could not build this plan at all.
     #[test]
     fn a_plan_reads_coordinate_records_numbered_the_producer_s_own_way() {
-        let lat = Fixture::new(&constant_record(4, 30., 0, 200, 7, 1, 0));
-        let lon = Fixture::new(&constant_record(4, -100., 0, 200, 8, 1, 0));
+        // Four distinct cells on the 2 x 2 target's own points: a plan is
+        // built only over a mesh the target lies inside.
+        let lat = Fixture::new(&coded_record(&[0, 0, 125, 125], 30_000., 3, 0, 200, 7, 1, 0));
+        let lon = Fixture::new(&coded_record(&[0, 125, 0, 125], -100_000., 3, 0, 200, 8, 1, 0));
         let land = Fixture::new(&constant_record(4, 1., 1, 3, 9, 1, 0));
         let target_path = scratch("target.txt");
         fs::write(&target_path, "-100 30 0.125 0.125 2 2").unwrap();

@@ -3,7 +3,7 @@
 //! Everything geometric stays in floating-point degrees and metres exactly
 //! as the RDA reported it; the pack is a transcription, not an
 //! interpretation.  The only reductions are the three the caller asked for
-//! (moment selection, an elevation ceiling, and a range ceiling) and all
+//! — moment selection, an elevation ceiling, and a range ceiling — and all
 //! three are counted into the metadata so a thin pack is never mistaken for
 //! a thin volume.
 
@@ -105,12 +105,12 @@ pub struct SiteFix {
 /// Hastings (really 602 m) and KTWX at Topeka (really 417 m); the eleven
 /// that differ are the ones somebody typed in.  It is a sentinel, not a
 /// measurement, and no operational WSR-88D antenna sits at exactly 0.000 m
-/// MSL, even KBYX at Key West is a few metres up.
+/// MSL — even KBYX at Key West is a few metres up.
 pub const SITE_ELEVATION_UNSET_M: f64 = 0.0;
 
 /// Resolve a site's coordinates: the caller's explicit override wins, then
 /// the vendored NEXRAD table.  An unknown site with no override is a hard
-/// error: a superob placed at a guessed radar position is worse than no
+/// error — a superob placed at a guessed radar position is worse than no
 /// superob at all.
 ///
 /// A site whose *elevation* is the table's unset sentinel is the same hard
@@ -142,7 +142,7 @@ pub fn resolve_site(
 ///
 /// When both are present and the table disagrees with the volume by more
 /// than ~0.05 degrees, the disagreement is recorded in the fix's
-/// `source` string: that is how the KPBZ longitude transcription error
+/// `source` string — that is how the KPBZ longitude transcription error
 /// (17 km) surfaces on real volumes instead of silently misplacing
 /// superobs.
 pub fn resolve_site_from(
@@ -231,15 +231,15 @@ pub struct MomentLayout {
 /// the first radial that carries a moment and copying every later radial
 /// into that rectangle is how a gate the RDA placed at 2,375 m gets
 /// published at 2,125 m: the disagreement is consumed by the copy and the
-/// pack keeps only the canonical axis, so nothing downstream (not the
-/// superob, not the receipt, not the grid file) can discover that a value
+/// pack keeps only the canonical axis, so nothing downstream — not the
+/// superob, not the receipt, not the grid file — can discover that a value
 /// moved.  A silent 250 m displacement of a velocity gate is worse than no
 /// gate at all, so the geometry is *agreed* here instead: every radial
 /// carrying the moment must declare the same gate count, first-gate range
 /// and gate interval, and one that does not refuses the volume by name.
 ///
-/// A radial that simply does not carry the moment is not a disagreement
-/// (split cuts legitimately omit one) and its row stays NaN.
+/// A radial that simply does not carry the moment is not a disagreement —
+/// split cuts legitimately omit one — and its row stays NaN.
 ///
 /// Returns the layouts in first-seen order and the gate samples the range
 /// ceiling trimmed off the far end.
@@ -415,13 +415,13 @@ pub fn build_pack(request: &DecodeRequest<'_>) -> Result<(PackMeta, Vec<u8>), Bo
         let azimuth: Vec<f32> = sweep.radials.iter().map(|r| r.azimuth).collect();
         let elevation: Vec<f32> = sweep.radials.iter().map(|r| r.elevation).collect();
 
-        // The Nyquist velocity is a *per-radial* constant: Message 31 puts
+        // The Nyquist velocity is a *per-radial* constant — Message 31 puts
         // it in every radial's RAD block, and a VCP that changes PRF inside
         // a cut changes it mid-sweep.  Reducing it to one number per sweep
         // before Python ever sees it throws away the only thing a dealiaser
         // can actually fold against: the lattice the gate was measured on.
         // So the array is what is packed, and the scalar is derived from it
-        // here rather than carried in parallel: one source, one reduction,
+        // here rather than carried in parallel — one source, one reduction,
         // and `decode_pack` reads the bytes back and checks the reduction.
         //
         // `NaN` for a radial whose RAD block carried no usable value (raw 0

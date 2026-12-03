@@ -145,6 +145,33 @@ extern "C" __global__ void ice_step(
     }
 }
 
+// The class change at a melt crossing, as WRF v4.6.1 makes it when its
+// sea-ice input crosses the land surface's threshold
+// (phys/module_surface_driver.F:1761-1781, "sea-ice point turns to water
+// point"): a column the atmosphere and the land surface see as sea ice on
+// land categories (XLAND < 1.5) whose ice fraction ice_step just took from at
+// or above XICE_THRESHOLD to below it becomes open water. Without it the land
+// surface's next classification (XICE first, then XLAND, then IVGTYP == ISICE)
+// called the ocean column glacier and ran the land-ice column over it from a
+// sea-ice column's state while this model kept writing its SNOW and SNOWH:
+// GlacierBalanceError code 4 (water balance) on a global 30 km L127 forecast.
+// Only crossing columns are written. XICE and this model's own state stay.
+extern "C" __global__ void ice_class_crossing(
+    const float *before,const float *a,float *xland,int *ivgtyp,int *isltyp,
+    float *vegfra,float *tmn,float *snow,float *snowc,float *snowh,
+    float *albedo,float *albbck,float *emiss,float *embck,
+    float *tslb,float *smois,float *sh2o,const float *sst,
+    float threshold,int iswater,int nsoil,int n) {
+    int i=blockDim.x*blockIdx.x+threadIdx.x;
+    if(i>=n || !(xland[i]<1.5f && before[i]>=threshold && a[i]<threshold))return;
+    xland[i]=2.f; ivgtyp[i]=iswater; isltyp[i]=14; vegfra[i]=0.f;
+    snow[i]=0.f; snowc[i]=0.f; snowh[i]=0.f; tmn[i]=sst[i];
+    albedo[i]=.08f; albbck[i]=.08f; emiss[i]=.98f; embck[i]=.98f;
+    for(int k=0;k<nsoil;k++){
+        tslb[k*n+i]=sst[i]; smois[k*n+i]=1.f; sh2o[k*n+i]=1.f;
+    }
+}
+
 extern "C" __global__ void ice_blend_ocean(const float *mask,const float *a,
     const float *skin,const float *sst,float *tsk,int n) {
     int i=blockDim.x*blockIdx.x+threadIdx.x;

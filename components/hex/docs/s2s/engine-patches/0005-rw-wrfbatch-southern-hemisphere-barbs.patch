@@ -1,0 +1,194 @@
+diff --git a/tools/rustwx/crates/rustwx-render/src/draw.rs b/tools/rustwx/crates/rustwx-render/src/draw.rs
+index d5921117..eda71909 100644
+--- a/tools/rustwx/crates/rustwx-render/src/draw.rs
++++ b/tools/rustwx/crates/rustwx-render/src/draw.rs
+@@ -410,6 +410,28 @@ pub fn draw_wind_barb(
+     color: Rgba,
+     shaft_len: f64,
+     width: u32,
++) {
++    draw_wind_barb_sided(img, x_tip, y_tip, u, v, color, shaft_len, width, false);
++}
++
++/// A wind barb whose feathers sit on the side a chart of that hemisphere draws them: the counterclockwise
++/// perpendicular of the shaft north of the equator (toward low pressure there), the clockwise one south of it, as
++/// southern-hemisphere services (SAWS, BoM, SMN) and matplotlib's `flip_barb` draw them.
++///
++/// THE BREAKAGE THIS PREVENTS (render-anywhere item 13, hex 0.6.2, 22 Nov 2026): every barb south of the equator
++/// (the Cape, Fiji's trades, the Southern Ocean, Riau) had its feathers on the northern-hemisphere side, so a
++/// forecaster in Cape Town or Perth read every chart as wrong.
++#[allow(clippy::too_many_arguments)]
++pub fn draw_wind_barb_sided(
++    img: &mut RgbaImage,
++    x_tip: f64,
++    y_tip: f64,
++    u: f64,
++    v: f64,
++    color: Rgba,
++    shaft_len: f64,
++    width: u32,
++    southern: bool,
+ ) {
+     if !u.is_finite() || !v.is_finite() {
+         return;
+@@ -426,8 +448,9 @@ pub fn draw_wind_barb(
+     let tail_dy = v / speed;
+     // Matplotlib's default barb side lands on the counterclockwise
+     // perpendicular in screen space for the tip-anchored shaft.
+-    let perp_dx = -tail_dy;
+-    let perp_dy = tail_dx;
++    let side = if southern { -1.0 } else { 1.0 };
++    let perp_dx = -tail_dy * side;
++    let perp_dy = tail_dx * side;
+ 
+     let tail_x = x_tip + tail_dx * shaft_len;
+     let tail_y = y_tip + tail_dy * shaft_len;
+@@ -566,6 +589,34 @@ mod tests {
+         assert!(blended_neighbor_found);
+     }
+ 
++    /// render-anywhere item 13: a westerly's feathers point north (screen up) north of the equator and south
++    /// (screen down) south of it, at 34.6 S over the Western Cape as at 38 N over California.
++    #[test]
++    fn a_westerly_barb_has_its_feathers_poleward_side_flipped_south_of_the_equator() {
++        let dark_rows = |southern: bool| {
++            let mut img = RgbaImage::from_pixel(64, 64, image::Rgba([255, 255, 255, 255]));
++            // 25 kt from 270: tip at the centre, shaft to the west, two full barbs and a half
++            draw_wind_barb_sided(&mut img, 40.0, 32.0, 25.0, 0.0, Rgba::BLACK, 24.0, 1, southern);
++            let (mut above, mut below) = (0usize, 0usize);
++            for (_, y, pixel) in img.enumerate_pixels() {
++                if pixel.0[0] < 128 {
++                    if y < 30 { above += 1 } else if y > 34 { below += 1 }
++                }
++            }
++            (above, below)
++        };
++        let (north_above, north_below) = dark_rows(false);
++        assert!(north_above > 10 && north_below == 0, "northern: {north_above} above, {north_below} below");
++        let (south_above, south_below) = dark_rows(true);
++        assert!(south_below > 10 && south_above == 0, "southern: {south_above} above, {south_below} below");
++        // the northern call is the barb every existing map draws, unchanged
++        let mut old = RgbaImage::from_pixel(64, 64, image::Rgba([255, 255, 255, 255]));
++        let mut new = old.clone();
++        draw_wind_barb(&mut old, 40.0, 32.0, 25.0, 0.0, Rgba::BLACK, 24.0, 1);
++        draw_wind_barb_sided(&mut new, 40.0, 32.0, 25.0, 0.0, Rgba::BLACK, 24.0, 1, false);
++        assert_eq!(old, new);
++    }
++
+     #[test]
+     fn anti_aliased_circle_fill_blends_edge_pixels() {
+         let mut img = RgbaImage::from_pixel(24, 24, image::Rgba([255, 255, 255, 255]));
+diff --git a/tools/rustwx/crates/rustwx-render/src/lib.rs b/tools/rustwx/crates/rustwx-render/src/lib.rs
+index d8cf4aef..28e91d32 100644
+--- a/tools/rustwx/crates/rustwx-render/src/lib.rs
++++ b/tools/rustwx/crates/rustwx-render/src/lib.rs
+@@ -119,7 +119,7 @@ pub use crate::text::{draw_text, draw_text_bold, text_width, text_width_bold};
+ // draws with, so its lines and wind barbs are the maps' own.
+ pub use crate::draw::{
+     draw_circle_fill_aa, draw_circle_stroke_aa, draw_line_aa_width, draw_polyline_aa,
+-    draw_wind_barb, fill_polygon,
++    draw_wind_barb, draw_wind_barb_sided, fill_polygon,
+ };
+ pub use crate::theme::{
+     FooterTheme, MeshTheme, PresentationTheme, RenderTheme, RenderThemeFile, THEME_ENV,
+@@ -1231,9 +1231,14 @@ fn with_render_state_profile_with_style<T>(
+             })
+         });
+         let mut barbs = Vec::with_capacity(request.wind_barbs.len());
++        // Southern-hemisphere barbs take their feathers on the other side (render-anywhere item 13).
++        let barb_latitude = (!request.wind_barbs.is_empty()
++            && request.field.grid.lat_deg.iter().any(|lat| *lat < 0.0))
++            .then(|| std::sync::Arc::new(request.field.grid.lat_deg.clone()));
+         for layer in &request.wind_barbs {
+             barbs.push(BarbOverlay {
+                 direction_projection: if layer.direction_arrows { direction_projection.clone() } else { None },
++                latitude_deg: barb_latitude.clone(),
+                 direction_arrows: layer.direction_arrows,
+                 u: layer.u.clone(),
+                 v: layer.v.clone(),
+diff --git a/tools/rustwx/crates/rustwx-render/src/overlay.rs b/tools/rustwx/crates/rustwx-render/src/overlay.rs
+index e1c5ba8f..301a1fd1 100644
+--- a/tools/rustwx/crates/rustwx-render/src/overlay.rs
++++ b/tools/rustwx/crates/rustwx-render/src/overlay.rs
+@@ -128,6 +128,9 @@ pub struct DirectionProjection {
+ #[derive(Clone, Debug)]
+ pub struct BarbOverlay {
+     pub direction_projection: Option<std::sync::Arc<DirectionProjection>>,
++    /// Each grid point's latitude when the grid reaches south of the equator: a barb there is drawn with its
++    /// feathers on the southern-hemisphere side (draw::draw_wind_barb_sided). None draws every barb the northern way.
++    pub latitude_deg: Option<std::sync::Arc<Vec<f32>>>,
+     pub direction_arrows: bool,
+     pub u: Vec<f32>,
+     pub v: Vec<f32>,
+diff --git a/tools/rustwx/crates/rustwx-render/src/render.rs b/tools/rustwx/crates/rustwx-render/src/render.rs
+index d1e82b90..2e077107 100644
+--- a/tools/rustwx/crates/rustwx-render/src/render.rs
++++ b/tools/rustwx/crates/rustwx-render/src/render.rs
+@@ -4380,7 +4380,9 @@ fn draw_barbs(
+                     Some(vector) => vector, None => continue,
+                 }
+             } else { (overlay.u[idx] as f64, overlay.v[idx] as f64) };
+-            draw_wind_barb_with_halo(img, overlay, x, y, u, v);
++            let southern = overlay.latitude_deg.as_ref()
++                .and_then(|lat| lat.get(idx)).is_some_and(|lat| *lat < 0.0);
++            draw_wind_barb_with_halo(img, overlay, x, y, u, v, southern);
+         }
+     }
+ }
+@@ -4449,6 +4451,7 @@ fn draw_wind_barb_with_halo(
+     y: f64,
+     u: f64,
+     v: f64,
++    southern: bool,
+ ) {
+     if overlay.direction_arrows {
+         let speed = u.hypot(v);
+@@ -4473,7 +4476,7 @@ fn draw_wind_barb_with_halo(
+         return;
+     }
+     if overlay.halo_color.a > 0 && overlay.halo_width > 0 {
+-        draw::draw_wind_barb(
++        draw::draw_wind_barb_sided(
+             img,
+             x,
+             y,
+@@ -4484,9 +4487,10 @@ fn draw_wind_barb_with_halo(
+             overlay
+                 .width
+                 .saturating_add(overlay.halo_width.saturating_mul(2)),
++            southern,
+         );
+     }
+-    draw::draw_wind_barb(
++    draw::draw_wind_barb_sided(
+         img,
+         x,
+         y,
+@@ -4495,6 +4499,7 @@ fn draw_wind_barb_with_halo(
+         overlay.color,
+         overlay.length_px,
+         overlay.width,
++        southern,
+     );
+ }
+ 
+diff --git a/tools/rustwx/crates/rustwx-render/src/render/tests.rs b/tools/rustwx/crates/rustwx-render/src/render/tests.rs
+index 296e5e73..ffeb5d40 100644
+--- a/tools/rustwx/crates/rustwx-render/src/render/tests.rs
++++ b/tools/rustwx/crates/rustwx-render/src/render/tests.rs
+@@ -305,6 +305,7 @@ fn supersample_scaling_expands_overlay_dimensions() {
+     }];
+     opts.barbs = vec![BarbOverlay {
+         direction_projection: None,
++        latitude_deg: None,
+         direction_arrows: false,
+         u: vec![10.0, 10.0, 10.0, 10.0],
+         v: vec![0.0, 0.0, 0.0, 0.0],
+@@ -1485,6 +1486,7 @@ fn render_to_png_suppresses_barbs_when_overlay_data_is_nan() {
+     opts.title = None;
+     opts.barbs = vec![BarbOverlay {
+         direction_projection: None,
++        latitude_deg: None,
+         direction_arrows: false,
+         u: vec![f32::NAN; 4],
+         v: vec![f32::NAN; 4],

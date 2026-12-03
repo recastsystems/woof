@@ -376,12 +376,104 @@ def _check_fields(fields: dict, shape) -> None:
             raise ValueError(f"{name} must be C-contiguous")
 
 
+def morrison_refl_melting_for(state, cfg) -> bool:
+    """Whether a Morrison (mp 10 or 40) REFL_10CM keeps WRF's melting term.
+
+    THE BREAKAGE.  WRF's ``refl10cm_hm`` (module_mp_morr_two_moment.F:
+    4622-4667) replaces dry snow and graupel below the melting level with
+    Blahak's water-coated particle, sized at the DRY 100 kg m-3 snow
+    diameter.  Morrison's snow there is few and large (number tens per kg,
+    slope at its 2 mm bound), so the coated sphere reads as a raindrop the
+    size of the flake.  On the gpuwm-domain default (Morrison) Great Lakes
+    case, GFS 27 Nov 2026 12Z, 424 x 316 x 49 at 3 km, F003: 97 % of the
+    reflectivity at the column maximum of every >= 45 dBZ column was that
+    term, a level 0.4 to 2.5 C; 34,562 cells >= 35 dBZ where MRMS had 571
+    (HRRR 1,381).  WRF v4.6.1's own Morrison call on the same columns gives
+    the same 45 to 55 dBZ: the transcription is right, the term is not.
+
+    So the term is off unless asked for, as TEMPO's is in this engine and
+    NOAA's MPAS (``config_tempo_refl10cm_from_melting = false``):
+
+    1. an explicit ``state.refl10cm_from_melting`` True or False wins;
+    2. the MPAS column seam's state takes its default, off;
+    3. ``physics.mode = "exact"`` (and a strict ``GPUWM_WRF_EXACT=1``
+       process, which forces it) keeps WRF's routine verbatim;
+    4. otherwise off: rain, dry snow and dry graupel.
+
+    A diagnostic only: no prognostic word moves either way.
+    """
+    explicit = getattr(state, "refl10cm_from_melting", None)
+    if explicit is True or explicit is False:
+        return explicit
+    if type(state).__module__ == MPAS_SEAM_STATE_MODULE:
+        return False
+    from woof import correct_mode
+    if not any(hasattr(cfg, key) for key in correct_mode.CORRECTION_KEYS):
+        # A configuration that carries no mode at all (a bare namespace a
+        # DA or tool caller builds) reads this process's default mode.
+        return not correct_mode.CORRECT_KEYS_DEFAULT
+    return (correct_mode.resolution_of(cfg).mode
+            == correct_mode.PHYSICS_MODE_EXACT)
+
+
+def launch_refl10cm_morrison_dry(qv, qr, nr, qs, ns, qg, ng, t, p, refl, *,
+                                 xam_r: float, xam_s: float, xam_g: float,
+                                 gamma4: float = 6.0,
+                                 gamma7: float = 720.0) -> None:
+    """Morrison-family REFL_10CM WITHOUT the melting-particle term.
+
+    ``refl10cm_hm``'s rain, dry snow and dry graupel Rayleigh sums
+    (module_mp_morr_two_moment.F:4536-4620, :4670) with the wrapper's -35
+    floor (:916), in float64 on the arrays' own device (CuPy or NumPy), one
+    model level at a time so the transient memory is a few 2-D planes.  An
+    active mass with a zero, negative or non-finite number is left NaN, as
+    the WRF-path kernel leaves it.  ``xam_*`` are the scheme's m = am D^3
+    coefficients and ``gamma4`` / ``gamma7`` its Gamma(4) and Gamma(7)
+    (``radar_init``'s xcrg(3), xcrg(4)).
+    """
+    xp = _array_module(refl)
+    dry = (0.176 / 0.93) * (6.0 / _PI) * (6.0 / _PI)
+    species = ((qr, nr, float(xam_r), 1.0),
+               (qs, ns, float(xam_s), dry * (float(xam_s) / 900.0) ** 2),
+               (qg, ng, float(xam_g), dry * (float(xam_g) / 900.0) ** 2))
+    a4, g7 = float(gamma4), float(gamma7)
+    for k in range(refl.shape[0]):
+        qvk = xp.maximum(qv[k].astype(xp.float64), 1.0e-10)
+        rho = 0.622 * p[k].astype(xp.float64) / (
+            _R * t[k].astype(xp.float64) * (qvk + 0.622))
+        ze = xp.full(rho.shape, 3.0e-22)          # the three 1e-22 floors
+        bad = xp.zeros(rho.shape, dtype=bool)
+        for q, n, am, dielectric in species:
+            active = q[k] > 1.0e-9
+            number = n[k].astype(xp.float64) * rho
+            valid = active & (number > 0.0) & xp.isfinite(number)
+            bad |= active & ~valid
+            number = xp.where(valid, number, 1.0)
+            mass = xp.where(valid, q[k].astype(xp.float64) * rho, 1.0)
+            lam = xp.cbrt(am * a4 * number / mass)
+            ze += xp.where(valid, dielectric * number * lam * g7
+                           * lam ** -7.0 - 1.0e-22, 0.0)
+        dbz = xp.maximum(10.0 * xp.log10(ze * 1.0e18), -35.0)
+        refl[k] = xp.where(bad, xp.nan, dbz).astype(refl.dtype)
+
+
+def _array_module(array):
+    if isinstance(array, np.ndarray):
+        return np
+    import cupy as cp
+    return cp
+
+
 def launch_refl10cm_morrison(qv, qr, nr, qs, ns, qg, ng, t, p, refl, *,
-                             morr_rimed_ice: int = 1) -> None:
-    """Morrison ``refl10cm_hm`` into ``refl``: WRF's own routine, the
-    transcription in ``kernels/morrison.cu`` (``mo_refl10cm``, graded
-    against WRF's Fortran with the scheme by
-    ``tools/morrison_wrf461_oracle``).
+                             morr_rimed_ice: int = 1,
+                             melting: bool = True) -> None:
+    """Morrison ``refl10cm_hm`` into ``refl``.
+
+    ``melting=True`` is WRF's own routine, the transcription in
+    ``kernels/morrison.cu`` (``mo_refl10cm``, graded against WRF's Fortran
+    with the scheme by ``tools/morrison_wrf461_oracle``).  ``melting=False``
+    drops the melting-particle term (:func:`morrison_refl_melting_for` says
+    why and when): rain, dry snow and dry graupel only.
 
     All arrays are contiguous FP32 ``(nz, ny, nx)``; ``t`` is air
     temperature (K), ``p`` full pressure (Pa), mixing ratios kg/kg and
@@ -396,6 +488,13 @@ def launch_refl10cm_morrison(qv, qr, nr, qs, ns, qg, ng, t, p, refl, *,
         raise ValueError(f"refl fields must be 3-D, got {shape}")
     _check_fields({"qv": qv, "qr": qr, "nr": nr, "qs": qs, "ns": ns,
                    "qg": qg, "ng": ng, "t": t, "p": p, "refl": refl}, shape)
+    if not melting:
+        rc = radar_init(int(morr_rimed_ice))
+        launch_refl10cm_morrison_dry(
+            qv, qr, nr, qs, ns, qg, ng, t, p, refl, xam_r=rc.xam_r,
+            xam_s=rc.xam_s, xam_g=rc.xam_g, gamma4=rc.xcrg[2],
+            gamma7=rc.xcrg[3])
+        return
     from woof.core.morrison import launch_refl10cm_wrf
     launch_refl10cm_wrf(qv, qr, nr, qs, ns, qg, ng, t, p, refl,
                         morr_rimed_ice=morr_rimed_ice)
@@ -801,7 +900,14 @@ SCHEME_ABSENT_REFL_10CM: dict[int, str] = {
 }
 
 SCHEME_NATIVE_REFL_10CM: dict[int, str] = {
-    27: "UDM writes reflectivity in udm_step; no shared reflectivity kernel.",
+    27: (
+        "UDM computes its own reflectivity inside the scheme column: on a "
+        "radar step kernels/udm.cu calls the generated udm_mp_reflectivity "
+        "(WRF 4.7.1 UDM) from the scheme's own precipitating species "
+        "inside the column call, floors it at -35 dBZ, and "
+        "woof/core/udm.py stashes that field; no shared reflectivity "
+        "kernel is dispatched."
+    ),
     29: 'WRF 4.7.1 RCON computes reflectivity inside rcon_step and stashes its completed field; no shared refl kernel.',
     5: (
         "Ferrier-Aligo computes a reflectivity column inside EGCP01COLUMN "
@@ -1122,7 +1228,8 @@ def compute_refl_10cm(
         from woof.core.morrison_aero import launch_refl_morrison_aero
         launch_refl_morrison_aero(
             state.qv, state.qr, state.nr, state.qs, state.ns, state.qg, state.ng,
-            t, p, refl, morr_rimed_ice=cfg.morr_rimed_ice)
+            t, p, refl, morr_rimed_ice=cfg.morr_rimed_ice,
+            melting=morrison_refl_melting_for(state, cfg))
     elif cfg.mp_physics == 10:
         missing = _missing_refl_inputs(state, 10)
         if missing:
@@ -1131,7 +1238,8 @@ def compute_refl_10cm(
         launch_refl10cm_morrison(state.qv, state.qr, state.nr,
                                  state.qs, state.ns, state.qg, state.ng,
                                  t, p, refl,
-                                 morr_rimed_ice=cfg.morr_rimed_ice)
+                                 morr_rimed_ice=cfg.morr_rimed_ice,
+                                 melting=morrison_refl_melting_for(state, cfg))
     elif cfg.mp_physics in (8, 28, 38):
         # ONE branch for both Thompson schemes.  See the docstring: WRF's
         # calc_refl10cm has no aerosol-aware arm and reads no droplet

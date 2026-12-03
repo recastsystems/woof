@@ -136,6 +136,9 @@ _LABELS: dict[str, str] = {
 #: column seam is handed the number; the names are hex's receipt vocabulary.
 _CU_PHYSICS: dict[str | None, int] = {"gf": 3, None: 0, "ntiedtke": 16}
 
+#: The selections written above; every other entry was registered at run time.
+_WRITTEN_SCHEMES: frozenset[str] = frozenset(_CONSTRUCTOR_NAMES)
+
 
 def register_engine_scheme(
     config_name: str, *, constructor_name: str, cu_physics: int, label: str
@@ -176,6 +179,17 @@ def register_engine_scheme(
     ADMITTED_CONVECTION_SCHEMES = tuple(_CONSTRUCTOR_NAMES)
     if constructor not in REQUESTS:
         REQUESTS = REQUESTS + (constructor,)
+
+
+def registered_engine_schemes() -> tuple[tuple[str, str, int, str], ...]:
+    """Every scheme :func:`register_engine_scheme` added in this process, in registration order, as its arguments
+    ``(config_name, constructor_name, cu_physics, label)`` (:mod:`woof.hex.run_time_registry`)."""
+
+    return tuple(
+        (config, str(constructor), _CU_PHYSICS[constructor], _LABELS[config])
+        for config, constructor in _CONSTRUCTOR_NAMES.items()
+        if config not in _WRITTEN_SCHEMES
+    )
 
 
 def cu_physics_for_constructor_scheme(scheme: str | None) -> int:

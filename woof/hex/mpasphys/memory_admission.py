@@ -10,6 +10,7 @@ from dataclasses import dataclass
 
 from ..device_admission import (MIB, ROUTE_RUN_MARGIN, model_for_card, mpas_rank_card_bytes,
                                 route_required_free_bytes)
+from .rank_ledger import margin_fraction, override_fraction, rank_ledger, with_margin, words as ledger_words
 
 
 @dataclass(frozen=True)
@@ -108,12 +109,16 @@ def single_context_model(profile, levels, cells, *, configuration="global", suit
 
 
 def rank_requirements(local_cells, devices, profiles, levels, *, basis=None, single_context=False,
-                      configuration="global", suite=None, qualified=True, rollback_armed=False):
+                      configuration="global", suite=None, qualified=True, rollback_armed=False, owned_cells=None,
+                      run_margin=None):
     """What every card needs for the ranks assigned to it, halos included.
 
-    One rank on a card is one member (route_required_free_bytes).  Two or more ranks on one card are priced as
-    co-tenants from a measured row (:func:`cotenant_card_bytes`), not as that many whole members.  ``basis``, a
-    dict, receives each card's pricing.
+    One member alone on one card is one member (route_required_free_bytes).  One rank per card of a member split
+    over several cards is priced by the rank ledger (:mod:`woof.hex.mpasphys.rank_ledger`: the arrays that rank
+    holds, from its real owned and local columns; ``owned_cells``, one per rank, where the partition is known).
+    Two or more ranks on one card are priced as co-tenants from a measured row (:func:`cotenant_card_bytes`), not
+    as that many whole members.  ``basis``, a dict, receives each card's pricing: for a ledger its entries and the
+    rank's comfortable size beside what it needs.
 
     ``single_context`` (one context, one card, no --samehost-devices) prices that member with the qualified compact
     row the first MPAS gate used (:func:`single_context_model`), when ``qualified`` and a row covers the shape;
@@ -130,9 +135,12 @@ def rank_requirements(local_cells, devices, profiles, levels, *, basis=None, sin
     """
     if len(local_cells) != len(devices):
         raise ValueError("one local cell count is required per rank device")
-    by_card = defaultdict(list)
-    for cells, device in zip(local_cells, devices):
+    if owned_cells is not None and len(owned_cells) != len(local_cells):
+        raise ValueError("one owned cell count is required per rank")
+    by_card, owned_by_card = defaultdict(list), defaultdict(list)
+    for index, (cells, device) in enumerate(zip(local_cells, devices)):
         by_card[device].append(int(cells))
+        owned_by_card[device].append(None if owned_cells is None else int(owned_cells[index]))
     required = {}
     for device, cells in by_card.items():
         model = model_for_card(profiles[device], "global", levels=int(levels))
@@ -140,14 +148,19 @@ def rank_requirements(local_cells, devices, profiles, levels, *, basis=None, sin
             compact = (single_context_model(profiles[device], levels, cells[0], configuration=configuration,
                                             suite=suite, rollback_armed=rollback_armed)
                        if single_context and qualified else None)
-            required[device] = route_required_free_bytes(cells[0], compact or model, route="mpas", suite=suite)
-            card_basis = dict(method="one member", ranks=1, local_cells=cells[0],
+            # ``run_margin``: the door's explicit --memory-margin, read by both one-card gates alike.
+            required[device] = route_required_free_bytes(cells[0], compact or model, route="mpas", suite=suite,
+                                                         run_margin=run_margin)
+            card_basis = dict(method="one member", ranks=1, local_cells=cells[0], run_margin=run_margin,
                               row=("qualified compact row" if compact is not None else "legacy per-card row"))
         elif len(cells) == 1:
-            # One rank alone on its card, of a member split over several cards: the measured rank-per-card row
-            # (device_admission.MPAS_RANK_CARD_ROWS; both-routes RED 4), never above the one-member price.
-            required[device] = mpas_rank_card_bytes(cells[0], int(levels), model, suite=suite)
-            card_basis = dict(method="one rank per card from a measured row", ranks=1, local_cells=cells[0])
+            # One rank alone on its card, of a member split over several cards: the rank ledger.  THE BREAKAGE IT
+            # PREVENTS (2026-11-25): a curve through one-card members and one failed rank priced a 2-card rank of
+            # the 15 km globe above the whole mesh on one card, and ranks under 655,362 columns up to 14 GiB low.
+            card_basis = dict(rank_ledger(cells[0], int(levels), suite=suite, owned_cells=owned_by_card[device][0]),
+                              ranks=1)
+            required[device] = mpas_rank_card_bytes(cells[0], int(levels), model, suite=suite,
+                                                    owned_cells=owned_by_card[device][0])
         else:
             required[device], card_basis = cotenant_card_bytes(cells, levels, model, suite)
         if basis is not None:
@@ -222,6 +235,14 @@ def _slice_multihost_admission(arguments, local_cells, devices):
     return list(local_cells[start:start + count]), tuple(specs[host_index].cards)
 
 
+def _several_hosts(arguments) -> bool:
+    """True when --hosts (or the multihost environment) spans more than one host."""
+    import os
+    from ..multihost import ENV_HOSTS, parse_hosts
+    hosts_text = getattr(arguments, "hosts", None) or os.environ.get(ENV_HOSTS)
+    return bool(hosts_text) and len(parse_hosts(hosts_text)) > 1
+
+
 def admit(arguments):
     """The MPAS rank gate.  A single context is priced with the suite the first gate priced
     (``arguments.native_admission_suite``, set by forecast_door.admit_native_device)."""
@@ -237,13 +258,15 @@ def admit(arguments):
         request = SimpleNamespace(grid=Path(getattr(arguments, "grid", None) or arguments.init),
                                   scratch=Path(arguments.out), cells=cells)
         options = request_options(arguments, request)
-        local_cells = [int(layout.n_local_cells) for layout in options["layouts"]]
+        # The real partition: every rank's local columns (halo included) and the columns it owns.
+        pairs = [(int(layout.n_local_cells), int(layout.n_owned_cells)) for layout in options["layouts"]]
         # Keep the exact proven layout for the run; do not build it twice.
         arguments.samehost_layouts = options["layouts_path"]
         arguments.samehost_part = options["part_path"]
-        local_cells, devices = _slice_multihost_admission(arguments, local_cells, devices)
+        pairs, devices = _slice_multihost_admission(arguments, pairs, devices)
+        local_cells, owned_cells = [pair[0] for pair in pairs], [pair[1] for pair in pairs]
     else:
-        local_cells = [cells]
+        local_cells = owned_cells = [cells]
     import cupy as cp
     profiles, memory = {}, {}
     for device in sorted(set(devices)):
@@ -263,11 +286,26 @@ def admit(arguments):
                     suite=(getattr(arguments, 'native_admission_suite', None)
                            or getattr(arguments, 'physics_suite', None)),
                     qualified=qualified_defaults(arguments),
-                    rollback_armed=bool(getattr(arguments, 'stop_on_refusal', False))))
-    record = {"route": "mpas", "levels": levels, "local_cells": local_cells,
+                    rollback_armed=bool(getattr(arguments, 'stop_on_refusal', False)),
+                    owned_cells=owned_cells,
+                    run_margin=None if named else getattr(arguments, 'memory_margin', None)))
+    record = {"route": "mpas", "levels": levels, "local_cells": local_cells, "owned_cells": owned_cells,
               "devices": list(devices), "required_bytes": required,
               "free_bytes": {device: value[0] for device, value in memory.items()},
               "card_pricing": pricing}
+    if named:
+        # The monotonic limiter's species a pass, chosen once here for every rank (speed_words.choose_limiter_width)
+        # and handed to them through this record (samehost_v842 / process_ranks_v842: round_sequence(width=...)),
+        # so every rank's round-E schedule agrees.  This route's prices do not follow the width: the rank ledger's
+        # rows and the co-tenant row carry the limiter's scratch inside their measured lines, each at the width its
+        # runs used, and no row was measured at two widths, so none says what a narrower pass saves.  The width
+        # stays today's 7 (or the words), and a run the ledger cannot hold is refused by the price below.
+        from ..speed_words import choose_limiter_width
+        record["limiter"] = choose_limiter_width(
+            [dict(device=device, free_bytes=memory[device][0], price=lambda width: None)
+             for device in sorted(set(devices))],
+            run_margin=getattr(arguments, 'memory_margin', None),
+            several_hosts=_several_hosts(arguments))
     record.update(backend='amd' if physical_amd else 'cuda',
                   qualified_capacity=not physical_amd,
                   capacity_trial=physical_amd,
@@ -279,17 +317,66 @@ def admit(arguments):
     import json
     (Path(arguments.out) / 'device-memory-admission.json').write_text(json.dumps(record, indent=2)+'\n')
     arguments.native_memory_admission = record
+    explicit = None if named else getattr(arguments, 'memory_margin', None)
     for device, need in required.items():
         free = memory[device][0]
         if need > free:
             raise ValueError(f"MPAS device admission: card {device} needs {need} bytes for its ranks "
                              f"(halos included){_pricing_words(pricing.get(device))}, but has {free} free; "
                              f"use more cards or a smaller mesh")
+        refusal = rank_margin_refusal(device, need, free, pricing.get(device), explicit)
+        if refusal:
+            raise ValueError(refusal)
+    record["memory_margin"] = margin_fraction(explicit)
+    record["memory_margin_explicit"] = explicit is not None
+    if explicit is not None and explicit < margin_fraction(None) and any(
+            (how or {}).get("method") == "rank ledger" for how in pricing.values()):
+        import sys
+        print(f"woof hex: WARNING: --memory-margin {explicit:g} is under the default {margin_fraction(None):g}: the "
+              "ranks may fill their cards to the top, returning cached blocks at every physics boundary; such a run "
+              "can die on its first extra product pass, history frame or physics step. More cards give it room.",
+              file=sys.stderr, flush=True)
+    tight = {device: how["comfortable_bytes"] for device, how in pricing.items()
+             if how.get("comfortable_bytes", 0) > memory[device][0]}
+    if tight:
+        # Admitted under its comfortable size: say so once, with the numbers.  The run does this by itself
+        # (device_memory_release returns cached blocks when a card has under a tenth of its memory free).
+        record["admitted_below_comfortable_bytes"] = tight
+        (Path(arguments.out) / 'device-memory-admission.json').write_text(json.dumps(record, indent=2)+'\n')
+        import sys
+        print("woof hex: MPAS device admission: " + "; ".join(
+            f"card {device} has {memory[device][0]} bytes free for a rank that would hold {comfortable} with room "
+            f"to spare and needs {required[device]}" for device, comfortable in sorted(tight.items()))
+            + ": the run returns cached work arrays at physics boundaries to fit", file=sys.stderr, flush=True)
     return record
 
 
+def rank_margin_refusal(device, need, free, how, explicit):
+    """The refusal of a rank priced by the rank ledger whose card lacks its price plus the door's margin, or None.
+
+    The one-card door keeps ROUTE_RUN_MARGIN over a run's peak; a rank keeps the same share over its ledger price
+    (rank_ledger.margin_fraction), and ``--memory-margin`` replaces it for both. Ranks priced as co-tenants of one
+    card carry their own margin and are not read here."""
+    if (how or {}).get("method") != "rank ledger":
+        return None
+    ask = with_margin(need, explicit)
+    if ask <= free:
+        return None
+    fraction = override_fraction(need, free)
+    words = (f"MPAS device admission: card {device}'s rank needs {need:,} bytes{_pricing_words(how)}, and the door "
+             f"keeps {margin_fraction(explicit):.0%} over a rank's price, so it asks {ask:,} free; the card has "
+             f"{free:,}. Use more cards (one rank a card)")
+    if explicit is None and fraction is not None:
+        words += (f", or pass the explicit override --memory-margin {fraction:g} (or less): the rank would fill its "
+                  "card, returning cached blocks at every physics boundary, and can die on its first extra product "
+                  "pass, history frame or physics step")
+    return words + "."
+
+
 def _pricing_words(how):
-    """The co-tenant price in words for a refusal ('' for one rank on the card)."""
+    """The co-tenant price or the rank ledger in words for a refusal ('' for one member alone on one card)."""
+    if how and how.get("method") == "rank ledger":
+        return f": {ledger_words(how)}"
     if not how or how.get("ranks", 1) < 2:
         return ""
     return (f" as {how['ranks']} co-tenant ranks on one card, {how['local_cells']:,} local columns: "

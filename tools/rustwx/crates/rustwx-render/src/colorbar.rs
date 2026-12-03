@@ -3,7 +3,7 @@ use crate::colormap::{LegendMode, LeveledColormap};
 use crate::presentation::ColorbarPresentation;
 use image::RgbaImage;
 
-/// Thin cool-gray frame for the colorbar: reads as a subtle divider rather
+/// Thin cool-gray frame for the colorbar — reads as a subtle divider rather
 /// than a hard black rule. Matches the "modern" look where the colorbar's
 /// color swatches are the main signal and chrome recedes.
 const COLORBAR_FRAME: Rgba = Rgba {
@@ -57,7 +57,7 @@ pub fn draw_colorbar(
     let x_end = (x + width).min(img.width());
     let y_end = (y + height).min(img.height());
 
-    // Hairline separators between swatches: light, partial alpha so they
+    // Hairline separators between swatches — light, partial alpha so they
     // only suggest boundaries instead of chopping the bar into stripes.
     let divider_color = if presentation.divider_color == Rgba::TRANSPARENT {
         COLORBAR_DIVIDER
@@ -89,7 +89,7 @@ pub fn draw_colorbar(
         }
     }
 
-    // Thin cool-gray outer frame: one pixel, muted slate instead of solid black.
+    // Thin cool-gray outer frame — one pixel, muted slate instead of solid black.
     let frame = if presentation.frame_color == Rgba::TRANSPARENT {
         COLORBAR_FRAME
     } else {
@@ -199,7 +199,7 @@ pub fn draw_vertical_colorbar(
 }
 
 /// The colorbar color at fractional position `rel` in `[0, 1]` (0 = the
-/// lowest legend level, 1 = the highest), exactly the per-pixel sampling
+/// lowest legend level, 1 = the highest) — exactly the per-pixel sampling
 /// [`draw_colorbar`]/[`draw_vertical_colorbar`] paint, exposed so external
 /// legend widgets reproduce the production colorbar's colors bit-for-bit.
 ///

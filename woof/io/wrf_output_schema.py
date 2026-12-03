@@ -1039,17 +1039,17 @@ PWP_OUTPUT_FIELDS = {
     'om_sini': WrfOutputField('OM_SINI', "f4", 'Z', 'salinity init', 'degree', "Registry.EM_COMMON:1348", wrf_history=False),
     'om_ml': WrfOutputField('OM_ML', "f4", '', 'om ml', 'm', "Registry.EM_COMMON:1346", wrf_history=True),
     "om_density": WrfOutputField("OM_DENSITY", "f4", "Z", "Ocean density; no WRF Registry counterpart", "kg m-3", "", wrf_history=False),
-    "om_active": WrfOutputField("OM_ACTIVE", "f4", "", "Complete ocean analysis coverage; one active zero prescribed", "1", "TC ocean coverage", wrf_history=False),
+    "om_active": WrfOutputField("OM_ACTIVE", "f4", "", "Complete ocean analysis coverage; one active zero prescribed; no WRF Registry counterpart", "1", "", wrf_history=False),
 }
 OCEAN_DIAGNOSTIC_FIELDS = {
     "ocean_sst": WrfOutputField("OCEAN_SST", "f4", "", "Prognostic ocean surface temperature; land and lakes missing; no WRF Registry counterpart", "K", "", wrf_history=False),
     "ocean_sst_change": WrfOutputField("OCEAN_SST_CHANGE", "f4", "", "Ocean surface temperature change from coupled initial state; no WRF Registry counterpart", "K", "", wrf_history=False),
-    'ocean_ohc26': WrfOutputField('OCEAN_OHC26', "f4", "", 'HEAT ABOVE 26 C IN SURFACE CONNECTED WARM LAYER; LOWER BOUND IF D26 CENSORED', 'kJ cm-2', "TC ocean diagnostics", wrf_history=False),
-    'ocean_d26': WrfOutputField('OCEAN_D26', "f4", "", 'FIRST DOWNWARD 26 C ISOTHERM; MISSING IF BELOW OCEAN COLUMN', 'm', "TC ocean diagnostics", wrf_history=False),
-    'ocean_ild': WrfOutputField('OCEAN_ILD', "f4", "", 'ISOTHERMAL LAYER DEPTH FROM 10 M AND 0.2 K THRESHOLD', 'm', "TC ocean diagnostics", wrf_history=False),
-    'ocean_mld': WrfOutputField('OCEAN_MLD', "f4", "", 'LAYER DEPTH FROM 10 M AND 0.03 KG M-3 MODEL DENSITY INCREASE', 'm', "TC ocean diagnostics", wrf_history=False),
-    'ocean_barrier_layer': WrfOutputField('OCEAN_BARRIER_LAYER', "f4", "", 'MAXIMUM OF ZERO AND ISOTHERMAL MINUS DENSITY LAYER DEPTH', 'm', "TC ocean diagnostics", wrf_history=False),
-    'ocean_d26_censored': WrfOutputField('OCEAN_D26_CENSORED', "f4", "", 'ONE IF 26 C ISOTHERM IS BELOW COLUMN; ZERO OTHERWISE', '1', "TC ocean diagnostics", wrf_history=False),
+    'ocean_ohc26': WrfOutputField('OCEAN_OHC26', "f4", "", 'HEAT ABOVE 26 C IN SURFACE CONNECTED WARM LAYER; LOWER BOUND IF D26 CENSORED; no WRF Registry counterpart', 'kJ cm-2', "", wrf_history=False),
+    'ocean_d26': WrfOutputField('OCEAN_D26', "f4", "", 'FIRST DOWNWARD 26 C ISOTHERM; MISSING IF BELOW OCEAN COLUMN; no WRF Registry counterpart', 'm', "", wrf_history=False),
+    'ocean_ild': WrfOutputField('OCEAN_ILD', "f4", "", 'ISOTHERMAL LAYER DEPTH FROM 10 M AND 0.2 K THRESHOLD; no WRF Registry counterpart', 'm', "", wrf_history=False),
+    'ocean_mld': WrfOutputField('OCEAN_MLD', "f4", "", 'LAYER DEPTH FROM 10 M AND 0.03 KG M-3 MODEL DENSITY INCREASE; no WRF Registry counterpart', 'm', "", wrf_history=False),
+    'ocean_barrier_layer': WrfOutputField('OCEAN_BARRIER_LAYER', "f4", "", 'MAXIMUM OF ZERO AND ISOTHERMAL MINUS DENSITY LAYER DEPTH; no WRF Registry counterpart', 'm', "", wrf_history=False),
+    'ocean_d26_censored': WrfOutputField('OCEAN_D26_CENSORED', "f4", "", 'ONE IF 26 C ISOTHERM IS BELOW COLUMN; ZERO OTHERWISE; no WRF Registry counterpart', '1', "", wrf_history=False),
 }
 
 TEMF_OUTPUT_FIELDS: dict[str, WrfOutputField] = {
@@ -2011,6 +2011,21 @@ for _key, (_external, _units) in _SEAICE_OUTPUT.items():
     _schema = WrfOutputField(_external, "f4", "",
                             f"{_external}; no WRF Registry counterpart", _units, "", False)
     SCHEME_OUTPUT_FIELDS[_key] = _schema
+    OUTPUT_FIELDS_BY_NETCDF_NAME[_external] = _schema
+    HISTORY_FIELDS_BY_NETCDF_NAME[_external] = _schema
+# The lake columns' 2-D history (woof.core.lake.LAKE_HISTORY), written only
+# under sf_lake_physics = 1.
+from woof.core.lake import LAKE_HISTORY as _LAKE_HISTORY
+#: The four that ARE WRF Registry state (package simple_lake); the other
+#: three say "no WRF Registry counterpart" in their descriptions.
+_LAKE_REGISTRY = {"LAKEDEPTH2D": "WRF v4.6.1 Registry/registry.lake:4",
+                  "SNOWDP2D": "WRF v4.6.1 Registry/registry.lake:6",
+                  "H2OSNO2D": "WRF v4.6.1 Registry/registry.lake:7",
+                  "T_GRND2D": "WRF v4.6.1 Registry/registry.lake:9"}
+for _external, (_description, _units) in _LAKE_HISTORY.items():
+    _schema = WrfOutputField(_external, "f4", "", _description, _units,
+                             _LAKE_REGISTRY.get(_external, ""), False)
+    SCHEME_OUTPUT_FIELDS[_external.lower()] = _schema
     OUTPUT_FIELDS_BY_NETCDF_NAME[_external] = _schema
     HISTORY_FIELDS_BY_NETCDF_NAME[_external] = _schema
 

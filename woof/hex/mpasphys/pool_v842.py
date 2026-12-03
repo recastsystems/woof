@@ -25,6 +25,8 @@ _ENTITY = {"nCells", "nEdges", "nVertices"}
 # Payload digests this process has computed, keyed by the file's stat identity (see NativePoolHydration).
 _VERIFIED_DIGESTS: dict[tuple, str] = {}
 _VERIFIED_LOCK = __import__("threading").Lock()
+#: Payload files being hashed now, by the same stat identity: identity -> Future of the digest.
+_HASHING: dict = {}
 # Bytes of payload read ahead of the serial native copies in populate().
 _PREFETCH_BYTES = 8 << 30
 
@@ -127,6 +129,29 @@ def active_packages(config: DriverConfig, configs: Mapping[str, Any]) -> set[str
     return packages
 
 
+class MissingInputDimensions(KeyError, ValueError):
+    """Registry dimensions an active field needs that none of the run's files carries, by name.
+
+    THE BREAKAGE THIS PREVENTS (hrrrv5, x1.40962, 2026-11-30): a start built by hex's own init with
+    ``--land-surface ruc`` carries no nlcat or nscat, which the RRFS Registry's sfc_input.landusef and
+    sfc_input.soilf (package lsm_ruc_in) read from the start files; the layout stopped on a bare
+    ``KeyError: 'nscat'`` after card admission and the 999 MB table fetch.  ``missing`` maps each absent
+    dimension to the (pool, field) pairs that need it; ``read_by`` maps each such field to the input streams
+    that list it (or its pool).  A KeyError too, so a caller that caught the old error still catches it.
+    """
+
+    def __init__(self, missing: Mapping[str, list[tuple[str, str]]],
+                 read_by: Mapping[tuple[str, str], list[str]]):
+        self.missing = {d: list(fields) for d, fields in missing.items()}
+        self.read_by = dict(read_by)
+        super().__init__(", ".join(sorted(self.missing)))
+
+    def __str__(self) -> str:
+        parts = [f"{d} (needed by {', '.join(f'{p}.{n}' for p, n in fields)})"
+                 for d, fields in sorted(self.missing.items())]
+        return "the run's files carry no Registry dimension " + "; ".join(parts)
+
+
 class RegistryLayout:
     """Complete active field metadata; Registry.xml:1360-4020."""
 
@@ -204,6 +229,7 @@ class RegistryLayout:
         self.fields = []
         self.indices = {}
         self.pools = {s.get("name_in_code", s.get("name")) for s in self.root.findall("./var_struct")}
+        gaps: dict[str, list[str]] = {}
         for struct in self.root.findall("./var_struct"):
             pool = struct.get("name")
             if not self.enabled(struct):
@@ -242,12 +268,25 @@ class RegistryLayout:
                 if row["kind"] == "character" and dims:
                     raise ValueError(f"native ABI lacks character array {pool}.{row['name']}")
                 row.update(dimensions=dims, components=components)
+                absent = [d for d in dims if d not in self.dimensions]
+                for d in absent:
+                    gaps.setdefault(d, []).append((pool, row["name"]))
+                if absent:
+                    continue
                 row["shape"] = [self.dimensions[d] + int(d in _ENTITY) for d in dims]
                 # gen_inc.c:1286-1292,1709-1715 uses missing_value as the
                 # allocation default when no default_value is specified.
                 row["initial"] = row.get("default_value", row.get("missing_value", ""))
                 row["required"] = False
                 self.fields.append(row)
+        if gaps:
+            readers = {}
+            for stream in self.root.findall("./streams/stream"):
+                if "input" in (stream.get("type") or "").split(";"):
+                    for member in stream:
+                        readers.setdefault(member.get("name"), []).append(stream.get("name"))
+            raise MissingInputDimensions(gaps, {(p, n): [*readers.get(n, ()), *readers.get(p, ())]
+                                                for fields in gaps.values() for p, n in fields})
 
     def enabled(self, element: ET.Element) -> bool:
         """Package OR selection; Registry.xml:1705-1747."""
@@ -331,7 +370,7 @@ class NativePoolHydration:
         # pieces on worker threads (hashlib releases the GIL); the checks and their order are unchanged, so
         # the first failing field is still the one reported.
         import os
-        from concurrent.futures import ThreadPoolExecutor
+        from concurrent.futures import Future, ThreadPoolExecutor
 
         def digest(path):
             # A file this process already hashed is not hashed again while its stat identity (device,
@@ -342,14 +381,34 @@ class NativePoolHydration:
             info = os.stat(path)
             identity = (os.path.realpath(path), info.st_dev, info.st_ino, info.st_size,
                         info.st_mtime_ns, info.st_ctime_ns)
+            # A file another thread is hashing right now is waited for, not hashed a second time.  THE COST
+            # THIS REMOVES (15 km globe on four same-host ranks, 26 Nov 2026): the payload projection's
+            # hydration (its side thread) and the global inputs' hydration (the main thread) start within the
+            # same second, so neither found the other's digests and both hashed all 30 GB of the payload at
+            # once, on the cores the rest of the preparation needed.  The waiter takes the digest of the same
+            # stat identity, which is what it would have found a moment later.
             with _VERIFIED_LOCK:
                 known = _VERIFIED_DIGESTS.get(identity)
-            if known is not None:
-                return known
-            with open(path, "rb") as handle:
-                value = hashlib.file_digest(handle, "sha256").hexdigest()
+                if known is not None:
+                    return known
+                running = _HASHING.get(identity)
+                mine = running is None
+                if mine:
+                    running = _HASHING[identity] = Future()
+            if not mine:
+                return running.result()
+            try:
+                with open(path, "rb") as handle:
+                    value = hashlib.file_digest(handle, "sha256").hexdigest()
+            except BaseException as error:
+                with _VERIFIED_LOCK:
+                    _HASHING.pop(identity, None)
+                running.set_exception(error)
+                raise
             with _VERIFIED_LOCK:
                 _VERIFIED_DIGESTS[identity] = value
+                _HASHING.pop(identity, None)
+            running.set_result(value)
             return value
 
         # The FIRST Registry-order refusal is the one reported, whichever check it is: a metadata or fill

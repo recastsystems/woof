@@ -1,0 +1,1803 @@
+{
+ "kernel": "gf_mpas_pack_inputs",
+ "engine": "hex",
+ "file": "tree/src/hexcore/mpasphys/gf_mpas_v842.py (cuda_source)",
+ "route": "generated: forward _SCHEME_SOURCE re-typed over GF_AF (TL) / GF_AR (taped reverse) by tree/ad/phys/grell_freitas/gen/gen_gf.py",
+ "mode": "exact executed-branch linearisation along the recorded path",
+ "forward_source_sha256": "3a216a4836c44480135e37c30c18929817a142891dbf31e9f510555da9553b52",
+ "upstream_pin_sha256": "b63086afc7f7213d1ec04de13a2b4a77dde718167c22304a030741da05fb5baf",
+ "license_notice": "Apache-2.0 (derivative wrapper); upstream MPAS-Model v8.4.2 physics_wrf/module_cu_gf.mpas.F under the WRF public-domain notice and MPAS-Model (LANS/UCAR) notice (see tree/NOTICE sections 1 and 3).",
+ "precision": "partials and accumulations in binary64 from binary32 primal words, rounded once on store (+0.0)",
+ "primal": "trajectory = pre-launch primal state; entries never write primal words",
+ "tape": null,
+ "args": [
+  {
+   "name": "n",
+   "dtype": "i32",
+   "pointer_depth": 0,
+   "role": "const",
+   "field_id": 0,
+   "shape": "[]",
+   "active": false,
+   "inactive_reason": "launch scalar",
+   "overwrite": "none",
+   "alias_group": null,
+   "weight": "none"
+  },
+  {
+   "name": "nz",
+   "dtype": "i32",
+   "pointer_depth": 0,
+   "role": "const",
+   "field_id": 0,
+   "shape": "[]",
+   "active": false,
+   "inactive_reason": "launch scalar",
+   "overwrite": "none",
+   "alias_group": null,
+   "weight": "none"
+  },
+  {
+   "name": "u",
+   "dtype": "f32",
+   "pointer_depth": 1,
+   "role": "in",
+   "field_id": 1,
+   "shape": "[n*nz]",
+   "active": true,
+   "inactive_reason": null,
+   "overwrite": "none",
+   "alias_group": null,
+   "weight": "none"
+  },
+  {
+   "name": "u_k",
+   "dtype": "i64",
+   "pointer_depth": 0,
+   "role": "const",
+   "field_id": 0,
+   "shape": "[]",
+   "active": false,
+   "inactive_reason": "level element stride",
+   "overwrite": "none",
+   "alias_group": null,
+   "weight": "none"
+  },
+  {
+   "name": "u_c",
+   "dtype": "i64",
+   "pointer_depth": 0,
+   "role": "const",
+   "field_id": 0,
+   "shape": "[]",
+   "active": false,
+   "inactive_reason": "column element stride",
+   "overwrite": "none",
+   "alias_group": null,
+   "weight": "none"
+  },
+  {
+   "name": "v",
+   "dtype": "f32",
+   "pointer_depth": 1,
+   "role": "in",
+   "field_id": 2,
+   "shape": "[n*nz]",
+   "active": true,
+   "inactive_reason": null,
+   "overwrite": "none",
+   "alias_group": null,
+   "weight": "none"
+  },
+  {
+   "name": "v_k",
+   "dtype": "i64",
+   "pointer_depth": 0,
+   "role": "const",
+   "field_id": 0,
+   "shape": "[]",
+   "active": false,
+   "inactive_reason": "level element stride",
+   "overwrite": "none",
+   "alias_group": null,
+   "weight": "none"
+  },
+  {
+   "name": "v_c",
+   "dtype": "i64",
+   "pointer_depth": 0,
+   "role": "const",
+   "field_id": 0,
+   "shape": "[]",
+   "active": false,
+   "inactive_reason": "column element stride",
+   "overwrite": "none",
+   "alias_group": null,
+   "weight": "none"
+  },
+  {
+   "name": "w",
+   "dtype": "f32",
+   "pointer_depth": 1,
+   "role": "in",
+   "field_id": 3,
+   "shape": "[n*nz]",
+   "active": true,
+   "inactive_reason": null,
+   "overwrite": "none",
+   "alias_group": null,
+   "weight": "none"
+  },
+  {
+   "name": "w_k",
+   "dtype": "i64",
+   "pointer_depth": 0,
+   "role": "const",
+   "field_id": 0,
+   "shape": "[]",
+   "active": false,
+   "inactive_reason": "level element stride",
+   "overwrite": "none",
+   "alias_group": null,
+   "weight": "none"
+  },
+  {
+   "name": "w_c",
+   "dtype": "i64",
+   "pointer_depth": 0,
+   "role": "const",
+   "field_id": 0,
+   "shape": "[]",
+   "active": false,
+   "inactive_reason": "column element stride",
+   "overwrite": "none",
+   "alias_group": null,
+   "weight": "none"
+  },
+  {
+   "name": "t",
+   "dtype": "f32",
+   "pointer_depth": 1,
+   "role": "in",
+   "field_id": 4,
+   "shape": "[n*nz]",
+   "active": true,
+   "inactive_reason": null,
+   "overwrite": "none",
+   "alias_group": null,
+   "weight": "none"
+  },
+  {
+   "name": "t_k",
+   "dtype": "i64",
+   "pointer_depth": 0,
+   "role": "const",
+   "field_id": 0,
+   "shape": "[]",
+   "active": false,
+   "inactive_reason": "level element stride",
+   "overwrite": "none",
+   "alias_group": null,
+   "weight": "none"
+  },
+  {
+   "name": "t_c",
+   "dtype": "i64",
+   "pointer_depth": 0,
+   "role": "const",
+   "field_id": 0,
+   "shape": "[]",
+   "active": false,
+   "inactive_reason": "column element stride",
+   "overwrite": "none",
+   "alias_group": null,
+   "weight": "none"
+  },
+  {
+   "name": "q",
+   "dtype": "f32",
+   "pointer_depth": 1,
+   "role": "in",
+   "field_id": 5,
+   "shape": "[n*nz]",
+   "active": true,
+   "inactive_reason": null,
+   "overwrite": "none",
+   "alias_group": null,
+   "weight": "none"
+  },
+  {
+   "name": "q_k",
+   "dtype": "i64",
+   "pointer_depth": 0,
+   "role": "const",
+   "field_id": 0,
+   "shape": "[]",
+   "active": false,
+   "inactive_reason": "level element stride",
+   "overwrite": "none",
+   "alias_group": null,
+   "weight": "none"
+  },
+  {
+   "name": "q_c",
+   "dtype": "i64",
+   "pointer_depth": 0,
+   "role": "const",
+   "field_id": 0,
+   "shape": "[]",
+   "active": false,
+   "inactive_reason": "column element stride",
+   "overwrite": "none",
+   "alias_group": null,
+   "weight": "none"
+  },
+  {
+   "name": "p",
+   "dtype": "f32",
+   "pointer_depth": 1,
+   "role": "in",
+   "field_id": 6,
+   "shape": "[n*nz]",
+   "active": true,
+   "inactive_reason": null,
+   "overwrite": "none",
+   "alias_group": null,
+   "weight": "none"
+  },
+  {
+   "name": "p_k",
+   "dtype": "i64",
+   "pointer_depth": 0,
+   "role": "const",
+   "field_id": 0,
+   "shape": "[]",
+   "active": false,
+   "inactive_reason": "level element stride",
+   "overwrite": "none",
+   "alias_group": null,
+   "weight": "none"
+  },
+  {
+   "name": "p_c",
+   "dtype": "i64",
+   "pointer_depth": 0,
+   "role": "const",
+   "field_id": 0,
+   "shape": "[]",
+   "active": false,
+   "inactive_reason": "column element stride",
+   "overwrite": "none",
+   "alias_group": null,
+   "weight": "none"
+  },
+  {
+   "name": "pi",
+   "dtype": "f32",
+   "pointer_depth": 1,
+   "role": "in",
+   "field_id": 7,
+   "shape": "[n*nz]",
+   "active": true,
+   "inactive_reason": null,
+   "overwrite": "none",
+   "alias_group": null,
+   "weight": "none"
+  },
+  {
+   "name": "pi_k",
+   "dtype": "i64",
+   "pointer_depth": 0,
+   "role": "const",
+   "field_id": 0,
+   "shape": "[]",
+   "active": false,
+   "inactive_reason": "level element stride",
+   "overwrite": "none",
+   "alias_group": null,
+   "weight": "none"
+  },
+  {
+   "name": "pi_c",
+   "dtype": "i64",
+   "pointer_depth": 0,
+   "role": "const",
+   "field_id": 0,
+   "shape": "[]",
+   "active": false,
+   "inactive_reason": "column element stride",
+   "overwrite": "none",
+   "alias_group": null,
+   "weight": "none"
+  },
+  {
+   "name": "rho",
+   "dtype": "f32",
+   "pointer_depth": 1,
+   "role": "in",
+   "field_id": 8,
+   "shape": "[n*nz]",
+   "active": true,
+   "inactive_reason": null,
+   "overwrite": "none",
+   "alias_group": null,
+   "weight": "none"
+  },
+  {
+   "name": "rho_k",
+   "dtype": "i64",
+   "pointer_depth": 0,
+   "role": "const",
+   "field_id": 0,
+   "shape": "[]",
+   "active": false,
+   "inactive_reason": "level element stride",
+   "overwrite": "none",
+   "alias_group": null,
+   "weight": "none"
+  },
+  {
+   "name": "rho_c",
+   "dtype": "i64",
+   "pointer_depth": 0,
+   "role": "const",
+   "field_id": 0,
+   "shape": "[]",
+   "active": false,
+   "inactive_reason": "column element stride",
+   "overwrite": "none",
+   "alias_group": null,
+   "weight": "none"
+  },
+  {
+   "name": "dz8w",
+   "dtype": "f32",
+   "pointer_depth": 1,
+   "role": "in",
+   "field_id": 9,
+   "shape": "[n*nz]",
+   "active": true,
+   "inactive_reason": null,
+   "overwrite": "none",
+   "alias_group": null,
+   "weight": "none"
+  },
+  {
+   "name": "dz8w_k",
+   "dtype": "i64",
+   "pointer_depth": 0,
+   "role": "const",
+   "field_id": 0,
+   "shape": "[]",
+   "active": false,
+   "inactive_reason": "level element stride",
+   "overwrite": "none",
+   "alias_group": null,
+   "weight": "none"
+  },
+  {
+   "name": "dz8w_c",
+   "dtype": "i64",
+   "pointer_depth": 0,
+   "role": "const",
+   "field_id": 0,
+   "shape": "[]",
+   "active": false,
+   "inactive_reason": "column element stride",
+   "overwrite": "none",
+   "alias_group": null,
+   "weight": "none"
+  },
+  {
+   "name": "p8w",
+   "dtype": "f32",
+   "pointer_depth": 1,
+   "role": "in",
+   "field_id": 10,
+   "shape": "[n*nz]",
+   "active": true,
+   "inactive_reason": null,
+   "overwrite": "none",
+   "alias_group": null,
+   "weight": "none"
+  },
+  {
+   "name": "p8w_k",
+   "dtype": "i64",
+   "pointer_depth": 0,
+   "role": "const",
+   "field_id": 0,
+   "shape": "[]",
+   "active": false,
+   "inactive_reason": "level element stride",
+   "overwrite": "none",
+   "alias_group": null,
+   "weight": "none"
+  },
+  {
+   "name": "p8w_c",
+   "dtype": "i64",
+   "pointer_depth": 0,
+   "role": "const",
+   "field_id": 0,
+   "shape": "[]",
+   "active": false,
+   "inactive_reason": "column element stride",
+   "overwrite": "none",
+   "alias_group": null,
+   "weight": "none"
+  },
+  {
+   "name": "rthdynten",
+   "dtype": "f32",
+   "pointer_depth": 1,
+   "role": "in",
+   "field_id": 11,
+   "shape": "[n*nz]",
+   "active": true,
+   "inactive_reason": null,
+   "overwrite": "none",
+   "alias_group": null,
+   "weight": "none"
+  },
+  {
+   "name": "rthdynten_k",
+   "dtype": "i64",
+   "pointer_depth": 0,
+   "role": "const",
+   "field_id": 0,
+   "shape": "[]",
+   "active": false,
+   "inactive_reason": "level element stride",
+   "overwrite": "none",
+   "alias_group": null,
+   "weight": "none"
+  },
+  {
+   "name": "rthdynten_c",
+   "dtype": "i64",
+   "pointer_depth": 0,
+   "role": "const",
+   "field_id": 0,
+   "shape": "[]",
+   "active": false,
+   "inactive_reason": "column element stride",
+   "overwrite": "none",
+   "alias_group": null,
+   "weight": "none"
+  },
+  {
+   "name": "rqvdynten",
+   "dtype": "f32",
+   "pointer_depth": 1,
+   "role": "in",
+   "field_id": 12,
+   "shape": "[n*nz]",
+   "active": true,
+   "inactive_reason": null,
+   "overwrite": "none",
+   "alias_group": null,
+   "weight": "none"
+  },
+  {
+   "name": "rqvdynten_k",
+   "dtype": "i64",
+   "pointer_depth": 0,
+   "role": "const",
+   "field_id": 0,
+   "shape": "[]",
+   "active": false,
+   "inactive_reason": "level element stride",
+   "overwrite": "none",
+   "alias_group": null,
+   "weight": "none"
+  },
+  {
+   "name": "rqvdynten_c",
+   "dtype": "i64",
+   "pointer_depth": 0,
+   "role": "const",
+   "field_id": 0,
+   "shape": "[]",
+   "active": false,
+   "inactive_reason": "column element stride",
+   "overwrite": "none",
+   "alias_group": null,
+   "weight": "none"
+  },
+  {
+   "name": "lw",
+   "dtype": "f32",
+   "pointer_depth": 1,
+   "role": "in",
+   "field_id": 13,
+   "shape": "[n*nz]",
+   "active": true,
+   "inactive_reason": null,
+   "overwrite": "none",
+   "alias_group": null,
+   "weight": "none"
+  },
+  {
+   "name": "lw_k",
+   "dtype": "i64",
+   "pointer_depth": 0,
+   "role": "const",
+   "field_id": 0,
+   "shape": "[]",
+   "active": false,
+   "inactive_reason": "level element stride",
+   "overwrite": "none",
+   "alias_group": null,
+   "weight": "none"
+  },
+  {
+   "name": "lw_c",
+   "dtype": "i64",
+   "pointer_depth": 0,
+   "role": "const",
+   "field_id": 0,
+   "shape": "[]",
+   "active": false,
+   "inactive_reason": "column element stride",
+   "overwrite": "none",
+   "alias_group": null,
+   "weight": "none"
+  },
+  {
+   "name": "sw",
+   "dtype": "f32",
+   "pointer_depth": 1,
+   "role": "in",
+   "field_id": 14,
+   "shape": "[n*nz]",
+   "active": true,
+   "inactive_reason": null,
+   "overwrite": "none",
+   "alias_group": null,
+   "weight": "none"
+  },
+  {
+   "name": "sw_k",
+   "dtype": "i64",
+   "pointer_depth": 0,
+   "role": "const",
+   "field_id": 0,
+   "shape": "[]",
+   "active": false,
+   "inactive_reason": "level element stride",
+   "overwrite": "none",
+   "alias_group": null,
+   "weight": "none"
+  },
+  {
+   "name": "sw_c",
+   "dtype": "i64",
+   "pointer_depth": 0,
+   "role": "const",
+   "field_id": 0,
+   "shape": "[]",
+   "active": false,
+   "inactive_reason": "column element stride",
+   "overwrite": "none",
+   "alias_group": null,
+   "weight": "none"
+  },
+  {
+   "name": "rthblten",
+   "dtype": "f32",
+   "pointer_depth": 1,
+   "role": "in",
+   "field_id": 15,
+   "shape": "[n*nz]",
+   "active": true,
+   "inactive_reason": null,
+   "overwrite": "none",
+   "alias_group": null,
+   "weight": "none"
+  },
+  {
+   "name": "rthblten_k",
+   "dtype": "i64",
+   "pointer_depth": 0,
+   "role": "const",
+   "field_id": 0,
+   "shape": "[]",
+   "active": false,
+   "inactive_reason": "level element stride",
+   "overwrite": "none",
+   "alias_group": null,
+   "weight": "none"
+  },
+  {
+   "name": "rthblten_c",
+   "dtype": "i64",
+   "pointer_depth": 0,
+   "role": "const",
+   "field_id": 0,
+   "shape": "[]",
+   "active": false,
+   "inactive_reason": "column element stride",
+   "overwrite": "none",
+   "alias_group": null,
+   "weight": "none"
+  },
+  {
+   "name": "rqvblten",
+   "dtype": "f32",
+   "pointer_depth": 1,
+   "role": "in",
+   "field_id": 16,
+   "shape": "[n*nz]",
+   "active": true,
+   "inactive_reason": null,
+   "overwrite": "none",
+   "alias_group": null,
+   "weight": "none"
+  },
+  {
+   "name": "rqvblten_k",
+   "dtype": "i64",
+   "pointer_depth": 0,
+   "role": "const",
+   "field_id": 0,
+   "shape": "[]",
+   "active": false,
+   "inactive_reason": "level element stride",
+   "overwrite": "none",
+   "alias_group": null,
+   "weight": "none"
+  },
+  {
+   "name": "rqvblten_c",
+   "dtype": "i64",
+   "pointer_depth": 0,
+   "role": "const",
+   "field_id": 0,
+   "shape": "[]",
+   "active": false,
+   "inactive_reason": "column element stride",
+   "overwrite": "none",
+   "alias_group": null,
+   "weight": "none"
+  },
+  {
+   "name": "ht",
+   "dtype": "f32",
+   "pointer_depth": 1,
+   "role": "in",
+   "field_id": 17,
+   "shape": "[n]",
+   "active": true,
+   "inactive_reason": null,
+   "overwrite": "none",
+   "alias_group": null,
+   "weight": "none"
+  },
+  {
+   "name": "ht_c",
+   "dtype": "i64",
+   "pointer_depth": 0,
+   "role": "const",
+   "field_id": 0,
+   "shape": "[]",
+   "active": false,
+   "inactive_reason": "column element stride",
+   "overwrite": "none",
+   "alias_group": null,
+   "weight": "none"
+  },
+  {
+   "name": "hfx",
+   "dtype": "f32",
+   "pointer_depth": 1,
+   "role": "in",
+   "field_id": 18,
+   "shape": "[n]",
+   "active": true,
+   "inactive_reason": null,
+   "overwrite": "none",
+   "alias_group": null,
+   "weight": "none"
+  },
+  {
+   "name": "hfx_c",
+   "dtype": "i64",
+   "pointer_depth": 0,
+   "role": "const",
+   "field_id": 0,
+   "shape": "[]",
+   "active": false,
+   "inactive_reason": "column element stride",
+   "overwrite": "none",
+   "alias_group": null,
+   "weight": "none"
+  },
+  {
+   "name": "qfx",
+   "dtype": "f32",
+   "pointer_depth": 1,
+   "role": "in",
+   "field_id": 19,
+   "shape": "[n]",
+   "active": true,
+   "inactive_reason": null,
+   "overwrite": "none",
+   "alias_group": null,
+   "weight": "none"
+  },
+  {
+   "name": "qfx_c",
+   "dtype": "i64",
+   "pointer_depth": 0,
+   "role": "const",
+   "field_id": 0,
+   "shape": "[]",
+   "active": false,
+   "inactive_reason": "column element stride",
+   "overwrite": "none",
+   "alias_group": null,
+   "weight": "none"
+  },
+  {
+   "name": "xland",
+   "dtype": "f32",
+   "pointer_depth": 1,
+   "role": "in",
+   "field_id": 20,
+   "shape": "[n]",
+   "active": true,
+   "inactive_reason": null,
+   "overwrite": "none",
+   "alias_group": null,
+   "weight": "none"
+  },
+  {
+   "name": "xland_c",
+   "dtype": "i64",
+   "pointer_depth": 0,
+   "role": "const",
+   "field_id": 0,
+   "shape": "[]",
+   "active": false,
+   "inactive_reason": "column element stride",
+   "overwrite": "none",
+   "alias_group": null,
+   "weight": "none"
+  },
+  {
+   "name": "gsw",
+   "dtype": "f32",
+   "pointer_depth": 1,
+   "role": "in",
+   "field_id": 21,
+   "shape": "[n]",
+   "active": true,
+   "inactive_reason": null,
+   "overwrite": "none",
+   "alias_group": null,
+   "weight": "none"
+  },
+  {
+   "name": "gsw_c",
+   "dtype": "i64",
+   "pointer_depth": 0,
+   "role": "const",
+   "field_id": 0,
+   "shape": "[]",
+   "active": false,
+   "inactive_reason": "column element stride",
+   "overwrite": "none",
+   "alias_group": null,
+   "weight": "none"
+  },
+  {
+   "name": "density",
+   "dtype": "f32",
+   "pointer_depth": 1,
+   "role": "in",
+   "field_id": 0,
+   "shape": "[n]",
+   "active": false,
+   "inactive_reason": "fixed mesh geometry",
+   "overwrite": "none",
+   "alias_group": null,
+   "weight": "none"
+  },
+  {
+   "name": "density_c",
+   "dtype": "i64",
+   "pointer_depth": 0,
+   "role": "const",
+   "field_id": 0,
+   "shape": "[]",
+   "active": false,
+   "inactive_reason": "column element stride",
+   "overwrite": "none",
+   "alias_group": null,
+   "weight": "none"
+  },
+  {
+   "name": "area",
+   "dtype": "f32",
+   "pointer_depth": 1,
+   "role": "in",
+   "field_id": 0,
+   "shape": "[n]",
+   "active": false,
+   "inactive_reason": "fixed mesh geometry",
+   "overwrite": "none",
+   "alias_group": null,
+   "weight": "none"
+  },
+  {
+   "name": "area_c",
+   "dtype": "i64",
+   "pointer_depth": 0,
+   "role": "const",
+   "field_id": 0,
+   "shape": "[]",
+   "active": false,
+   "inactive_reason": "column element stride",
+   "overwrite": "none",
+   "alias_group": null,
+   "weight": "none"
+  },
+  {
+   "name": "len_disp",
+   "dtype": "f32",
+   "pointer_depth": 0,
+   "role": "const",
+   "field_id": 0,
+   "shape": "[]",
+   "active": false,
+   "inactive_reason": "fixed mesh spacing",
+   "overwrite": "none",
+   "alias_group": null,
+   "weight": "none"
+  },
+  {
+   "name": "dt",
+   "dtype": "f32",
+   "pointer_depth": 0,
+   "role": "const",
+   "field_id": 0,
+   "shape": "[]",
+   "active": false,
+   "inactive_reason": "fixed time step",
+   "overwrite": "none",
+   "alias_group": null,
+   "weight": "none"
+  },
+  {
+   "name": "levels",
+   "dtype": "f32",
+   "pointer_depth": 1,
+   "role": "out",
+   "field_id": 22,
+   "shape": "[n*15*nz]",
+   "active": true,
+   "inactive_reason": null,
+   "overwrite": "full",
+   "alias_group": null,
+   "weight": "none"
+  },
+  {
+   "name": "surface",
+   "dtype": "f32",
+   "pointer_depth": 1,
+   "role": "out",
+   "field_id": 23,
+   "shape": "[n*8]",
+   "active": true,
+   "inactive_reason": null,
+   "overwrite": "full",
+   "alias_group": null,
+   "weight": "none"
+  },
+  {
+   "name": "lanes",
+   "dtype": "i32",
+   "pointer_depth": 0,
+   "role": "const",
+   "field_id": 0,
+   "shape": "[]",
+   "active": false,
+   "inactive_reason": "lane layout flag",
+   "overwrite": "none",
+   "alias_group": null,
+   "weight": "none"
+  },
+  {
+   "name": "position",
+   "dtype": "i32",
+   "pointer_depth": 1,
+   "role": "in",
+   "field_id": 0,
+   "shape": "[n]",
+   "active": false,
+   "inactive_reason": "column permutation",
+   "overwrite": "none",
+   "alias_group": null,
+   "weight": "none"
+  }
+ ],
+ "branches": [],
+ "launch_abi": {
+  "schema": "ad.entry/v1",
+  "launch_order": {
+   "tl": [
+    "tl"
+   ],
+   "ad": [
+    "ad"
+   ]
+  },
+  "entries": {
+   "tl": {
+    "function": "gf_mpas_pack_inputs__tl",
+    "geometry": "forward",
+    "args": [
+     {
+      "bind": "scalar",
+      "arg": "n"
+     },
+     {
+      "bind": "scalar",
+      "arg": "nz"
+     },
+     {
+      "bind": "primal",
+      "arg": "u"
+     },
+     {
+      "bind": "scalar",
+      "arg": "u_k"
+     },
+     {
+      "bind": "scalar",
+      "arg": "u_c"
+     },
+     {
+      "bind": "primal",
+      "arg": "v"
+     },
+     {
+      "bind": "scalar",
+      "arg": "v_k"
+     },
+     {
+      "bind": "scalar",
+      "arg": "v_c"
+     },
+     {
+      "bind": "primal",
+      "arg": "w"
+     },
+     {
+      "bind": "scalar",
+      "arg": "w_k"
+     },
+     {
+      "bind": "scalar",
+      "arg": "w_c"
+     },
+     {
+      "bind": "primal",
+      "arg": "t"
+     },
+     {
+      "bind": "scalar",
+      "arg": "t_k"
+     },
+     {
+      "bind": "scalar",
+      "arg": "t_c"
+     },
+     {
+      "bind": "primal",
+      "arg": "q"
+     },
+     {
+      "bind": "scalar",
+      "arg": "q_k"
+     },
+     {
+      "bind": "scalar",
+      "arg": "q_c"
+     },
+     {
+      "bind": "primal",
+      "arg": "p"
+     },
+     {
+      "bind": "scalar",
+      "arg": "p_k"
+     },
+     {
+      "bind": "scalar",
+      "arg": "p_c"
+     },
+     {
+      "bind": "primal",
+      "arg": "pi"
+     },
+     {
+      "bind": "scalar",
+      "arg": "pi_k"
+     },
+     {
+      "bind": "scalar",
+      "arg": "pi_c"
+     },
+     {
+      "bind": "primal",
+      "arg": "rho"
+     },
+     {
+      "bind": "scalar",
+      "arg": "rho_k"
+     },
+     {
+      "bind": "scalar",
+      "arg": "rho_c"
+     },
+     {
+      "bind": "primal",
+      "arg": "dz8w"
+     },
+     {
+      "bind": "scalar",
+      "arg": "dz8w_k"
+     },
+     {
+      "bind": "scalar",
+      "arg": "dz8w_c"
+     },
+     {
+      "bind": "primal",
+      "arg": "p8w"
+     },
+     {
+      "bind": "scalar",
+      "arg": "p8w_k"
+     },
+     {
+      "bind": "scalar",
+      "arg": "p8w_c"
+     },
+     {
+      "bind": "primal",
+      "arg": "rthdynten"
+     },
+     {
+      "bind": "scalar",
+      "arg": "rthdynten_k"
+     },
+     {
+      "bind": "scalar",
+      "arg": "rthdynten_c"
+     },
+     {
+      "bind": "primal",
+      "arg": "rqvdynten"
+     },
+     {
+      "bind": "scalar",
+      "arg": "rqvdynten_k"
+     },
+     {
+      "bind": "scalar",
+      "arg": "rqvdynten_c"
+     },
+     {
+      "bind": "primal",
+      "arg": "lw"
+     },
+     {
+      "bind": "scalar",
+      "arg": "lw_k"
+     },
+     {
+      "bind": "scalar",
+      "arg": "lw_c"
+     },
+     {
+      "bind": "primal",
+      "arg": "sw"
+     },
+     {
+      "bind": "scalar",
+      "arg": "sw_k"
+     },
+     {
+      "bind": "scalar",
+      "arg": "sw_c"
+     },
+     {
+      "bind": "primal",
+      "arg": "rthblten"
+     },
+     {
+      "bind": "scalar",
+      "arg": "rthblten_k"
+     },
+     {
+      "bind": "scalar",
+      "arg": "rthblten_c"
+     },
+     {
+      "bind": "primal",
+      "arg": "rqvblten"
+     },
+     {
+      "bind": "scalar",
+      "arg": "rqvblten_k"
+     },
+     {
+      "bind": "scalar",
+      "arg": "rqvblten_c"
+     },
+     {
+      "bind": "primal",
+      "arg": "ht"
+     },
+     {
+      "bind": "scalar",
+      "arg": "ht_c"
+     },
+     {
+      "bind": "primal",
+      "arg": "hfx"
+     },
+     {
+      "bind": "scalar",
+      "arg": "hfx_c"
+     },
+     {
+      "bind": "primal",
+      "arg": "qfx"
+     },
+     {
+      "bind": "scalar",
+      "arg": "qfx_c"
+     },
+     {
+      "bind": "primal",
+      "arg": "xland"
+     },
+     {
+      "bind": "scalar",
+      "arg": "xland_c"
+     },
+     {
+      "bind": "primal",
+      "arg": "gsw"
+     },
+     {
+      "bind": "scalar",
+      "arg": "gsw_c"
+     },
+     {
+      "bind": "primal",
+      "arg": "density"
+     },
+     {
+      "bind": "scalar",
+      "arg": "density_c"
+     },
+     {
+      "bind": "primal",
+      "arg": "area"
+     },
+     {
+      "bind": "scalar",
+      "arg": "area_c"
+     },
+     {
+      "bind": "scalar",
+      "arg": "len_disp"
+     },
+     {
+      "bind": "scalar",
+      "arg": "dt"
+     },
+     {
+      "bind": "primal",
+      "arg": "levels"
+     },
+     {
+      "bind": "primal",
+      "arg": "surface"
+     },
+     {
+      "bind": "scalar",
+      "arg": "lanes"
+     },
+     {
+      "bind": "primal",
+      "arg": "position"
+     },
+     {
+      "bind": "tangent",
+      "field_id": 1,
+      "io": "in",
+      "arg": "u"
+     },
+     {
+      "bind": "tangent",
+      "field_id": 2,
+      "io": "in",
+      "arg": "v"
+     },
+     {
+      "bind": "tangent",
+      "field_id": 3,
+      "io": "in",
+      "arg": "w"
+     },
+     {
+      "bind": "tangent",
+      "field_id": 4,
+      "io": "in",
+      "arg": "t"
+     },
+     {
+      "bind": "tangent",
+      "field_id": 5,
+      "io": "in",
+      "arg": "q"
+     },
+     {
+      "bind": "tangent",
+      "field_id": 6,
+      "io": "in",
+      "arg": "p"
+     },
+     {
+      "bind": "tangent",
+      "field_id": 7,
+      "io": "in",
+      "arg": "pi"
+     },
+     {
+      "bind": "tangent",
+      "field_id": 8,
+      "io": "in",
+      "arg": "rho"
+     },
+     {
+      "bind": "tangent",
+      "field_id": 9,
+      "io": "in",
+      "arg": "dz8w"
+     },
+     {
+      "bind": "tangent",
+      "field_id": 10,
+      "io": "in",
+      "arg": "p8w"
+     },
+     {
+      "bind": "tangent",
+      "field_id": 11,
+      "io": "in",
+      "arg": "rthdynten"
+     },
+     {
+      "bind": "tangent",
+      "field_id": 12,
+      "io": "in",
+      "arg": "rqvdynten"
+     },
+     {
+      "bind": "tangent",
+      "field_id": 13,
+      "io": "in",
+      "arg": "lw"
+     },
+     {
+      "bind": "tangent",
+      "field_id": 14,
+      "io": "in",
+      "arg": "sw"
+     },
+     {
+      "bind": "tangent",
+      "field_id": 15,
+      "io": "in",
+      "arg": "rthblten"
+     },
+     {
+      "bind": "tangent",
+      "field_id": 16,
+      "io": "in",
+      "arg": "rqvblten"
+     },
+     {
+      "bind": "tangent",
+      "field_id": 17,
+      "io": "in",
+      "arg": "ht"
+     },
+     {
+      "bind": "tangent",
+      "field_id": 18,
+      "io": "in",
+      "arg": "hfx"
+     },
+     {
+      "bind": "tangent",
+      "field_id": 19,
+      "io": "in",
+      "arg": "qfx"
+     },
+     {
+      "bind": "tangent",
+      "field_id": 20,
+      "io": "in",
+      "arg": "xland"
+     },
+     {
+      "bind": "tangent",
+      "field_id": 21,
+      "io": "in",
+      "arg": "gsw"
+     },
+     {
+      "bind": "tangent",
+      "field_id": 22,
+      "io": "out",
+      "arg": "levels"
+     },
+     {
+      "bind": "tangent",
+      "field_id": 23,
+      "io": "out",
+      "arg": "surface"
+     },
+     {
+      "bind": "failure",
+      "slots": 4,
+      "source_ids": [
+       "tree/ad/phys/grell_freitas/gen/gen_gf.py:gf_mpas_pack_inputs__tl:nonfinite",
+       "tree/ad/phys/grell_freitas/gen/gen_gf.py:gf_mpas_pack_inputs__tl:tape-capacity"
+      ]
+     }
+    ]
+   },
+   "ad": {
+    "function": "gf_mpas_pack_inputs__ad",
+    "geometry": "forward",
+    "args": [
+     {
+      "bind": "scalar",
+      "arg": "n"
+     },
+     {
+      "bind": "scalar",
+      "arg": "nz"
+     },
+     {
+      "bind": "primal",
+      "arg": "u"
+     },
+     {
+      "bind": "scalar",
+      "arg": "u_k"
+     },
+     {
+      "bind": "scalar",
+      "arg": "u_c"
+     },
+     {
+      "bind": "primal",
+      "arg": "v"
+     },
+     {
+      "bind": "scalar",
+      "arg": "v_k"
+     },
+     {
+      "bind": "scalar",
+      "arg": "v_c"
+     },
+     {
+      "bind": "primal",
+      "arg": "w"
+     },
+     {
+      "bind": "scalar",
+      "arg": "w_k"
+     },
+     {
+      "bind": "scalar",
+      "arg": "w_c"
+     },
+     {
+      "bind": "primal",
+      "arg": "t"
+     },
+     {
+      "bind": "scalar",
+      "arg": "t_k"
+     },
+     {
+      "bind": "scalar",
+      "arg": "t_c"
+     },
+     {
+      "bind": "primal",
+      "arg": "q"
+     },
+     {
+      "bind": "scalar",
+      "arg": "q_k"
+     },
+     {
+      "bind": "scalar",
+      "arg": "q_c"
+     },
+     {
+      "bind": "primal",
+      "arg": "p"
+     },
+     {
+      "bind": "scalar",
+      "arg": "p_k"
+     },
+     {
+      "bind": "scalar",
+      "arg": "p_c"
+     },
+     {
+      "bind": "primal",
+      "arg": "pi"
+     },
+     {
+      "bind": "scalar",
+      "arg": "pi_k"
+     },
+     {
+      "bind": "scalar",
+      "arg": "pi_c"
+     },
+     {
+      "bind": "primal",
+      "arg": "rho"
+     },
+     {
+      "bind": "scalar",
+      "arg": "rho_k"
+     },
+     {
+      "bind": "scalar",
+      "arg": "rho_c"
+     },
+     {
+      "bind": "primal",
+      "arg": "dz8w"
+     },
+     {
+      "bind": "scalar",
+      "arg": "dz8w_k"
+     },
+     {
+      "bind": "scalar",
+      "arg": "dz8w_c"
+     },
+     {
+      "bind": "primal",
+      "arg": "p8w"
+     },
+     {
+      "bind": "scalar",
+      "arg": "p8w_k"
+     },
+     {
+      "bind": "scalar",
+      "arg": "p8w_c"
+     },
+     {
+      "bind": "primal",
+      "arg": "rthdynten"
+     },
+     {
+      "bind": "scalar",
+      "arg": "rthdynten_k"
+     },
+     {
+      "bind": "scalar",
+      "arg": "rthdynten_c"
+     },
+     {
+      "bind": "primal",
+      "arg": "rqvdynten"
+     },
+     {
+      "bind": "scalar",
+      "arg": "rqvdynten_k"
+     },
+     {
+      "bind": "scalar",
+      "arg": "rqvdynten_c"
+     },
+     {
+      "bind": "primal",
+      "arg": "lw"
+     },
+     {
+      "bind": "scalar",
+      "arg": "lw_k"
+     },
+     {
+      "bind": "scalar",
+      "arg": "lw_c"
+     },
+     {
+      "bind": "primal",
+      "arg": "sw"
+     },
+     {
+      "bind": "scalar",
+      "arg": "sw_k"
+     },
+     {
+      "bind": "scalar",
+      "arg": "sw_c"
+     },
+     {
+      "bind": "primal",
+      "arg": "rthblten"
+     },
+     {
+      "bind": "scalar",
+      "arg": "rthblten_k"
+     },
+     {
+      "bind": "scalar",
+      "arg": "rthblten_c"
+     },
+     {
+      "bind": "primal",
+      "arg": "rqvblten"
+     },
+     {
+      "bind": "scalar",
+      "arg": "rqvblten_k"
+     },
+     {
+      "bind": "scalar",
+      "arg": "rqvblten_c"
+     },
+     {
+      "bind": "primal",
+      "arg": "ht"
+     },
+     {
+      "bind": "scalar",
+      "arg": "ht_c"
+     },
+     {
+      "bind": "primal",
+      "arg": "hfx"
+     },
+     {
+      "bind": "scalar",
+      "arg": "hfx_c"
+     },
+     {
+      "bind": "primal",
+      "arg": "qfx"
+     },
+     {
+      "bind": "scalar",
+      "arg": "qfx_c"
+     },
+     {
+      "bind": "primal",
+      "arg": "xland"
+     },
+     {
+      "bind": "scalar",
+      "arg": "xland_c"
+     },
+     {
+      "bind": "primal",
+      "arg": "gsw"
+     },
+     {
+      "bind": "scalar",
+      "arg": "gsw_c"
+     },
+     {
+      "bind": "primal",
+      "arg": "density"
+     },
+     {
+      "bind": "scalar",
+      "arg": "density_c"
+     },
+     {
+      "bind": "primal",
+      "arg": "area"
+     },
+     {
+      "bind": "scalar",
+      "arg": "area_c"
+     },
+     {
+      "bind": "scalar",
+      "arg": "len_disp"
+     },
+     {
+      "bind": "scalar",
+      "arg": "dt"
+     },
+     {
+      "bind": "primal",
+      "arg": "levels"
+     },
+     {
+      "bind": "primal",
+      "arg": "surface"
+     },
+     {
+      "bind": "scalar",
+      "arg": "lanes"
+     },
+     {
+      "bind": "primal",
+      "arg": "position"
+     },
+     {
+      "bind": "adjoint",
+      "field_id": 1,
+      "io": "accumulate",
+      "arg": "u"
+     },
+     {
+      "bind": "adjoint",
+      "field_id": 2,
+      "io": "accumulate",
+      "arg": "v"
+     },
+     {
+      "bind": "adjoint",
+      "field_id": 3,
+      "io": "accumulate",
+      "arg": "w"
+     },
+     {
+      "bind": "adjoint",
+      "field_id": 4,
+      "io": "accumulate",
+      "arg": "t"
+     },
+     {
+      "bind": "adjoint",
+      "field_id": 5,
+      "io": "accumulate",
+      "arg": "q"
+     },
+     {
+      "bind": "adjoint",
+      "field_id": 6,
+      "io": "accumulate",
+      "arg": "p"
+     },
+     {
+      "bind": "adjoint",
+      "field_id": 7,
+      "io": "accumulate",
+      "arg": "pi"
+     },
+     {
+      "bind": "adjoint",
+      "field_id": 8,
+      "io": "accumulate",
+      "arg": "rho"
+     },
+     {
+      "bind": "adjoint",
+      "field_id": 9,
+      "io": "accumulate",
+      "arg": "dz8w"
+     },
+     {
+      "bind": "adjoint",
+      "field_id": 10,
+      "io": "accumulate",
+      "arg": "p8w"
+     },
+     {
+      "bind": "adjoint",
+      "field_id": 11,
+      "io": "accumulate",
+      "arg": "rthdynten"
+     },
+     {
+      "bind": "adjoint",
+      "field_id": 12,
+      "io": "accumulate",
+      "arg": "rqvdynten"
+     },
+     {
+      "bind": "adjoint",
+      "field_id": 13,
+      "io": "accumulate",
+      "arg": "lw"
+     },
+     {
+      "bind": "adjoint",
+      "field_id": 14,
+      "io": "accumulate",
+      "arg": "sw"
+     },
+     {
+      "bind": "adjoint",
+      "field_id": 15,
+      "io": "accumulate",
+      "arg": "rthblten"
+     },
+     {
+      "bind": "adjoint",
+      "field_id": 16,
+      "io": "accumulate",
+      "arg": "rqvblten"
+     },
+     {
+      "bind": "adjoint",
+      "field_id": 17,
+      "io": "accumulate",
+      "arg": "ht"
+     },
+     {
+      "bind": "adjoint",
+      "field_id": 18,
+      "io": "accumulate",
+      "arg": "hfx"
+     },
+     {
+      "bind": "adjoint",
+      "field_id": 19,
+      "io": "accumulate",
+      "arg": "qfx"
+     },
+     {
+      "bind": "adjoint",
+      "field_id": 20,
+      "io": "accumulate",
+      "arg": "xland"
+     },
+     {
+      "bind": "adjoint",
+      "field_id": 21,
+      "io": "accumulate",
+      "arg": "gsw"
+     },
+     {
+      "bind": "adjoint",
+      "field_id": 22,
+      "io": "inout",
+      "arg": "levels"
+     },
+     {
+      "bind": "adjoint",
+      "field_id": 23,
+      "io": "inout",
+      "arg": "surface"
+     },
+     {
+      "bind": "failure",
+      "slots": 4,
+      "source_ids": [
+       "tree/ad/phys/grell_freitas/gen/gen_gf.py:gf_mpas_pack_inputs__ad:nonfinite",
+       "tree/ad/phys/grell_freitas/gen/gen_gf.py:gf_mpas_pack_inputs__ad:tape-capacity"
+      ]
+     }
+    ]
+   }
+  }
+ }
+}

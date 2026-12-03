@@ -153,9 +153,29 @@ __device__ void layer_mean(const Col& col, double p_top, double p_bot, double* t
 }
 
 struct Acc {
-    bool lfc;
-    double neg_below, run_pos, cape, cin;
+    double neg_total, run_pos;
+    bool in_layer;
+    double cur_cape, cur_cin;
+    bool have_best;
+    double best_cape, best_cin;
 };
+
+__device__ void acc_open(Acc& a, double cin, double cape) {
+    a.in_layer = true;
+    a.cur_cin = cin;
+    a.cur_cape = cape;
+}
+
+__device__ void acc_close(Acc& a) {
+    if (a.in_layer) {
+        if (!a.have_best || a.cur_cape > a.best_cape) {
+            a.have_best = true;
+            a.best_cape = a.cur_cape;
+            a.best_cin = a.cur_cin;
+        }
+        a.in_layer = false;
+    }
+}
 
 __device__ void acc_add(Acc& a, double xa, double ba, double xb, double bb, bool above) {
     double dx = xa - xb;
@@ -175,38 +195,37 @@ __device__ void acc_add(Acc& a, double xa, double ba, double xb, double bb, bool
         pos = 0.5 * bb * (1.0 - t) * dx;
         neg = 0.5 * ba * t * dx;
     }
-    if (a.lfc) {
-        a.cape += pos;
-        return;
-    }
     bool pa = ba > 0.0, pb = bb > 0.0;
     if (pa && pb) {
-        if (above) {
-            a.lfc = true;
-            a.cin = a.neg_below;
-            a.cape = a.run_pos + pos;
+        if (a.in_layer) {
+            a.cur_cape += pos;
+        } else if (above) {
+            acc_open(a, a.neg_total, a.run_pos + pos);
         } else {
             a.run_pos += pos;
         }
     } else if (!pa && !pb) {
-        a.neg_below += neg;
+        acc_close(a);
+        a.neg_total += neg;
         a.run_pos = 0.0;
     } else if (pa) {
-        if (above) {
-            a.lfc = true;
-            a.cin = a.neg_below;
-            a.cape = a.run_pos + pos;
-        } else {
-            a.run_pos = 0.0;
-            a.neg_below += neg;
+        if (a.in_layer) {
+            a.cur_cape += pos;
+            acc_close(a);
+        } else if (above) {
+            acc_open(a, a.neg_total, a.run_pos + pos);
+            acc_close(a);
         }
-    } else if (above) {
-        a.lfc = true;
-        a.cin = a.neg_below + neg;
-        a.cape = pos;
+        a.run_pos = 0.0;
+        a.neg_total += neg;
     } else {
-        a.neg_below += neg;
-        a.run_pos = pos;
+        acc_close(a);
+        a.neg_total += neg;
+        if (above) {
+            acc_open(a, a.neg_total, pos);
+        } else {
+            a.run_pos = pos;
+        }
     }
 }
 
@@ -227,7 +246,7 @@ __device__ void lift(const Col& col, double p_o, double t_o, double r_o, double 
     lcl_tp(p_o, t_o, r_o, &t_l, &p_lcl);
     double th_o = theta_(t_o, p_o);
     double ln_te = wm_ln(theta_e(t_o, p_o, r_o, t_l));
-    Acc acc = {false, 0.0, 0.0, 0.0, 0.0};
+    Acc acc = {0.0, 0.0, false, 0.0, 0.0, false, 0.0, 0.0};
     double p_prev = p_o;
     double x_prev = wm_ln(p_o);
     double b_prev = tv_(t_o, r_o) - tv_env_o;
@@ -261,12 +280,13 @@ __device__ void lift(const Col& col, double p_o, double t_o, double r_o, double 
         b_prev = b_k;
         tve_prev = tve_k;
     }
-    if (acc.lfc) {
-        *cape = RD_ * acc.cape;
-        *cin = RD_ * acc.cin;
+    acc_close(acc);
+    if (acc.have_best) {
+        *cape = RD_ * acc.best_cape;
+        *cin = RD_ * acc.best_cin;
     } else {
         *cape = 0.0;
-        *cin = 0.0;
+        *cin = __longlong_as_double(0x7ff8000000000000LL);
     }
 }
 
@@ -556,6 +576,8 @@ extern "C" __global__ void woof_severe_indices_v1(
     long long N = n;
     const double nan_ = __longlong_as_double(0x7ff8000000000000LL);
     double sbcape = keep[0 * N + c], sbcin = keep[1 * N + c], sblcl = keep[2 * N + c];
+    // A parcel with no LFC has CAPE 0 and CIN missing; STP weighs CIN by CAPE, so it reads 0 there.
+    if (sbcin != sbcin && sbcape == 0.0) sbcin = 0.0;
     double srh01 = keep[3 * N + c], bwd06 = keep[4 * N + c];
     double stp = nan_;
     if (finite_(sbcape) && finite_(sbcin) && finite_(sblcl) && finite_(srh01) && finite_(bwd06)) {

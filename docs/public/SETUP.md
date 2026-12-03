@@ -63,7 +63,7 @@ Only an intentionally viewer-only or remote-control installation should use
 ## Geography and offline setup
 
 `woof setup --with-geog` stages native tools, physics tables and geography.
-The full geography set is about 2.2 GB compressed and 35 GB unpacked.
+The default geography set is about 2.7 GB to download and 34 GB unpacked.
 Use `woof fetch-geog --list` to inspect the datasets before downloading.
 `woof fetch-geog --datasets wrf` stages only the regional set; the doctor
 can still report missing mesh geography for global workflows.

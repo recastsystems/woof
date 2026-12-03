@@ -299,6 +299,26 @@ def import_physics_namelist(
                     overrides[key] = value
                     dispositions.append(Disposition(group, option, value, "admitted",
                         "shared GPU surface service; automatically enabled by a covering surface series"))
+            elif kind == "gfs_v17_drag":
+                from .arwen_gfs_drag import typed_value as gfs_typed_value
+                try:
+                    typed = gfs_typed_value(key, value)
+                except ConfigurationRefusal as error:
+                    refuse(group, option, value, error.reason, error.declaration)
+                else:
+                    overrides[key] = typed
+                    dispositions.append(Disposition(group, option, value, "admitted",
+                        "GFS v17 drag (ugwpv1_gsldrag) on the WOOF-ArWen phase one (experimental, woof.hex.arwen_gfs_drag)"))
+            elif kind == "ngw":
+                from .arwen_ngw import typed_value
+                try:
+                    typed = typed_value(key, value)
+                except ConfigurationRefusal as error:
+                    refuse(group, option, value, error.reason, error.declaration)
+                else:
+                    overrides[key] = typed
+                    dispositions.append(Disposition(group, option, value, "admitted",
+                        "UGWP v1 non-stationary drag on the WOOF-ArWen phase one (experimental, woof.hex.arwen_ngw)"))
             elif kind == "radiation_interval":
                 seconds = _interval_seconds(value)
                 if seconds is None or seconds <= 0:

@@ -81,13 +81,17 @@ def test_the_tree_head_reads_only_decoded_times_and_its_seal_the_rest(
     assert seal(series).hierarchy == "native-result"
     assert set(series.asked) == {0, 1, 2}
 
-    # A time that posted on another grid is refused at the seal.
+    # A time that posted on another grid is refused at the seal: since
+    # ba5f12d375 each distinct source lattice is certified on its own, so
+    # the refusal is that the later lattice's coverage is not the one the
+    # children were prepared under.
     moved = list(plain)
     moved[2] = copy.copy(plain[2])
     moved[2].latitude = np.asarray(plain[2].latitude) + 1.0
     moved = _PostingSeries(moved)
     moved.ready = 3
-    with pytest.raises(ValueError, match="source grid changes"):
+    with pytest.raises(ValueError, match="changes the source coverage its "
+                                         "children were prepared under"):
         seal(moved)
 
 
@@ -96,6 +100,10 @@ def test_a_series_read_whole_is_still_checked_whole_at_its_head(
     _exp, _b, _i, plain = _inputs(tmp_path, 2)
     head, _exp, _initial = _head(tmp_path, monkeypatch, plain)
     assert head.metadata_positions is None
+
+
+_AIR_LAT = np.array([30.0, 30.25])
+_AIR_LON = np.array([-90.0, -89.75])
 
 
 class _AirSeries(tuple):
@@ -110,6 +118,10 @@ class _AirSeries(tuple):
     def posted_positions(self):
         return self.ready
 
+    def snapshot_metadata(self, position):
+        # Every lead on the one source grid (the mean groups times by grid).
+        return SourceSnapshotMetadata(SimpleNamespace, _AIR_LAT, _AIR_LON)
+
     def prefetch_through(self, positions):
         assert max(positions) < self.ready, "the mean waited for a later lead"
 
@@ -120,7 +132,9 @@ class _AirSeries(tuple):
 
 
 def test_the_inland_daily_mean_averages_the_leads_posted_at_the_start():
-    snapshot = SimpleNamespace(fields={"SKINTEMP": np.zeros((2, 2))})
+    snapshot = SimpleNamespace(fields={"SKINTEMP": np.zeros((2, 2))},
+                               latitude=_AIR_LAT, longitude=_AIR_LON,
+                               projection=None)
     series = _AirSeries(49, ready=3)
     field, receipt = horiz.DailyMeanAirTemperature(series)(snapshot)
     assert sorted(series.read) == [0, 1, 2]

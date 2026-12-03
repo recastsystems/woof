@@ -2,11 +2,11 @@
   "schema": "arwen.research.diagnostics.v1",
   "scope": "A reviewed subset of products supported by the WOOF-ArWen WRF-history import path. Product membership is source-capability metadata, not forecast-skill or GPU qualification. The renderer still checks actual saved fields and complete time windows.",
   "authority": {
-    "tools/rustwx/crates/rw-wrfbatch/src/wrf_process.rs": "a31d2c2bf095ea6c2df46ceadaa15eefabe062858370ceb4549decb39d7eea13",
-    "tools/rustwx/crates/rw-wrfbatch/src/local_import.rs": "24e606256fc3d88f40635f87abd587369319de467f1e56601e8c94619a8fd0e5",
-    "tools/rustwx/crates/rustwx-products/src/windowed.rs": "62a77d6c5fcba63cf777ae484c3188e6259140db322f6c572926837aa4e62853",
-    "tools/rustwx/crates/rw-wrfbatch/src/derived_diagnostics.rs": "3822fc30685fca57b4ff59421170547702aaca7332a78271d6ebcbc6b265887a",
-    "tools/rustwx/crates/rustwx-calc/src/derived.rs": "d1fa81ea69b88fbd4a5e708fe6d0090034b6159b663e66bf603a5c4245e411c6"
+    "tools/rustwx/crates/rw-wrfbatch/src/wrf_process.rs": "91a0ead7afb505b66d45249f50c4bc8cde9121e0db34f585975847ea721e449b",
+    "tools/rustwx/crates/rw-wrfbatch/src/local_import.rs": "e94432382e8300801ae2b1e281c4720c9628dcf1d97710ad7de51874229c31d4",
+    "tools/rustwx/crates/rustwx-products/src/windowed.rs": "f9e5efdf92737383631dc795ef2ff248fc5ec087303e807d448a5af382004da3",
+    "tools/rustwx/crates/rw-wrfbatch/src/derived_diagnostics.rs": "0b52fb1a802dff0a8bdd49c54e3a9b032d780f6e52919be58980d4f68fcd75aa",
+    "tools/rustwx/crates/rustwx-calc/src/derived.rs": "b130a6b4da764b6cb33453412269449076c38d474aef15282ae8fd996bde6041"
   },
   "products": {
     "10m_wind_1h_max": {
@@ -174,6 +174,11 @@
       "minimum_hours": 0,
       "input_note": "0-6 km Bulk Shear"
     },
+    "cloud_cover": {
+      "kind": "direct",
+      "minimum_hours": 0,
+      "input_note": "Cloud Cover [fill: total_cloud_cover_entire_atmosphere]"
+    },
     "cloud_cover_levels": {
       "kind": "direct",
       "minimum_hours": 0,
@@ -292,7 +297,7 @@
     "wbgt_2m": {
       "kind": "derived",
       "minimum_hours": 0,
-      "input_note": "Liljegren sensor balances, degC; SWDOWN, screen fields and native temperature/height profiles."
+      "input_note": "Liljegren sensor balances, degC; SWDOWN (GSW / (1 - ALBEDO) where the history keeps no SWDOWN), screen fields and native temperature/height profiles."
     },
     "hot_dry_windy": {
       "kind": "derived",
@@ -360,7 +365,6 @@
     "categorical_freezing_rain": "Precipitation-type categories are not supplied by the current WOOF-ArWen history renderer. Temperature and moisture plots provide environmental context; rain/snow/freezing-rain/ice-pellet classification requires separate analysis or observations.",
     "categorical_ice_pellets": "Precipitation-type categories are not supplied by the current WOOF-ArWen history renderer. Temperature and moisture plots provide environmental context; rain/snow/freezing-rain/ice-pellet classification requires separate analysis or observations.",
     "categorical_snow": "Precipitation-type categories are not supplied by the current WOOF-ArWen history renderer. Temperature and moisture plots provide environmental context; rain/snow/freezing-rain/ice-pellet classification requires separate analysis or observations.",
-    "cloud_cover": "The requested cloud panel shows low, middle and high layer cloud cover. It does not calculate total cloud fraction.",
     "dcape": "The current WOOF-ArWen history renderer does not produce DCAPE. Moisture and temperature context cannot establish downdraft energy; that parcel calculation requires separate analysis.",
     "dewpoint_depression_2m": "Air temperature and dewpoint are shown separately. Dewpoint depression is not calculated by this history-rendering path and requires separate analysis.",
     "lapse_rate_0_3km": "The stored 0-3 km lapse-rate plot uses plain temperature. It is not the virtual-temperature lapse rate; the virtual-temperature quantity requires separate analysis.",

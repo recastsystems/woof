@@ -17,8 +17,8 @@
 //!
 //! One correction to the design note, found by test rather than by reading:
 //! **the `theta` round trip does close exactly.**  Step 4 builds `theta` as
-//! `T*(p0/p)^(R/cp)` with no virtual factor at all: the `rvord - 1` there
-//! sits in `rho_zz`'s denominator, not in `theta`, and steps 9 and 12
+//! `T*(p0/p)^(R/cp)` with no virtual factor at all — the `rvord - 1` there
+//! sits in `rho_zz`'s denominator, not in `theta` — and steps 9 and 12
 //! multiply and divide by the *same* `1.61` factor.  What the mix actually
 //! moves is `rho_zz`: the value formed at step 4 with `rvord - 1` is
 //! recomputed inside the hydrostatic loop with `1.61`, so the density (and

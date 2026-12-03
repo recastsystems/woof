@@ -10,7 +10,7 @@ impl GefsConfig {
     ///
     /// - `date`: format `"YYYYMMDD"` (e.g. `"20260310"`)
     /// - `hour`: model initialization hour (0, 6, 12, 18)
-    /// - `member`: ensemble member, `"c00"` (control), `"p01"`-`"p30"` (perturbations),
+    /// - `member`: ensemble member — `"c00"` (control), `"p01"`-`"p30"` (perturbations),
     ///   `"mean"`, or `"spread"`
     /// - `product`: `"pgrb2a"` (primary) or `"pgrb2b"` (secondary variables)
     /// - `fhour`: forecast hour (0-384)

@@ -43,9 +43,9 @@ const AXIS_SEPARABILITY_TOLERANCE_DEG: f64 = 1.0e-10;
 /// `gpuwm.ingest.grib.inspect_grib1_envelopes`, on bytes already in hand.
 ///
 /// THE BREAKAGE THIS PREVENTS: a concatenated GRIB1 object that loses its
-/// alignment part way through still parses as a useful PREFIX (the
+/// alignment part way through still parses as a useful PREFIX — the
 /// scanning parser in `grib-core` skips past a bad `GRIB` marker and keeps
-/// going) so a truncated download would decode to a frame that is short
+/// going — so a truncated download would decode to a frame that is short
 /// some levels and says nothing about it.  This walk is deliberately
 /// independent of the decoder: it demands exact end-to-end envelope
 /// coverage of the object and gives every failure a message/byte address.

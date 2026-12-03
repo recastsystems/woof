@@ -17,6 +17,9 @@ ARM_TABLE = re.compile(
     r"exp2f_tab|logf_tab|logf_invc|powf_log2_tab|powf_invc|gt_sincos_table", re.I)
 
 FDLIBM_FILES: tuple[str, ...] = (
+    # GFS v17 Noah-MP (ccpp-physics noahmpdrv): nmp_log10 transcribes FDLIBM e_log10.c in the strict
+    # build; its nmp_atan and nmp_tanh call CUDA atan and tanh.
+    "noahmp_gfs/noahmp_gfs_gen.cuh",
     # P3 strict MP52/53 replay: the FDLIBM expm1f its header already credits
     # (licenses/LICENSE-FDLIBM-SunPro.txt).
     "p3_gnu239.cuh",

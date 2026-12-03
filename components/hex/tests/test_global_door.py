@@ -420,9 +420,13 @@ report.write_text(json.dumps({"frames": frames, "argv": argv}))
 '''
 
 
-def test_export_files_lat_lon_frames_by_day_with_the_converter_receipt(tmp_path):
+def test_export_files_lat_lon_frames_by_day_with_the_converter_receipt(tmp_path, monkeypatch):
     if os.name == "nt":
         pytest.skip("shell stand-in")
+    # Stand-in frames hold no column state. The export door now ends failed, naming the hours, when its column store
+    # lacks them (woof.hex.column_store), so the store is switched off by its own name here, as in the render and
+    # products door tests; tests/test_column_store.py tests the store and the doors' exit on it.
+    monkeypatch.setenv("WOOF_COLUMNS", "off")
     run = tmp_path / "forecast"
     run.mkdir()
     for hour in (12, 13):
@@ -684,3 +688,48 @@ def test_tempo_on_the_arwen_route_takes_its_long_step_cap_until_the_engine_names
     fixed = frozenset(row["max_dt_retired_by_engine"])
     retired = microphysics_step_cap(mesh, tempo, radiation_seconds=1800.0, engine=fixed, table=table)
     assert retired["dt_seconds"] == 600.0 and retired["microphysics_cap_retired"]["scheme"] == "mp_tempo"
+
+
+def test_history_cadence_checks_suite_step_at_120km_720s(tmp_path, monkeypatch):
+    """Item #7: global_door.history_cadence checks the suite's resolved step (720 s at 120 km
+    with hourly radiation / gfs_v17), not only the 600 s 1800 s-radiation mesh step."""
+    monkeypatch.setattr(global_door, "_visible_cards", lambda: [])
+    # 12 min = 720 s divides 6 h and divides a 720 s step, but does NOT divide 600 s.
+    value = global_door.plan(_args(
+        tmp_path, "--row", "global-120km", "--hours", "6", "--history-every-minutes", "12",
+        "--forecast-arg=--physics-suite=gfs_v17", "--forecast-arg=--radiation-seconds=3600",
+    ))
+    assert value["step"]["dt_seconds"] == 720.0
+    assert value["history_every_minutes"] == 12
+    # Conversely, 10 min = 600 s does NOT divide the 720 s suite step and must be refused.
+    with pytest.raises(global_door.GlobalDoorError, match="720"):
+        global_door.plan(_args(
+            tmp_path, "--row", "global-120km", "--hours", "6", "--history-every-minutes", "10",
+            "--forecast-arg=--physics-suite=gfs_v17", "--forecast-arg=--radiation-seconds=3600",
+        ))
+    # Explicit --dt=720 also resolves cadence against 720 s.
+    value_dt = global_door.plan(_args(
+        tmp_path, "--row", "global-120km", "--hours", "6", "--history-every-minutes", "24",
+        "--forecast-arg=--dt=720",
+    ))
+    assert value_dt["history_every_minutes"] == 24
+
+
+def test_resume_aside_rewrites_only_restart_from_not_out(tmp_path):
+    """Item #6: _resume_aside moves <work>/forecast aside and rewrites --restart-from to the
+    moved path while keeping --out at the fresh <work>/forecast path."""
+    fc = tmp_path / "forecast"
+    fc.mkdir()
+    ckpt = fc / "checkpoint.001.pkl"
+    ckpt.write_bytes(b"ckpt")
+    notes = []
+    class _St:
+        def note(self, msg): notes.append(msg)
+
+    cmd = ["forecast", "--out", str(fc), f"--restart-from={ckpt}"]
+    rewritten = global_door._resume_aside(cmd, fc, _St())
+    assert not fc.exists()
+    assert rewritten[rewritten.index("--out") + 1] == str(fc)
+    rf = [a for a in rewritten if a.startswith("--restart-from=")][0].split("=", 1)[1]
+    assert Path(rf).exists() and Path(rf).read_bytes() == b"ckpt"
+    assert ".resumed-from-" in rf

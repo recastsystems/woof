@@ -300,8 +300,18 @@ WARNING_CODES = {
         "the run is unaffected",
     "columns_not_written":
         "one committed frame's any-point column store file was not "
-        "written (the frame is named); the run and its other frames are "
-        "unaffected, and soundings at that hour answer \"no column store\"",
+        "written after two tries (the frame is named); the model and its "
+        "other frames go on, and the finished run fails at finalize with "
+        "one line naming each hour without a sounding and why",
+    "columns_retry":
+        "one committed frame's any-point column store write failed (the "
+        "frame and the cause are named) and is being written once more; "
+        "nothing is lost unless columns_not_written follows",
+    "columns_unavailable":
+        "this install has no sounding renderer (rw_soundings is not built, "
+        "not staged and could not be fetched; the message says which and "
+        "how to get it), so the run writes no any-point column store; the "
+        "run's outcome is its forecast's",
     "live_products_empty":
         "a frame drawn as it landed produced no picture; the end-of-run "
         "render draws it with the rest",
@@ -441,6 +451,7 @@ _INTENT_FLAGS = {
     "cadence": "--cadence",
     "era5_product": "--era5-product",
     "era5_provider": "--era5-provider",
+    "source_parameters": "--source-parameters",
     "data_dir": "--data-dir",
     "forcing": "--forcing",
     "vtable": "--vtable",
@@ -506,6 +517,10 @@ _INTENT_DELIVERY = {
     "cadence": "config",
     "era5_product": "config",
     "era5_provider": "config",
+    # The values a route's object names need from the user (HAFS's storm
+    # id, jacobbieker/woof#344): the wizard resolves them before it writes
+    # anything and bakes them into the [fetch] table the run fetches from.
+    "source_parameters": "config",
     "history_interval_s": "config",
     "nest_history_interval_s": "config",
     # The vertical level count: the wizard resamples its own eta ladder to
@@ -1021,7 +1036,8 @@ def _build_intent(intent: object, *, route: str,
     from woof.fetch import validate_fetch_hints
     intent = _keyless_era5_default(intent, str(source))
     selection = {key: intent[key] for key in
-                 ("member", "cadence", "era5_product", "era5_provider") if key in intent}
+                 ("member", "cadence", "era5_product", "era5_provider",
+                  "source_parameters") if key in intent}
     if selection:
         if selection.get("era5_product") == "ensemble_members":
             selection["retrieve"] = True
@@ -6342,7 +6358,9 @@ def _run_prep(arguments: Sequence[str]) -> None:
     # The preparation door prints its refusal and returns 78; the chain
     # raises that refusal itself, so the run's failed event carries its
     # sentence and remedy instead of "prepare failed (exit 78)."
-    with recorded_preparation_refusal() as refused:
+    from woof.prep_output import hosted_by_chain
+
+    with recorded_preparation_refusal() as refused, hosted_by_chain():
         code = args.func(args)
     if code:
         refusal = refused()
@@ -8269,8 +8287,10 @@ def execute_plan(plan: RunPlan, *, events: EventStream) -> int:
         stage = "finalize"
         observer.enter_stage("finalize")
         grib2_summary = observer.stop_grib2()
-        # Every grid's last frame too when the run ended off the hour; the files are already on disk.
-        observer.stop_columns()
+        # Every grid's last frame too when the run ended off the hour; the files are already on disk. An hour
+        # still without its sounding after two tries ends the run here, its one line the failure's message.
+        from woof.live_columns import require_complete
+        require_complete(observer.stop_columns())
         receipts = _receipts(run_dir)
         observer.finish_stage(receipts=receipts)
         heartbeat.complete(_finite_seconds(
@@ -9341,12 +9361,27 @@ def estimate_plan(plan: RunPlan) -> dict[str, Any]:
     free = (int(free) if isinstance(free, int) and not isinstance(free, bool)
             else None)
     machine = _estimate_planner_machine(exp, probe, profile)
+    # THE FORCING SLOTS THE CARD HOLDS, as `woof check` and the `woof go`
+    # gate price this file (chained_resident_forcing_slots): a one-domain,
+    # one-card run starts on its chained preparation's head and streams the
+    # root's intervals through one device slot.  Pricing the whole schedule
+    # here put this document above the check's figure for the same file on
+    # the same card (2,773,472 B on the six-hour HRRR fixture).  A case
+    # that supplies its forcing ([case_data]) is not prepared by a chain and
+    # holds every interval it supplies (case_forcing_schedule above), counted
+    # or not yet.
+    from woof.ingest.boundary_stream import chained_resident_forcing_slots
+    resident_slots = (chained_resident_forcing_slots(exp)
+                      if "case_data" not in raw else None)
+    retained = (intervals if resident_slots is None
+                else resident_slots if intervals is None
+                else min(int(intervals), resident_slots))
     phases = estimate_phases(
         exp, source=None, boundary_source=boundary_source,
         machine=machine, profile=profile, vram_gib=capacity,
         forcing_interval_seconds=(forcing_interval if forcing_interval is not None else
                                   DEFAULT_FORCING_INTERVAL_SECONDS),
-        forcing_intervals=intervals)
+        forcing_intervals=intervals, resident_forcing_intervals=resident_slots)
     estimate = phases.forecast
     streamed = phases.streamed
     # ONE DECISION PER DOCUMENT.  The envelope this document quotes is
@@ -9397,7 +9432,7 @@ def estimate_plan(plan: RunPlan) -> dict[str, Any]:
             "device_free_bytes": free,
             "forcing_interval_seconds": (forcing_interval if forcing_interval is not None else
                                          DEFAULT_FORCING_INTERVAL_SECONDS),
-            "retained_forcing_intervals": intervals,
+            "retained_forcing_intervals": retained,
             # The hydrometeor masses the recorded source publishes, which
             # the root's boundary tables are priced with (those the
             # microphysics carries), stated beside the device and the

@@ -2313,7 +2313,7 @@ def validate_resolved_physics_vertical_levels(
     from woof.physics_vertical_contract import (
         MAX_LEGACY_LONGWAVE_LAYERS,
         MAX_LEGACY_SHORTWAVE_LAYERS,
-        MAX_RRTMGP_LAYERS,
+        RRTMGP_DEFAULT_CHUNK_INDEX_BOUND_LAYERS,
         legacy_radiation_layer_counts,
         rrtmgp_above_model_layer_counts,
     )
@@ -2362,17 +2362,26 @@ def validate_resolved_physics_vertical_levels(
                     violations.append(f"legacy RRTMG {kind} requires model plus cap layers "
                         f"<= {maximum}, got {nz}+{total - nz}={total}")
         else:
+            # A receipt row only, no refusal.  The default RTE+RRTMGP route
+            # has no fixed layer ceiling (3.0.8); its bound is the kernels'
+            # 32-bit indices per chunk, 2,683 layers at the default chunk,
+            # above every column the acoustic core admits (256 levels plus
+            # at most 250 cap layers under any top below 1000 hPa).  The
+            # chunk lives on the experiment, not in these settings, and the
+            # 128-layer stand-alone-Planck routes (staged_solvers, a strict
+            # GPUWM_WRF_EXACT process) are an adapter argument and a process
+            # environment, so neither is visible here: the solver refuses
+            # both by name before any device allocation
+            # (woof.core.rrtmgp.RRTMGPRadiation.__call__).
             lw_upper, sw_upper = rrtmgp_above_model_layer_counts(top_pressure)
             for index, kind, upper in ((0, "longwave", lw_upper), (1, "shortwave", sw_upper)):
                 if pair[index] != 4:
                     continue
-                total = nz + upper
                 checks.append({"component": f"RTE+RRTMGP {kind}",
                     "model_levels": nz, "above_model_layers": upper,
-                    "total_layers": total, "maximum": MAX_RRTMGP_LAYERS})
-                if total > MAX_RRTMGP_LAYERS:
-                    violations.append(f"RTE+RRTMGP {kind} requires model plus cap layers "
-                        f"<= {MAX_RRTMGP_LAYERS}, got {nz}+{upper}={total}")
+                    "total_layers": nz + upper, "maximum": None,
+                    "index_bound_layers_at_default_chunk":
+                        RRTMGP_DEFAULT_CHUNK_INDEX_BOUND_LAYERS})
 
     if violations:
         raise PhysicsVerticalPreflightError(

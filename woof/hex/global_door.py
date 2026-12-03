@@ -47,6 +47,7 @@ from pathlib import Path
 import re
 import shutil
 import subprocess
+import sys
 import tarfile
 import time
 from typing import Any, Mapping, Sequence
@@ -74,6 +75,111 @@ class GlobalDoorError(MpasPortError):
 # ---------------------------------------------------------------------------
 # the table
 # ---------------------------------------------------------------------------
+def _live_followers(forecast: Path) -> list[int]:
+    """Process ids of live ``store <forecast> --follow`` keepers (woof.hex.forecast_door.start_store_follower) of this
+    forecast root, read from /proc (none where /proc is absent)."""
+    import os
+    wanted = str(forecast)
+    found = []
+    proc = Path("/proc")
+    if not proc.is_dir():
+        return found
+    for entry in proc.iterdir():
+        if not entry.name.isdigit() or int(entry.name) == os.getpid():
+            continue
+        try:
+            argv = (entry / "cmdline").read_bytes().split(b"\0")
+        except OSError:
+            continue
+        words = [a.decode(errors="replace") for a in argv if a]
+        if "store" in words and "--follow" in words and wanted in words:
+            found.append(int(entry.name))
+    return sorted(found)
+
+
+#: How long a resume in place waits for the previous run's store follower to keep its last hours.
+RESUME_FOLLOWER_WAIT_SECONDS = 900.0
+
+
+def _wait_for_followers(forecast: Path, status, *, timeout: float | None = None, poll: float = 2.0) -> None:
+    """Wait until no store follower of ``forecast`` is alive, or stop by name.
+
+    THE BREAKAGE THIS PREVENTS (1 Dec 2026, gfs_v17 on two ranks): a resume in place started while the straight
+    run's follower was still keeping its last hours; the root was moved aside, the follower (which follows the path)
+    made <work>/forecast/products/... again, and the resumed driver stopped on 'output root must be absent'."""
+    import time as _time
+    pids = _live_followers(forecast)
+    if not pids:
+        return
+    status.note(f"resume: waiting for the previous run's store follower (pid {', '.join(map(str, pids))}) to keep "
+                f"its last hours of {forecast}")
+    limit = RESUME_FOLLOWER_WAIT_SECONDS if timeout is None else float(timeout)
+    deadline = _time.monotonic() + limit
+    while pids and _time.monotonic() < deadline:
+        _time.sleep(poll)
+        pids = _live_followers(forecast)
+    if pids:
+        raise GlobalDoorError(f"the previous run's store follower (pid {', '.join(map(str, pids))}) is still "
+                         f"keeping {forecast} after {limit:.0f} s; resume once it has ended (its log: "
+                         f"{forecast / 'store.log'})")
+
+
+def _resume_aside(command, forecast: Path, status) -> list:
+    """A resumed forecast (``--restart-from``) writes a fresh output root, as every forecast does; the previous
+    root, which holds the checkpoint, moves aside first and the checkpoint path follows it.
+
+    THE BREAKAGE THIS PREVENTS (1 Dec 2026): resuming a global row from its own checkpoint was refused
+    ("output root must be absent"), because the checkpoint lives inside <work>/forecast; and calling the forecast
+    door directly could not name the global row's mesh."""
+    command = [str(a) for a in command]
+    flags = [i for i, a in enumerate(command) if a == "--restart-from" or a.startswith("--restart-from=")]
+    if not flags or not forecast.exists():
+        return command
+    _wait_for_followers(forecast, status)
+    import datetime as _dt
+    aside = forecast.with_name(forecast.name + ".resumed-from-" + _dt.datetime.now(_dt.timezone.utc).strftime("%Y%m%dT%H%M%SZ"))
+    forecast.rename(aside)
+    # Move sibling <out>.physics-init.nc* files aside too so the resumed segment's physics init
+    # does not refuse with "physics initialization destination already exists".
+    init_prefix = forecast.name + ".physics-init.nc"
+    for sib in sorted(forecast.parent.glob(init_prefix + "*")):
+        sib.rename(sib.with_name(aside.name + sib.name[len(forecast.name):]))
+    out = []
+    rewrite_next = False
+
+    def _moved(value: str) -> str | None:
+        # A relative path is read from the working directory, as the forecast door reads it (1 Dec 2026: a relative
+        # RUN/forecast/checkpoint...pkl was left as given and named a file the move had just taken away).
+        path = Path(value)
+        whole = path if path.is_absolute() else Path.cwd() / path
+        whole = Path(os.path.normpath(whole))
+        root = Path(os.path.normpath(forecast))
+        if whole == root or root in whole.parents:
+            return str(aside / whole.relative_to(root))
+        return None
+
+    for a in command:
+        if rewrite_next:
+            moved = _moved(a)
+            if moved is not None:
+                a = moved
+            out.append(a)
+            rewrite_next = False
+        elif a == "--restart-from":
+            out.append(a)
+            rewrite_next = True
+        elif a.startswith("--restart-from="):
+            value = a[len("--restart-from="):]
+            moved = _moved(value)
+            if moved is not None:
+                value = moved
+            out.append("--restart-from=" + value)
+        else:
+            out.append(a)
+    status.note(f"resume: the previous forecast root moved to {aside}; the checkpoint is read from there")
+    return out
+
+
 def load_table(path: Path | str | None = None) -> dict[str, Any]:
     path = Path(path) if path else TABLE
     data = json.loads(path.read_text(encoding="utf-8"))
@@ -202,6 +308,21 @@ def engine_identities() -> frozenset[str]:
         found.update(str(value) for value in MICROPHYSICS_ALGORITHM_IDENTITIES.values())
     except (ImportError, AttributeError):
         pass
+    try:
+        # TEMPO's inner time step on the column route (woof.core.tempo_substep, on by default): an engine
+        # that sub-cycles TEMPO inside a long model step names tempo-arwen-column-long-step-v1, which
+        # retires the mp_tempo rows of microphysics_step_caps.
+        from woof.core.tempo_substep import LONG_STEP_IDENTITY
+        found.add(str(LONG_STEP_IDENTITY))
+    except (ImportError, AttributeError):
+        pass
+    try:
+        # TEMPO's semi-Lagrangian sedimentation on the column route (one call per 300 s inner step): an engine
+        # that reads tempo_sedi_semi / tempo_decfl names it (microphysics_inner_step passes them only then).
+        from woof.core.tempo_substep import SEMI_LAGRANGIAN_IDENTITY
+        found.add(str(SEMI_LAGRANGIAN_IDENTITY))
+    except (ImportError, AttributeError):
+        pass
     return frozenset(found)
 
 
@@ -276,12 +397,161 @@ def default_step_cap(dt_selection: Mapping[str, Any], selectors: Mapping[str, An
     return capped
 
 
+#: The RunConfig word that sets TEMPO's inner time step (woof.core.tempo_substep).
+INNER_STEP_WORD = "tempo_inner_seconds"
+#: The RunConfig words of TEMPO's semi-Lagrangian sedimentation (woof.core.tempo_substep): on/off (1/0) and
+#: the sub-step Courant limit (the GFS decfl).
+SEDI_SEMI_WORD = "tempo_sedi_semi"
+DECFL_WORD = "tempo_decfl"
+
+
+def _whole_word(overrides: Mapping[str, Any], word: str, allowed: str, ok) -> int | None:
+    given = overrides.get(word)
+    if given is None:
+        return None
+    try:
+        value = float(given)
+    except (TypeError, ValueError):
+        raise GlobalDoorError(f"--physics {word}={given!r}: {allowed}") from None
+    if isinstance(given, bool) or value != int(value) or not ok(int(value)):
+        raise GlobalDoorError(f"--physics {word}={given!r}: {allowed}")
+    return int(value)
+
+
+#: The RunConfig word naming one coherent TEMPO configuration (woof.core.tempo_profile) and the GFS v17 one.
+PROFILE_WORD = "tempo_profile"
+GFS_V17_PROFILE = "gfs_v17"
+
+
+def _gfs_v17_inner_step(step: float, scheme: str, overrides: Mapping[str, Any]) -> dict[str, Any]:
+    """TEMPO under ``tempo_profile = gfs_v17``: the GFS v17 driver's own rule (woof.core.tempo_profile), with
+    ``tempo_inner_seconds`` as its dt_inner when given, else the model step (the GFS workflow's DT_INNER =
+    DT_ATMOS with semi-Lagrangian sedimentation): one call a step.  The profile fixes the sedimentation (TEMPO's
+    own semi-Lagrangian, factor 10), so the door passes nothing, and a sedimentation word is refused: THE
+    BREAKAGE THIS PREVENTS is a run whose receipt names a decfl or sedi_semi the profile never reads."""
+    import math
+
+    for word in (SEDI_SEMI_WORD, DECFL_WORD):
+        if overrides.get(word) is not None:
+            raise GlobalDoorError(
+                f"--physics {word}={overrides[word]!r}: tempo_profile={GFS_V17_PROFILE} runs TEMPO's sedimentation "
+                "as GFS v17 does (TEMPO's own semi-Lagrangian rain and graupel, factor 10); leave the word out")
+    given = overrides.get(INNER_STEP_WORD)
+    inner = float(given) if given is not None else step
+    if not (inner > 0.0) or not math.isfinite(inner):
+        raise GlobalDoorError(f"--physics {INNER_STEP_WORD}={given!r}: TEMPO's dt_inner must be a positive number")
+    calls = max(int(math.floor(step / inner + 0.5)), 1)
+    call_seconds = max(step / calls, inner) if step / calls <= inner else step / calls
+    return {"scheme": scheme, "inner_seconds": inner, "calls_per_step": calls, "call_seconds": call_seconds,
+            "step_seconds": step,
+            "source": ("--physics " + INNER_STEP_WORD) if given is not None else
+                      "tempo_profile gfs_v17 (dt_inner = the model step)",
+            "word": INNER_STEP_WORD, "sedimentation": "TEMPO semi-Lagrangian (GFS v17)", "decfl": 10,
+            "pass_words": {}, "pass_to_engine": False}
+
+
+def microphysics_inner_step(dt_seconds: float, selectors: Mapping[str, Any],
+                            overrides: Mapping[str, Any] | None = None, *, route: str = "arwen",
+                            table: Mapping[str, Any] | None = None,
+                            engine: frozenset[str] | set[str] | None = None,
+                            settings: Mapping[str, Any] | None = None) -> dict[str, Any] | None:
+    """How TEMPO takes a model step of ``dt_seconds`` on the WOOF-ArWen route, or None when the picked
+    microphysics has no inner-step row (``microphysics_step_caps`` ``inner_step_seconds``).
+
+    On an engine that names the row's ``semi_lagrangian.engine_identity`` (woof.core.tempo_substep), a step
+    above ``semi_lagrangian.above_seconds`` (150 s) takes TEMPO's semi-Lagrangian sedimentation (the GFS
+    ``sedi_semi``, Juang and Hong 2010) and ``max(nint(dt / inner), 1)`` calls, ``inner`` the table's
+    ``semi_lagrangian.inner_step_seconds`` (300 s, the GFS ``dt_inner``): one call up to 449 s.  The door
+    hands the engine ``tempo_sedi_semi=1``, ``tempo_decfl`` and ``tempo_inner_seconds`` (the words the caller
+    did not give) in ``pass_words``.  ``--physics tempo_sedi_semi=0`` keeps the explicit sedimentation, whose
+    long step is ``ceil(dt / 150)`` calls (the inner-step workaround of 1 Dec 2026, a fallback by hand); an
+    older engine without the identity gets that fallback.  A step at or under 150 s with no word passes
+    nothing: every step the old cap allowed is the one explicit call it always was."""
+    import math
+
+    scheme = str(selectors.get("config_microp_scheme", "") or "")
+    table = load_table() if table is None else table
+    row = (table.get("microphysics_step_caps") or {}).get(scheme)
+    if not isinstance(row, Mapping) or route not in (row.get("routes") or ()) or "inner_step_seconds" not in row:
+        return None
+    overrides = overrides or {}
+    profile = (overrides.get(PROFILE_WORD) if overrides.get(PROFILE_WORD) is not None
+               else (settings or {}).get(PROFILE_WORD))
+    if profile == GFS_V17_PROFILE:
+        return _gfs_v17_inner_step(float(dt_seconds), scheme, overrides)
+    given = overrides.get(INNER_STEP_WORD)
+    if given is not None:
+        try:
+            given_inner = float(given)
+        except (TypeError, ValueError):
+            raise GlobalDoorError(f"--physics {INNER_STEP_WORD}={given!r} is not a number of seconds") from None
+        if not (given_inner > 0.0) or not math.isfinite(given_inner):
+            raise GlobalDoorError(
+                f"--physics {INNER_STEP_WORD}={given!r}: TEMPO's inner step must be a positive number of seconds")
+    given_semi = _whole_word(overrides, SEDI_SEMI_WORD, "TEMPO's semi-Lagrangian sedimentation is 1 (on) or 0 (off)",
+                             lambda v: v in (0, 1))
+    given_decfl = _whole_word(overrides, DECFL_WORD, "the semi-Lagrangian sub-step Courant limit is a whole number, "
+                              "1 or more (TEMPO's and GFS's is 10)", lambda v: v >= 1)
+    semi_row = row.get("semi_lagrangian") if isinstance(row.get("semi_lagrangian"), Mapping) else None
+    step = float(dt_seconds)
+    able = False
+    if semi_row is not None:
+        engine = engine_identities() if engine is None else engine
+        able = str(semi_row["engine_identity"]) in set(engine)
+    if (given_semi == 1 or given_decfl is not None) and not able:
+        raise GlobalDoorError(
+            f"--physics {SEDI_SEMI_WORD}/{DECFL_WORD}: this engine lacks TEMPO's semi-Lagrangian sedimentation on "
+            f"the column route ({semi_row['engine_identity'] if semi_row else 'no table row'}); leave the words out "
+            "to take the explicit sedimentation's inner step")
+    semi = able and (given_semi == 1 or (given_semi is None and step > float(semi_row["above_seconds"])))
+    words: dict[str, Any] = {}
+    if semi:
+        inner = given_inner if given is not None else float(semi_row["inner_step_seconds"])
+        calls = max(int(math.floor(step / inner + 0.5)), 1)
+        decfl = given_decfl if given_decfl is not None else int(semi_row["decfl"])
+        if given_semi is None:
+            words[SEDI_SEMI_WORD] = 1
+        if given_decfl is None:
+            words[DECFL_WORD] = decfl
+        if given is None:
+            words[INNER_STEP_WORD] = inner
+        sedimentation = "semi-Lagrangian"
+    else:
+        inner = given_inner if given is not None else float(row["inner_step_seconds"])
+        calls = 1 if step <= inner else int(math.ceil(step / inner - 1.0e-9))
+        decfl = None
+        if given is None and calls > 1:
+            words[INNER_STEP_WORD] = inner
+        sedimentation = "explicit"
+    if given is not None or given_semi is not None or given_decfl is not None:
+        source = "--physics " + ", ".join(w for w, v in ((INNER_STEP_WORD, given), (SEDI_SEMI_WORD, given_semi),
+                                                          (DECFL_WORD, given_decfl)) if v is not None)
+    else:
+        source = "data/global-runs.v1.json microphysics_step_caps"
+    return {"scheme": scheme, "inner_seconds": inner, "calls_per_step": calls, "call_seconds": step / calls,
+            "step_seconds": step, "source": source, "word": INNER_STEP_WORD, "sedimentation": sedimentation,
+            "decfl": decfl, "pass_words": words, "pass_to_engine": bool(words)}
+
+
 def microphysics_step_cap(dt_selection: Mapping[str, Any], selectors: Mapping[str, Any], *,
                           radiation_seconds: float, route: str = "arwen",
                           engine: frozenset[str] | set[str] | None = None,
-                          table: Mapping[str, Any] | None = None) -> dict[str, Any]:
+                          table: Mapping[str, Any] | None = None,
+                          long_default: bool = True,
+                          profile: str | None = None) -> dict[str, Any]:
     """The WOOF-ArWen route's step under the picked microphysics' long-step cap (``microphysics_step_caps`` in
     data/global-runs.v1.json).
+
+    ``profile`` ``gfs_v17`` (the suite's ``tempo_profile``) is not capped, default step or explicit: GFS v17's
+    TEMPO runs the GFS driver's own rule (:func:`_gfs_v17_inner_step`: TEMPO's semi-Lagrangian sedimentation,
+    dt_inner = the model step), not the explicit column the cap was measured on.  gfs_v17 ran 6 h at 360 s on
+    the 60 km mesh and 24 h at 720 s on the 120 km mesh with no non-finite value.  The selection carries
+    ``microphysics_cap_exempt`` saying so.
+
+    ``long_default`` False keeps the cap on a DEFAULT step (mesh, row or another arm's cap) even on an engine
+    that retires it; an explicit longer step still runs as given there.  The forecast door passes False for
+    every suite but gfs_v17: decided 1 Dec 2026 06:00Z, no existing suite's default step moves (tempo_edmf
+    stays at 150 s at 60 km), and the long step by default belongs to gfs_v17.
 
     THE BREAKAGE THIS PREVENTS (hex 0.5.0, after the ArWen-route microphysics picks of WOOF run
     run_8473f081008d5e1f, 2026-11-09): TEMPO picked over arwen_mpas_column on the 120 km globe ran at the
@@ -291,7 +561,10 @@ def microphysics_step_cap(dt_selection: Mapping[str, Any], selectors: Mapping[st
     above it (``--dt`` or a namelist ``config_dt``) is refused by name, because that run would stop or draw
     rain that is not there.  Only the WOOF-ArWen route is capped: MPAS-A's own suites run TEMPO on the MPAS route,
     which sub-steps microphysics itself.  The cap dies with its defect: an engine that publishes every
-    identity in the row's ``max_dt_retired_by_engine`` (:func:`engine_identities`) runs the step as given."""
+    identity in the row's ``max_dt_retired_by_engine`` (:func:`engine_identities`) runs the step as given.
+    An engine carrying woof.core.tempo_substep (tempo-arwen-column-long-step-v1) sub-cycles TEMPO inside
+    the long step by default (:func:`microphysics_inner_step`), so with it the cap never binds; it binds
+    only an older engine, which still calls TEMPO once over the whole step."""
     from .mpas_defaults import SECONDS_PER_KM, default_dt_seconds
 
     selection = dict(dt_selection)
@@ -304,14 +577,20 @@ def microphysics_step_cap(dt_selection: Mapping[str, Any], selectors: Mapping[st
     step = float(selection["dt_seconds"])
     if step <= cap:
         return selection
+    if profile == GFS_V17_PROFILE:
+        selection["microphysics_cap_exempt"] = {
+            "scheme": scheme, "cap_seconds": cap, "profile": GFS_V17_PROFILE,
+            "why": "TEMPO as GFS v17 runs it: semi-Lagrangian sedimentation, dt_inner = the model step"}
+        return selection
     required = sorted(str(value) for value in arm.get("max_dt_retired_by_engine") or ())
     engine = engine_identities() if engine is None else engine
-    if required and set(required) <= set(engine):
+    default_step = selection.get("source") in ("mesh", "row", "physics cap")
+    if required and set(required) <= set(engine) and (long_default or not default_step):
         selection["microphysics_cap_retired"] = {"scheme": scheme, "cap_seconds": cap,
                                                  "engine_identities": required}
         return selection
     lacks = sorted(set(required) - set(engine))
-    if selection.get("source") not in ("mesh", "row", "physics cap"):
+    if not default_step:
         raise GlobalDoorError(
             f"{scheme} on the WOOF-ArWen route at a {step:g} s step: TEMPO picked over a WOOF-ArWen-route suite goes "
             f"non-physical above {cap:g} s on this engine (120 km globe: stopped at 600 s, rain water still "
@@ -373,8 +652,19 @@ def _visible_cards() -> list[int]:
     """Total memory of each visible card in bytes, read without CUDA (nvidia-smi),
     honouring CUDA_VISIBLE_DEVICES; [] when it cannot be read."""
 
+    return _query_cards("memory.total")
+
+
+def _visible_card_free() -> list[int]:
+    """Free memory of each visible card in bytes (what the forecast door's admission compares with), read as
+    :func:`_visible_cards` reads the total; [] when it cannot be read."""
+
+    return _query_cards("memory.free")
+
+
+def _query_cards(field: str) -> list[int]:
     try:
-        out = subprocess.run([*__import__('woof.gpu_smi', fromlist=['command']).command(), "--query-gpu=index,uuid,memory.total", "--format=csv,noheader,nounits"],
+        out = subprocess.run([*__import__('woof.gpu_smi', fromlist=['command']).command(), f"--query-gpu=index,uuid,{field}", "--format=csv,noheader,nounits"],
                              capture_output=True, text=True, timeout=20)
     except (OSError, subprocess.SubprocessError):
         return []
@@ -403,12 +693,76 @@ def _visible_cards() -> list[int]:
     return [cards[key] for key in sorted(cards)]
 
 
-def card_estimate(cells: int, devices: str | None) -> dict[str, Any]:
-    """The forecast door's own card-count row for this mesh on this host."""
+def one_card_visible(device: str) -> str:
+    """The CUDA_VISIBLE_DEVICES token for ``--devices N`` (one card): ordinal N of the cards this process may
+    use (a card queue's grant, else CUDA_VISIBLE_DEVICES), or N itself when neither names any."""
+
+    from . import card_queue
+    visible = card_queue.granted() or [t.strip() for t in os.environ.get("CUDA_VISIBLE_DEVICES", "").split(",")
+                                       if t.strip()]
+    if device.isdigit() and visible:
+        if int(device) >= len(visible):
+            raise GlobalDoorError(f"--devices {device} names card ordinal {device}, but this process may use "
+                                  f"{len(visible)} card(s): {','.join(visible)}")
+        return visible[int(device)]
+    return device
+
+
+def mpas_cards_needed(cells: int, levels: int, suite: str,
+                      card_free_bytes: int | Sequence[int]) -> dict[str, Any]:
+    """How many cards a member on the MPAS suite route needs, from the rank ledger the forecast door admits its
+    ranks with (:func:`woof.hex.mpasphys.rank_ledger.cards_needed`): the fewest cards whose largest rank fits, every
+    count's per-card price in MiB beside it."""
+
+    from .mpasphys.rank_ledger import MIB, cards_needed
+
+    answer = cards_needed(int(cells), int(levels), suite, card_free_bytes)
+    return {"cards_needed": answer["cards"], "suite": suite, "levels": int(levels),
+            "by_cards": [{"cards": row["cards"], "local_columns": row["local_cells"],
+                          "owned_columns": row["owned_cells"],
+                          "required_mib_per_card": round(row["required_bytes"] / MIB),
+                          "comfortable_mib_per_card": round(row["comfortable_bytes"] / MIB),
+                          "free_mib": round(row["free_bytes"] / MIB), "fits": row["fits"],
+                          "priced_by": row["priced_by"]} for row in answer["by_cards"]],
+            "basis": answer["basis"]}
+
+
+def card_estimate(cells: int, devices: str | None, *, suite: str | None = None,
+                  levels: int = 55) -> dict[str, Any]:
+    """The card count for this mesh on this host.
+
+    ``suite``: a named MPAS suite (the MPAS suite route) is priced by the rank ledger at each visible card's free
+    memory (:func:`mpas_cards_needed`), and the plan says how many cards to name with ``--devices``: without it that
+    route runs one card.  Otherwise the forecast door's own card-count row (device_admission.select_card_count)."""
+
+    def free_memory() -> list[int]:
+        # Each visible card's free memory; where it cannot be read card by card, its total (an empty card).
+        total = _visible_cards()
+        free = _visible_card_free() if total else []
+        return free if len(free) == len(total) else total
 
     if devices:
-        return {"selected_cards": len([d for d in devices.split(",") if d.strip()]),
-                "basis": "--devices names the cards"}
+        named = len([d for d in devices.split(",") if d.strip()])
+        out = {"selected_cards": named, "basis": "--devices names the cards"}
+        free = free_memory() if suite is not None else []
+        if free:
+            out["mpas"] = mpas_cards_needed(cells, levels, suite, free)
+            out["mpas"]["named_cards_hold_it"] = bool(out["mpas"]["cards_needed"]) and named >= out["mpas"]["cards_needed"]
+        return out
+    if suite is not None:
+        free = free_memory()
+        if not free:
+            return {"selected_cards": None, "suite": suite,
+                    "basis": "no card visible to nvidia-smi on this host; `woof hex global --stage plan` on the "
+                             "host that runs it says how many cards this mesh needs"}
+        need = mpas_cards_needed(cells, levels, suite, free)
+        count = need["cards_needed"]
+        return {"selected_cards": count, "mpas": need, "card_free_mib": [round(m / 1048576) for m in free],
+                "basis": ((f"the rank ledger: {count} card{'s' if count != 1 else ''} hold the largest rank at the "
+                           f"visible cards' free memory" + ("; name them with --devices (without it the MPAS "
+                                                             "suite route runs one card)" if count > 1 else ""))
+                          if count else
+                          f"the rank ledger: no count up to {len(free)} visible cards holds the largest rank")}
     memory = _visible_cards()
     if not memory:
         return {"selected_cards": None,
@@ -422,19 +776,21 @@ def card_estimate(cells: int, devices: str | None) -> dict[str, Any]:
     return policy
 
 
-def lease_estimate(grid: Path, cells: int, count: int | None, levels: int, suite: bool) -> dict[str, Any]:
+def lease_estimate(grid: Path, cells: int, count: int | None, levels: int, suite: str | None) -> dict[str, Any]:
     """What to declare to a box lease per card (``gpu-lease --vram-mib``), from the forecast door's own
-    admission row (woof.hex.drivers.samehost_forecast_v841.lease_vram_mib), or why it cannot be priced here."""
+    admission row (woof.hex.drivers.samehost_forecast_v841.lease_vram_mib), or why it cannot be priced here.
 
-    if suite:
-        return {"vram_mib_per_card": None, "basis": "a named MPAS suite route prices its own device memory"}
+    ``suite``: a named MPAS suite: on two or more cards the rank ledger's comfortable size of the largest rank
+    (the real partition once the mesh is built, estimated from the cell count before), on one the MPAS route's
+    one-card curve."""
+
     if not count:
         return {"vram_mib_per_card": None, "basis": "the card count is decided at bind"}
-    if not Path(grid).is_file():
+    if not Path(grid).is_file() and not (suite is not None and int(count) > 1):
         return {"vram_mib_per_card": None, "basis": "the mesh is not built yet; the mesh stage builds it"}
     try:
         from .drivers.samehost_forecast_v841 import lease_vram_mib
-        return lease_vram_mib(grid, int(count), cells=int(cells), levels=int(levels))
+        return lease_vram_mib(grid, int(count), cells=int(cells), levels=int(levels), suite=suite)
     except Exception as error:  # the forecast door re-decides at bind; the plan says why it could not
         return {"vram_mib_per_card": None, "basis": f"not priced here: {error}"}
 
@@ -463,6 +819,31 @@ def wall_estimate(table: Mapping[str, Any], mesh_id: str, cards: int | None, hou
     row = rows[0]
     return {"seconds": round(row["seconds"] * hours, 1), "per_forecast_hour": row["seconds"],
             "measured_on": f"{row['cards']} x {row['card']}", "basis": row["basis"]}
+
+
+def _forecast_arg_timing(forecast_args: Sequence[str] | None) -> dict[str, float | None]:
+    """Read explicit --dt and --radiation-seconds from --forecast-arg tokens (None when absent)."""
+    out: dict[str, float | None] = {"dt": None, "radiation_seconds": None}
+    tokens = [str(item) for item in (forecast_args or ())]
+    i = 0
+    while i < len(tokens):
+        tok = tokens[i]
+        for flag, key in (("--dt", "dt"), ("--radiation-seconds", "radiation_seconds")):
+            if tok == flag and i + 1 < len(tokens):
+                try:
+                    out[key] = float(tokens[i + 1])
+                except ValueError:
+                    pass
+                i += 1
+                break
+            if tok.startswith(flag + "="):
+                try:
+                    out[key] = float(tok.split("=", 1)[1])
+                except ValueError:
+                    pass
+                break
+        i += 1
+    return out
 
 
 def history_cadence(hours: float, explicit: int | None, row_default: int, steps_seconds: set[float],
@@ -555,17 +936,25 @@ def plan(args: argparse.Namespace, table: Mapping[str, Any] | None = None) -> di
         from .physics_default import arwen_suite
 
         route_suite = arwen_suite()
+    timing = _forecast_arg_timing(args.forecast_arg)
+    from .mpas_defaults import DEFAULT_RADIATION_SECONDS, default_dt_seconds as _default_dt_seconds
+    if timing["radiation_seconds"] is None and named.get("suite"):
+        # The forecast door takes a suite row's own interval when none is named (physics_suites.suite_radiation_seconds).
+        from .physics_suites import suite_radiation_seconds
+        timing = {**timing, "radiation_seconds": suite_radiation_seconds(named["suite"])}
+    rad_seconds = float(timing["radiation_seconds"]) if timing["radiation_seconds"] is not None else float(DEFAULT_RADIATION_SECONDS)
     if suite_arm is None:
         step = row_step(mesh, physics, engine=engine_identities())
+        if timing["radiation_seconds"] is not None and not step.get("capped"):
+            rad_dt = float(_default_dt_seconds(float(mesh["nominal_dx_m"]), radiation_seconds=rad_seconds)["dt_seconds"])
+            step = {**step, "dt_seconds": rad_dt, "mesh_dt_seconds": rad_dt}
     else:
-        # A named suite takes the step the forecast door gives that suite's selectors (it caps its own
-        # default step, default_step_cap); the global door passes no --dt, so no ArWen-arm cap reaches it.
-        from .mpas_defaults import DEFAULT_RADIATION_SECONDS
-
+        # A named suite takes the step the forecast door gives that suite's selectors (with this run's
+        # radiation interval, e.g. 720 s at 120 km for hourly radiation / gfs_v17 instead of 600 s at 1800 s).
         row["physics"], physics = suite_arm
-        mesh_dt = float(row_step(mesh, {})["dt_seconds"])
+        mesh_dt = float(_default_dt_seconds(float(mesh["nominal_dx_m"]), radiation_seconds=rad_seconds)["dt_seconds"])
         step = default_step_cap({"dt_seconds": mesh_dt, "source": "mesh"}, physics["selectors"],
-                                radiation_seconds=DEFAULT_RADIATION_SECONDS, table=table)
+                                radiation_seconds=rad_seconds, table=table)
         step = {**step, "capped": step.get("source") == "physics cap", "mesh_dt_seconds": mesh_dt,
                 "passed_as_dt": False,
                 "note": "the forecast door applies this step to the named suite itself; the global door passes no --dt"}
@@ -580,8 +969,9 @@ def plan(args: argparse.Namespace, table: Mapping[str, Any] | None = None) -> di
     physics["mode"] = named.get("mode") or "correct"
     physics["mode_source"] = ("--forecast-arg=--physics-mode" if named.get("mode")
                               else "the forecast door default (correct)")
+    cadence_dt = float(timing["dt"]) if timing["dt"] is not None else float(step["dt_seconds"])
     cadence = history_cadence(hours, args.history_every_minutes, int(row.get("history_every_minutes", 180)),
-                              {float(step["dt_seconds"]), float(step["mesh_dt_seconds"])}, row["id"])
+                              {cadence_dt}, row["id"])
     every = cadence["minutes"]
     work = Path(args.work_dir).expanduser().absolute()
     cache = cache_root(args.cache_dir)
@@ -589,11 +979,14 @@ def plan(args: argparse.Namespace, table: Mapping[str, Any] | None = None) -> di
     grid = mesh_dir / mesh["grid_member"]
     static = mesh_dir / f"{row['mesh']}.native.static.nc"
     rows_file = mesh_dir / "mesh-rows.json"
-    from .vertical_spec import VerticalSpec
+    from .vertical_spec import VerticalSpec, reflecting_lid_note, resolve_spec_path, unsponged_high_lid_note
     explicit_vertical = getattr(args, "vertical_spec", None)
-    vertical = (Path(explicit_vertical).expanduser().resolve() if explicit_vertical else
+    vertical = (resolve_spec_path(explicit_vertical) if explicit_vertical else
                 (DATA / row.get("vertical_spec", table["vertical_spec"])).resolve())
     spec = VerticalSpec.from_file(vertical)
+    note = unsponged_high_lid_note(spec) or reflecting_lid_note(spec)
+    if note:
+        print("woof hex global: " + note, file=sys.stderr, flush=True)
     selected_vertical = bool(explicit_vertical or row.get("vertical_spec"))
     mesh_name = runtime_mesh_name(row["mesh"])
     if selected_vertical:
@@ -670,8 +1063,14 @@ def plan(args: argparse.Namespace, table: Mapping[str, Any] | None = None) -> di
         # Only a binding cap is passed: an uncapped row keeps the forecast door's own default.
         # A --forecast-arg=--dt=... given by the caller comes later and wins.
         forecast_argv += ["--dt", f"{step['dt_seconds']:g}"]
-    if args.devices:
-        forecast_argv += ["--samehost-devices", args.devices]
+    named_devices = [d.strip() for d in (args.devices or "").split(",") if d.strip()]
+    if len(named_devices) > 1:
+        forecast_argv += ["--samehost-devices", ",".join(named_devices)]
+    # One named card is a plain one-card forecast on that card (forecast_device below), not a rank list: THE
+    # BREAKAGE THIS PREVENTS (2026-11-25, 24 km on one 96 GB card): `--devices 0` became `--samehost-devices 0`
+    # and every MPAS-suite run stopped after admission with "same-host MPAS physics needs at least two rank devices".
+    if getattr(args, "memory_margin", None) is not None:
+        forecast_argv += ["--memory-margin", f"{float(args.memory_margin):g}"]
     if getattr(args, "stochastic", None) is not None:
         forecast_argv += ["--stochastic", args.stochastic]
     for extra in args.forecast_arg or []:
@@ -688,12 +1087,17 @@ def plan(args: argparse.Namespace, table: Mapping[str, Any] | None = None) -> di
                    "--field-set", args.export_field_set, "--overwrite"]
     score_config = work / "observation-scorecard.config.json"
     score_argv = ["score", str(forecast), "--config", str(score_config)]
-    cards = card_estimate(mesh["cells"], args.devices)
-    if selected_vertical and not args.devices:
+    from .physics_suites import mpas_suite_names
+    # The MPAS suite route's cards and lease come from the rank ledger its forecast door admits ranks with.
+    mpas_suite = physics.get("suite") if suite_arm is not None and physics.get("suite") in mpas_suite_names() else None
+    cards = card_estimate(mesh["cells"], args.devices, suite=mpas_suite, levels=spec.n_vert_levels)
+    if selected_vertical and not args.devices and mpas_suite is None:
         cards = {"selected_cards": None,
                  "basis": "this vertical grid has no card-fit measurement; forecast admission must measure it"}
-    cards["lease"] = lease_estimate(grid, mesh["cells"], cards.get("selected_cards"), spec.n_vert_levels,
-                                    suite_arm is not None)
+    cards["lease"] = (lease_estimate(grid, mesh["cells"], cards.get("selected_cards"), spec.n_vert_levels,
+                                     mpas_suite)
+                      if suite_arm is None or mpas_suite is not None else
+                      {"vram_mib_per_card": None, "basis": "a named non-MPAS suite prices its own device memory"})
     result = {
         "schema": PLAN_SCHEMA,
         "row": row, "mesh": {"id": row["mesh"], **mesh}, "physics": {"row": row["physics"], **physics},
@@ -713,6 +1117,7 @@ def plan(args: argparse.Namespace, table: Mapping[str, Any] | None = None) -> di
                         *static_geog_argv(args.geog),
                         "--receipt", str(mesh_dir / "static-receipt.json")],
         "case": case,
+        "forecast_device": named_devices[0] if len(named_devices) == 1 else None,
         "commands": {"init": init_argv, "forecast": forecast_argv, "products": products_argv,
                      "export": export_argv, "score": score_argv},
         # The scorer reads init and start from the forecast receipt when it can; a run stopped before
@@ -985,8 +1390,16 @@ def stage_static(value: Mapping[str, Any], status) -> dict[str, Any]:
     # The KIM drag (gwdo_version=kim2026, by name only; v842 is the default) reads MPAS PR #1408's elvmax and statistics
     # (woof.hex.kim_gwd_static); built here too, so the forecast finds them and no card waits.
     from .kim_gwd_static import prepare_for_forecast as prepare_kim_statistics
-    prepare_kim_statistics(value.get("commands", {}).get("forecast", ()), grid,
+    forecast_cmd = value.get("commands", {}).get("forecast", ())
+    prepare_kim_statistics(forecast_cmd, grid,
                            argv[argv.index("--geog") + 1] if "--geog" in argv else None, log=status.note)
+    # When the planned forecast runs gfs_v17, pre-stage the cycle's MERRA-2 aerosol climatology pair here
+    # so the forecast runs from an empty cache with no ad-hoc env vars and no card waits on network I/O.
+    if any(str(a) == "gfs_v17" or str(a).endswith("=gfs_v17") for a in forecast_cmd):
+        cycle = value.get("cycle")
+        if cycle:
+            from .gfs_v17_start import stage_gfs_v17_fix_files
+            stage_gfs_v17_fix_files(str(cycle), log=status.note)
     _register(value, grid, static, rows_file, receipt_path)
     return {"static": str(static), "mesh_rows": str(rows_file)}
 
@@ -1106,6 +1519,8 @@ def run_global(args: argparse.Namespace) -> int:
                                                                       else "forecast-receipt.json"))}}
     rows_env = os.pathsep.join(filter(None, [value["paths"]["mesh_rows"], os.environ.get("WOOF_HEX_MESH_ROWS")]))
     env = {"WOOF_HEX_MESH_ROWS": rows_env}
+    if value.get("forecast_device") is not None:
+        env["CUDA_VISIBLE_DEVICES"] = one_card_visible(str(value["forecast_device"]))
     # ONE scorer per run. The forecast door queues the automatic scorer when the forecast ends; it
     # reads WOOF_HEX_OBSERVATION_CONFIG, so it scores with this row's config (the whole globe), and
     # the score stage below joins it instead of scoring the run a second time. Before this the hook
@@ -1173,6 +1588,8 @@ def run_global(args: argparse.Namespace) -> int:
                                      case=value["case"])
                     look.start()
                 command = value["commands"][name]
+                if name == "forecast":
+                    command = _resume_aside(command, Path(value["paths"]["forecast"]), status)
                 if name == "products" and live_receipt is not None:
                     command = [*command, "--live-frames", str(live_receipt)]
                 rc = _run_door(command, env)
@@ -1269,11 +1686,18 @@ def _add_common(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--member", type=int, default=None, help="one member of an ensemble source (e.g. gefs)")
     parser.add_argument("--physics-row", default=None, help="override the row's physics arm: mpas (the hex default, MPAS-A's suite by mesh), arwen, morrison")
     parser.add_argument("--vertical-spec", type=Path, default=None,
-                        help="versioned vertical grid and runtime settings (default: the row's specification)")
+                        help="versioned vertical grid and runtime settings: a file, or a packaged declaration's "
+                             "name (l127-v3: the 127-level grid, lid at 66.3 km, with the wind sponge; l127-v2, lid at 45 km, "
+                             "stays selectable by name) (default: the row's "
+                             "specification)")
     parser.add_argument("--hours", type=float, default=None, help="forecast length (default: the row's)")
     parser.add_argument("--history-every-minutes", type=int, default=None)
     parser.add_argument("--devices", default=None, metavar="D0,D1,...",
-                        help="cards to run on (default: the forecast door's own count for this mesh)")
+                        help="cards to run on (default: the forecast door's own count for this mesh); one card "
+                             "(--devices 1) runs the forecast alone on that card, two or more split it into ranks")
+    parser.add_argument("--memory-margin", type=float, default=None, metavar="FRACTION",
+                        help="passed to the forecast door: the share over a one-card MPAS-route run's peak kept "
+                             "free (default 0.10); lower only to run a mesh that fills its card, with a warning")
     parser.add_argument("--cache-dir", type=Path, default=None,
                         help=f"mesh and static cache (default ${CACHE_ENV}, else ~/.cache/gpuwm-hex/global)")
     parser.add_argument("--geog", type=Path, default=None,

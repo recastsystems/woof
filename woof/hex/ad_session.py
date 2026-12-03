@@ -180,7 +180,7 @@ def _alive(pid: int | None, ticks: int | None) -> bool:
     return _threads_left(pid)
 
 
-def _serves(pid: int, folder: Path, settle_s: float = 0.5) -> bool:
+def _serves(pid: int, folder: Path, settle_s: float = 5.0) -> bool:
     """Whether process ``pid`` is a runner serving ``folder`` (its command line names --resident FOLDER). A process
     whose first thread has ended reads an empty command line in /proc while its other threads run on; theirs is read
     then (the threads of one process share it).
@@ -190,7 +190,9 @@ def _serves(pid: int, folder: Path, settle_s: float = 0.5) -> bool:
     replaced its memory and before the kernel has set the new argument area, so /proc/<pid>/cmdline of a program
     started a moment ago reads EMPTY (329 of 400 reads straight after Popen, Python 3.14), and a program
     just started read as serving nothing. An empty command line of a process whose first thread runs is read again
-    for up to ``settle_s``; a command line that names anything is an answer at once."""
+    for up to ``settle_s``; a command line that names anything is an answer at once. At a load of about 140 on
+    a shared host 0.5 s was not enough (rehearsal HX4, 2 Dec), so the wait is 5 s; it is spent only on an
+    empty read of a live process."""
     for _ in range(max(1, int(settle_s / 0.002))):
         said = _serves_once(pid, folder)
         if said is not None:
@@ -1049,18 +1051,37 @@ class SensitivitySession:
     receipt.json), with the same answer check rule and the same bytes as the command. The first gradient attaches to
     the session found loaded for the same plan, build and settings, or starts it; ``close`` (and leaving the ``with``
     block) ends the program unless ``leave_loaded`` is true. ``words`` are further ``sensitivity`` command words
-    (for example ["--boundary-layer", "taped"])."""
+    (for example ["--boundary-layer", "taped"]).
+
+    ``reverse="compiled"`` (EXPERIMENTAL, opt-in; default "window", the route above) runs the compiled reverse of
+    the dry dynamical core step instead, with ``words=["--dycore-only", "--grid", G, "--init", I]``: each
+    ``gradient`` is ``sensitivity --reverse compiled``'s answer in its own folder, and no program stays loaded.
+    Everything that route does not cover (a row, any physics word, more than one card) is refused by name here."""
 
     def __init__(self, out: str | os.PathLike, *, row: str | None = None, steps: int | None = None,
                  card: int | None = None, idle_s: float = DEFAULT_IDLE_S, leave_loaded: bool = False,
-                 words: list[str] | tuple[str, ...] = ()):
+                 words: list[str] | tuple[str, ...] = (), reverse: str = "window"):
         from . import ad_doors as d
-        argv = ["sensitivity", "--out", str(out), "--session", "on", "--session-idle-s", f"{float(idle_s):g}"]
+        from .ad.compiled import door as _compiled
+        if reverse not in _compiled.REVERSE_CHOICES:
+            raise d.AdDoorError(f"SensitivitySession: reverse={reverse!r}: one of {', '.join(_compiled.REVERSE_CHOICES)}")
+        self.compiled = reverse == "compiled"
+        argv = ["sensitivity", "--out", str(out)]
+        if not self.compiled:   # the compiled route keeps no program loaded: no session words
+            argv += ["--session", "on", "--session-idle-s", f"{float(idle_s):g}"]
+        else:
+            argv += ["--reverse", "compiled"]
         argv += (["--row", row] if row else []) + (["--steps", str(int(steps))] if steps else [])
         argv += (["--card", str(int(card))] if card is not None else []) + [str(w) for w in words]
         parser = argparse.ArgumentParser(prog="woof hex")
         d.add_ad_parsers(parser.add_subparsers(dest="command"))
         self.args = parser.parse_args(argv)
+        d.refuse_hrrrv5_rules(self.args, "sensitivity")   # not offered for whole windows in this release
+        self.gradients = 0
+        if d.compiled_route(self.args, "sensitivity"):   # refused by name before any card when not covered
+            self.out = Path(out)
+            self.leave_loaded = False
+            return
         if getattr(self.args, "objectives", None) is not None:
             raise d.AdDoorError("SensitivitySession takes one target a gradient() call, not --objectives")
         table = d.load_table()
@@ -1097,6 +1118,15 @@ class SensitivitySession:
         "lonCell"} (the cell centres in degrees, as sensitivity.nc holds them)."""
         from . import ad_doors as d
         self.gradients += 1
+        if self.compiled:
+            from .ad.compiled import door as _compiled
+            args = argparse.Namespace(**vars(self.args))
+            args.metric, args.levels, args.box, args.circle = metric or args.metric, levels, box, circle
+            args.out = self.out / f"g{self.gradients:04d}"
+            if args.metric not in _compiled.METRICS:
+                raise d.AdDoorError(f"SensitivitySession(reverse='compiled'): metric {args.metric!r}: the compiled "
+                                    f"route offers {', '.join(_compiled.METRICS)}")
+            return _compiled.sensitivity(args)
         ctx = self.ctx
         args = argparse.Namespace(**vars(self.args))
         args.metric, args.levels, args.box, args.circle = metric or args.metric, levels, box, circle
@@ -1118,6 +1148,8 @@ class SensitivitySession:
                 "session": rec.get("session"), "latCell": ctx.geometry["latCell"], "lonCell": ctx.geometry["lonCell"]}
 
     def close(self) -> None:
+        if self.compiled:   # nothing stays loaded on the compiled route
+            return
         program = self.use.program_obj
         if program is not None and not self.leave_loaded:
             self.use.lock()

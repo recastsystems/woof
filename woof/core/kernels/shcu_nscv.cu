@@ -65,7 +65,7 @@
 /* Workspace slot ids.  Literal because NVRTC has no __COUNTER__;
  * tests/test_shcu_nscv_parity.py re-reads them and fails on a duplicate or
  * an id past NSCV_SLOTS. */
-#define NSCV_SLOTS 22
+#define NSCV_SLOTS 23
 #define NS_ZL     0
 #define NS_TO     1
 #define NS_QO     2
@@ -88,6 +88,9 @@
 #define NS_V1     19
 #define NS_QC2    20
 #define NS_QI2    21
+/* Output only: the updraft's suspended condensate per unit cloud-base mass
+ * flux (NOAA SAMF's cnvwt), for the convective cloud handed to the radiation. */
+#define NS_CNVW   22
 
 #define NSCV_STATUS_TOP_TOO_LOW 1
 #define NSCV_STATUS_NONFINITE   2
@@ -210,7 +213,8 @@ extern "C" __global__ void shcu_nscv_column(
         float dt, float pgcon, int ncloud, int f_qc, int f_qi,
         float cp, float cliq, float cpv, float g, float xlv, float r_d,
         float r_v, float ep_1, float cice, float xls, float psat,
-        int nz, int ncol, int col0) {
+        int nz, int ncol, int col0,
+        float* __restrict__ cnvw_out, float* __restrict__ cnvc_out) {
     const int tile_index = blockIdx.x * blockDim.x + threadIdx.x;
     const int col = col0 + tile_index;
     if (col >= ncol) return;
@@ -254,6 +258,7 @@ extern "C" __global__ void shcu_nscv_column(
 
     bool cnv = !(icps == 1) && !(sflx <= 0.0f);
     float rain = 0.0f;
+    float xmb_out = 0.0f;   /* output only (cnvw_out / cnvc_out) */
     int kbot = kte + 1, ktop = 0;       /* assigned only if cnv (:450-453) */
     const bool entered = cnv;
     int kmax = kte, kbm = kte;
@@ -306,7 +311,7 @@ extern "C" __global__ void shcu_nscv_column(
             WS(NS_HCKO, k) = 0.0f; WS(NS_QCKO, k) = 0.0f;
             WS(NS_UCKO, k) = 0.0f; WS(NS_VCKO, k) = 0.0f;
             WS(NS_DBYO, k) = 0.0f; WS(NS_PWO, k) = 0.0f;
-            WS(NS_DELLAL, k) = 0.0f;
+            WS(NS_DELLAL, k) = 0.0f; WS(NS_CNVW, k) = 0.0f;
             const float tk = IN(t3d, k), qk = IN(qv3d, k);
             const float uk = IN(u3d, k), vk = IN(v3d, k);
             WS(NS_TO, k) = tk; WS(NS_QO, k) = qk;
@@ -543,6 +548,9 @@ extern "C" __global__ void shcu_nscv_column(
                     aa1 = NSUB(aa1, NMUL(NMUL(dz, c.g), qlk));
                     qc = NADD(qlk, qrch);
                     WS(NS_PWO, k) = NMUL(NMUL(NMUL(etah, NSCV_C0), dz), qlk);
+                    /* output only: SAMF's cnvwt = etah * qlk * g / dp */
+                    WS(NS_CNVW, k) = NDIV(NMUL(NMUL(etah, qlk), c.g),
+                                          NMUL(1000.0f, DEL(k)));
                 }
                 WS(NS_QCKO, k) = qc;
             }
@@ -681,6 +689,7 @@ extern "C" __global__ void shcu_nscv_column(
         float xmb = NMUL(NMUL(NSCV_BETAW, tem), wstar);
         xmb = fminf(xmb, xmbmax);
         const float dt2 = delt;
+        xmb_out = xmb;
 
         /* qeso at the input temperature, every level <= kmax
          * (:1214-1223) -- the evaporation below reads it at k <= kb. */
@@ -856,6 +865,23 @@ extern "C" __global__ void shcu_nscv_column(
                     }
                 }
             }
+        }
+    }
+
+    /* Output only: NOAA SAMF's shallow convective cloud water and cover for
+     * the radiation (ccpp-physics samfshalcnv.f, Apache-2.0), on
+     * kbcon <= k < ktcon of a column that convected:
+     *   cnvw = cnvwt * xmb * dt2;  cnvc = 0.04 ln(1 + 675 eta xmb) in [0, 0.2] */
+    if (cnvw_out && cnvc_out) {
+        for (int k = 1; k <= kte; ++k) {
+            const size_t at = (size_t)(k - 1) * (size_t)ncol + (size_t)col;
+            float vw = 0.0f, vc = 0.0f;
+            if (cnv && xmb_out > 0.0f && k >= kbcon && k < ktcon) {
+                vw = NMUL(NMUL(WS(NS_CNVW, k), xmb_out), delt);
+                vc = NMUL(0.04f, logf(NADD(1.0f, NMUL(NMUL(675.0f, WS(NS_ETA, k)), xmb_out))));
+                vc = fmaxf(0.0f, fminf(vc, 0.2f));
+            }
+            cnvw_out[at] = vw; cnvc_out[at] = vc;
         }
     }
 

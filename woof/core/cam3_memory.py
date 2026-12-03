@@ -10,12 +10,15 @@ CAM_FIELDS_2D = ('swcf','lwcf','coszr')
 CAM_FIELDS_3D = ('cemiss','taucldc','taucldi','rthratenlwc','rthratenswc')
 RETAINED_FIELDS = frozenset({"abstot_3d", "absnxt_3d", "emstot_3d"})
 
-# Actual cam_driver local-memory ceilings over fast and strict compilation.
-# 2026-11-01, sm_120, NVRTC 13.4.59 (CL-38657139). Source-default 32
-# levels: 1920/2048 B; specialized 34 and 49: 1904/2064 B. Receipt command:
-# probe_batch005_cam_levels.py; logs/batch005-cam-levels-{fast,strict}.json
-# in the port-integrate evidence. Other depths have no measurement here.
-MEASURED_LOCAL_FRAME_BYTES = {32: 2048, 34: 2064, 49: 2064}
+# The widest local frame of the image cam3_launch compiles for one depth and
+# stream pair, ``(CAM_LEVELS, CAM_LONGWAVE_MODE, CAM_SHORTWAVE_MODE)`` with a
+# mode 1 on and 2 off, over every kernel in it and over the measured compile
+# platforms and both numerics modes (cam_frame_readings.py).  The 2026-11-01
+# readings (1,904-2,064 B at 32, 34 and 49 levels, NVRTC 13.4.59) were of the
+# source before CAM's column arrays moved into the generated ABI; that source
+# compiles 9,776-14,720 B (sm_120, NVRTC 13.4.92) and the table follows it.
+# A pair absent from it is priced at :func:`local_frame_bound`.
+from woof.core.cam_frame_readings import CAM_FRAME_READINGS as MEASURED_LOCAL_FRAME_BYTES
 
 
 @lru_cache(maxsize=1)
@@ -49,6 +52,32 @@ def local_frame_bound(nz):
                        layout()[0]['local_frame_bound_expressions'])
 
 
+def cam_mode_pairs(run):
+    """The ``(CAM_LONGWAVE_MODE, CAM_SHORTWAVE_MODE)`` images a domain compiles.
+
+    woof.core.radiation_composition builds one CAM engine for both streams
+    when both select CAM (3) and one per stream otherwise.
+    """
+    from woof.config import radiation_scheme_ids
+    lw, sw = radiation_scheme_ids(run)
+    if lw == 3 and sw == 3:
+        return ((1, 1),)
+    return tuple(pair for pair, on in (((1, 2), lw == 3), ((2, 1), sw == 3)) if on)
+
+
+def measured_local_frame(nz, pair):
+    """The measured frame of one depth and stream pair, or ``None``."""
+    return MEASURED_LOCAL_FRAME_BYTES.get((int(nz), *map(int, pair)))
+
+
+def cam_priced_frame(nz, pair, assumed_bound):
+    """The frame the estimate charges: the reading, else the source bound."""
+    frame = measured_local_frame(nz, pair)
+    if frame is not None:
+        return frame
+    return max(int(assumed_bound), local_frame_bound(nz))
+
+
 def worker_count(ncol, limit=DEFAULT_WORKERS):
     """Warp-rounded workers that spread the columns over equal rounds.
 
@@ -69,9 +98,9 @@ def allocation_shapes(nz, ny, nx, limit=DEFAULT_WORKERS):
     """Resident storage and a conservative bound for simultaneous packing.
 
     Kernel arguments, prior retained arrays, and packed inputs coexist.
-    Preflight accounts for device frames separately. Its compiler recording
-    covers only the depths in MEASURED_LOCAL_FRAME_BYTES; other CAM_LEVELS
-    specializations are priced at the explicit assumed frame bound.
+    Preflight accounts for device frames separately. Its compiler readings
+    cover the depths and stream pairs in MEASURED_LOCAL_FRAME_BYTES; other
+    CAM_LEVELS specializations are priced at the source bound.
     """
     meta, state_bytes = layout()
     ncol = int(ny) * int(nx)

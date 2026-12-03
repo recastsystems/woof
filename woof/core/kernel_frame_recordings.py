@@ -1559,7 +1559,7 @@ KERNEL_LOCAL_FRAME_RECORDINGS: tuple[KernelFrameRecording, ...] = (
         platform_family='linux', measured='2026-10-09', complete=False,
         frames=MappingProxyType({'lin': 37808, 'lin_refl': 14080}),
         strict_recording=KernelFrameRecording(
-            box='V16', device='NVIDIA RTX PRO 6000 Blackwell Server Edition',
+            box='test host V', device='NVIDIA RTX PRO 6000 Blackwell Server Edition',
             compute_capability='120', nvrtc_build='12.9.86',
             platform_family='linux', measured='2026-10-10', complete=False,
             frames=MappingProxyType({'lin': 35744, 'lin_refl': 14080}))),
@@ -2894,16 +2894,16 @@ def noahmp_composed_recording_for(
     return None
 
 
-# G3 was read through its actual direct-NVRTC loader on V16. The default
+# G3 was read through its actual direct-NVRTC loader on test host V. The default
 # reading comes first for platform lookup; the configured 136-member
 # reading contributes its wider observed frame to the global ceiling.
 G3_SM120_NVRTC_13_2_86_DEFAULT = KernelFrameRecording(
-    box="V16", device="NVIDIA RTX PRO 6000 Blackwell Server Edition",
+    box="test host V", device="NVIDIA RTX PRO 6000 Blackwell Server Edition",
     compute_capability="120", nvrtc_build="13.2.86", platform_family="linux",
     measured="2026-10-10", complete=False,
     frames=MappingProxyType({"g3": 480}))
 G3_SM120_NVRTC_13_2_86_CONFIGURED = KernelFrameRecording(
-    box="V16", device="NVIDIA RTX PRO 6000 Blackwell Server Edition",
+    box="test host V", device="NVIDIA RTX PRO 6000 Blackwell Server Edition",
     compute_capability="120", nvrtc_build="13.2.86", platform_family="linux",
     measured="2026-10-10", complete=False,
     frames=MappingProxyType({"g3": 512}))
@@ -3109,6 +3109,11 @@ KERNEL_LOCAL_FRAME_RECORDINGS += (KernelFrameRecording(
 
 # HAILCAST's complete five-embryo column, measured through the production
 # loader on test host; the three preparation/PSD/duration entries have zero frame.
+# 7,392 B until fix/308-memory-leftovers moved the stone model's seven level
+# arrays into the launcher's workspace; re-read at this compile platform
+# (sm_120, NVRTC 12.8.93) from the cubin NVRTC emits (EIATTR_FRAME_SIZE, which
+# reproduced the 7,392 B above on the old source): 112 B both numerics modes,
+# as at 12.9.86 and 13.4.92 on sm_120 and sm_100 (96 B on sm_86, sm_89, sm_90).
 KERNEL_LOCAL_FRAME_RECORDINGS = tuple(
     replace(row, complete=False) if "hail" not in row.frames else row
     for row in KERNEL_LOCAL_FRAME_RECORDINGS)
@@ -3116,7 +3121,7 @@ KERNEL_LOCAL_FRAME_RECORDINGS += (KernelFrameRecording(
     box="measured-host", device="NVIDIA RTX PRO 6000 Blackwell Server Edition",
     compute_capability="120", nvrtc_build="12.8.93", platform_family="linux",
     measured="2026-10-20", complete=False,
-    frames=MappingProxyType({"hail": 7392}),
+    frames=MappingProxyType({"hail": 112}),
 ),)
 
 # Chemistry aerosol/cloud finalizer, production loader on test host, strict
@@ -3361,7 +3366,7 @@ KERNEL_LOCAL_FRAME_RECORDINGS += (KernelFrameRecording(
     frames=MappingProxyType({'gsfcgce4ice': 0, 'gsfcgce4ice_aux': 1408}),
 ),)
 KERNEL_LOCAL_FRAME_RECORDINGS += (KernelFrameRecording(
-    box="V16", device="RTX PRO 6000 Blackwell", compute_capability="120",
+    box="test host V", device="RTX PRO 6000 Blackwell", compute_capability="120",
     nvrtc_build="12.8.93", platform_family="linux", measured="2026-10-10",
     complete=False, frames=MappingProxyType({"morrison_aero": 3104, "morrison_aero_refl": 18432})),)
 # The pre-staging OSAS image's 256 B reading is retired. The production
@@ -3642,7 +3647,7 @@ KERNEL_LOCAL_FRAME_RECORDINGS += (KernelFrameRecording(
 
 # Measured default and strict port exports on the intake platform.
 KERNEL_LOCAL_FRAME_RECORDINGS += (KernelFrameRecording(
-    box="V16", device="RTX PRO 6000 Blackwell", compute_capability='120',
+    box="test host V", device="RTX PRO 6000 Blackwell", compute_capability='120',
     nvrtc_build='12.8.93', platform_family="linux", measured="2026-10-10",
     complete=False, frames=MappingProxyType({'morrison_aero': 3104, 'morrison_aero_refl': 18432, 'mskf': 0, 'cumulus_aerosol': 176, 'cumulus_feedback': 0, 'mskf_aerosol_replay': 984})), )
 
@@ -3876,6 +3881,46 @@ KERNEL_LOCAL_FRAME_RECORDINGS += (KernelFrameRecording(
         measured="2026-11-09", complete=False,
         frames=MappingProxyType({"dyn_lightning": 0, "wind_fitch_480": 0})),
 ),)
+
+# fix/308-memory-leftovers, 2026-11-29: the images the production loaders
+# compile, which the table gate read through the generic loader instead.
+# mskf is the aercu_opt = 0 image and mskf_aerosol the aercu_opt > 0 one
+# (woof.core.mskf.frame_module, aerosol_frame_module); gfs_sas the binary64
+# default (its single-precision option compiles narrower); cam3_emissivity the
+# unspecialized source the gate compiles (the estimate prices CAM per depth,
+# woof.core.cam_frame_readings).  Read on test host B with no device launch,
+# from the cubin NVRTC emits for each target (EIATTR_FRAME_SIZE in .nv.info),
+# which reproduces the driver wherever both were read: hail 7,392 B at
+# sm_120 / 12.8.93 (the row above, on the old source), and mskf 1,440 B,
+# gfs_sas 304 B and cam3_emissivity 18,544 B at sm_120 / 13.4.92.  test host V's
+# 2026-10-10 "mskf": 0 B was read on an older source; the same platform
+# compiles 448 / 464 B now (below), so that entry is retired.
+KERNEL_LOCAL_FRAME_RECORDINGS = tuple(
+    replace(row, frames=MappingProxyType(
+        {k: v for k, v in row.frames.items() if k != "mskf"}))
+    if row.box == "test host V" and "mskf" in row.frames else row
+    for row in KERNEL_LOCAL_FRAME_RECORDINGS)
+_PRODUCTION_IMAGE_READINGS = {
+    # (sm, NVRTC): ((mskf, mskf_aerosol, gfs_sas, cam3_emissivity) fast, ... strict)
+    ("120", "13.4.92"): ((512, 1440, 304, 18544), (528, 1472, 288, 18544)),
+    ("120", "12.9.86"): ((512, 1232, 192, 18368), (528, 1424, 192, 18368)),
+    ("120", "12.8.93"): ((448, 1312, 192, 18656), (464, 1568, 192, 18656)),
+    ("89", "13.4.92"): ((496, 1760, 192, 19648), (672, 2208, 192, 19648)),
+    ("89", "12.9.86"): ((416, 2000, 192, 19648), (640, 2704, 192, 19648)),
+    ("89", "12.8.93"): ((416, 2112, 192, 19648), (640, 2624, 192, 19648)),
+}
+_PRODUCTION_IMAGE_UNITS = ("mskf", "mskf_aerosol", "gfs_sas", "cam3_emissivity")
+KERNEL_LOCAL_FRAME_RECORDINGS += tuple(KernelFrameRecording(
+    box="test host B", device=f"sm_{capability} target (cubin read, no device)",
+    compute_capability=capability, nvrtc_build=build, platform_family="linux",
+    measured="2026-11-29", complete=False,
+    frames=MappingProxyType(dict(zip(_PRODUCTION_IMAGE_UNITS, fast))),
+    strict_recording=KernelFrameRecording(
+        box="test host B", device=f"sm_{capability} target (cubin read, no device)",
+        compute_capability=capability, nvrtc_build=build, platform_family="linux",
+        measured="2026-11-29", complete=False,
+        frames=MappingProxyType(dict(zip(_PRODUCTION_IMAGE_UNITS, strict)))))
+    for (capability, build), (fast, strict) in _PRODUCTION_IMAGE_READINGS.items())
 # 2026-11-09, test host B (RTX 5090, sm_120, NVRTC 12.9.86), read with
 # `tools/measure_noahmp_frames.py measure` (fresh process, no launch).  The
 # Noah-MP snowmelt-reset correction (correct-mode SN1,

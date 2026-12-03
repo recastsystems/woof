@@ -1,18 +1,18 @@
 //! Ingest-time derived + heavy precompute: decode the surface + pressure
 //! thermodynamic pair from the already-fetched family GRIB bytes through
 //! the SAME products decode lane the derived/heavy render paths use
-//! (`rustwx_products::gridded::decode_store_thermo_pair_owned`: same
+//! (`rustwx_products::gridded::decode_store_thermo_pair_owned` — same
 //! message matching, same moisture preference with specific humidity
 //! first, same f64 precision), then run all 29 non-heavy derived recipes
 //! and all 16 heavy ECAPE-class recipes through the products store lanes
-//! (`compute_store_derived_grids_f32` / `compute_store_heavy_grids_f32`:
+//! (`compute_store_derived_grids_f32` / `compute_store_heavy_grids_f32` —
 //! the exact prep + kernel dispatch the render lanes run, emitting the
 //! same `as f32` cast grid per recipe), handing back f32 grids ready to
 //! store as ordinary 2D variables named by recipe slug.
 //!
 //! No science lives here, and no input lives here either: an earlier
 //! version assembled the compute inputs from the f32 extraction planes,
-//! which rounded every input through f32 and (worse) sourced 2 m
+//! which rounded every input through f32 and — worse — sourced 2 m
 //! moisture from dewpoint while the render lane's decode prefers the 2 m
 //! specific-humidity message the HRRR sfc file actually carries. Stored
 //! grids were therefore NOT the grids the render lane computes. Decoding
@@ -25,7 +25,7 @@
 //!
 //! Memory shape: [`decode_products_inputs`] also builds the ONE height-AGL
 //! volume both compute stages consume (an in-place transform of the gh
-//! volume: see `prepare_store_compute_inputs`), and the heavy stage takes
+//! volume — see `prepare_store_compute_inputs`), and the heavy stage takes
 //! the inputs BY VALUE so the f64 thermo volumes are freed inside the
 //! products lane as soon as the kernels are done with them.
 
@@ -81,9 +81,9 @@ pub struct HeavyGrids2D {
 
 /// Decode the compute inputs from the fetched sfc + prs bytes via the
 /// render lane's own thermo decoder. The optional pressure volumes are
-/// skipped (no store-computed recipe consumes them); everything else
-/// (including the native CAPE planes the heavy native-ratio recipes
-/// divide by) is exactly what the render lane sees.
+/// skipped (no store-computed recipe consumes them); everything else —
+/// including the native CAPE planes the heavy native-ratio recipes
+/// divide by — is exactly what the render lane sees.
 ///
 /// Takes the raw buffers by value so each is freed at its true last use
 /// inside the decode (surface bytes after the surface decode, pressure
@@ -100,7 +100,7 @@ pub fn decode_products_inputs(
 /// decoded surface+pressure pair is sliced to that index block via the
 /// products lane's own `crop_heavy_domain_with` (the same crop the extracted
 /// field planes used), so the derived/heavy grids land on the identical cropped
-/// grid as the stored 2D fields, provably in lock-step. The crop's
+/// grid as the stored 2D fields — provably in lock-step. The crop's
 /// `(x_end, y_end)` must lie within the decoded surface shape (it does: it was
 /// computed from the same GRIB grid).
 pub fn decode_products_inputs_cropped(
@@ -121,7 +121,7 @@ pub fn decode_products_inputs_cropped(
 }
 
 /// Run the shared non-heavy compute pass on the decoded inputs. The store
-/// lane emits each grid as f32: the same cast the render lane applies
+/// lane emits each grid as f32 — the same cast the render lane applies
 /// building its `Field2D`, so the stored f32 grid equals the render lane's
 /// raster input bit for bit. The expensive recipe kernels are
 /// rayon-parallel inside rustwx-calc.
@@ -129,7 +129,7 @@ pub fn decode_products_inputs_cropped(
 /// `keep_winds` controls the u/v f64 wind volumes (~1.13 GB at HRRR size)
 /// after the derived lane's wind-consuming kernels finish: `true` keeps
 /// them resident on `inputs` for the heavy ECAPE stage (which reads them);
-/// `false` frees them mid-stage, the no-heavy ingest, where nothing
+/// `false` frees them mid-stage — the no-heavy ingest, where nothing
 /// downstream reads winds. Either way the computed grids are bit-identical
 /// (the products lane pins that with a synthetic-hour test).
 pub fn compute_derived_2d_from_inputs(
@@ -149,7 +149,7 @@ pub fn compute_derived_2d_from_inputs(
 
 /// Run the heavy ECAPE-class compute pass (the heavy render lane's exact
 /// prep + kernels via `compute_store_heavy_grids_f32`) on the decoded
-/// inputs, consuming them: heavy is the last compute stage, and the
+/// inputs, consuming them — heavy is the last compute stage, and the
 /// products lane frees the f64 thermo volumes as soon as the kernels are
 /// done. The native-CAPE ratio recipes realize only when the decode found
 /// the matching native plane; otherwise they come back in `skipped` with

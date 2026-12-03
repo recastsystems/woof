@@ -59,7 +59,7 @@ pub fn seam_bounds(quantity: &str) -> Option<(f64, f64)> {
 /// Where one observation artifact came from, and whether it is real.
 ///
 /// Mirrors `ObsProvenance` field for field, including `is_stub`, which is
-/// always false here: this crate has no stub path, and the field exists so
+/// always false here — this crate has no stub path, and the field exists so
 /// the JSON a receipt carries is the same shape whoever wrote it.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Provenance {

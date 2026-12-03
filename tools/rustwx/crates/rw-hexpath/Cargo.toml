@@ -1,0 +1,24 @@
+[package]
+name = "rw-hexpath"
+version = "0.1.0"
+edition.workspace = true
+license = "Apache-2.0"
+publish.workspace = true
+description = "The cells a path on the globe crosses on a hex mesh, cell-exact: native and wasm32 for the page"
+
+[lib]
+crate-type = ["rlib", "cdylib"]
+
+# The library itself needs nothing (it is the page's wasm too); the writer, the whole-file reader and the command
+# read the grid (netcrust), inflate and deflate (flate2), hash the cell file (sha2) and print JSON.
+[dependencies]
+
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+flate2 = { version = "1", default-features = false, features = ["rust_backend"] }
+netcrust = { path = "../../vendor/netcrust" }
+serde_json = { workspace = true }
+sha2 = "0.10"
+
+[[bin]]
+name = "rw_hexpath"
+path = "src/bin/rw_hexpath.rs"

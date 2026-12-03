@@ -420,6 +420,8 @@ from tools.update_kernel_license_scopes import FDLIBM_FILES
 #: as identified beside each entry.  Listed with the reason so that adding a
 #: real transcription here is a deliberate act.
 _NOT_FDLIBM = {
+    # A degree-5 Taylor polynomial below |x| = 0.05 and CUDA expf above it, not FDLIBM's expm1.
+    "gfs_rrtmgp_fast.cu": ("fast_expm1f",),
     # CUDA intrinsic wrappers or independent range reductions.
     "afwa_diagnostics.cu": ("af_log10",),  # CUDA binary64 log10, rounded once
     "cammgmp_support.cuh": ("mg_log10",),  # mg_log times 1/ln(10), decimal range offset

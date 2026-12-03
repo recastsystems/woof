@@ -100,10 +100,13 @@ _INDEX_FORMATS = {"ecmwf-jsonl", "ncep-idx"}
 #: product's own ``streams`` says otherwise (open-data hosts that throttle
 #: bursts answer 503 Slow Down, which the retry ladder absorbs).
 DEFAULT_STREAMS = 3
-#: Objects :func:`acquire` fetches at once when each arrives on one stream (a row codec such as bz2, no index): DWD's
-#: ICON open data is about 120 bz2 objects a lead. THE BREAKAGE THIS PREVENTS (measured 2026-11-13): ICON's objects
-#: came one after another at 0.4-0.6 MB/s each, 992 s for one lead, so a hex region's hourly boundaries from ICON
-#: took hours; 8 at once moved 2.7 MB/s from the same host (16 at once, 2.9 MB/s).
+#: Objects :func:`acquire` fetches at once when each arrives on one stream (a row codec such as bz2, or a product that
+#: declares ``streams: 1``; no index): DWD's ICON open data is about 120 objects a lead. THE BREAKAGE THIS PREVENTS
+#: (measured 2026-11-13): ICON's objects came one after another at 0.4-0.6 MB/s each, 992 s for one lead, so a hex
+#: region's hourly boundaries from ICON took hours; 8 at once moved 2.7 MB/s from the same host (16 at once, 2.9 MB/s).
+#: DWD's v1 tree (from 1 Dec 2026 the only one) serves each object as one plain GRIB2 message of 1-4 MB, below one
+#: range piece, so its rows declare ``streams: 1``: without it the codec-less objects went one after another again
+#: (one host, 25 Nov 2026 18Z ICON-EU: 31 objects in the first two minutes, against 207 for the bz2 tree 8 at once).
 SINGLE_STREAM_OBJECTS_AT_ONCE = 8
 # The inference runner derives its Torch/BLAS pools from CPU affinity, ignoring
 # OMP_NUM_THREADS. Bound its child affinity so a container exposing more CPUs
@@ -254,10 +257,19 @@ def validate_row(row: dict[str, Any]) -> None:
     if coverage == "limited_area":
         # A projected regional source travels its intermediate row, not the
         # Vtable path, so it declares that row instead of products and decode.
+        # A limited-area row may instead travel the table road (products, remap, Vtable) as a global row does:
+        # DWD's ICON-EU and ICON-D2 on their native grids (gdt101_remap onto a fixed regional window). It must
+        # then declare its coverage_window, the region check the regional door makes before any mesh or download.
         if not str((row.get("intermediate") or {}).get("row", "")).strip():
-            _refuse(f"source row {row.get('id')!r} covers a limited area and names no intermediate.row; "
-                    "the regional door has no way to write its WPS intermediates")
-        return
+            if not row.get("products"):
+                _refuse(f"source row {row.get('id')!r} covers a limited area and names no intermediate.row; "
+                        "the regional door has no way to write its WPS intermediates")
+            if not row.get("coverage_window"):
+                _refuse(f"source row {row.get('id')!r} covers a limited area on the table road and declares no "
+                        "coverage_window; a region past its domain would be found only after the mesh and the "
+                        "download, when the init finds cells with no meteorology")
+        else:
+            return
     for key in ("products", "decode", "first_guess"):
         if not row.get(key):
             _refuse(f"source row {row.get('id')!r} declares no {key}; the path cannot run without it")
@@ -1397,7 +1409,8 @@ def acquire(plans: list[ProductPlan], dest: Path, cycle: Cycle, *, staged: list[
 
     # Objects that each come on one stream go several at once (SINGLE_STREAM_OBJECTS_AT_ONCE); every other product
     # keeps its own parallel range streams and goes one after another. The receipt keeps the plans' order.
-    single = [plan for plan in plans if plan.transport == "https" and plan.codec is not None and plan.index_url is None]
+    single = [plan for plan in plans if plan.transport == "https" and plan.index_url is None
+              and (plan.codec is not None or plan.streams == 1)]
     done: dict[int, dict[str, Any]] = {}
     if len(single) > 1:
         with ThreadPoolExecutor(max_workers=min(len(single), SINGLE_STREAM_OBJECTS_AT_ONCE)) as pool:
@@ -1679,14 +1692,37 @@ def decode_generated(row: dict[str, Any], generated: dict[str, Any], cycle: Cycl
             "met_bytes": met.stat().st_size, "export": export}
 
 
+def met_pmin_for_vertical_spec(path: Path | str | None) -> float | None:
+    """The met_intermediate ``--pmin`` a vertical declaration needs: every source level for a lid above 50 km, else
+    None (the writer's WPS default, 100 Pa, as before).
+
+    THE BREAKAGE THIS PREVENTS (hex 0.7.0 candidate, 28 Nov 2026): a 127-level grid with its lid at 64.7 km started
+    from GFS 2026-11-25 12Z with its top levels 27 to 32 K too warm against the GFS analysis at 0.12-0.15 hPa at
+    t=0, because the writer dropped GFS's eight levels from 0.7 to 0.01 hPa and the init extrapolated above 1 hPa.
+    """
+    if path is None:
+        return None
+    from .vertical_spec import INIT_ALL_LEVELS_ABOVE_M, INIT_ALL_LEVELS_PMIN_PA, VerticalSpec, resolve_spec_path
+
+    resolved = resolve_spec_path(path)
+    if not resolved.is_file():
+        return None  # the init stage reads the declaration, and refuses a missing one, after the decode
+    spec = VerticalSpec.from_file(resolved)
+    return INIT_ALL_LEVELS_PMIN_PA if spec.ztop_m > INIT_ALL_LEVELS_ABOVE_M else None
+
+
 def decode(row: dict[str, Any], inputs: list[str], cycle: Cycle, out_dir: Path,
-           writer: Path, vtable_root: Path = VTABLE_ROOT) -> dict[str, Any]:
+           writer: Path, vtable_root: Path = VTABLE_ROOT, *, pmin_pa: float | None = None) -> dict[str, Any]:
     if "mapping" in row["decode"]:
+        if pmin_pa is not None:
+            _refuse(f"{row['id']}: this source's decode keeps no isobaric levels above 1 hPa, which a lid above "
+                    f"50 km needs; start that grid from a GRIB source (gfs)")
         return _decode_mapped(row, inputs, cycle, out_dir, writer)
     vtable = resolve_vtable(row, vtable_root)
     met = out_dir / f"MET:{cycle.when.strftime('%Y-%m-%d_%H')}"
     argv = [str(writer), "--vtable", str(vtable), "--date", cycle.wps_date,
-            "--map-source", row["decode"]["map_source"], "--out", str(met), *inputs]
+            "--map-source", row["decode"]["map_source"], "--out", str(met),
+            *(["--pmin", f"{pmin_pa:g}"] if pmin_pa is not None else []), *inputs]
     completed = subprocess.run(argv, capture_output=True, text=True)
     (out_dir / "met_intermediate.stdout.json").write_text(completed.stdout, encoding="utf-8")
     (out_dir / "met_intermediate.stderr.txt").write_text(completed.stderr, encoding="utf-8")
@@ -1878,6 +1914,49 @@ def producer_geog_flags(arguments: Any) -> list[str]:
     return ["--geog", str(Path(geog).expanduser().absolute())]
 
 
+def prepare_producer_geog(arguments: Any) -> Path | None:
+    """For a suite whose init has its own producer (hrrrv5, rrfs_*): the geography its static reads, staged BEFORE the
+    source is fetched. Returns the root handed to the init (also set as ``arguments.geog``), or None when none is read.
+
+    With no --geog the root is the one a stock install's mesh static reads (woof's fetch-geog ladder); the datasets
+    the fork static adds and that root lacks are fetched from their pinned public source into it
+    (cold_start_rrfs.stage_missing_static_geog). THE BREAKAGE THIS PREVENTS (render-anywhere item 2, hex 0.6.2):
+    every hrrrv5 init-source on a stock install fetched GFS for about 1.5 minutes and then stopped for want of
+    modis_landuse_20class_15s; with no --geog it stopped for want of a geography it never looked for.
+    """
+    suite = getattr(arguments, "physics_suite", None)
+    grid = getattr(arguments, "grid", None)
+    if not suite or grid is None:
+        return None
+    from .mpasphys.rrfs.cold_start_rrfs import (RrfsInitError, default_static_geog, producer_for_suite,
+                                                refuse_missing_static_geog, stage_missing_static_geog,
+                                                static_missing_fields)
+    try:
+        found = producer_for_suite(suite, pin_set=getattr(arguments, "physics_pin_set", None))
+    except Exception:
+        return None
+    if found is None:
+        return None
+    static = getattr(arguments, "static", None)
+    if static is not None and Path(static).expanduser().is_file() and not static_missing_fields(
+            Path(static).expanduser(), found[1]):
+        return None   # the given static already carries the fork's fields; no geography is read
+    geog = getattr(arguments, "geog", None)
+    root = Path(geog).expanduser().absolute() if geog is not None else default_static_geog()
+    if root is None:
+        _refuse(f"--physics-suite {suite} builds its own static from a WPS geography, and none was found: pass "
+                "--geog ROOT, or stage one with `woof fetch-geog --datasets mesh` (the init then fetches the "
+                "datasets the suite adds)")
+    deep = getattr(arguments, "deep_soil_temperature", None)
+    try:
+        stage_missing_static_geog(found[1], root, deep)
+        refuse_missing_static_geog(found[1], root, deep)
+    except RrfsInitError as error:
+        _refuse(str(error))
+    arguments.geog = root
+    return root
+
+
 def run_init(argv: list[str]) -> int:
     from .cli import main as cli_main  # noqa: PLC0415 - the init door, unchanged
 
@@ -1941,6 +2020,10 @@ def add_init_source_parser(commands: Any) -> None:
                      "map-source label and first-guess declarations."),
     )
     parser.add_argument("--source", help="source id or alias (see --list)")
+    parser.add_argument("--coverage", choices=COVERAGES, default="global",
+                        help="the coverage the caller's mesh needs (default global); the regional door passes "
+                             "limited_area for a limited-area row on the table road (ICON-EU, ICON-D2), which a "
+                             "global mesh refuses")
     parser.add_argument("--physics-profile", help="profile initialization row, including verified monthly aerosols")
     parser.add_argument("--physics-suite", help="suite initialization row")
     parser.add_argument("--physics", action="append", default=None, metavar="KEY=VALUE",
@@ -2062,7 +2145,7 @@ def run_init_source_command(arguments: argparse.Namespace) -> int:
             _refuse(f"--{flag.replace('_', '-')} is required")
     started = time.time()
     accepted = getattr(arguments, "accept_licence", ())
-    row = resolve_source(table, arguments.source, accepted)
+    row = resolve_source(table, arguments.source, accepted, coverage=getattr(arguments, "coverage", "global"))
     if row.get("blend"):
         from .blend_start import run_blend
         return run_blend(arguments, table, row)
@@ -2088,6 +2171,8 @@ def run_init_source_command(arguments: argparse.Namespace) -> int:
     if stop != "acquire" and not generation:
         resolve_vtable(row)
         resolve_surface_input_vtable(row)
+    if stop != "acquire":
+        prepare_producer_geog(arguments)
     out_dir = arguments.out_dir.expanduser().absolute()
     out_dir.mkdir(parents=True, exist_ok=True)
     declared_soil_policy = row.get("cold_soil")
@@ -2216,7 +2301,17 @@ def run_init_source_command(arguments: argparse.Namespace) -> int:
                                          "nfgsoillevels": export["nfgsoillevels"]}}
             receipt["effective_first_guess"] = row["first_guess"]
         else:
-            receipt["decode"] = decode(row, inputs, cycle, out_dir, writer)
+            pmin = met_pmin_for_vertical_spec(getattr(arguments, "vertical_spec", None))
+            receipt["decode"] = decode(row, inputs, cycle, out_dir, writer,
+                                       **({} if pmin is None else {"pmin_pa": pmin}))
+            if pmin is not None:
+                # Every isobaric level the writer kept, plus the surface: the init reads them all.
+                written = json.loads((out_dir / "met_intermediate.stdout.json").read_text(encoding="utf-8"))
+                levels = max(int(item["levels"]) for item in written["fields"]) + 1
+                receipt["decode"]["pmin_pa"] = pmin
+                if levels > int(row["first_guess"]["nfglevels"]):
+                    row = {**row, "first_guess": {**row["first_guess"], "nfglevels": levels}}
+                    receipt["effective_first_guess"] = row["first_guess"]
             upper = upper_air(row, Path(receipt["decode"]["met"]), cycle, source_cycle, out_dir)
             if upper is not None:
                 # The donor's levels sit above the source's top in the file; the init reads them all.
@@ -2242,13 +2337,20 @@ def run_init_source_command(arguments: argparse.Namespace) -> int:
     # A suite with its own producer (hrrrv5, rrfs_*) builds its vertical grid from its producer row and never
     # reads a vertical spec; asking for one made every hrrrv5 init-source (and the hrrr-gfs blend's outside
     # half on conus3km) refuse for a file it would not open.
-    needed = ("grid", "static") if suite and init_producer(suite) else ("grid", "static", "vertical_spec")
+    # Such a suite also builds its own static from the grid and the geography when no static is given
+    # (render-anywhere item 6: `--grid --geog` with no --static was refused here, after the source fetch).
+    needed = ("grid",) if suite and init_producer(suite) else ("grid", "static", "vertical_spec")
     for flag in needed:
         if getattr(arguments, flag) is None:
             _refuse(f"--{flag.replace('_', '-')} is required to build the init")
     init = out_dir / "init.nc"
     argv = init_argv(table, row, met=Path(receipt["decode"]["met"]), grid=arguments.grid,
-                     static=arguments.static, vertical_spec=arguments.vertical_spec, out=init, cycle=cycle)
+                     static=arguments.static or arguments.grid, vertical_spec=arguments.vertical_spec, out=init,
+                     cycle=cycle)
+    if suite and init_producer(suite):
+        # The producer runs its row's recipe; the door's v8.4.2 switches would only be named back as unused (item 42).
+        from .mpasphys.rrfs.cold_start_rrfs import without_recipe_switches
+        argv = without_recipe_switches(argv)
     argv += producer_geog_flags(arguments)
     for name in ("physics_suite", "physics_profile"):
         if getattr(arguments, name, None):

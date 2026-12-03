@@ -1,6 +1,6 @@
 //! The self-nesting proofs, re-run against the regional artifacts.
 //!
-//! There is no native oracle for a boundary produced from our own output:
+//! There is no native oracle for a boundary produced from our own output —
 //! nobody has one, because nobody else produces one.  So these tests build the
 //! proof out of what does exist, and each says exactly what it establishes and
 //! what it does not.
@@ -13,8 +13,8 @@
 //!   above is satisfied by an operator that copies the file.
 //! * **Consistency.**  The same output, graded against the native case-9
 //!   boundary file for the same valid time.  The residue is compared against
-//!   how much native's own two ways of computing that boundary: case 7's
-//!   initial state and case 9's boundary file: differ from each other.
+//!   how much native's own two ways of computing that boundary — case 7's
+//!   initial state and case 9's boundary file — differ from each other.
 //! * **Identity.**  Same inputs twice, same bytes.
 //! * **Containment.**  A real refinement: the coarse regional forecast driving
 //!   the five-times-finer child over the same window.
@@ -143,7 +143,7 @@ fn grade(ours: &[f32], theirs: &[f32]) -> Grade {
 ///
 /// Establishes: the horizontal operator, the vertical remap and the wind
 /// projection compose to the identity when there is nothing to interpolate.
-/// Does NOT establish anything about accuracy on a real refinement: the next
+/// Does NOT establish anything about accuracy on a real refinement — the next
 /// test down is what stops this one being satisfied by a file copy.
 #[test]
 fn a_child_that_is_its_parent_gets_its_parent_back() {

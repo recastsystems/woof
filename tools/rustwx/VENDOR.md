@@ -1658,7 +1658,7 @@ Per-file SHA-256 delta (before this lane â†’ candidate, first 16 hex):
 | `crates/rustwx-render/src/lib.rs` | 16a4009c195957aa | de1612b8405f50df |
 | `crates/rustwx-render/src/rasterize.rs` | 80ca0dca2855a3ae | 70d80f71aa16b8f2 |
 | `crates/rustwx-render/src/rasterize_cuda.rs` | new | 702293f403097e16 |
-| `crates/rustwx-render/src/rasterize_structured.cu` | new | 971f784fb4d35c03 |
+| `crates/rustwx-render/src/rasterize_structured.cu` | new | 46ef22ca2501e1aa |
 | `crates/rustwx-render/src/rasterize_structured.ptx` | new | a23aaa645bb9dbcb |
 | `rebuild_rasterize_ptx.py` | new | 1118604a797b9518 |
 
@@ -1991,3 +1991,9 @@ request starting at zero. Partial ranges and resumes still require a
 matching HTTP 206 Content-Range. The existing byte-count and resume
 checks remain in place. This is an original change under this tree's
 MIT licence; no third-party source was added.
+
+## Hodograph band colours public (globe sections, 2026-11-27)
+
+`vendor/sharppyrs/src/panels/hodo.rs`: `TRACE_COLORS` is `pub const` (one word). The globe's native
+sounding draws its hodograph in the sounding renderer's own height-band colours; `rw-columns` reads them from
+here into `columns/sounding-style.json` instead of copying the numbers. Nothing else in the crate changes.

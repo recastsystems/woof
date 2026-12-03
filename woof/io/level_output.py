@@ -58,7 +58,8 @@ class _Stream:
         elapsed = seconds-epoch
         stem = f'auxhist{self.stream}'
         interval = float(getattr(cfg, stem+'_interval_s'))
-        begin, end = getattr(cfg, stem+'_begin_s'), getattr(cfg, stem+'_end_s')
+        begin = getattr(cfg, f'auxhist{self.stream}_begin_s')
+        end = getattr(cfg, f'auxhist{self.stream}_end_s')
         # Native alarms are tested after each step: a nonaligned alarm rings
         # on the first committed state at or beyond it, once per step.
         previous = elapsed if self._last_tick is None else self._last_tick

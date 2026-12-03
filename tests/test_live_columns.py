@@ -1,14 +1,15 @@
 """woof.live_columns: the any-point column store written as frames land.
 
 Breakage it prevents: a run whose soundings have no store for an output hour (a frame off the cadence that ended
-the run, a grid whose frames were never queued), and a failed store write that stops the forecast instead of
-being a warning.
+the run, a grid whose frames were never queued), a failed store write that stops the model loop, and a run that
+ends successfully with hours that have no sounding (a write that failed was a warning only).
 """
 from __future__ import annotations
 
 from pathlib import Path
 
-from woof.live_columns import LiveColumns, columns_enabled, on_cadence
+from woof.live_columns import (ColumnStoreIncomplete, LiveColumns, columns_enabled, on_cadence,
+                                require_complete)
 
 
 def frame(domain: int, stamp: str) -> Path:
@@ -32,12 +33,14 @@ def test_whole_hours_of_every_grid_and_each_grids_last_frame():
     assert summary["files"] == 6 and summary["bytes"] == 60 and not summary["failed"]
 
 
-def test_a_failed_frame_is_a_warning_and_the_rest_are_written():
-    warned = []
+def test_a_failed_frame_is_written_again_and_the_rest_are_written():
+    """A store write that fails once is written again; the model loop never sees either failure."""
+    warned, tries = [], []
 
     def writer(path, out, threads=None):
-        if "18_00" in Path(path).name:
-            raise RuntimeError("column store not written: no PH")
+        tries.append(Path(path).name)
+        if "18_00" in Path(path).name and tries.count(Path(path).name) == 1:
+            raise RuntimeError("soundings: thread '<unknown>' has overflowed its stack")
         return [{"path": "x", "bytes": 1}]
 
     live = LiveColumns(Path("/run/columns"), writer=writer, minutes=0,
@@ -45,8 +48,106 @@ def test_a_failed_frame_is_a_warning_and_the_rest_are_written():
     live.frame_committed(domain=1, valid_time=None, path=frame(1, "2024-04-26_18_00_00"))
     live.frame_committed(domain=1, valid_time=None, path=frame(1, "2024-04-26_18_10_00"))
     summary = live.stop()
-    assert warned == ["columns_not_written"]
+    assert warned == ["columns_retry"]
+    assert summary["files"] == 2 and summary["failed"] == [] and summary["missing"] is None
+    assert [r["hour"] for r in summary["retried"]] == ["2024-04-26 18:00Z"]
+    require_complete(summary)
+
+
+def test_an_hour_that_fails_twice_is_named_and_fails_the_run():
+    """THE BREAKAGE (a live hex cycle, 2026-11-23): 17 of 164 whole-globe column writes aborted on a worker stack
+    overflow and each was a warning, so the cycle ended successfully with hours that had no soundings."""
+    import pytest
+
+    warned = []
+
+    def writer(path, out, threads=None):
+        if "18_00" in Path(path).name:
+            raise RuntimeError("column store not written: soundings: stack overflow")
+        return [{"path": "x", "bytes": 1}]
+
+    live = LiveColumns(Path("/run/columns"), writer=writer, minutes=0,
+                       warn=lambda code, message, **f: warned.append(code))
+    live.frame_committed(domain=1, valid_time=None, path=frame(1, "2024-04-26_18_00_00"))
+    live.frame_committed(domain=1, valid_time=None, path=frame(1, "2024-04-26_18_10_00"))
+    summary = live.stop()
+    assert warned == ["columns_retry", "columns_not_written"]
     assert summary["files"] == 1 and len(summary["failed"]) == 1
+    assert summary["missing"] == ("soundings missing for 1 hour(s): 2024-04-26 18:00Z: RuntimeError: column store "
+                                  "not written: soundings: stack overflow")
+    with pytest.raises(ColumnStoreIncomplete, match="2024-04-26 18:00Z: RuntimeError: column store not written"):
+        require_complete(summary)
+    require_complete(None)   # WOOF_COLUMNS=off: no store, nothing missing
+
+
+def test_an_install_without_the_sounding_renderer_writes_no_store_and_fails_nothing():
+    """No renderer at all is not an hour that failed: it is said once, no frame after it is attempted, and the run's
+    outcome is its forecast's (3.0.6's behaviour for that case). THE BREAKAGE: rel/3.0.7 stage 1 failed six run-plan
+    and restart tests where 3.0.6 passed, each run failing after its forecast for want of a renderer it never had."""
+    from woof.soundings import RendererUnavailable
+    from woof.live_columns import MemberColumns
+
+    warned, tries = [], []
+
+    def writer(path, out, threads=None, **_):
+        tries.append(Path(path).name)
+        raise RendererUnavailable("the sounding renderer (rw_soundings) is not built or not found")
+
+    live = LiveColumns(Path("/run/columns"), writer=writer, minutes=0,
+                       warn=lambda code, message, **f: warned.append(code))
+    for stamp in ("2024-04-26_18_00_00", "2024-04-26_18_10_00", "2024-04-26_18_20_00"):
+        live.frame_committed(domain=1, valid_time=None, path=frame(1, stamp))
+    summary = live.stop()
+    assert warned == ["columns_unavailable"]
+    assert tries == ["wrfout_d01_2024-04-26_18_00_00"]
+    assert summary["failed"] == [] and summary["missing"] is None and summary["files"] == 0
+    assert "rw_soundings" in summary["unavailable"]
+    require_complete(summary)
+
+    # A write that fails for any other reason is still retried, and still fails the run when it fails twice.
+    def flaky(path, out, threads=None):
+        raise FileNotFoundError("a frame removed under the writer")
+
+    other = LiveColumns(Path("/run/columns"), writer=flaky, minutes=0, warn=lambda *a, **k: None)
+    other.frame_committed(domain=1, valid_time=None, path=frame(1, "2024-04-26_18_00_00"))
+    assert other.stop()["missing"]
+
+    said = []
+    members = MemberColumns(Path("/run"), writer=writer, minutes=0, say=said.append)
+    assert members._unavailable is None
+    members._unavailable = "RendererUnavailable: not built"
+    assert members.submit(member="m01", domain="d01", valid_time="2024-04-26_18:00:00") is False
+    s = members.stop()
+    assert s["failed"] == [] and s["missing"] is None and s["unavailable"]
+
+
+def test_a_go_run_exits_failed_on_an_hour_without_a_sounding(tmp_path, monkeypatch, capsys):
+    """`woof go`'s runner: a store hour that fails twice makes the runner's exit status 1, with the one line on
+    stderr; one that fails once and is written again leaves it 0."""
+    import woof.live_columns as live_columns
+    from woof import prepared_single_domain_forecast as runner
+
+    calls = []
+
+    def flaky(path, out, threads=None):
+        calls.append(Path(path).name)
+        if len(calls) == 1:
+            raise RuntimeError("stack overflow")
+        return [{"path": str(out / Path(path).name), "bytes": 10, "ms": 1.0}]
+
+    def broken(path, out, threads=None):
+        raise RuntimeError("column store not written: stack overflow")
+
+    monkeypatch.delenv("WOOF_COLUMNS", raising=False)
+    for writer, status in ((flaky, 0), (broken, 1)):
+        monkeypatch.setattr(live_columns, "_default_writer", lambda timeout, writer=writer: writer)
+        columns = runner._route_owned_columns(outdir=tmp_path, observer=None)
+        runner._columns_sink(columns)(domain=1, valid_time=None, path=frame(1, "2024-04-26_18_00_00"))
+        assert runner._columns_exit(runner._finish_owned_columns(columns)) == status
+    err = capsys.readouterr().err
+    assert ("prepared forecast: soundings missing for 1 hour(s): 2024-04-26 18:00Z: RuntimeError: column store "
+            "not written: stack overflow") in err
+    assert runner._columns_exit(None) == 0
 
 
 def test_on_by_default_and_switched_off_by_name():

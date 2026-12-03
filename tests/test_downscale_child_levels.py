@@ -361,13 +361,14 @@ def test_a_malformed_or_bare_spec_still_refuses_on_the_config_route(
     assert not (tmp_path / "child-run").exists()
 
 
-def _radiative_child_toml(tmp_path):
-    """A supplied child config whose domain runs RTE+RRTMGP radiation."""
+def _radiative_child_toml(tmp_path, variant="rte-rrtmgp"):
+    """A supplied child config whose domain runs RRTMG-family radiation."""
     from test_downscale_cli import _PARENT_CONFIG
 
     radiative = dict(_PARENT_CONFIG)
     radiative["ra_lw_physics"] = 4
     radiative["ra_sw_physics"] = 4
+    radiative["ra_rrtmg_variant"] = variant
     parent = {"nx": 20, "ny": 18, "dx": 1000.0, "dy": 1000.0}
     merged = _derive_child_run_config(
         radiative, parent=parent, ratio=1, child_nx=12, child_ny=10,
@@ -393,12 +394,19 @@ def test_a_ladder_the_childs_radiation_cannot_run_refuses_at_plan_review(
     on ``--dry-run`` and the run died at the first radiative call.  The
     parent tape knows the model top: plan review reads it there and asks the
     same function, with the same sentence, before anything is opened.
+
+    Since 3.0.8 the default RTE+RRTMGP route has no layer ceiling, so the
+    refusal path is held on the scheme whose ceiling still binds: legacy
+    RRTMG longwave at RLW_MAXLAY = 128.  The ladder is 127 levels: the
+    RunConfig-only check counts its one guaranteed buffer layer (127 + 1 =
+    128, inside), so only the parent's own top (127 + 25 = 152) refuses it,
+    which is the plan-review path this pins.
     """
     from woof.cli import main as cli_main
     from test_offline_child_tiles import _parent_archive
 
     namelist = _parent_archive(tmp_path)
-    child = _radiative_child_toml(tmp_path / "radiative")
+    child = _radiative_child_toml(tmp_path / "radiative", "rrtmg_legacy")
     args = [
         "downscale", str(tmp_path), "--parent-domain", "3",
         "--parent-namelist", str(namelist),
@@ -407,13 +415,14 @@ def test_a_ladder_the_childs_radiation_cannot_run_refuses_at_plan_review(
         "--accept-parent-cadence",
         "--out", str(tmp_path / "child-run"), "--dry-run"]
 
-    assert cli_main(args + ["--child-levels", "128,2.5"]) != 0
+    assert cli_main(args + ["--child-levels", "127,2.5"]) != 0
     err = capsys.readouterr().err
     assert "exceeds a radiation adapter's layer ceiling" in err
     # Named on the parent's OWN model top, read off the tape, not on a
     # p_top the review invented.
     assert "p_top=10000 Pa" in err
-    assert "RTE+RRTMGP longwave" in err
+    assert "legacy RRTMG longwave" in err
+    assert "127+25=152" in err
     assert not (tmp_path / "child-run").exists()
 
     # THE CONTROL: the same config and the same route with a ladder that
@@ -422,6 +431,14 @@ def test_a_ladder_the_childs_radiation_cannot_run_refuses_at_plan_review(
     assert cli_main(args + ["--child-levels", "96,2.5"]) == 0
     plan = _downscale_plan(capsys)
     assert plan["effective_nz"] == 96
+
+    # The same 128-level ladder under the default RTE+RRTMGP route plans
+    # clean: 128 + 25 = 153 layers is inside its only bound, the kernels'
+    # 32-bit indices, so plan review no longer turns it away.
+    rte = _radiative_child_toml(tmp_path / "rte")
+    rte_args = [str(rte) if value == str(child) else value for value in args]
+    assert cli_main(rte_args + ["--child-levels", "128,2.5"]) == 0
+    assert _downscale_plan(capsys)["effective_nz"] == 128
 
 
 def test_a_child_config_route_without_the_flag_still_runs(tmp_path, capsys):

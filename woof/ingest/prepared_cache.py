@@ -265,9 +265,8 @@ DEFAULT_TOLERANT_IDENTITY_FIELDS = frozenset({
     # Ground snow cover fraction is computed each land step, not at prep.
     "run.opt_scf",  # Niu-Yang table SCF at 1
     "run.snicar_fresh_grain_opt",  # existing fresh-grain ramp at 1
-    "run.snicar_lap_opt",  # no snow particles at 0
-    "run.snicar_lap_table",  # no table at ''
-    "run.snicar_lap_series",  # no series at ''
+    # snicar_lap_opt / _table / _series are PREPARATION_INERT_RUN_FIELDS
+    # below (the Noah-MP radiation stage alone reads them): one ruling each.
     # WRF port defaults: no new feature is selected by an old cache.
     "run.tracer_opt",  # pre-port path at 0
     "run.tracer_adv_opt",  # pre-port path at 1
@@ -756,6 +755,36 @@ DEFAULT_TOLERANT_IDENTITY_FIELDS = frozenset({
     # exactly the default.  A tree prepared for coordinate-surface
     # diffusion carries diff_opt = 1 and is compared strictly.
     "run.diff_opt", "run.mix_full_fields",
+    # Fields that joined RunConfig after the identity header without a
+    # ruling (the guard in tests/test_prepared_cache.py named them).  Each
+    # is off at its default, which is the state every older header was
+    # prepared and run with, and the public document omits each at that
+    # default (woof.experiment._public_config_value and
+    # checkpoint_identity.drop_default_surface_port_keys), so an older
+    # header and a live default document already agree; a non-default
+    # value against an older header re-prepares (the safe side).  Three
+    # are read by preparation itself -- madwrf_opt / madwrf_cldinit
+    # (ingest/wrfinput.py cloud initialization) and noahmp_wetland
+    # (static/wetland.py) -- and their defaults run neither path, so
+    # absence and default are the same prepared state.  The rest are read
+    # by the forecast only: the irrigation scheme and its schedule, the
+    # sea-ice albedo, thickness and snow-depth options, the SNICAR snow
+    # optics, MAD-WRF's relax and nudge times, the KF-eta trigger, MYNN's
+    # gravitational settling, the radiation call offset and the RK order
+    # and momentum advection form (core/dycore.py).
+    "run.sf_surf_irr_scheme", "run.irr_daily_amount", "run.irr_start_hour",
+    "run.irr_num_hours", "run.irr_start_julianday", "run.irr_end_julianday",
+    "run.irr_freq", "run.irr_ph",
+    "run.seaice_albedo_opt", "run.seaice_snowdepth_opt",
+    "run.seaice_thickness_opt", "run.seaice_thickness_default",
+    "run.seaice_snowdepth_min", "run.seaice_snowdepth_max",
+    "run.snicar_ice_ri_opt", "run.snicar_dust_optics_opt",
+    "run.snicar_solarspec_opt", "run.snicar_bandnumber_opt",
+    "run.snicar_solver_opt",
+    "run.madwrf_opt", "run.madwrf_cldinit", "run.madwrf_dt_relax",
+    "run.madwrf_dt_nudge",
+    "run.noahmp_wetland", "run.kfeta_trigger", "run.grav_settling",
+    "run.ra_call_offset", "run.rk_ord", "run.momentum_adv_opt",
 })
 
 #: RunConfig fields that joined after the identity header and for which
@@ -1061,6 +1090,13 @@ PREPARATION_INERT_RUN_FIELDS = SFIRE_PREPARATION_INERT_RUN_FIELDS | frozenset({
     # serves these policies. They remain strict restart/trajectory identity.
     "run.epssm", "run.diff_6th_opt", "run.diff_6th_factor",
     "run.diff_6th_slopeopt",
+    # The horizontal scalar transport marker (2582c065c9): whether an
+    # order-2 run keeps the historical phi-2 / transport-5 path or runs
+    # WRF's native order 2.  Only the forecast's advection reads it
+    # (core/advection.py, core/dycore.py); preparation builds the same
+    # initial state and boundaries under either, and h_sca_adv_order itself
+    # stays compared.  It remains in the restart and trajectory identity.
+    "run._legacy_h_sca",
     # Prescribed LAI and background albedo are selected at forecast
     # physics initialization from the cached monthly static fields;
     # preparation writes those fields under either selector.
@@ -1108,6 +1144,25 @@ PREPARATION_INERT_RUN_FIELDS = SFIRE_PREPARATION_INERT_RUN_FIELDS | frozenset({
     # selection alone (woof/core/tempo_runtime.py).
     "run.tempo_version",
     "run.tempo_hailhyperaware",
+    "run.tempo_rain_snow_limiter",
+    # The column arithmetic of SA-TKE-EDMF and GFS SAS (woof/core/
+    # satmedmf_fast.py, woof/core/sas.py): read only by the forecast.
+    "run.satmedmf_precision",
+    "run.satmedmf_options",
+    "run.gfs_sas_precision",
+    # TEMPO's arithmetic (woof/core/tempo_mixed.py): read only by the forecast.
+    "run.tempo_precision",
+    # The phase-one physics order (woof/core/gfs_physics_order.py): read only by the forecast.
+    "run.physics_order",
+    # TEMPO's inner step (woof/core/tempo_substep.py): read only by the forecast.
+    "run.tempo_inner_seconds",
+    "run.tempo_sedi_semi",
+    "run.tempo_decfl",
+    "run.tempo_profile",
+    # GFS v17 photochemistry (woof/core/gfs_photochem.py, column route): read only by the forecast.
+    "run.oz_phys_2015",
+    "run.h2o_phys",
+    "run.gfs_photochem_precision",
     # The sixth-order filter form and its second factor are read only by
     # the forecast's fixed tendencies (core/dycore.py), and mp_zero_out
     # only after the forecast's microphysics call (core/microphysics.py);

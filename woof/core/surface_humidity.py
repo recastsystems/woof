@@ -1,6 +1,8 @@
 """WRF's final Q2 bound, after all surface diagnostic writers."""
+from woof.core.ad_seams import seam as _ad_seam
 
 
+@_ad_seam('surface_humidity.cap_surface_q2')
 def cap_surface_q2(q2, qv1, xland, *, xp, include_water=False) -> None:
     """Apply the final surface-driver mixing-ratio bound in place.
 

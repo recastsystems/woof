@@ -3,7 +3,7 @@
 //!
 //! THE RULE: a parallel step decodes into PRE-ASSIGNED SLOTS and is
 //! drained in document order.  Nothing in this crate may let a schedule
-//! reach an output byte, not the order of a `Vec`, not which refusal is
+//! reach an output byte — not the order of a `Vec`, not which refusal is
 //! reported, not the order of a progress line.  Every use here is an
 //! `IndexedParallelIterator::collect`, whose element *i* comes from
 //! input *i* no matter which thread produced it first, followed by a

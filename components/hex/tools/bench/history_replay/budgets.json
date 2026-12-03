@@ -1,0 +1,10 @@
+{
+  "rule": "budget = min(measured x factor, cap). 'measured' is the fold's own median (perf/hist-speed at its tip, the case's host); until the fold writes it, 'provisional' (build C's median, perf/hist-handoff without parts A and B) stands in; with neither, the cap alone. Caps are hex history speed T1 (60 s, default codec) and T2 (30 s, deflate-fast).",
+  "standin60": {"metric": "writer_span_seconds", "factor": 1.5, "measured": null,
+                      "provisional": 3.26, "provisional_source": "the RTX 5070 Ti host, 26 Nov 2026, 3 repeats 3.49 / 2.92 / 3.26 s, load 3.4 to 4.6",
+                      "cap": null},
+  "real15-deflate": {"metric": "handover_to_durable_seconds", "factor": 1.5, "measured": null,
+                           "provisional": null, "cap": 60},
+  "real15-deflate-fast": {"metric": "handover_to_durable_seconds", "factor": 1.5, "measured": null,
+                                "provisional": null, "cap": 30}
+}

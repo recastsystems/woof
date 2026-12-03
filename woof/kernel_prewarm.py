@@ -911,10 +911,15 @@ def main(argv=None) -> int:
     except (AttributeError, ValueError, OSError):  # no SIGUSR1 (Windows)
         pass
     from woof.experiment import load_experiment
-    from woof.local_gpu import no_local_gpu
+    from woof.forecast_gpu import kernel_device_gap
 
-    if no_local_gpu():
-        print(json.dumps({"skipped": "no local GPU"}))
+    # No CUDA device here (GPUWM_NO_LOCAL_GPU, CUDA_VISIBLE_DEVICES empty, no
+    # card or driver): one plain line, not the cudaErrorNoDevice traceback a
+    # CPU-only preparation logged for a run that was fine (3.0.8).
+    gap = kernel_device_gap()
+    if gap is not None:
+        print(f"kernel pre-warm skipped: {gap}; the forecast compiles or loads its kernels when it starts",
+              flush=True)
         return 0
     experiment = load_experiment(args.config)
     receipt = warm_static(experiment, say=lambda line: print(line, flush=True),

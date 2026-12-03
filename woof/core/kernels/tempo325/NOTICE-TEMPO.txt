@@ -23,3 +23,8 @@ optional arguments became nullable pointers; the module SAVE flag
 first_call_main carries tempo_run's is_first_step and is supplied by the
 caller; where v3.2.5 reads the local final_weight in sum_tendencies without
 setting it (main.F90:1752-1755) this port defines it as 1 (no scaling).
+In check_over_depletion and the below-freezing rain-snow collection, the
+default "closed" limiters scale every part of a collection a limiter cuts
+(TempoCtx rain_snow_closed_flag); upstream scales one part only and creates
+water.  rain_snow_closed_flag = 0 (tempo_rain_snow_limiter = "upstream",
+the strict-numerics default) runs the code as upstream wrote it.

@@ -109,6 +109,12 @@ def advance_cell(runtime, mesh, out, forcing, coefficients, context, *,
         values[name] = getattr(context, name)
     for name in ("n_edges_on_cell", "edges_on_cell", "cells_on_edge", "edge_sign_on_cell", "dv_edge"):
         values[name] = getattr(mesh, name)
-    values["rs"] = cp.zeros((nlev, ncells), dtype=cp.float32)
-    values["ts"] = cp.zeros_like(values["rs"])
+    _scratch = getattr(runtime, "_fused_rs_ts_scratch", None)
+    if _scratch is None or _scratch[0].shape != (nlev, ncells):
+        _scratch = (
+            cp.empty((nlev, ncells), dtype=cp.float32),
+            cp.empty((nlev, ncells), dtype=cp.float32),
+        )
+        runtime._fused_rs_ts_scratch = _scratch
+    values["rs"], values["ts"] = _scratch
     launch(runtime, values, ncells)

@@ -1820,7 +1820,7 @@ mod tests {
     ///
     /// The tolerance is chosen from both sides, measured: the largest
     /// cross-libm disagreement in these coordinates is 1.42e-14 degrees, and
-    /// one metre of ground is 9.0e-6 degrees. `1e-9` degrees is 0.11 mm: five
+    /// one metre of ground is 9.0e-6 degrees. `1e-9` degrees is 0.11 mm — five
     /// orders of magnitude above the noise this cannot be allowed to trip on,
     /// and four orders below the smallest movement it must catch.
     const FOCUS_GEOMETRY_TOLERANCE_DEG: f64 = 1.0e-9;
@@ -1937,9 +1937,9 @@ mod tests {
     ///
     /// A tolerance chosen to sit above floating-point noise is worthless
     /// unless someone proves it still sits below the breakage. This nudges
-    /// `focus`'s centre by one metre of latitude (9.0e-6 degrees) (the
+    /// `focus`'s centre by one metre of latitude (9.0e-6 degrees) — the
     /// movement the frozen test's own docstring names as fatal to every
-    /// recorded `weights_sha256`) and asserts the gate's arithmetic rejects
+    /// recorded `weights_sha256` — and asserts the gate's arithmetic rejects
     /// it by a wide margin. Without this test, `FOCUS_GEOMETRY_TOLERANCE_DEG`
     /// could be loosened to 1.0 and nothing would notice.
     #[test]

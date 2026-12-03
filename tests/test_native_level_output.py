@@ -95,3 +95,33 @@ def test_native_warm_start_rebuilds_level_products_before_output():
         plan = scratch_restore_plan(name, 0)
         assert plan[0:2] == ('cold', 0.0)
         assert 'before any output or step' in plan[2]
+
+
+def test_host_setup_state_takes_its_level_targets_in_numpy():
+    """A prepared-cache restore builds a host (NumPy) DomainState; the level
+    targets are stored in that module (woof go with p_lev_diags/z_lev_diags
+    stopped with "Implicit conversion to a NumPy array is not allowed").
+    Brought from jacobbieker/woof#372 (Apache-2.0)."""
+    from woof.core.state import DomainState
+    cfg = _cfg(p_lev_diags=1, z_lev_diags=1, press_levels=(92500., 85000.),
+               z_levels=(-10., 1000., 3000.), auxhist22_interval_s=70.,
+               auxhist23_interval_s=50.)
+    state = DomainState(cfg, array_module=np)
+    press = state.existing_scratch('level_press_targets')
+    assert isinstance(press, np.ndarray)
+    np.testing.assert_array_equal(press, np.float32([92500., 85000.]))
+    np.testing.assert_array_equal(state.existing_scratch('level_z_targets'),
+                                  np.float32([-10., 1000., 3000.]))
+
+
+def test_reference_constants_fall_back_to_the_run_base_state():
+    """A woof go preparation or a nest has no input-file frame; the level
+    diagnostics then read the base state the run is built on (p_lev/z_lev on
+    a real-data case stopped with 'requires input reference constant P00').
+    Brought from jacobbieker/woof#403 (Apache-2.0)."""
+    from types import SimpleNamespace as NS
+    from woof.core.level_output import reference_constants
+    cfg = NS(base_temp=290.0)
+    assert reference_constants(cfg, {}) == [np.float32(1.0e5), np.float32(290.0), np.float32(50.0)]
+    frame = {'P00': np.float32(1.0e5), 'T00': np.float32(300.0), 'TLP': np.float32(42.0)}
+    assert reference_constants(cfg, frame) == [np.float32(1.0e5), np.float32(300.0), np.float32(42.0)]

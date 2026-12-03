@@ -36,7 +36,7 @@ fn qc(v: f64) -> bool {
 }
 
 // =========================================================================
-// Significant Tornado Parameter: fixed layer  (Thompson et al. 2003)
+// Significant Tornado Parameter — fixed layer  (Thompson et al. 2003)
 // =========================================================================
 
 /// Significant Tornado Parameter (fixed layer).
@@ -97,7 +97,7 @@ pub fn stp_fixed(sbcape: f64, sblcl: f64, srh01: f64, bwd6: f64) -> Option<f64> 
 }
 
 // =========================================================================
-// Significant Tornado Parameter: CIN variant  (Thompson et al. 2012)
+// Significant Tornado Parameter — CIN variant  (Thompson et al. 2012)
 // =========================================================================
 
 /// Significant Tornado Parameter with CIN term.

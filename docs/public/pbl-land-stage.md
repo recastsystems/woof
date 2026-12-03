@@ -95,7 +95,7 @@ counterfactual. The retained original-case recapture below supplies actual nativ
 The exact module replay, complete native histories, actual GPU entries,
 native CPU replay inputs and outputs, counterfactuals, scripts, hashes and
 build configuration are permanent paper evidence under
-`~/weather/data/datasets/paper/wrf-ports/spd-retime-pbl/bl16/`.
+`datasets/paper/wrf-ports/spd-retime-pbl/bl16/`.
 The complete cause packet is `new-wrf471/eeps-complete-cause.tar.zst`,
 SHA-256 `ec6fba4418aeef3de3c9ba04858832dd3bf8374a056507a5170bf081a589928f`.
 Rust-rendered temperature, wind and PBLH sheets were inspected. The broad

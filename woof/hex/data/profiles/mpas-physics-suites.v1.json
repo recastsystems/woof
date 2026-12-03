@@ -234,6 +234,12 @@
         },
         "note": "the original Tiedtke (WRF cu_physics=6)"
       },
+      "cu_gfs_sas": {
+        "engine": {
+          "cu_physics": 94
+        },
+        "note": "hex spelling, not an MPAS one: WRF v4.6.1 CU_SAS as the engine ports it (SASCNVN deep convection with OLD_ARW_SHALCV shallow convection; WOOF cu_physics=94, registry option gfs-sas); generic column seam"
+      },
       "cu_gf_monan": {
         "refused": "MONAN's Grell-Freitas generation is not the engine's (WRF v4.6.1 GF); running it under this name would be another scheme",
         "follow_up": "a MONAN GF generation in gpuwm/physics_registry_v2.json"
@@ -270,6 +276,12 @@
           "bl_pbl_physics": 2
         },
         "note": "Mellor-Yamada-Janjic; WOOF pairs it with the Eta surface layer"
+      },
+      "bl_satmedmf": {
+        "engine": {
+          "bl_pbl_physics": 901
+        },
+        "note": "hex spelling, not an MPAS one: the scale-aware TKE moist EDMF boundary layer (SA-TKE-EDMF) as the engine transcribes it from ccpp-physics GFSv17.HR4 (WOOF registry option ccpp-tke-edmf, selector 901, not a WRF number); needs the revised or classic MM5 surface layer; generic column seam"
       },
       "off": {
         "engine": {
@@ -525,6 +537,20 @@
     }
   },
   "pairings": [
+    {
+      "if": {
+        "config_pbl_scheme": [
+          "bl_satmedmf"
+        ]
+      },
+      "then": {
+        "config_sfclayer_scheme": [
+          "sf_monin_obukhov_rev",
+          "sf_monin_obukhov"
+        ]
+      },
+      "reason": "SA-TKE-EDMF's stability closure divides by the similarity denominators fm and fh, which only the revised and classic MM5 layers publish; the GFS and MYNN layers leave them unset, so the closure would run on values no layer wrote (the engine's registry refuses the pair for the same reason)"
+    },
     {
       "if": {
         "config_pbl_scheme": [
@@ -855,6 +881,38 @@
           false,
           true
         ]
+      },
+      "gfs_v17_drag": {
+        "kind": "gfs_v17_drag",
+        "values": [
+          false,
+          true
+        ],
+        "experimental": true,
+        "note": "GFS v17 gravity-wave drag (gwd_opt 2, ccpp ugwpv1_gsldrag: GSL drag suite PSL form + UGWP v1 non-stationary drag, gpuwm.core.ugwpv1_gsldrag) added to the ArWen route phase one after the PBL (hexcore.arwen_gfs_drag); needs config_gwdo_scheme=off; off by default"
+      },
+      "gfs_v17_drag_precision": {
+        "kind": "gfs_v17_drag",
+        "values": [
+          "single",
+          "double"
+        ],
+        "experimental": true,
+        "note": "binary32 (fast, default) or binary64 (GFS 64-bit physics); read only with gfs_v17_drag=true"
+      },
+      "config_ngw_scheme": {
+        "kind": "ngw",
+        "values": [
+          false,
+          true
+        ],
+        "experimental": true,
+        "note": "UGWP v1's non-stationary gravity-wave drag (hexcore.mpasphys.ugwp_ngw_v842) added to the ArWen route's phase one after the orographic drag (hexcore.arwen_ngw); off by default"
+      },
+      "config_knob_ugwp_tauamp": {
+        "kind": "ngw",
+        "experimental": true,
+        "note": "the non-stationary drag's launch momentum flux (Pa); MPAS Registry default 0.13e-3; read only with config_ngw_scheme=true"
       },
       "config_bucket_update": {
         "kind": "must_equal",
@@ -1229,6 +1287,680 @@
         "The 12 km candidate calls the existing New Tiedtke engine slot on its own cadence; its source and coupling are not qualified as the workflow-pinned implementation.",
         "aer_opt=3 shortwave optics take NOAA MPAS's land/water aerosol type (rural over land, maritime over water; mpas_atmphys_driver_radiation_sw.F:583-586 at 1d6e370e), held word for word to that fork's Fortran on a column deck (tests/test_rrtmg_aer3_landmask_type.py). The aerosol numbers they read come from the candidate's TEMPO and MYNN coupling, whose differences are listed above."
       ]
+    },
+    {
+      "name": "tempo_edmf",
+      "experimental": true,
+      "describes": "Experimental and unreferenced: TEMPO v3.2.5 microphysics with the scale-aware TKE moist EDMF boundary layer (SA-TKE-EDMF, the engine's ccpp-physics GFSv17.HR4 transcription), over the revised MM5 surface layer, with WRF v4.6.1 GFS SAS deep convection (its own shallow branch off) and NSCV shallow convection, Noah-MP on four soil layers, RTE+RRTMGP radiation with the Xu-Randall cloud fraction, and the GSL orographic drag. Each scheme is an existing engine port with its own parity record; the combination has not been compared with any reference model and holds no observation score. It runs on the engine's generic column seam.",
+      "selectors": {
+        "config_microp_scheme": "mp_tempo",
+        "config_convection_scheme": "cu_gfs_sas",
+        "config_pbl_scheme": "bl_satmedmf",
+        "config_sfclayer_scheme": "sf_monin_obukhov_rev",
+        "config_lsm_scheme": "sf_noahmp",
+        "config_gwdo_scheme": "bl_ugwp_gwdo",
+        "config_radt_lw_scheme": "rrtmgp_lw",
+        "config_radt_sw_scheme": "rrtmgp_sw",
+        "config_radt_cld_scheme": "cld_fraction"
+      },
+      "settings": {
+        "tempo_version": "v3.2.5",
+        "shcu_physics": 4,
+        "shalconv": 0
+      },
+      "settings_why": {
+        "tempo_version": "the TEMPO generation is named rather than left to the engine's default, so the receipt says which one ran",
+        "shcu_physics": "NSCV shallow convection (WOOF shcu_physics=4)",
+        "shalconv": "GFS SAS's own ARW shallow branch is off, so shallow convection is NSCV's alone and is not counted twice"
+      },
+      "not_in_this_suite": [
+        "the GFS surface layer (WRF module_sf_gfs.F): SA-TKE-EDMF divides by fm and fh, which that layer does not publish (see pairings), so the revised MM5 layer runs instead",
+        "UGWP's non-orographic part by default: the column route carries the GSL orographic drag (gwd_opt=3) only; config_ngw_scheme=true (forecast option --ngw) adds UGWP v1's non-stationary drag on the ArWen phase one, experimental and off by default (hexcore.arwen_ngw)"
+      ]
+    },
+    {
+      "name": "gfs_v17",
+      "gfs_history": true,
+      "experimental": true,
+      "radiation_seconds": 3600,
+      "describes": "Experimental, opt-in: NOAA GFS v17's physics on the hex engine. Each step calls GFS v17's physics group in GFS's call order, every scheme a CUDA port of ccpp-physics 8b1a0085: the GFS RRTMGP radiation group every hour, the two-pass surface loop (sfc_diff, NSST, Noah-MP, sea ice), dcyc2t3, SA-TKE-EDMF, UGWP v1 with the GSL drag suite, ozone and water-vapour photochemistry, SAMF deep and shallow convection; TEMPO runs after the dynamics. Its settings are the gfs_v17_namelist table of this row, one value per GFS namelist word with its source.",
+      "selectors": {
+        "config_microp_scheme": "mp_tempo",
+        "config_convection_scheme": "cu_gfs_sas",
+        "config_pbl_scheme": "bl_satmedmf",
+        "config_sfclayer_scheme": "sf_monin_obukhov_rev",
+        "config_lsm_scheme": "sf_noahmp",
+        "config_gwdo_scheme": "bl_ugwp_gwdo",
+        "config_radt_lw_scheme": "rrtmgp_lw",
+        "config_radt_sw_scheme": "rrtmgp_sw",
+        "config_radt_cld_scheme": "cld_fraction"
+      },
+      "settings": {
+        "physics_order": "gfs_v17_group",
+        "tempo_version": "v3.2.5",
+        "shcu_physics": 4,
+        "shalconv": 0,
+        "tempo_profile": "gfs_v17",
+        "oz_phys_2015": true,
+        "h2o_phys": true,
+        "satmedmf_options": "gfs_v17"
+      },
+      "settings_why": {
+        "physics_order": "GFS v17's phase-one order (tend_opt_* defaults of GFS_typedefs.F90 3577-3587): gpuwm.core.gfs_physics_order",
+        "tempo_version": "GFS v17's TEMPO submodule is NCAR/TEMPO a62e2d66 (v3.2.5 plus a kinds change)",
+        "shcu_physics": "NSCV, the column route's shallow-convection word; under physics_order gfs_v17_group the GFS group runs SAMF shallow (samfshalcnv) itself",
+        "shalconv": "GFS SAS's own ARW shallow branch is off, so shallow convection is counted once",
+        "tempo_profile": "TEMPO as ccpp-physics mp_tempo runs it in FV3_GFS_v17_p8_ugwpv1_tempo (engine gpuwm.core.tempo_profile; proven 2,247,352 of 2,247,352 words bitwise on 4,042 real columns); radiation radii re-formed on radiation steps as GFS_rrtmg_pre does for TEMPO (666,930 of 666,930 words bitwise)",
+        "oz_phys_2015": "GFS v17's ozone photochemistry (ccpp-physics ozphys_2015) with prognostic o3mr; tendencies bitwise to the Fortran on 11,900 real columns",
+        "h2o_phys": "GFS v17's stratospheric water-vapour photochemistry (ccpp-physics h2ophys)",
+        "satmedmf_options": "SA-TKE-EDMF with GFS v17 options (dspheat on, xkzm 1/1/1, bl_dnfr 0.1, rlmx/elmx 300, sfc_rlm 0, and the sigma/a1 mass-flux rescale): 0 differing words vs GFS v17 Fortran on 9,417 real columns"
+      },
+      "shaped_after": "NOAA GFS v17 (ufsatm 88bf5f91 (30 Nov 2026) ccpp/suites/suite_FV3_GFS_v17_p8_ugwpv1_tempo.xml with the radiation group of suite_FV3_GFS_v17_p8_rrtmgp.xml; schemes from ccpp-physics 8b1a0085)",
+      "shaped_after_source": "Scheme list and call order: ufsatm 88bf5f91 ccpp/suites/suite_FV3_GFS_v17_p8_ugwpv1_tempo.xml with the radiation group of suite_FV3_GFS_v17_p8_rrtmgp.xml (configuration facts; no file of ufsatm is copied). Namelist values: NCAR/ccpp-scm 23afadd400e5 ccpp/physics_namelists/input_GFS_v17_p8_ugwpv1_tempo.nml (Apache-2.0) where it is GFS v17's configuration; otherwise NOAA-EMC/global-workflow be3c205 (GFS v17's configuration), ufs-weather-model f268a330 (its regression tests of the suite files) or the GFS_typedefs defaults of ufsatm 88bf5f91, each value naming its file and line; a value that is ours says \"our setting\".",
+      "differences_from_shaped_after": [
+        "dynamics: MPAS's dynamical core on an MPAS mesh, not FV3; each step hands the column state to the GFS physics (moist mass fractions, temperature, heights above the ground) and its tendencies back",
+        "fast_physics: mp_tempo_condensation is not called (MPAS in UFS has no fast_physics group)",
+        "GFS_cloud_diagnostics (low, middle and high cloud cover; it changes no state) is not called",
+        "microphysics group: runs after the dynamics, as MPAS in UFS runs it",
+        "radiation: TEMPO's clouds reach RRTMGP through the Thompson branch of GFS_rrtmgp_cloud_mp with TEMPO's effective radii (ccpp-physics 8b1a0085 has no TEMPO branch there); SAMF's sub-grid convective cloud is smeared into the grid-mean cloud (doGP_smearclds) and not handed to RRTMGP as its own optics (doGP_sgs_cnv off)",
+        "stochastics: GFS_stochastics and GFS_physics_post are called and leave the state as it is (no stochastic scheme is on in this configuration)",
+        "levels: 55 by default; the 127-level grid to 79.3 km (--vertical-spec gfs-v17-l127) is offered: gfs_v17 ran 24 h on it at 120 km on a 32 GB card and at 60 km on a 96 GB card (84,199 MiB at its peak)",
+        "start: Noah-MP and NSST start cold from the GFS analysis (noahmp_init of GFS_phys_time_vary), not from a GFS restart",
+        "restart: a resumed run continues bit for bit: its history and GFS-format files equal a straight run's (one card, GFS 2024-05-21 00Z: 60 km with the opt-in binary32 pool, 3 h against 1.5 h + 1.5 h; 120 km, 3 h against 1.8 h + 1.2 h, strict, fast and binary32 pool); the GFS-format stream's running averages and extremes continue across the resume",
+        "settings: where the CCPP SCM namelist of the same suite file is not GFS v17's configuration (dt_inner, lradar, progsigma, min_seaice, cdmbgwd, do_rrtmgp, ldiag3d, fhswr, fhlwr) the value is UFS's own, from NOAA-EMC/global-workflow be3c205 or ufs-weather-model f268a330, named in its source; two are our settings: fhzero 1 (hourly buckets for the hourly history; GFS v17 runs 6) and the 55-level grid at 60 km"
+      ],
+      "gfs_v17_namelist": {
+        "ccpp_suite": {
+          "value": "FV3_GFS_v17_p8_ugwpv1_tempo + rrtmgp radiation group",
+          "source": "ufsatm 88bf5f91 (30 Nov 2026) ccpp/suites/suite_FV3_GFS_v17_p8_ugwpv1_tempo.xml with the radiation group of suite_FV3_GFS_v17_p8_rrtmgp.xml; schemes from ccpp-physics 8b1a0085",
+          "carried_by": "physics_order=gfs_v17_group",
+          "piece": "suite driver"
+        },
+        "tend_opt_rad_scaler": {
+          "value": 2,
+          "source": "ufsatm 88bf5f91 ccpp/data/GFS_typedefs.F90 (defaults the namelist does not change) line 3579",
+          "carried_by": "physics_order=gfs_v17_group",
+          "piece": "suite driver"
+        },
+        "tend_opt_surface": {
+          "value": 2,
+          "source": "ufsatm 88bf5f91 ccpp/data/GFS_typedefs.F90 (defaults the namelist does not change) line 3580",
+          "carried_by": "physics_order=gfs_v17_group",
+          "piece": "suite driver"
+        },
+        "tend_opt_pbl": {
+          "value": 2,
+          "source": "ufsatm 88bf5f91 ccpp/data/GFS_typedefs.F90 (defaults the namelist does not change) line 3581",
+          "carried_by": "physics_order=gfs_v17_group",
+          "piece": "suite driver"
+        },
+        "tend_opt_gwd": {
+          "value": 3,
+          "source": "ufsatm 88bf5f91 ccpp/data/GFS_typedefs.F90 (defaults the namelist does not change) line 3582",
+          "carried_by": "physics_order=gfs_v17_group",
+          "piece": "suite driver"
+        },
+        "tend_opt_photochem": {
+          "value": 1,
+          "source": "ufsatm 88bf5f91 ccpp/data/GFS_typedefs.F90 (defaults the namelist does not change) line 3583",
+          "carried_by": "oz_phys_2015=true, h2o_phys=true",
+          "piece": "ozone and water-vapour photochemistry"
+        },
+        "tend_opt_deep_conv": {
+          "value": 1,
+          "source": "ufsatm 88bf5f91 ccpp/data/GFS_typedefs.F90 (defaults the namelist does not change) line 3584",
+          "carried_by": "physics_order=gfs_v17_group",
+          "piece": "suite driver"
+        },
+        "tend_opt_shal_conv": {
+          "value": 1,
+          "source": "ufsatm 88bf5f91 ccpp/data/GFS_typedefs.F90 (defaults the namelist does not change) line 3585",
+          "carried_by": "physics_order=gfs_v17_group",
+          "piece": "suite driver"
+        },
+        "tend_opt_mp": {
+          "value": 1,
+          "source": "ufsatm 88bf5f91 ccpp/data/GFS_typedefs.F90 (defaults the namelist does not change) line 3586",
+          "carried_by": "phase two after the dycore (MPAS-in-UFS microphysics group)",
+          "piece": "suite driver"
+        },
+        "fhswr": {
+          "value": 3600.0,
+          "source": "ufsatm 88bf5f91 ccpp/data/GFS_typedefs.F90 (defaults the namelist does not change) line 3613",
+          "carried_by": "the row's radiation_seconds 3600, the doors' default for this suite (--radiation-seconds overrides)",
+          "piece": "radiation (RRTMGP)"
+        },
+        "fhlwr": {
+          "value": 3600.0,
+          "source": "ufsatm 88bf5f91 ccpp/data/GFS_typedefs.F90 (defaults the namelist does not change) line 3614",
+          "carried_by": "the row's radiation_seconds 3600, the doors' default for this suite (--radiation-seconds overrides)",
+          "piece": "radiation (RRTMGP)"
+        },
+        "imp_physics": {
+          "value": 88,
+          "source": "NCAR/ccpp-scm 23afadd400e5 ccpp/physics_namelists/input_GFS_v17_p8_ugwpv1_tempo.nml (Apache-2.0)",
+          "carried_by": "mp_physics=900, tempo_profile=gfs_v17",
+          "piece": "microphysics (TEMPO)"
+        },
+        "dt_inner": {
+          "value": 300.0,
+          "source": "NOAA-EMC/global-workflow be3c205 dev/parm/config/gfs/config.fcst.j2 lines 210-213 (the microphysics block GFS v17 runs: with sedi_semi, dt_inner is the model step, at most 300 s): 300 s at the 360 s step",
+          "carried_by": "tempo_profile=gfs_v17: the door's dt_inner is the model step unless --physics tempo_inner_seconds is given; at the 360 s step nint(360/300) = 1 call, the same as dt_inner 300",
+          "piece": "microphysics (TEMPO)"
+        },
+        "sedi_semi": {
+          "value": true,
+          "source": "NCAR/ccpp-scm 23afadd400e5 ccpp/physics_namelists/input_GFS_v17_p8_ugwpv1_tempo.nml (Apache-2.0)",
+          "carried_by": "tempo_profile=gfs_v17 (TEMPO's own semi-Lagrangian sedimentation)",
+          "piece": "microphysics (TEMPO)"
+        },
+        "decfl": {
+          "value": 10,
+          "source": "NCAR/ccpp-scm 23afadd400e5 ccpp/physics_namelists/input_GFS_v17_p8_ugwpv1_tempo.nml (Apache-2.0)",
+          "carried_by": "tempo_profile=gfs_v17 (TEMPO ignores the namelist decfl; its factor 10 is hard-coded)",
+          "piece": "microphysics (TEMPO)"
+        },
+        "ltaerosol": {
+          "value": false,
+          "source": "NCAR/ccpp-scm 23afadd400e5 ccpp/physics_namelists/input_GFS_v17_p8_ugwpv1_tempo.nml (Apache-2.0)",
+          "carried_by": "tempo_profile=gfs_v17 (scalars qv qc qr qi qs qg ni nr: no nc, nwfa, nifa)",
+          "piece": "microphysics (TEMPO)"
+        },
+        "lthailaware": {
+          "value": false,
+          "source": "NOAA-EMC/global-workflow be3c205 ush/parsing_namelists_fv3.sh line 173 (LTHAILAWARE=.false.); ufsatm 88bf5f91 ccpp/data/GFS_typedefs.F90 line 3791 (default .false.)",
+          "carried_by": "tempo_profile=gfs_v17 (no ng, volg)",
+          "piece": "microphysics (TEMPO)"
+        },
+        "lradar": {
+          "value": false,
+          "source": "ufs-community/ufs-weather-model f268a330 (its ufsatm pin is 88bf5f91) tests/default_vars.sh line 814 (export_gfs_physics, which its MPAS GFS test control_gfs_mpas runs: LRADAR=.false.); NOAA-EMC/global-workflow be3c205 config.fcst.j2 line 208 sets .true. for FV3 GFS. lradar only adds the 10 cm reflectivity diagnostic (ccpp-physics 8b1a0085 physics/MP/TEMPO/mp_tempo.F90 line 591)",
+          "carried_by": "tempo_profile=gfs_v17",
+          "piece": "microphysics (TEMPO)"
+        },
+        "satmedmf": {
+          "value": true,
+          "source": "NCAR/ccpp-scm 23afadd400e5 ccpp/physics_namelists/input_GFS_v17_p8_ugwpv1_tempo.nml (Apache-2.0)",
+          "carried_by": "bl_pbl_physics=901",
+          "piece": "boundary layer and suite diagnostics"
+        },
+        "isatmedmf": {
+          "value": 1,
+          "source": "NCAR/ccpp-scm 23afadd400e5 ccpp/physics_namelists/input_GFS_v17_p8_ugwpv1_tempo.nml (Apache-2.0)",
+          "carried_by": "bl_pbl_physics=901, satmedmf_options=gfs_v17",
+          "piece": "boundary layer and suite diagnostics"
+        },
+        "dspheat": {
+          "value": true,
+          "source": "NCAR/ccpp-scm 23afadd400e5 ccpp/physics_namelists/input_GFS_v17_p8_ugwpv1_tempo.nml (Apache-2.0)",
+          "carried_by": "satmedmf_options=gfs_v17",
+          "piece": "boundary layer and suite diagnostics"
+        },
+        "imfdeepcnv": {
+          "value": 2,
+          "source": "NCAR/ccpp-scm 23afadd400e5 ccpp/physics_namelists/input_GFS_v17_p8_ugwpv1_tempo.nml (Apache-2.0)",
+          "carried_by": "physics_order=gfs_v17_group: the samfdeepcnv and samfshalcnv slots",
+          "piece": "convection (SAMF)"
+        },
+        "imfshalcnv": {
+          "value": 2,
+          "source": "NCAR/ccpp-scm 23afadd400e5 ccpp/physics_namelists/input_GFS_v17_p8_ugwpv1_tempo.nml (Apache-2.0)",
+          "carried_by": "physics_order=gfs_v17_group: the samfdeepcnv and samfshalcnv slots",
+          "piece": "convection (SAMF)"
+        },
+        "shal_cnv": {
+          "value": true,
+          "source": "NCAR/ccpp-scm 23afadd400e5 ccpp/physics_namelists/input_GFS_v17_p8_ugwpv1_tempo.nml (Apache-2.0)",
+          "carried_by": "physics_order=gfs_v17_group: the samfdeepcnv and samfshalcnv slots",
+          "piece": "convection (SAMF)"
+        },
+        "trans_trac": {
+          "value": true,
+          "source": "NCAR/ccpp-scm 23afadd400e5 ccpp/physics_namelists/input_GFS_v17_p8_ugwpv1_tempo.nml (Apache-2.0)",
+          "carried_by": "physics_order=gfs_v17_group: the samfdeepcnv and samfshalcnv slots",
+          "piece": "convection (SAMF)"
+        },
+        "cnvcld": {
+          "value": true,
+          "source": "NCAR/ccpp-scm 23afadd400e5 ccpp/physics_namelists/input_GFS_v17_p8_ugwpv1_tempo.nml (Apache-2.0)",
+          "carried_by": "physics_order=gfs_v17_group: the samfdeepcnv and samfshalcnv slots",
+          "piece": "convection (SAMF)"
+        },
+        "progsigma": {
+          "value": false,
+          "source": "ufs-community/ufs-weather-model f268a330 (its ufsatm pin is 88bf5f91) tests/default_vars.sh line 907 (export_gfs_physics, UFS's MPAS GFS test: PROGSIGMA=.false.); NOAA-EMC/global-workflow be3c205 dev/parm/config/gfs/config.fcst.j2 line 155 sets .true. for FV3 GFS, with the advected sigmab tracer",
+          "carried_by": "physics_order=gfs_v17_group: the samfdeepcnv and samfshalcnv slots",
+          "piece": "convection (SAMF)"
+        },
+        "ras": {
+          "value": false,
+          "source": "NCAR/ccpp-scm 23afadd400e5 ccpp/physics_namelists/input_GFS_v17_p8_ugwpv1_tempo.nml (Apache-2.0)",
+          "carried_by": "no RAS (none in the engine)",
+          "piece": "convection (SAMF)"
+        },
+        "do_ca": {
+          "value": false,
+          "source": "NCAR/ccpp-scm 23afadd400e5 ccpp/physics_namelists/input_GFS_v17_p8_ugwpv1_tempo.nml (Apache-2.0)",
+          "carried_by": "no cellular automata (none in the engine)",
+          "piece": "suite driver"
+        },
+        "lsm": {
+          "value": 2,
+          "source": "NCAR/ccpp-scm 23afadd400e5 ccpp/physics_namelists/input_GFS_v17_p8_ugwpv1_tempo.nml (Apache-2.0)",
+          "carried_by": "physics_order=gfs_v17_group: the noahmpdrv slot (lsm 2)",
+          "piece": "land surface (Noah-MP)"
+        },
+        "lsoil_lsm": {
+          "value": 4,
+          "source": "NCAR/ccpp-scm 23afadd400e5 ccpp/physics_namelists/input_GFS_v17_p8_ugwpv1_tempo.nml (Apache-2.0)",
+          "carried_by": "num_soil_layers=4",
+          "piece": "land surface (Noah-MP)"
+        },
+        "iopt_dveg": {
+          "value": 4,
+          "source": "NCAR/ccpp-scm 23afadd400e5 ccpp/physics_namelists/input_GFS_v17_p8_ugwpv1_tempo.nml (Apache-2.0)",
+          "carried_by": "physics_order=gfs_v17_group: the noahmpdrv slot (both surface passes)",
+          "piece": "land surface (Noah-MP)"
+        },
+        "iopt_crs": {
+          "value": 2,
+          "source": "NCAR/ccpp-scm 23afadd400e5 ccpp/physics_namelists/input_GFS_v17_p8_ugwpv1_tempo.nml (Apache-2.0)",
+          "carried_by": "physics_order=gfs_v17_group: the noahmpdrv slot (both surface passes)",
+          "piece": "land surface (Noah-MP)"
+        },
+        "iopt_btr": {
+          "value": 1,
+          "source": "NCAR/ccpp-scm 23afadd400e5 ccpp/physics_namelists/input_GFS_v17_p8_ugwpv1_tempo.nml (Apache-2.0)",
+          "carried_by": "physics_order=gfs_v17_group: the noahmpdrv slot (both surface passes)",
+          "piece": "land surface (Noah-MP)"
+        },
+        "iopt_run": {
+          "value": 1,
+          "source": "NCAR/ccpp-scm 23afadd400e5 ccpp/physics_namelists/input_GFS_v17_p8_ugwpv1_tempo.nml (Apache-2.0)",
+          "carried_by": "physics_order=gfs_v17_group: the noahmpdrv slot (both surface passes)",
+          "piece": "land surface (Noah-MP)"
+        },
+        "iopt_sfc": {
+          "value": 3,
+          "source": "NCAR/ccpp-scm 23afadd400e5 ccpp/physics_namelists/input_GFS_v17_p8_ugwpv1_tempo.nml (Apache-2.0)",
+          "carried_by": "physics_order=gfs_v17_group: the noahmpdrv slot (both surface passes)",
+          "piece": "land surface (Noah-MP)"
+        },
+        "iopt_trs": {
+          "value": 2,
+          "source": "NCAR/ccpp-scm 23afadd400e5 ccpp/physics_namelists/input_GFS_v17_p8_ugwpv1_tempo.nml (Apache-2.0)",
+          "carried_by": "physics_order=gfs_v17_group: the noahmpdrv slot (both surface passes)",
+          "piece": "land surface (Noah-MP)"
+        },
+        "iopt_diag": {
+          "value": 2,
+          "source": "NOAA-EMC/global-workflow be3c205 ush/parsing_namelists_fv3.sh line 255; ufs-weather-model f268a330 tests/tests/control_p8_ugwpv1_tempo line 82",
+          "carried_by": "physics_order=gfs_v17_group: the noahmpdrv slot (both surface passes)",
+          "piece": "land surface (Noah-MP)"
+        },
+        "iopt_frz": {
+          "value": 1,
+          "source": "NCAR/ccpp-scm 23afadd400e5 ccpp/physics_namelists/input_GFS_v17_p8_ugwpv1_tempo.nml (Apache-2.0)",
+          "carried_by": "physics_order=gfs_v17_group: the noahmpdrv slot (both surface passes)",
+          "piece": "land surface (Noah-MP)"
+        },
+        "iopt_inf": {
+          "value": 1,
+          "source": "NCAR/ccpp-scm 23afadd400e5 ccpp/physics_namelists/input_GFS_v17_p8_ugwpv1_tempo.nml (Apache-2.0)",
+          "carried_by": "physics_order=gfs_v17_group: the noahmpdrv slot (both surface passes)",
+          "piece": "land surface (Noah-MP)"
+        },
+        "iopt_rad": {
+          "value": 3,
+          "source": "NCAR/ccpp-scm 23afadd400e5 ccpp/physics_namelists/input_GFS_v17_p8_ugwpv1_tempo.nml (Apache-2.0)",
+          "carried_by": "physics_order=gfs_v17_group: the noahmpdrv slot (both surface passes)",
+          "piece": "land surface (Noah-MP)"
+        },
+        "iopt_alb": {
+          "value": 1,
+          "source": "NCAR/ccpp-scm 23afadd400e5 ccpp/physics_namelists/input_GFS_v17_p8_ugwpv1_tempo.nml (Apache-2.0)",
+          "carried_by": "physics_order=gfs_v17_group: the noahmpdrv slot (both surface passes)",
+          "piece": "land surface (Noah-MP)"
+        },
+        "iopt_snf": {
+          "value": 4,
+          "source": "NCAR/ccpp-scm 23afadd400e5 ccpp/physics_namelists/input_GFS_v17_p8_ugwpv1_tempo.nml (Apache-2.0)",
+          "carried_by": "physics_order=gfs_v17_group: the noahmpdrv slot (both surface passes)",
+          "piece": "land surface (Noah-MP)"
+        },
+        "iopt_tbot": {
+          "value": 2,
+          "source": "NCAR/ccpp-scm 23afadd400e5 ccpp/physics_namelists/input_GFS_v17_p8_ugwpv1_tempo.nml (Apache-2.0)",
+          "carried_by": "physics_order=gfs_v17_group: the noahmpdrv slot (both surface passes)",
+          "piece": "land surface (Noah-MP)"
+        },
+        "iopt_stc": {
+          "value": 3,
+          "source": "NCAR/ccpp-scm 23afadd400e5 ccpp/physics_namelists/input_GFS_v17_p8_ugwpv1_tempo.nml (Apache-2.0)",
+          "carried_by": "physics_order=gfs_v17_group: the noahmpdrv slot (both surface passes)",
+          "piece": "land surface (Noah-MP)"
+        },
+        "sfclay_compute_flux": {
+          "value": false,
+          "source": "ufsatm 88bf5f91 ccpp/data/GFS_typedefs.F90 line 4004 (default .false.; no GFS v17 namelist sets it). Its standard name do_compute_surface_scalar_fluxes is read by no scheme of ccpp-physics 8b1a0085",
+          "carried_by": "not read: no scheme of this suite reads it",
+          "piece": "surface layer and sea ice"
+        },
+        "sfclay_compute_diag": {
+          "value": false,
+          "source": "ufsatm 88bf5f91 ccpp/data/GFS_typedefs.F90 line 4003 (default .false.; no GFS v17 namelist sets it). Its standard name do_compute_surface_diagnostics is read by no scheme of ccpp-physics 8b1a0085",
+          "carried_by": "not read: no scheme of this suite reads it",
+          "piece": "surface layer and sea ice"
+        },
+        "redrag": {
+          "value": true,
+          "source": "NCAR/ccpp-scm 23afadd400e5 ccpp/physics_namelists/input_GFS_v17_p8_ugwpv1_tempo.nml (Apache-2.0)",
+          "carried_by": "physics_order=gfs_v17_group: the GFS surface-loop slots (sfc_diff to sfc_diag_post)",
+          "piece": "surface layer and sea ice"
+        },
+        "lseaspray": {
+          "value": true,
+          "source": "NCAR/ccpp-scm 23afadd400e5 ccpp/physics_namelists/input_GFS_v17_p8_ugwpv1_tempo.nml (Apache-2.0)",
+          "carried_by": "physics_order=gfs_v17_group: the GFS surface-loop slots (sfc_diff to sfc_diag_post)",
+          "piece": "surface layer and sea ice"
+        },
+        "frac_grid": {
+          "value": true,
+          "source": "NCAR/ccpp-scm 23afadd400e5 ccpp/physics_namelists/input_GFS_v17_p8_ugwpv1_tempo.nml (Apache-2.0)",
+          "carried_by": "physics_order=gfs_v17_group: the GFS surface-loop slots (sfc_diff to sfc_diag_post)",
+          "piece": "surface layer and sea ice"
+        },
+        "min_seaice": {
+          "value": 0.15,
+          "source": "NOAA-EMC/global-workflow be3c205 dev/parm/config/gfs/config.fcst.j2 line 277 and ush/parsing_namelists_fv3.sh line 205; ufs-weather-model f268a330 tests/tests/control_p8_ugwpv1_tempo line 120",
+          "carried_by": "physics_order=gfs_v17_group: the GFS surface-loop slots (sfc_diff to sfc_diag_post)",
+          "piece": "surface layer and sea ice"
+        },
+        "surface_loop_iterations": {
+          "value": 2,
+          "source": "ufsatm 88bf5f91 (30 Nov 2026) ccpp/suites/suite_FV3_GFS_v17_p8_ugwpv1_tempo.xml with the radiation group of suite_FV3_GFS_v17_p8_rrtmgp.xml; schemes from ccpp-physics 8b1a0085",
+          "carried_by": "physics_order=gfs_v17_group: the GFS surface-loop slots (sfc_diff to sfc_diag_post)",
+          "piece": "surface layer and sea ice"
+        },
+        "nstf_name": {
+          "value": [
+            2,
+            1,
+            0,
+            0,
+            0
+          ],
+          "source": "NCAR/ccpp-scm 23afadd400e5 ccpp/physics_namelists/input_GFS_v17_p8_ugwpv1_tempo.nml (Apache-2.0)",
+          "carried_by": "physics_order=gfs_v17_group: the sfc_nst slots",
+          "piece": "sea-surface skin temperature (NSST)"
+        },
+        "nst_anl": {
+          "value": true,
+          "source": "NCAR/ccpp-scm 23afadd400e5 ccpp/physics_namelists/input_GFS_v17_p8_ugwpv1_tempo.nml (Apache-2.0)",
+          "carried_by": "physics_order=gfs_v17_group: the sfc_nst slots",
+          "piece": "sea-surface skin temperature (NSST)"
+        },
+        "gwd_opt": {
+          "value": 2,
+          "source": "NCAR/ccpp-scm 23afadd400e5 ccpp/physics_namelists/input_GFS_v17_p8_ugwpv1_tempo.nml (Apache-2.0)",
+          "carried_by": "physics_order=gfs_v17_group: the ugwpv1_gsldrag slot (gwd_opt 2)",
+          "piece": "gravity-wave drag (UGWP v1)"
+        },
+        "do_ugwp_v1": {
+          "value": true,
+          "source": "NCAR/ccpp-scm 23afadd400e5 ccpp/physics_namelists/input_GFS_v17_p8_ugwpv1_tempo.nml (Apache-2.0)",
+          "carried_by": "physics_order=gfs_v17_group: the ugwpv1_gsldrag slot",
+          "piece": "gravity-wave drag (UGWP v1)"
+        },
+        "do_gsl_drag_ls_bl": {
+          "value": true,
+          "source": "NCAR/ccpp-scm 23afadd400e5 ccpp/physics_namelists/input_GFS_v17_p8_ugwpv1_tempo.nml (Apache-2.0)",
+          "carried_by": "physics_order=gfs_v17_group: the ugwpv1_gsldrag slot",
+          "piece": "gravity-wave drag (UGWP v1)"
+        },
+        "do_gsl_drag_ss": {
+          "value": false,
+          "source": "NCAR/ccpp-scm 23afadd400e5 ccpp/physics_namelists/input_GFS_v17_p8_ugwpv1_tempo.nml (Apache-2.0)",
+          "carried_by": "physics_order=gfs_v17_group: the ugwpv1_gsldrag slot",
+          "piece": "gravity-wave drag (UGWP v1)"
+        },
+        "do_gsl_drag_tofd": {
+          "value": true,
+          "source": "NCAR/ccpp-scm 23afadd400e5 ccpp/physics_namelists/input_GFS_v17_p8_ugwpv1_tempo.nml (Apache-2.0)",
+          "carried_by": "physics_order=gfs_v17_group: the ugwpv1_gsldrag slot",
+          "piece": "gravity-wave drag (UGWP v1)"
+        },
+        "do_gwd_opt_psl": {
+          "value": true,
+          "source": "NCAR/ccpp-scm 23afadd400e5 ccpp/physics_namelists/input_GFS_v17_p8_ugwpv1_tempo.nml (Apache-2.0)",
+          "carried_by": "physics_order=gfs_v17_group: the ugwpv1_gsldrag slot",
+          "piece": "gravity-wave drag (UGWP v1)"
+        },
+        "cdmbgwd": {
+          "value": [
+            10.0,
+            3.5,
+            1.0,
+            1.0
+          ],
+          "source": "NOAA-EMC/global-workflow be3c205 dev/parm/config/gfs/config.ufs: cdmbgwd_gsl by resolution; C192, the row of the 60 km mesh in gpuwm.core.ugwpv1_gsldrag.GFS_RESOLUTION_LADDER, line 192 (C768 at 15 km: line 280). drag_suite_psl takes it and never reads it (ccpp-physics 8b1a0085 physics/GWD/drag_suite.F90 lines 1422-2654)",
+          "carried_by": "not read: GFS v17's drag runs drag_suite_psl (do_gwd_opt_psl), which never reads it",
+          "piece": "gravity-wave drag (UGWP v1)"
+        },
+        "cnvgwd": {
+          "value": true,
+          "source": "NCAR/ccpp-scm 23afadd400e5 ccpp/physics_namelists/input_GFS_v17_p8_ugwpv1_tempo.nml (Apache-2.0)",
+          "carried_by": "physics_order=gfs_v17_group: the ugwpv1_gsldrag slot",
+          "piece": "gravity-wave drag (UGWP v1)"
+        },
+        "knob_ugwp_solver": {
+          "value": 2,
+          "source": "NCAR/ccpp-scm 23afadd400e5 ccpp/physics_namelists/input_GFS_v17_p8_ugwpv1_tempo.nml (Apache-2.0)",
+          "carried_by": "physics_order=gfs_v17_group: the ugwpv1_gsldrag slot",
+          "piece": "gravity-wave drag (UGWP v1)"
+        },
+        "knob_ugwp_source": {
+          "value": [
+            1,
+            1,
+            0,
+            0
+          ],
+          "source": "NCAR/ccpp-scm 23afadd400e5 ccpp/physics_namelists/input_GFS_v17_p8_ugwpv1_tempo.nml (Apache-2.0)",
+          "carried_by": "physics_order=gfs_v17_group: the ugwpv1_gsldrag slot",
+          "piece": "gravity-wave drag (UGWP v1)"
+        },
+        "knob_ugwp_wvspec": {
+          "value": [
+            1,
+            25,
+            25,
+            25
+          ],
+          "source": "NCAR/ccpp-scm 23afadd400e5 ccpp/physics_namelists/input_GFS_v17_p8_ugwpv1_tempo.nml (Apache-2.0)",
+          "carried_by": "physics_order=gfs_v17_group: the ugwpv1_gsldrag slot",
+          "piece": "gravity-wave drag (UGWP v1)"
+        },
+        "knob_ugwp_azdir": {
+          "value": [
+            2,
+            4,
+            4,
+            4
+          ],
+          "source": "NCAR/ccpp-scm 23afadd400e5 ccpp/physics_namelists/input_GFS_v17_p8_ugwpv1_tempo.nml (Apache-2.0)",
+          "carried_by": "physics_order=gfs_v17_group: the ugwpv1_gsldrag slot",
+          "piece": "gravity-wave drag (UGWP v1)"
+        },
+        "knob_ugwp_version": {
+          "value": 1,
+          "source": "NCAR/ccpp-scm 23afadd400e5 ccpp/physics_namelists/input_GFS_v17_p8_ugwpv1_tempo.nml (Apache-2.0)",
+          "carried_by": "physics_order=gfs_v17_group: the ugwpv1_gsldrag slot",
+          "piece": "gravity-wave drag (UGWP v1)"
+        },
+        "knob_ugwp_palaunch": {
+          "value": 27500.0,
+          "source": "NCAR/ccpp-scm 23afadd400e5 ccpp/physics_namelists/input_GFS_v17_p8_ugwpv1_tempo.nml (Apache-2.0)",
+          "carried_by": "physics_order=gfs_v17_group: the ugwpv1_gsldrag slot",
+          "piece": "gravity-wave drag (UGWP v1)"
+        },
+        "knob_ugwp_orosolv": {
+          "value": "pss-1986",
+          "source": "NCAR/ccpp-scm 23afadd400e5 ccpp/physics_namelists/input_GFS_v17_p8_ugwpv1_tempo.nml (Apache-2.0)",
+          "carried_by": "physics_order=gfs_v17_group: the ugwpv1_gsldrag slot",
+          "piece": "gravity-wave drag (UGWP v1)"
+        },
+        "oz_phys": {
+          "value": false,
+          "source": "NCAR/ccpp-scm 23afadd400e5 ccpp/physics_namelists/input_GFS_v17_p8_ugwpv1_tempo.nml (Apache-2.0)",
+          "carried_by": "off (oz_phys_2015 replaces it)",
+          "piece": "ozone and water-vapour photochemistry"
+        },
+        "oz_phys_2015": {
+          "value": true,
+          "source": "NCAR/ccpp-scm 23afadd400e5 ccpp/physics_namelists/input_GFS_v17_p8_ugwpv1_tempo.nml (Apache-2.0)",
+          "carried_by": "oz_phys_2015=true, h2o_phys=true",
+          "piece": "ozone and water-vapour photochemistry"
+        },
+        "h2o_phys": {
+          "value": true,
+          "source": "NCAR/ccpp-scm 23afadd400e5 ccpp/physics_namelists/input_GFS_v17_p8_ugwpv1_tempo.nml (Apache-2.0)",
+          "carried_by": "oz_phys_2015=true, h2o_phys=true",
+          "piece": "ozone and water-vapour photochemistry"
+        },
+        "do_rrtmgp": {
+          "value": true,
+          "source": "ufs-community/ufs-weather-model f268a330 (its ufsatm pin is 88bf5f91) tests/tests/control_p8_rrtmgp line 133 (DO_RRTMGP=.true. with CCPP_SUITE=FV3_GFS_v17_p8_rrtmgp, line 59: the suite whose radiation group this row runs)",
+          "carried_by": "ra_lw_physics=4, ra_sw_physics=4",
+          "piece": "radiation (RRTMGP)"
+        },
+        "rrtmgp_ngptslw": {
+          "value": 128,
+          "source": "NCAR/ccpp-scm 23afadd400e5 ccpp/physics_namelists/input_GFS_v17_p8_ugwpv1_tempo.nml (Apache-2.0)",
+          "carried_by": "physics_order=gfs_v17_group: the GFS radiation group (every 3600 s)",
+          "piece": "radiation (RRTMGP)"
+        },
+        "rrtmgp_ngptssw": {
+          "value": 112,
+          "source": "NCAR/ccpp-scm 23afadd400e5 ccpp/physics_namelists/input_GFS_v17_p8_ugwpv1_tempo.nml (Apache-2.0)",
+          "carried_by": "physics_order=gfs_v17_group: the GFS radiation group (every 3600 s)",
+          "piece": "radiation (RRTMGP)"
+        },
+        "rrtmgp_nbandslw": {
+          "value": 16,
+          "source": "NCAR/ccpp-scm 23afadd400e5 ccpp/physics_namelists/input_GFS_v17_p8_ugwpv1_tempo.nml (Apache-2.0)",
+          "carried_by": "physics_order=gfs_v17_group: the GFS radiation group (every 3600 s)",
+          "piece": "radiation (RRTMGP)"
+        },
+        "rrtmgp_nbandssw": {
+          "value": 14,
+          "source": "NCAR/ccpp-scm 23afadd400e5 ccpp/physics_namelists/input_GFS_v17_p8_ugwpv1_tempo.nml (Apache-2.0)",
+          "carried_by": "physics_order=gfs_v17_group: the GFS radiation group (every 3600 s)",
+          "piece": "radiation (RRTMGP)"
+        },
+        "dogp_lwscat": {
+          "value": true,
+          "source": "NCAR/ccpp-scm 23afadd400e5 ccpp/physics_namelists/input_GFS_v17_p8_ugwpv1_tempo.nml (Apache-2.0)",
+          "carried_by": "physics_order=gfs_v17_group: the GFS radiation group (every 3600 s)",
+          "piece": "radiation (RRTMGP)"
+        },
+        "isubc_sw": {
+          "value": 2,
+          "source": "NCAR/ccpp-scm 23afadd400e5 ccpp/physics_namelists/input_GFS_v17_p8_ugwpv1_tempo.nml (Apache-2.0)",
+          "carried_by": "physics_order=gfs_v17_group: the GFS radiation group (every 3600 s)",
+          "piece": "radiation (RRTMGP)"
+        },
+        "isubc_lw": {
+          "value": 2,
+          "source": "NCAR/ccpp-scm 23afadd400e5 ccpp/physics_namelists/input_GFS_v17_p8_ugwpv1_tempo.nml (Apache-2.0)",
+          "carried_by": "physics_order=gfs_v17_group: the GFS radiation group (every 3600 s)",
+          "piece": "radiation (RRTMGP)"
+        },
+        "iovr": {
+          "value": 3,
+          "source": "NCAR/ccpp-scm 23afadd400e5 ccpp/physics_namelists/input_GFS_v17_p8_ugwpv1_tempo.nml (Apache-2.0)",
+          "carried_by": "physics_order=gfs_v17_group: the GFS radiation group (every 3600 s)",
+          "piece": "radiation (RRTMGP)"
+        },
+        "iaer": {
+          "value": 1011,
+          "source": "NCAR/ccpp-scm 23afadd400e5 ccpp/physics_namelists/input_GFS_v17_p8_ugwpv1_tempo.nml (Apache-2.0)",
+          "carried_by": "physics_order=gfs_v17_group: the GFS radiation group (every 3600 s)",
+          "piece": "radiation (RRTMGP)"
+        },
+        "ialb": {
+          "value": 2,
+          "source": "NCAR/ccpp-scm 23afadd400e5 ccpp/physics_namelists/input_GFS_v17_p8_ugwpv1_tempo.nml (Apache-2.0)",
+          "carried_by": "physics_order=gfs_v17_group: the GFS radiation group (every 3600 s)",
+          "piece": "radiation (RRTMGP)"
+        },
+        "iems": {
+          "value": 2,
+          "source": "NCAR/ccpp-scm 23afadd400e5 ccpp/physics_namelists/input_GFS_v17_p8_ugwpv1_tempo.nml (Apache-2.0)",
+          "carried_by": "physics_order=gfs_v17_group: the GFS radiation group (every 3600 s)",
+          "piece": "radiation (RRTMGP)"
+        },
+        "ico2": {
+          "value": 2,
+          "source": "NCAR/ccpp-scm 23afadd400e5 ccpp/physics_namelists/input_GFS_v17_p8_ugwpv1_tempo.nml (Apache-2.0)",
+          "carried_by": "physics_order=gfs_v17_group: the GFS radiation group (every 3600 s)",
+          "piece": "radiation (RRTMGP)"
+        },
+        "isol": {
+          "value": 2,
+          "source": "NCAR/ccpp-scm 23afadd400e5 ccpp/physics_namelists/input_GFS_v17_p8_ugwpv1_tempo.nml (Apache-2.0)",
+          "carried_by": "physics_order=gfs_v17_group: the GFS radiation group (every 3600 s)",
+          "piece": "radiation (RRTMGP)"
+        },
+        "active_gases": {
+          "value": "h2o_co2_o3_n2o_ch4_o2",
+          "source": "NCAR/ccpp-scm 23afadd400e5 ccpp/physics_namelists/input_GFS_v17_p8_ugwpv1_tempo.nml (Apache-2.0)",
+          "carried_by": "physics_order=gfs_v17_group: the GFS radiation group (every 3600 s)",
+          "piece": "radiation (RRTMGP)"
+        },
+        "tracers": {
+          "value": [
+            "qv",
+            "qc",
+            "qr",
+            "qi",
+            "qs",
+            "qg",
+            "ni",
+            "nr",
+            "sgs_tke",
+            "o3mr"
+          ],
+          "source": "ufs-community/ufs-weather-model f268a330 (its ufsatm pin is 88bf5f91) tests/parm/field_table/field_table_thompson_noaero_tke, the field table of tests/tests/control_p8_ugwpv1_tempo (line 132): sphum, liq_wat, ice_wat, rainwat, snowwat, graupel, ice_nc, rain_nc, o3mr, sgs_tke",
+          "carried_by": "physics_order=gfs_v17_group: gpuwm.core.gfs_state tracer table",
+          "piece": "suite driver"
+        },
+        "levels_operations": {
+          "value": 127,
+          "source": "NOAA-EMC/global-workflow be3c205 dev/parm/config/gfs/config.base.j2 line 222 (LEVS=128 interfaces: 127 layers)",
+          "carried_by": "--vertical-spec gfs-v17-l127 (opt-in)",
+          "piece": "127-level vertical grid"
+        },
+        "levels_default_60km": {
+          "value": 55,
+          "source": "our setting: the door's 55-level MPAS grid at 60 km (GFS v17 runs 127 layers: --vertical-spec gfs-v17-l127)",
+          "carried_by": "door default L55",
+          "piece": "127-level vertical grid"
+        },
+        "fhzero": {
+          "value": 1.0,
+          "source": "our setting: hourly buckets, so the hourly GFS history carries 1 h accumulations; GFS v17 in NOAA-EMC/global-workflow be3c205 runs 6 (ush/parsing_namelists_fv3.sh line 159), as does UFS's MPAS GFS test (ufs-weather-model f268a330 tests/default_vars.sh line 675)",
+          "carried_by": "the GFS history stream (GPUWM_HEX_GFS_FHZERO, default 1)",
+          "piece": "boundary layer and suite diagnostics"
+        },
+        "ldiag3d": {
+          "value": false,
+          "source": "NOAA-EMC/global-workflow be3c205 ush/parsing_namelists_fv3.sh line 161; ufs-weather-model f268a330 tests/default_vars.sh line 670 (UFS's MPAS GFS test)",
+          "carried_by": "off (nothing to carry)",
+          "piece": "suite driver"
+        }
+      },
+      "open_pieces": []
     }
   ],
   "mpasphys_v842": {
@@ -2078,7 +2810,7 @@
             "module": "rrfs.tempo_v303",
             "call": "run_slot",
             "bind": "bind_native_pools",
-            "corrections": ["TP1", "TP2", "TP3", "TP4", "TP5", "TP6"],
+            "corrections": ["TP1", "TP2", "TP3", "TP4", "TP5", "TP6", "TP7"],
             "resources": {
               "module": "rrfs.tempo_v303",
               "call": "load_resources",
@@ -5681,7 +6413,7 @@
             "module": "rrfs.tempo_v303",
             "call": "run_slot",
             "bind": "bind_native_pools",
-            "corrections": ["TP1", "TP2", "TP3", "TP4", "TP5", "TP6"],
+            "corrections": ["TP1", "TP2", "TP3", "TP4", "TP5", "TP6", "TP7"],
             "resources": {
               "module": "rrfs.tempo_v303",
               "call": "load_resources",

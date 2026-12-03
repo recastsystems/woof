@@ -5,8 +5,8 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "recast-woof"
-version = "1.1.7"
-description = "Recast WOOF: WOOF-ArWen (WRF-ARW on NVIDIA GPUs, for regions you draw) and WOOF-HEX-A (MPAS-Atmosphere v8.4.2 and NOAA's hrrrv5 configuration on hexagonal meshes, regional and global), with native preprocessing and maps"
+version = "1.2.0"
+description = "Recast WOOF: WOOF-ArWen (WRF-ARW on NVIDIA GPUs, for regions you draw) and WOOF-HEX-A (MPAS-Atmosphere v8.4.2, NOAA's hrrrv5 configuration and, experimental, GFS v17 physics on hexagonal meshes, regional and global), with native preprocessing and maps"
 readme = "README.md"
 license = "Apache-2.0"
 # Every licence whose terms ask for its text to travel with the copy ships
@@ -20,15 +20,16 @@ requires-python = ">=3.11"
 # threadpoolctl: preparation workers size the numeric thread pools they load.
 # psutil: host memory and process accounting (the engine's own base set).
 # recast-woof-data: reference tables and map assets, pinned to this version.
-# (1.1.7) gpuwm 3.0.4 is folded, so its two companions are pinned at 3.0.4.
+# (1.2.0) the folded engine's two companions, pinned exactly at its version (post_rename.py companion_pins
+# rewrites both to the folded engine tree's own pins and says so; the line below is round 1's gpuwm 3.0.8).
 # (1.1.6) gpuwm-kernels, gpuwm-kernels-startup: engine 2.9.12 moved its compiled kernel packs and the
 # verification oracles out of the main wheel into these two data-only companions (PyPI's 100 MB per-file
 # limit); woof reads them by those names (woof.kernel_aot, woof.data_assets), so it takes the published
 # companions of the engine it folds, pinned exactly.
 dependencies = ["numpy>=2.0", "netCDF4>=1.6", "matplotlib>=3.8",
                 "jsonschema>=4.0", "threadpoolctl>=3.1",
-                "scipy>=1.11", "pyshp>=2.3", "cdsapi>=0.7.7", "psutil>=5.9", "recast-woof-data==1.1.7",
-                "gpuwm-kernels==3.0.4", "gpuwm-kernels-startup==3.0.4",
+                "scipy>=1.11", "pyshp>=2.3", "cdsapi>=0.7.7", "psutil>=5.9", "recast-woof-data==1.2.0",
+                "gpuwm-kernels==3.0.8", "gpuwm-kernels-startup==3.0.8",
                 # (1.1.6) hex 0.4.12's global door decodes the MPAS mesh archives with the rapidgzip
                 # command (woof.hex.global_door); gpuwm-hex declares it, this list did not, so a fresh
                 # `woof hex global` refused at its mesh stage ("rapidgzip is missing")
@@ -84,6 +85,16 @@ ad = ["recast-woof[gpu-cu13]", "cupy-cuda13x==14.2.0", "cuda-toolkit==13.4.3", "
 # correction (WOOF_HEX_LEARNED_CORRECTION) and the networks of the surface and boundary-layer options; it rides `ad`
 # because training runs the reverse.  Off by default; no weights ship.
 torch = ["recast-woof[ad]", "torch>=2.9"]
+# (1.2.0) engine 3.0.8's PyTorch front for WOOF-ArWen's adjoint (woof.ad.torch, experimental, docs/ad-torch.md),
+# named apart from [torch] above, which keeps the meaning 1.1.7 shipped (the 1.2 owner's decision of 1 Dec): [torch]
+# sits in the [ad] environment, whose cuda-toolkit pin holds nvJitLink at 13.4, while this front holds it below 13.3
+# (PyTorch pins NVRTC 13.2.86; post_rename.REGIONAL_TORCH says where the engine's text is moved). Opt-in.
+regional-torch = ["recast-woof[gpu-cu13]", "torch>=2.11", "nvidia-nvjitlink<13.3"]
+regional-torch-cu12 = ["recast-woof[gpu-cu12]", "torch>=2.4"]
+# (1.2.0) gpuwm-hex 0.7.0's NCCL extras, for the multi-card and multi-host hex forecast (opt-in)
+nccl-cu12 = ["nvidia-nccl-cu12>=2.32"]
+nccl-cu13 = ["nvidia-nccl-cu13>=2.32"]
+multihost = ["nvidia-nccl-cu12>=2.32"]
 # (1.1.6) engine 2.9.12's experimental AMD backend (opt-in, --backend amd)
 rocm = ['cupy-rocm-7-0==14.2.0; sys_platform == "linux" and platform_machine == "x86_64"']
 
@@ -129,10 +140,33 @@ woof = [
     "hydro/PET-LICENSE",
     "hydro/PET-TERMS.md",
 ]
-"woof.core.kernels" = ["*.cu", "*.cuh", "**/*.cu", "**/*.cuh", "*.cpp", "**/*.cpp", "**/*.json", "**/NOTICE-*.txt", "LICENSE-third-party.txt"]
+# (1.2.0) as engine 3.0.8: the GFS Noah-MP parameter table beside its kernels (noahmp_gfs/*.tbl)
+"woof.core.kernels" = ["*.cu", "*.cuh", "**/*.cu", "**/*.cuh", "*.cpp", "**/*.cpp", "**/*.json", "noahmp_gfs/*.tbl",
+                       "**/NOTICE-*.txt", "LICENSE-third-party.txt"]
 # (1.1.6) engine 2.9.12's new package data: backend notes, core tables, FDDA obs nudging kernels, wave backends
 # and validation tables, nudging tables, the hurricane notes and the verifier's C++ source
 "woof.backend" = ["*.md"]
+# (1.2.0) as engine 3.0.8: the native adjoints' AD header, generated derivative kernels, self-test states and the
+# opt-in reach kernels, and the regional adjoint's kernels and PROVEN.json (CUDA source, compiled by NVRTC at use)
+"woof.ad" = ["headers/*.cuh", "kernels/generated/*.cu", "kernels/generated/*.json", "fixtures/*.npz",
+            "kernels/reach/*.cu", "kernels/reach/*.json", "kernels/samf/*.cuh", "kernels/samf/*.json"]
+# (1.2.0) as engine 3.0.8: the gfs_v17 adjoint twins (experimental, opt-in): the step's forward pins, the radiation
+# twin's taped scalar, the Noah-MP twin, the generated drag and photochemistry kernels, the TEMPO twin's AD real and
+# driver, and the NSST kernel.  Without them an installed wheel refuses every gfs_v17 twin (PINS.json missing) or
+# cannot compile it (headers missing).
+"woof.ad.gfsv17" = ["noahmp/*.cu", "noahmp/*.json", "*.cuh"]
+"woof.ad.gfs_v17" = ["PINS.json", "mp_post/*.cu", "mp_post/*.json"]
+"woof.ad.gfs_v17.radiation" = ["*.cuh"]
+"woof.ad.gfsv17_drag_photochem" = ["*.cuh", "generated/*.cu", "generated/*.json"]
+"woof.ad.tempo_gfs" = ["*.json", "*.cuh"]
+"woof.ocean.nsst" = ["*.cu"]
+"woof.ad.regional" = ["PROVEN.json"]
+"woof.ad.regional.families.dycore_core" = ["*.cu"]
+"woof.ad.regional.families.diff_lbc" = ["*.cu"]
+"woof.ad.regional.families.rrtmgp_rad" = ["*.cu"]
+"woof.ad.regional.families.thompson_mp" = ["*.cuh", "generated/*.cu", "generated/*.json"]
+"woof.ad.regional.families.pbl_sfclay_noah" = ["*.cu", "*.cuh", "generated/*.cu", "generated/*.json"]
+"woof.ad.regional.families.les" = ["*.cu", "generated/*.cu", "generated/*.json"]
 "woof.core" = ["*.json"]
 "woof.fddaobs" = ["*.cu", "WRF-NOTICE.txt"]
 "woof.ocean.waves.validation" = ["*.json", "*.md"]
@@ -162,10 +196,14 @@ woof = [
 # (1.1.7) hex 0.6.1's list adds the differentiable engine's recorder (woof.hex.ad.record): the C sources it builds,
 # its shipped lists and digests
 "woof.hex" = ["*.json", "**/*NOTICE*.txt", "data/*", "data/**/*", "libexec/*", "native/*.rs", "native/*.c", "*.cu", "*.cuh", "**/*.cu", "**/*.cuh",
-              "tc_climate/*.json", "tc_climate/LICENSE.*",
+              "tc_climate/*.json", "tc_climate/LICENSE.*", "include/*.h",
               "ad/record/native/*", "ad/record/data/*", "ad/record/data/**/*", "ad/record/README.md",
               # (1.1.7) hex 0.6.1's runnable derivative examples, which `woof hex examples` prints or copies
-              "examples/differentiable/*"]
+              "examples/differentiable/*",
+              # (1.2.0) hex 0.7.0's live-tape kernel manifest and the experimental compiled reverse's rules
+              "ad/livetape/MANIFEST.json",
+              "ad/compiled/kernels/*.cu", "ad/compiled/kernels/*.cuh", "ad/compiled/kernels/include/*.cuh",
+              "ad/compiled/kernels/generated/*.cu", "ad/compiled/kernels/generated/*.json"]
 tools = ["prepare_hrrr_*.sh", "hydro_world/data/sources.v1.json", "hydro_world/data/recipes.v1.json",
          "hydro_world_params/data/params.v1.json"]
 tilestream = ["output-scaling.json"]
@@ -181,6 +219,8 @@ woof = [
     "data/gecros/oracle/*",
     "data/gfs_pbl/oracle/*",
     "data/keps/oracle/*",
+    # (1.2.0) as engine 3.0.8
+    "data/keps/wrf471/*",
     "data/lake/oracle/*",
     "data/mrf/oracle/*",
     "data/mynn/oracle/*",

@@ -3,6 +3,7 @@ FCST_CONVECTION_SCHEME true for conus12km and na12km). On the rrfs-44c0849 route
 
 THE BREAKAGE THIS PREVENTS: the rrfs-44c0849 table carried no ``cu_ntiedtke`` CUDA entry, so a strict run of the
 12 km storm cut with ``config_convection_scheme = 'cu_ntiedtke'`` resolved convection to native-cpu, left the
+ported framework and refused for want of ``native-library-rrfs-44c0849`` (the bare-install log of
 15 Nov 2026). Native 44c0849 runs the same cu_ntiedtke.F90 (sha256 e762101f) and the same convection glue as
 1d6e370e, whose table already routes it to ``ntiedtke_v842``.
 """

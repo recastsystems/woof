@@ -1812,6 +1812,33 @@ class StateAssembly:
     diagnostics: StateAssemblyDiagnostics
 
 
+#: Edges (or cells) per block in the vectorised initial vertical momentum:
+#: bounds the gathered (levels, block) temporaries to a few hundred MB.
+_EDGE_BLOCK = 262_144
+
+
+def _vector_power_is_libm() -> bool:
+    """Whether NumPy's float64 ``power`` loop calls the C library ``pow``.
+
+    NumPy dispatches float64 ``power`` to SVML on CPUs with AVX-512 (SKX);
+    those results can differ in the last bit from ``pow``, which is what a
+    NumPy float64 scalar ``**`` (the per-cell loop this module used) calls.
+    """
+    try:
+        from numpy._core._multiarray_umath import __cpu_features__
+    except ImportError:  # pragma: no cover - NumPy layout change
+        return False
+    return not bool(__cpu_features__.get("AVX512_SKX", False))
+
+
+def _libm_power(base: FloatArray, exponent: float) -> FloatArray:
+    """``base ** exponent`` elementwise, each word equal to a float64 scalar ``**``."""
+    if _vector_power_is_libm():
+        return np.power(base, exponent)
+    scalar = np.frompyfunc(lambda value: float(np.float64(value) ** exponent), 1, 1)
+    return scalar(base).astype(np.float64)
+
+
 def _initial_vertical_momentum_order2(
     mesh: object,
     vertical: VerticalGrid,
@@ -1836,32 +1863,52 @@ def _initial_vertical_momentum_order2(
             "a closed global mesh",
         )
 
+    # Vectorised over edges and cells: each value is the same float64
+    # expression, evaluated in the same order, as the per-edge and per-cell
+    # loops this replaced (hex 0.6.2 and earlier); a cell's contributions are
+    # still added slot by slot from slot 0.  Breakage the loops caused: about
+    # an hour of pure-Python work at a million cells.
     zb = np.empty((n_levels + 1, 2, n_edges), dtype=np.result_type(zgrid, rho_u))
-    for edge, (cell0, cell1) in enumerate(cells_on_edge):
+    for first in range(0, n_edges, _EDGE_BLOCK):
+        block = slice(first, min(first + _EDGE_BLOCK, n_edges))
+        cell0 = cells_on_edge[block, 0]
+        cell1 = cells_on_edge[block, 1]
         z_edge = 0.5 * (zgrid[:, cell0] + zgrid[:, cell1])
-        zb[:, 0, edge] = (z_edge - zgrid[:, cell0]) * dv_edge[edge] / area_cell[cell0]
-        zb[:, 1, edge] = (z_edge - zgrid[:, cell1]) * dv_edge[edge] / area_cell[cell1]
+        zb[:, 0, block] = (z_edge - zgrid[:, cell0]) * dv_edge[block] / area_cell[cell0]
+        zb[:, 1, block] = (z_edge - zgrid[:, cell1]) * dv_edge[block] / area_cell[cell1]
+
+    max_edges = int(edges_on_cell.shape[1])
+    slots = np.arange(max_edges, dtype=np.int64)
+    used = slots[None, :] < n_edges_on_cell[:, None]
+    invalid = used & ((edges_on_cell < 0) | (edges_on_cell >= n_edges))
+    safe = np.where(invalid | ~used, 0, edges_on_cell)
+    cell_index = np.arange(n_cells, dtype=np.int64)[:, None]
+    side_of = np.where(cell_index == cells_on_edge[safe, 0], 0, 1)
+    broken = used & ~invalid & (cells_on_edge[safe, side_of] != cell_index)
+    problems = np.flatnonzero((invalid | broken).ravel())
+    if problems.size:
+        cell, slot = divmod(int(problems[0]), max_edges)
+        if invalid[cell, slot]:
+            raise ValueError(f"edgesOnCell has invalid used edge {int(edges_on_cell[cell, slot])}")
+        raise ValueError("edgesOnCell and cellsOnEdge are not reciprocal")
 
     rho_w = np.zeros((n_levels + 1, n_cells), dtype=np.result_type(zgrid, rho_u))
-    for cell in range(n_cells):
-        for slot in range(int(n_edges_on_cell[cell])):
-            edge = int(edges_on_cell[cell, slot])
-            if edge < 0 or edge >= n_edges:
-                raise ValueError(f"edgesOnCell has invalid used edge {edge}")
-            side = 0 if cell == cells_on_edge[edge, 0] else 1
-            if cell != cells_on_edge[edge, side]:
-                raise ValueError("edgesOnCell and cellsOnEdge are not reciprocal")
-            for level in range(1, n_levels):
-                flux = (
-                    vertical.fzm[level] * rho_u[level, edge]
-                    + vertical.fzp[level] * rho_u[level - 1, edge]
-                )
-                metric = (
-                    vertical.fzm[level] * zz[level, cell]
-                    + vertical.fzp[level] * zz[level - 1, cell]
-                )
-                contribution = metric * zb[level, side, edge] * flux
-                rho_w[level, cell] += -contribution if side == 0 else contribution
+    if n_levels < 2:
+        return rho_w
+    upper = slice(1, n_levels)
+    lower = slice(0, n_levels - 1)
+    fzm = np.asarray(vertical.fzm)[upper, None]
+    fzp = np.asarray(vertical.fzp)[upper, None]
+    for slot in range(max_edges):
+        cells = np.flatnonzero(used[:, slot])
+        for first in range(0, cells.size, _EDGE_BLOCK):
+            part = cells[first:first + _EDGE_BLOCK]
+            edges = edges_on_cell[part, slot]
+            side = side_of[part, slot]
+            flux = fzm * rho_u[upper, edges] + fzp * rho_u[lower, edges]
+            metric = fzm * zz[upper, part] + fzp * zz[lower, part]
+            contribution = metric * zb[upper, side, edges] * flux
+            rho_w[upper, part] += np.where(side == 0, -contribution, contribution)
     return rho_w
 
 
@@ -1972,55 +2019,84 @@ def assemble_prognostic_state(
         / zz[0]
     )
     density_perturbation[0] = rho_tilde[0] - rho_base[0]
-    for cell in range(n_cells):
-        for level in range(1, n_levels):
-            residual = np.inf
-            for iteration in range(1, hydrostatic_max_iterations + 1):
-                previous = pressure_perturbation[level, cell]
-                pressure_perturbation[level, cell] = pressure_perturbation[
-                    level - 1, cell
-                ] - (
-                    vertical.fzm[level] * density_perturbation[level, cell]
-                    + vertical.fzp[level]
-                    * density_perturbation[level - 1, cell]
-                ) * GRAVITY * vertical.dzu[level] - (
-                    vertical.fzm[level] * rho_tilde[level, cell] * qv[level, cell]
-                    + vertical.fzp[level]
-                    * rho_tilde[level - 1, cell]
-                    * qv[level - 1, cell]
-                ) * GRAVITY * vertical.dzu[level]
-                pressure[level, cell] = (
-                    pressure_base[level, cell]
-                    + pressure_perturbation[level, cell]
-                )
-                if not np.isfinite(pressure[level, cell]) or pressure[level, cell] <= 0.0:
-                    raise FloatingPointError(
-                        f"hydrostatic pressure became invalid at cell={cell}, level={level}"
-                    )
-                exner_level = (
-                    pressure[level, cell] / REFERENCE_PRESSURE
-                ) ** (DRY_AIR_GAS_CONSTANT / DRY_AIR_CP)
-                rho_tilde[level, cell] = pressure[level, cell] / (
-                    DRY_AIR_GAS_CONSTANT
-                    * exner_level
-                    * theta[level, cell]
-                    * (1.0 + MOIST_THETA_FACTOR * qv[level, cell])
-                    * zz[level, cell]
-                )
-                density_perturbation[level, cell] = (
-                    rho_tilde[level, cell] - rho_base[level, cell]
-                )
-                residual = abs(previous - pressure_perturbation[level, cell])
-                iterations[level, cell] = iteration
-                if residual <= hydrostatic_tolerance:
-                    break
-            if residual > hydrostatic_tolerance:
-                _refuse(
-                    "hydrostatic_iteration",
-                    f"cell={cell},level={level},residual={residual:.6g}",
-                    "the frozen fixed-point iteration did not converge",
-                    "a physically consistent first guess or a larger declared iteration bound",
-                )
+    # Level by level, vectorised over the cells still iterating.  Each cell
+    # sees the same float64 operations in the same order as the per-cell loop
+    # this replaced (hex 0.6.2 and earlier), the power included
+    # (:func:`_libm_power`), and the first failure in that loop's order (lowest
+    # cell, then its lowest level) is the one reported.  Breakage the loop
+    # caused: about an hour of pure-Python work at a million cells.
+    exponent = DRY_AIR_GAS_CONSTANT / DRY_AIR_CP
+    failed_level = np.full(n_cells, -1, dtype=np.int64)
+    failed_kind = np.zeros(n_cells, dtype=np.int8)  # 1: invalid pressure, 2: no convergence
+    failed_residual = np.zeros(n_cells, dtype=np.float64)
+    live = np.ones(n_cells, dtype=bool)
+    for level in range(1, n_levels):
+        fzm = vertical.fzm[level]
+        fzp = vertical.fzp[level]
+        dzu = vertical.dzu[level]
+        active = np.flatnonzero(live)
+        residual = np.full(active.size, np.inf)
+        for iteration in range(1, hydrostatic_max_iterations + 1):
+            if active.size == 0:
+                break
+            previous = pressure_perturbation[level, active]
+            updated = pressure_perturbation[
+                level - 1, active
+            ] - (
+                fzm * density_perturbation[level, active]
+                + fzp
+                * density_perturbation[level - 1, active]
+            ) * GRAVITY * dzu - (
+                fzm * rho_tilde[level, active] * qv[level, active]
+                + fzp
+                * rho_tilde[level - 1, active]
+                * qv[level - 1, active]
+            ) * GRAVITY * dzu
+            pressure_perturbation[level, active] = updated
+            level_pressure = pressure_base[level, active] + updated
+            pressure[level, active] = level_pressure
+            bad = ~np.isfinite(level_pressure) | (level_pressure <= 0.0)
+            if bad.any():
+                lost = active[bad]
+                failed_level[lost] = level
+                failed_kind[lost] = 1
+                live[lost] = False
+                good = ~bad
+                active, previous, updated, level_pressure = (
+                    active[good], previous[good], updated[good], level_pressure[good])
+            exner_level = _libm_power(level_pressure / REFERENCE_PRESSURE, exponent)
+            rho_tilde[level, active] = level_pressure / (
+                DRY_AIR_GAS_CONSTANT
+                * exner_level
+                * theta[level, active]
+                * (1.0 + MOIST_THETA_FACTOR * qv[level, active])
+                * zz[level, active]
+            )
+            density_perturbation[level, active] = (
+                rho_tilde[level, active] - rho_base[level, active]
+            )
+            residual = np.abs(previous - updated)
+            iterations[level, active] = iteration
+            keep = ~(residual <= hydrostatic_tolerance)
+            active, residual = active[keep], residual[keep]
+        if active.size:
+            failed_level[active] = level
+            failed_kind[active] = 2
+            failed_residual[active] = residual
+            live[active] = False
+    if not live.all():
+        cell = int(np.flatnonzero(~live)[0])
+        level = int(failed_level[cell])
+        if failed_kind[cell] == 1:
+            raise FloatingPointError(
+                f"hydrostatic pressure became invalid at cell={cell}, level={level}"
+            )
+        _refuse(
+            "hydrostatic_iteration",
+            f"cell={cell},level={level},residual={failed_residual[cell]:.6g}",
+            "the frozen fixed-point iteration did not converge",
+            "a physically consistent first guess or a larger declared iteration bound",
+        )
 
     modified_theta = theta * (1.0 + MOIST_THETA_FACTOR * qv)
     rho_theta = rho_tilde * modified_theta

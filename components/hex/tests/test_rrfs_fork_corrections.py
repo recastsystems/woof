@@ -103,33 +103,33 @@ def test_exact_mode_applies_nothing_and_correct_mode_applies_every_fix_the_runni
     assert str(correct.backends["microphysics"]) == "hex-cuda" and str(correct.backends["pbl"]) == "hex-cuda"
     assert correct.selectors["microphysics"] == "mp_tempo" and correct.selectors["pbl"] == "bl_mynnedmf"
     assert correct.options["config_tempo_version"] == "v3.2.5"
-    assert correct.corrections == frozenset({"MY1", "MY2", "MY3", "MY4", "MY5", "SF1", "TP4", "TP5", "TP6"})
+    assert correct.corrections == frozenset({"MY1", "MY2", "MY3", "MY4", "MY5", "SF1", "TP4", "TP5", "TP6", "TP7"})
     record = correct.receipt()["correct_mode"]
-    assert record["applied"] == ["MY1", "MY2", "MY3", "MY4", "MY5", "SF1", "TP4", "TP5", "TP6"]
+    assert record["applied"] == ["MY1", "MY2", "MY3", "MY4", "MY5", "SF1", "TP4", "TP5", "TP6", "TP7"]
     assert record["in_scheme_versions"] == {k: v for k, v in SIX.items() if k.startswith("TP")}
     assert record["gaps"][0]["finding"] == specification(correct)["correct_mode_inventory"]["finding"]
     warning = correct.gap_warning()
-    assert "applied fork corrections: MY1, MY2, MY3, MY4, MY5, SF1, TP4, TP5, TP6" in warning
+    assert "applied fork corrections: MY1, MY2, MY3, MY4, MY5, SF1, TP4, TP5, TP6, TP7" in warning
     assert "already in the running scheme versions: TP1 (rrfs.tempo_v325), TP2 (rrfs.tempo_v325)" in warning
     # A correct-mode run that names the TEMPO pin gets the pin with all four TEMPO fixes.
     pinned = route_namelist(deck() + PINS, physics_mode="correct")
     assert pinned.options["config_tempo_version"] == "v3.0.3"
-    assert pinned.corrections == frozenset({"MY1", "MY2", "MY3", "MY4", "MY5", "SF1", "TP1", "TP2", "TP3", "TP4", "TP5", "TP6"})
+    assert pinned.corrections == frozenset({"MY1", "MY2", "MY3", "MY4", "MY5", "SF1", "TP1", "TP2", "TP3", "TP4", "TP5", "TP6", "TP7"})
     assert not pinned.fork_carried()
 
 
-def test_noaa_pin_set_default_carries_six_in_its_scheme_versions_and_applies_tp4_tp5_and_tp6():
+def test_noaa_pin_set_default_carries_six_in_its_scheme_versions_and_applies_tp4_to_tp7():
     # Breakage prevented: a receipt naming MY1 applied while MYNN-EDMF v6.1.1 (whose own text has the fix, and
     # which declares no correction) runs the slot: SlotRegistry.require would refuse every default run.
     correct = route_namelist(deck(), physics_mode="correct", table_key=K44)
     assert correct.mynn_version == "mynn-v6.1" and correct.options["config_tempo_version"] == "v3.2.5"
-    assert correct.corrections == frozenset({"TP4", "TP5", "TP6"})
+    assert correct.corrections == frozenset({"TP4", "TP5", "TP6", "TP7"})
     assert dict(correct.fork_carried()) == SIX
     assert correct.receipt()["correct_mode"]["in_scheme_versions"] == SIX
     # The surface-layer half alone: MYNN-EDMF stays the pin, so MY1 to MY5 are applied there.
     half = route_namelist(deck() + "\n&hex_mpasphys config_mynn_version='mynn-sfc-v6.1.0' /",
                           physics_mode="correct", table_key=K44)
-    assert half.corrections == frozenset({"MY1", "MY2", "MY3", "MY4", "MY5", "TP4", "TP5", "TP6"})
+    assert half.corrections == frozenset({"MY1", "MY2", "MY3", "MY4", "MY5", "TP4", "TP5", "TP6", "TP7"})
     # Naming every pin in correct mode: every row is applied as a text pair.
     pins = route_namelist(deck() + PINS + "\n&hex_mpasphys config_mynn_version='pinned' /",
                           physics_mode="correct", table_key=K44)
@@ -218,7 +218,7 @@ def test_tp5_snow_moments_takes_the_mass_moment_at_bm_s_2_in_both_tempo_generati
 def test_skip_list_names_fork_ids_and_native_cpu_slot_is_a_named_gap():
     skipped = route_namelist(deck() + PINS + "\n&nhyd_model config_physics_correct_skip='TP2,MY1' /",
                              physics_mode="correct")
-    assert skipped.corrections == frozenset({"MY2", "MY3", "MY4", "MY5", "SF1", "TP1", "TP3", "TP4", "TP5", "TP6"}) and skipped.correct_skip >= {"TP2", "MY1"}
+    assert skipped.corrections == frozenset({"MY2", "MY3", "MY4", "MY5", "SF1", "TP1", "TP3", "TP4", "TP5", "TP6", "TP7"}) and skipped.correct_skip >= {"TP2", "MY1"}
     with pytest.raises(ValueError, match="only with config_physics_mode='correct'"):
         route_namelist(deck(), physics_mode="exact", correct_skip=("TP1",))
     with pytest.raises(ValueError, match="unknown"):
@@ -234,7 +234,7 @@ def test_registry_takes_fork_declarations_and_require_catches_a_missing_one():
     registry = SlotRegistry()
     for slot, scheme in config.selectors.items():
         if config.active(slot) and not config.native_embedded(slot):
-            declared = {"microphysics": ALL5 + ("TP6",), "pbl": ("MY1", "MY2", "MY3", "MY4", "MY5"), "surface_layer": ("SF1",)}.get(slot, ())
+            declared = {"microphysics": ALL5 + ("TP6", "TP7"), "pbl": ("MY1", "MY2", "MY3", "MY4", "MY5"), "surface_layer": ("SF1",)}.get(slot, ())
             registry.register(slot, scheme, config.backends[slot], lambda call: None, corrections=declared)
     registry.require(config)
     bare = SlotRegistry()
@@ -313,3 +313,28 @@ def test_tp6_land_word_is_required():
     end of the field table."""
     with pytest.raises(ValueError, match="TP6 needs the cells' xland"):
         tempo.tp6_land({}, 10)
+
+
+def test_tp7_closes_every_collection_the_limiters_cut_in_both_generations_and_exact_mode_keeps_upstream():
+    # Breakage prevented: a depletion limiter that scales one part of a collection and not the parts it feeds
+    # (rain-snow below freezing; rain-ice into graupel) creates water every call it acts (36.8 kg m-2 in one
+    # column of a T127 tempo_edmf call, 26 Nov 2026).  Exact mode keeps the native text byte for byte.
+    from woof.hex.mpasphys.rrfs import tempo_v325 as t325
+    assert fc.FORK_CORRECTIONS["TP7"]["carried_by"] == () and fc.FORK_CORRECTIONS["TP7"]["schemes"] == ("mp_tempo",)
+    for column, plain in ((tempo.corrected_sources(("TP7",))[0], tempo._COLUMN),
+                          (t325.corrected_column(("TP7",)), t325._COLUMN)):
+        assert column != plain and "tp7_rcs" not in plain and "Correct mode TP7" not in plain
+        cod = column[column.index("inline void check_over_depletion("):column.index("inline void sum_tendencies(")]
+        for line in ("T.prr_rci[k] = T.prr_rci[k] * ratio;", "T.pri_rci[k] = T.pri_rci[k] * ratio;",
+                     "T.prr_rcs[k] = T.prr_rcs[k] * ratio;", "T.prs_rcs[k] = T.prs_rcs[k] * ratio;"):
+            assert cod.count(line) == 2, line          # the limiter that drains it, and the partner limiter
+        for line in ("T.prg_rcs[k] = T.prg_rcs[k] * ratio;", "T.prg_rci[k] = T.prg_rci[k] * ratio;"):
+            assert cod.count(line) == 2, line          # both limiters that cut the collection
+        assert "tp7_rcs" in column and "T.prg_rcs[k] = tmin((rr[k] + rs[k])" not in column
+    assert tempo.corrected_sources(()) == (tempo._COLUMN, tempo._DRIVER, tempo._WARP)
+    assert t325.corrected_column(()) is t325._COLUMN
+    # The fast layers compose over the corrected text (fast is the default numerics).
+    assert "tp7_rcs" in tempo._column_source("fast", ("TP7",)) and "tp7_rcs" in t325._column_source("fast", ("TP7",))
+    assert "tp7_rcs" not in tempo._column_source("fast") and "tp7_rcs" not in t325._column_source("fast")
+    skipped = route_namelist(deck() + "\n&nhyd_model config_physics_correct_skip='TP7' /", physics_mode="correct")
+    assert "TP7" not in skipped.corrections and "TP7" in skipped.correct_skip

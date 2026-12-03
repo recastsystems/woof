@@ -477,7 +477,7 @@ pub(crate) fn unit_vector(lat_deg: f64, lon_deg: f64) -> [f64; 3] {
 /// implicitly: `order[lo..hi]` is a subtree and its median is its root, so
 /// there is one permutation vector and no per-node allocation.
 #[derive(Debug)]
-pub(crate) struct KdTree {
+pub struct KdTree {
     points: Vec<[f64; 3]>,
     order: Vec<u32>,
     /// Split axis chosen for each subtree root, indexed by the median slot.
@@ -588,7 +588,7 @@ impl KdTree {
         }
     }
 
-    pub(crate) fn build(points: Vec<[f64; 3]>) -> KdTree {
+    pub fn build(points: Vec<[f64; 3]>) -> KdTree {
         let n = points.len();
         let mut order: Vec<u32> = (0..n as u32).collect();
         let mut axis = vec![0u8; n];
@@ -600,9 +600,18 @@ impl KdTree {
         }
     }
 
+    /// How many points the tree holds.
+    pub fn len(&self) -> usize {
+        self.points.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.points.is_empty()
+    }
+
     /// Index of the nearest stored point to `target`, by squared chord
     /// distance, with the distance.
-    pub(crate) fn nearest(&self, target: [f64; 3]) -> (u32, f64) {
+    pub fn nearest(&self, target: [f64; 3]) -> (u32, f64) {
         let mut best = (u32::MAX, f64::INFINITY);
         self.search(0, self.order.len(), target, &mut best);
         best
@@ -869,6 +878,24 @@ pub fn build_weights(
     window: &Window,
 ) -> MpasResult<NearestCellWeights> {
     let started = std::time::Instant::now();
+    let cells: Vec<[f64; 3]> = (0..mesh.n_cells())
+        .map(|i| unit_vector(mesh.latitude_degrees[i], mesh.longitude_degrees[i]))
+        .collect();
+    let tree = KdTree::build(cells);
+    let mut weights = build_weights_on(mesh, &tree, window_name, window)?;
+    weights.build_seconds = started.elapsed().as_secs_f64();
+    Ok(weights)
+}
+
+/// [`build_weights`] over a k-d tree of `mesh`'s centres built once and shared by every window of that mesh (a
+/// store's views, `rw_mpas_convert --views`): the same queries, the same map, the same digest.
+pub fn build_weights_on(
+    mesh: &MeshCoordinates,
+    tree: &KdTree,
+    window_name: &str,
+    window: &Window,
+) -> MpasResult<NearestCellWeights> {
+    let started = std::time::Instant::now();
     let (target_latitude, target_longitude) = window.coordinates()?;
     let (ny, nx) = window.shape()?;
     if target_latitude.len() != ny * nx {
@@ -876,11 +903,13 @@ pub fn build_weights(
             "window coordinates do not match its shape".to_string(),
         ));
     }
-
-    let cells: Vec<[f64; 3]> = (0..mesh.n_cells())
-        .map(|i| unit_vector(mesh.latitude_degrees[i], mesh.longitude_degrees[i]))
-        .collect();
-    let tree = KdTree::build(cells);
+    if tree.len() != mesh.n_cells() {
+        return Err(MpasError::Refusal(format!(
+            "the k-d tree holds {} centres and the mesh {} cells",
+            tree.len(),
+            mesh.n_cells()
+        )));
+    }
 
     // THE COST THIS REMOVES (conus12km limited-area mesh, 157,859 cells, global 0.25 degree window,
     // 2026-10-17): the 1,038,240 nearest-cell queries ran one after another on one core for 495 s. A

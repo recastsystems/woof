@@ -3,7 +3,7 @@
 //! A transcription of `init_atm_case_lbc` (`mpas_init_atm_cases.F`, MPAS
 //! v8.4.2 mpas_init_atm_cases.F:5434-6218): per boundary time, read one WPS intermediate file, horizontally
 //! and vertically interpolate to the regional mesh, run the same base-state +
-//! hydrostatic chain the init case runs, and write the `lbc` stream: one
+//! hydrostatic chain the init case runs, and write the `lbc` stream — one
 //! CDF-5 file per boundary time carrying FULL-MESH fields (`lbc_u` over every
 //! edge, the cell fields over every cell), not a boundary strip.  Which
 //! elements the consuming model reads out of them is the model's business.
@@ -23,7 +23,7 @@
 //!   zero and the pressure column substitutes `1.0` (log = 0) at the surface
 //!   before the sentinel sorts it out of the profile;
 //! * edge wind columns extrapolate LINEARLY (`extrap = 1`) where case 7 uses
-//!   constant: `interp_edge_column` in `init::dynamics` documents the same
+//!   constant — `interp_edge_column` in `init::dynamics` documents the same
 //!   difference from the other side;
 //! * the first `rho_zz` is formed with NO virtual-temperature factor at all
 //!   (case 7 uses `rvord - 1` there); the hydrostatic loop, `theta_m` and the
@@ -34,7 +34,7 @@
 //!
 //! ## The other route through this module
 //! Everything above builds a boundary state from an external model's first
-//! guess.  [`parent`] builds one from another run's own output instead:
+//! guess.  [`parent`] builds one from another run's own output instead —
 //! a parent's prognostic state, sampled onto the child's cells and edges and
 //! remapped onto its levels, which is what a cascade of separate runs needs.
 //! Which route runs is decided by a row of the driving-source registry in
@@ -47,8 +47,8 @@
 //! file stores `0` in `cellsOnEdge` there (measured on the reference cull:
 //! 756 such edges).  Native MPAS redirects index 0 to the allocated-but-never
 //! -written cell `nCells+1`, whose fields hold their post-allocation default
-//! of `0.0`.  This module reproduces that arithmetic: a stored 0 contributes
-//! `0.0` to every average it appears in, rather than clamping to a real
+//! of `0.0`.  This module reproduces that arithmetic — a stored 0 contributes
+//! `0.0` to every average it appears in — rather than clamping to a real
 //! cell, because the clamp would put a real cell's column where the reference
 //! put zeros.
 
@@ -126,7 +126,7 @@ impl PhysicsMode {
     pub fn corrections(self) -> Vec<String> {
         match self {
             PhysicsMode::Exact => Vec::new(),
-            PhysicsMode::Correct => vec!["IN4".to_string(), "IN5".to_string()],
+            PhysicsMode::Correct => vec!["IN4".to_string(), "IN5".to_string(), "IN6".to_string()],
         }
     }
 
@@ -163,7 +163,7 @@ pub fn check_valid_time<'a>(slabs: impl IntoIterator<Item = &'a MetSlab>, valid_
 }
 
 /// The literal `1.61` the Fortran uses in the hydrostatic loop, in `theta_m`
-/// and in the recovery of `lbc_theta`, not `rvord - 1`.  See
+/// and in the recovery of `lbc_theta` — not `rvord - 1`.  See
 /// `init::dynamics` for the history of that mix; the lbc case carries no
 /// switch because `init_atm_case_lbc` has no `rvord - 1` site at all.
 const VIRTUAL_161: f32 = 1.61;
@@ -176,7 +176,7 @@ const LBC_MET_FIELDS: [&str; 9] = [
 
 /// One boundary time to produce: the valid time and the intermediate file
 /// carrying that time's first guess.  Which source model produced the
-/// intermediate is invisible here by design: cadence and availability are
+/// intermediate is invisible here by design — cadence and availability are
 /// the caller's registry data, and the file format is the source-agnostic WPS
 /// intermediate the arbitrary ingest already emits for every registered
 /// source.
@@ -242,6 +242,9 @@ pub struct IntervalReceipt {
     pub one_cell_edges: usize,
     pub out_sha256: String,
     pub seconds: f64,
+    /// IN6, correct mode only: first-guess RH values below zero read as zero (`hinterp::zero_negative_relhum`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub relhum_negative_zeroed: Option<u64>,
 }
 
 /// The whole run's receipt.
@@ -397,6 +400,10 @@ fn build_one_time(
         check_valid_time(slabs.iter().map(|(slab, _)| slab), &interval.valid_time, &interval.met_path)?;
     }
     let mut fg = horizontal_pass(&slabs, mesh, cfg, &mut receipt)?;
+    // IN6: exact mode keeps the native RH its horizontal stencil returns, negative values included.
+    if cfg.physics_mode == PhysicsMode::Correct {
+        receipt.relhum_negative_zeroed = Some(crate::init::hinterp::zero_negative_relhum(&mut fg.rh));
+    }
     let nfg = fg.vert_level.len();
     if nfg < 2 {
         return Err(MpasError::Refusal(format!(
@@ -537,7 +544,7 @@ fn build_one_time(
     }
 
     // Edge wind columns: two-cell mean coordinate, four-point mean target,
-    // LINEAR extrapolation in exact mode (CONSTANT in correct mode, IN4), and the
+    // LINEAR extrapolation in exact mode (CONSTANT in correct mode, IN4) — and the
     // stored-0 garbage cell contributes zeros.
     let edge_extrap = cfg.physics_mode.edge_wind_extrap();
     let garbage_z = vec![0.0f32; nfg];
@@ -627,7 +634,7 @@ fn build_one_time(
             let mut rho_zz = vec![0.0f32; nz];
             let mut pressure = p_col[c].clone();
 
-            // Exner, theta, and the first rho_zz, with NO virtual factor,
+            // Exner, theta, and the first rho_zz — with NO virtual factor,
             // which is where this case departs from case 7.
             for k in 0..nz {
                 exner[k] = (pressure[k] / P0).powf(RGAS / CP);
@@ -1142,7 +1149,7 @@ mod tests {
         assert!(!exact.contains("physics_mode") && !exact.contains("corrections"), "{exact}");
         let correct = serde_json::to_value(receipt(PhysicsMode::Correct)).unwrap();
         assert_eq!(correct["physics_mode"], "correct");
-        assert_eq!(correct["corrections"], serde_json::json!(["IN4", "IN5"]));
+        assert_eq!(correct["corrections"], serde_json::json!(["IN4", "IN5", "IN6"]));
     }
 
     #[test]
@@ -1152,7 +1159,7 @@ mod tests {
         assert!(PhysicsMode::parse("corect").is_err());
         assert_eq!(PhysicsMode::default(), PhysicsMode::Correct);
         assert!(PhysicsMode::Exact.corrections().is_empty());
-        assert_eq!(PhysicsMode::Correct.corrections(), vec!["IN4", "IN5"]);
+        assert_eq!(PhysicsMode::Correct.corrections(), vec!["IN4", "IN5", "IN6"]);
     }
 
     #[test]

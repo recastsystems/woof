@@ -461,7 +461,7 @@ def test_a_cycle_nomads_has_not_created_is_waited_on_not_failed(
 
     from test_fetch_as_posted import (
         CYCLE as REPLAY_CYCLE, SOURCE as REPLAY_SOURCE, Clock, Replay,
-        fetch_args, on_schedule,
+        _whole_object_plans, fetch_args, on_schedule,
     )
     from http.server import BaseHTTPRequestHandler
 
@@ -513,6 +513,12 @@ def test_a_cycle_nomads_has_not_created_is_waited_on_not_failed(
             lambda host: frozenset({403}) if host == forbidden_host
             else frozenset())
         monkeypatch.setattr(fetch_endpoints, "SETTLE_BACKOFF_S", ())
+        # The GEFS rows take their mapped records by the NCEP .idx beside
+        # each object; the replay serves stand-in objects with no NCEP
+        # inventory, so its plans move each object whole, as
+        # tests/test_fetch_as_posted.py's replay does.
+        monkeypatch.setattr(fetch_routes, "resolve_request",
+                            _whole_object_plans(fetch_routes.resolve_request))
         monkeypatch.setattr(fetch_as_posted, "now_utc", clock.now)
         monkeypatch.setattr(fetch_as_posted, "pause", clock.sleep)
         monkeypatch.setattr(fetch_routes, "_TRANSFER_ATTEMPTS", 1)

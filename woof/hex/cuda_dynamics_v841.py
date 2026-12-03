@@ -90,13 +90,13 @@ extern "C" __global__ void vector_momentum_v841_f32(
 #endif
 extern "C" __global__ void vector_momentum_hoist_v841_f32(
     const int nlev, const int ncells, const int nedges, const int max_edges2,
-    const float *u, const float *rho_edge, const float *pv_edge,
-    const float *kinetic, const float *mass_divergence,
-    const int *cells_on_edge, const int *edges_on_edge,
-    const int *n_edges_on_edge, const float *weights_on_edge,
-    const float *inv_dc_edge, const float *reference_u, const float *f_edge,
-    const float *initial_tendency, const int has_initial,
-    float *result, const int lpt)
+    const float * __restrict__ u, const float * __restrict__ rho_edge, const float * __restrict__ pv_edge,
+    const float * __restrict__ kinetic, const float * __restrict__ mass_divergence,
+    const int * __restrict__ cells_on_edge, const int * __restrict__ edges_on_edge,
+    const int * __restrict__ n_edges_on_edge, const float * __restrict__ weights_on_edge,
+    const float * __restrict__ inv_dc_edge, const float * __restrict__ reference_u, const float * __restrict__ f_edge,
+    const float * __restrict__ initial_tendency, const int has_initial,
+    float * __restrict__ result, const int lpt)
 {
     /* One thread per edge walks every level.  The edge's stencil -- its
        neighbour edges, TRiSK weights, f, 1/dc and two cells -- is read once

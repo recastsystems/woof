@@ -362,11 +362,9 @@ def test_refl_stash_has_no_trajectory_or_restart_reader():
         # which the scatter carries into the domain field like any other
         # carrier.
         "woof/core/streaming.py",
-        # The VTSM native retention (4dcca7d16, woof/da/spread_vts.py)
-        # also consumes only to CLEAR: its history drain has no output
-        # writer, and an unconsumed stash would refuse the next due frame.
-        # The field is discarded, never read back into the model.
-        "woof/da/spread_vts.py",
+        # (The VTSM native retention, woof/da/spread_vts.py, consumed only
+        # to clear; it left with the first-generation local data
+        # assimilation in f4962a4014.)
         # The hex column-batch seam (6e333822e, phase two of the mpas
         # seam: WRF's history-step diagflag).  On a due step it consumes
         # the handoff inside the same transaction that builds the step

@@ -2087,6 +2087,12 @@ def _downscale_drawing(tmp_path, monkeypatch, *, result="PASS",
     import woof.go_cli as go_cli
     import woof.offline_child_run as offline_child_run
 
+    # The stand-in frame below is nine bytes, not a wrfout, so the live
+    # column store (on by default, and a missing hour now ends the run:
+    # woof.live_columns.require_complete) has nothing it could read.  The
+    # store is proved on real frames by tests/test_live_columns.py; here it
+    # is switched off the way a run asks for none.
+    monkeypatch.setenv("WOOF_COLUMNS", "off")
     calls = []
 
     def fake_render_stage(plan, *, explain, observer=None, door="go"):

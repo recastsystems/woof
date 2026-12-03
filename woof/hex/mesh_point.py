@@ -891,6 +891,22 @@ def request_halo_region(request: PointRequest, halo_km: float) -> dict[str, Any]
         raise PointPlanRefusal(str(error)) from error
 
 
+def refuse_unbuildable_parent(sizing: Mapping[str, Any]) -> None:
+    """Refuse at the plan a parent the generator would refuse at the build.
+
+    The generator's dry run names the cells it would build (``target_cells``) beside the cells the spacings need
+    (``predicted_cells``); its build refuses when the first is smaller. The plan said FITS and the build then refused
+    (hex 0.7.0 rehearsal HX7), so the plan reads the same two numbers first.
+    """
+
+    target, predicted = sizing.get("target_cells"), sizing.get("predicted_cells")
+    if target is not None and predicted is not None and int(target) < int(predicted):
+        raise PointPlanRefusal(
+            f"the mesh generator would build {int(target):,} cells where these spacings need {int(predicted):,}, "
+            "and it refuses a mesh coarser than asked; widen the fine spacing, shrink the fine zone or raise the "
+            "generator's cell budget")
+
+
 def plan_point(request: PointRequest) -> dict[str, Any]:
     """Price the point: the spec, the parent, the cull, the card."""
 
@@ -898,14 +914,19 @@ def plan_point(request: PointRequest) -> dict[str, Any]:
 
     spec = request_spec(request)
     region = request_cull_region(request)
-    generator_card = request.card["generator_card"] if request.card else None
+    # The parent is sized and built whole, with no card: only the cull runs on the card, and the cull is priced
+    # against it below (device_verdict). THE BREAKAGE THIS PREVENTS (hex 0.7.0 rehearsal HX7, 26 Nov 2026):
+    # `mesh-plan --point 34.0,-118.3 --fine-dx-m 3000 --background-km 96 --radius-km 324 --card 16gb --generate` said
+    # FITS (a 58,754-cell cull on a card that holds 112,206), then the generator, given the card, held the whole
+    # 136,668-cell parent to the card's 127,051 and refused the build.
     sizing = dry_run(
         spec,
         engine=request.mesh_exe,
-        card=generator_card,
-        vram_gib=request.vram_gib if generator_card else None,
+        card=None,
+        vram_gib=None,
         **({"generator_words": request.generator_words} if request.generator_words else {}),
     )
+    refuse_unbuildable_parent(sizing)
     attainment = sizing.get("region_attainment") or []
     attained_km = (
         float(attainment[-1]["attained_spacing_km"])
@@ -1141,6 +1162,33 @@ def _place_stage(stage: str, *, attrs: Mapping[str, Any] | None = None):
 
 
 def _run(argv: Sequence[str], *, what: str, log: Path | None = None) -> subprocess.CompletedProcess:
+    """Run one engine stage. A generator ask its coarse seeding cannot close is asked again with a fraction of a per
+    cent more cells (woof.hex.mesh_ask.reseeded_generator_argv, render-anywhere item 1) before it is refused."""
+    if what != "rw_mpas_mesh":
+        return _run_once(argv, what=what, log=log)
+    import sys
+
+    from .mesh_ask import reseed_refusal, reseeded_generator_argv
+
+    tried: list[int] = []
+    current = list(argv)
+    while True:
+        try:
+            return _run_once(current, what=what, log=log)
+        except PointPlanRefusal as refusal:
+            said = getattr(refusal, "output", None) or str(refusal)
+            again = reseeded_generator_argv(argv, said, len(tried))
+            if again is None:
+                if tried:
+                    raise PointPlanRefusal(f"{refusal}\n{reseed_refusal(tried)}") from None
+                raise
+            tried.append(int(again[again.index("--cells") + 1]))
+            print(f"mesh: the generator could not seed this ask (a non-manifold vertex at its coarsest level); "
+                  f"asking again with {tried[-1]:,} cells", file=sys.stderr, flush=True)
+            current = again
+
+
+def _run_once(argv: Sequence[str], *, what: str, log: Path | None = None) -> subprocess.CompletedProcess:
     started = time.perf_counter()
     stage = {"rw_mpas_mesh": "prep.place.mesh", "rw_mpas_static": "prep.place.static"}[what]
     from .prep_store import run_or_fetch
@@ -1166,11 +1214,13 @@ def _run(argv: Sequence[str], *, what: str, log: Path | None = None) -> subproce
     if completed.returncode != 0:
         from .engines import refusal_text
 
-        raise PointPlanRefusal(
+        refusal = PointPlanRefusal(
             f"{what} exited {completed.returncode}"
             + (f"; its log is {log}" if log is not None else "")
             + f".  It said:\n{refusal_text(completed.stderr, completed.stdout)}"
         )
+        refusal.output = f"{completed.stdout}\n{completed.stderr}"  # type: ignore[attr-defined]
+        raise refusal
     completed.elapsed = elapsed  # type: ignore[attr-defined]
     return completed
 
@@ -1854,11 +1904,7 @@ def generate_point(
 
     argv: list[Any] = [mesh_exe, "--spec", spec_path, "--out", grid, "--receipt", grid_receipt,
                        *request.generator_words]
-    generator_card = request.card["generator_card"] if request.card else None
-    if generator_card:
-        argv += ["--card", generator_card]
-        if request.vram_gib is not None:
-            argv += ["--vram-gib", str(request.vram_gib)]
+    # No --card: the parent is built whole and the card prices the cull (plan_point).
     if clobber:
         argv.append("--clobber")
     log(f"GENERATE {grid.name} ...")

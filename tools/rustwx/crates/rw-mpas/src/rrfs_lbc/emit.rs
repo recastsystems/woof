@@ -41,7 +41,7 @@ use crate::rrfs_lbc::LbcConfig;
 /// 0x20000 in both).  Reproduced so data offsets line up file-to-file.
 pub const SMIOL_HEADER_RESERVE_BYTES: u64 = 131_072;
 
-/// `lbc.$Y-$M-$D_$h.$m.$s.nc` from a `YYYY-MM-DD_HH:MM:SS` stamp: the
+/// `lbc.$Y-$M-$D_$h.$m.$s.nc` from a `YYYY-MM-DD_HH:MM:SS` stamp — the
 /// stream's own filename template.
 /// RRFSx/MPAS-Model src/core_init_atmosphere/Registry.xml:1282-1370 at 1d6e370e.
 pub fn lbc_file_name(valid_time: &str) -> String {
@@ -182,7 +182,7 @@ fn logical(v: bool) -> NcAttrValue {
     text(if v { "YES" } else { "NO" })
 }
 
-/// The `config_*` block, in the registry's declaration order, which is the
+/// The `config_*` block, in the registry's declaration order — which is the
 /// order the native writer stamps it in. Defaults are the v8.4.2
 /// `core_init_atmosphere` Registry.xml `default_value`s, transcribed; rows
 /// marked `Knob` take the producer's actual switch instead and refuse an
@@ -542,7 +542,7 @@ pub fn write_lbc_file(
     // Every boundary field at once, each encoded and written at its own offset
     // on the cores; the file holds the same bytes as writing them in turn.
     // THE BREAKAGE IT FIXES: one core encoded the 13 GB of an RRFS v2 conus3km
-    // boundary hour field by field (box V5090, 2026-10-28).
+    // boundary hour field by field (measured 2026-10-28).
     let mut named: Vec<(&str, &[f32])> = vec![("lbc_qv", fields.qv)];
     for (name, values) in &fields.extra {named.push((name.as_str(), *values));}
     named.extend([("lbc_u", fields.u), ("lbc_w", fields.w), ("lbc_rho", fields.rho), ("lbc_theta", fields.theta)]);

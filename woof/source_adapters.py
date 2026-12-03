@@ -584,13 +584,22 @@ _CONUS_13KM_LAMBERT = LambertGridWindow(
     nx=451, ny=337, lat1=16.281, lon1=-126.138,
     dx_m=13545.0, truelat1=25.0, truelat2=25.0, stand_lon=-95.0)
 
-#: DWD's ICON-EU regular lat-lon window, exactly as DWD publishes it and as
-#: the preparation stage's own out-of-grid refusal reports it: 1377 x 657
-#: points at 0.0625 degrees, lon -23.5..62.5, lat 29.5..70.5.  This window
-#: is why the wizard can now refuse a central-US ICON-EU plan in one
-#: sentence instead of after the whole acquisition.
+#: Where ICON-EU publishes values, as a window a whole domain can sit in.
+#: From 2026-12-01 DWD publishes ICON-EU on its native mesh only (grid 62,
+#: 768,608 cells, the domain enlarged on 2026-10-06; the retired regular
+#: product was 1377 x 657 points over lat 29.5..70.5, lon -23.5..62.5).
+#: The cell centres span lat 24.86..71.64, lon -25.45..63.98.  The largest
+#: lat/lon box whose every 0.0625-degree point the remapper admits as inside
+#: the published cells (gdt101_remap's SUPPORT_FACTOR) is lat 25.0..71.4375,
+#: lon -25.1875..63.75 (measured from the 2026-11-25 12Z CLAT/CLON; the same
+#: measurement reproduces the ICON-D2 box below to 0.02 degrees); this
+#: window is that box shrunk by the normalization halo (0.5 degrees) and
+#: one grid step (a root's corners sit half a cell outside the mass points
+#: this window is checked against), on the 0.0625-degree lattice the
+#: preparation remaps onto, so a domain inside it never asks the remapper
+#: for a point outside the mesh.  The counts are the window's points.
 _ICON_EU_WINDOW = RegularLatLonWindow(
-    south=29.5, west=-23.5, north=70.5, east=62.5, nx=1377, ny=657)
+    south=25.5625, west=-24.625, north=70.875, east=63.1875, nx=1406, ny=726)
 
 #: Where ICON-D2 publishes values, as a window a whole domain can sit in.
 #: The model domain is a tilted quadrilateral over Germany and its
@@ -764,6 +773,20 @@ _AIFS_OPEN_ARCHIVE = ArchiveWindow(
      "https://www.ecmwf.int/en/forecasts/datasets/open-data"),
     checked_at="2026-09-25",
 )
+#: The last rung, the Google mirror, does not hold the first two days the
+#: AWS mirror does: measured 2026-11-28 by listing each cycle's
+#: 0h-oper-fc.grib2, its aifs-single/0p25/oper objects begin at
+#: 2025-02-27 06Z (25 Feb 06Z holds only the track BUFR).  Undeclared, the
+#: open-ended row made the whole source's first date "not recorded", and a
+#: 1999 start was answered "the download will say" instead of no.
+_AIFS_GOOGLE_ARCHIVE = ArchiveWindow(
+    "google", "2025-02-27T06",
+    "The Google mirror's aifs-single objects begin at 2025-02-27 06Z, two "
+    "days after the AWS mirror's.",
+    ("https://storage.googleapis.com/storage/v1/b/ecmwf-open-data/o?prefix=20250227/06z/aifs-single/0p25/oper/&maxResults=3",
+     "https://www.ecmwf.int/en/forecasts/datasets/open-data"),
+    checked_at="2026-11-28",
+)
 _RAP_ARCHIVE = ArchiveWindow(
     "aws", "2021-04-26T00",
     "The mirror's rap.YYYYMMDD awip32 objects begin on 2021-02-22 with the "
@@ -807,6 +830,18 @@ _RRFS_OPS_ARCHIVE = ArchiveWindow(
     ("https://noaa-rrfs-ops-pds.s3.amazonaws.com/?list-type=2&max-keys=5&prefix=rrfs.20260812/00/rrfs.t00z.prslev",),
     checked_at="2026-09-25",
 )
+#: Measured 2026-11-28 by listing the bucket: the first rrfsens. day is
+#: 2026-09-09, whose first cycle is 12Z (m001 prslevnomads and 2dfldnomads
+#: CONUS objects present).  Undeclared, the member row's archive was
+#: "not recorded" and a 1999 start was answered "the download will say".
+_RRFS_ENS_ARCHIVE = ArchiveWindow(
+    "aws", "2026-09-09T12",
+    "The operational bucket's rrfsens member directories begin at the "
+    "2026-09-09 12Z cycle.",
+    ("https://noaa-rrfs-ops-pds.s3.amazonaws.com/?list-type=2&delimiter=/&max-keys=5&prefix=rrfsens.",
+     "https://noaa-rrfs-ops-pds.s3.amazonaws.com/?list-type=2&max-keys=2&prefix=rrfsens.20260909/12/m001/rrfs.t12z.m001.prslevnomads.3km.f003.conus"),
+    checked_at="2026-11-28",
+)
 
 
 #: Publisher doors that keep a rolling window with no archive behind them,
@@ -825,16 +860,16 @@ _ICON_EU_DOOR = ArchiveWindow(
     "dwd", "",
     "DWD's open-data door keeps about one day of ICON-EU cycles and there "
     "is no archive behind it.",
-    ("https://opendata.dwd.de/weather/nwp/icon-eu/grib/00/t/",),
-    checked_at="2026-09-25", retention_hours=24.0,
+    ("https://opendata.dwd.de/weather/nwp/v1/m/icon-eu/p/T_2M/r/",),
+    checked_at="2026-11-25", retention_hours=24.0,
 )
 _ICON_D2_DOOR = ArchiveWindow(
     "dwd", "",
     "DWD's open-data door keeps the newest run of each of ICON-D2's eight "
     "daily cycles, replacing a run when the same hour's next run starts "
     "to publish, and there is no archive behind it.",
-    ("https://opendata.dwd.de/weather/nwp/icon-d2/grib/00/t_2m/",),
-    checked_at="2026-09-27", retention_hours=24.0,
+    ("https://opendata.dwd.de/weather/nwp/v1/m/icon-d2/p/T_2M/r/",),
+    checked_at="2026-11-25", retention_hours=24.0,
 )
 _MSC_DATAMART_DOOR = ArchiveWindow(
     "msc", "",
@@ -1176,16 +1211,12 @@ _ADAPTERS = (
         aliases=("dwd-icon-eu", "icon-eu-regular"),
         upstream_model_id="icon-eu",
         file_family="GRIB2",
-        decoder=(
-            "packaged ICON-EU regular-lat-lon profile + "
-            "vendored rusty-weather GRIB2 bridges"
-        ),
-        default_product="regular-lat-lon-pressure-level",
-        required_products=(
-            "pressure-level", "single-level", "soil-level", "time-invariant",
-        ),
+        decoder="gdt101_remap + vendored grib-core + mapped engine",
+        default_product="icosahedral-pressure-level",
+        required_products=("pressure-level", "single-level", "soil-level",
+                           "time-invariant", "grid-coordinates"),
         max_hour=120,
-        upstream_ingest="declarative_mapping_v1_over_packaged_profile",
+        upstream_ingest="native_gdt101_normalization_then_packaged_profile",
         status=AdapterStatus.RUNNABLE_NOT_CERTIFIED,
         field_mapping="packaged-rw-wps-icon-eu-regular-grib2-v1",
         level_mapping="20-pressure-level-to-explicit-wrf-eta-v2",
@@ -1197,20 +1228,20 @@ _ADAPTERS = (
         forcing_interval_seconds=3600.0,
         coverage=_ICON_EU_WINDOW,
         notes=(
-            "DWD open data's ICON-EU regular-lat-lon product set through "
-            "the GENERIC mapped route: one bz2-wrapped GRIB2 object per "
-            "field per lead (the acquisition codec stages them "
-            "transparently), the 20-level pressure ladder, once-per-cycle "
-            "invariant FR_LAND and HSURF broadcast to every valid time, "
-            "and the TERRA soil column -- temperature at nine depth "
-            "nodes, soil water as column-integrated kg m-2 over the "
-            "eight layers whose exact midpoints are those interior "
-            "nodes, converted and surface-extended through the closed "
-            "derivation catalog.  Everything model-shaped is rows in the "
-            "packaged mapping/composition documents; there is no ICON "
-            "decode code on this route.  The native icosahedral product "
-            "set (GDT 101) is refused by the decoder with the grid "
-            "family named.  Not yet accepted by unchanged stock WRF."
+            "DWD's ICON-EU nest on its native mesh (grid 62, 768,608 "
+            "cells, nominal 6.5 km; enlarged 2026-10-06), the only ICON-EU "
+            "product DWD publishes from 2026-12-01.  The same GDT-101 "
+            "normalization as ICON global remaps the WPS domain plus a "
+            "0.5-degree halo to 0.0625 degrees (the retired regular "
+            "product's spacing) and seals raw-to-normalized provenance "
+            "before prep; the packaged mapping then reads the 20-level "
+            "pressure ladder, FR_LAND and HSURF, and the TERRA soil column "
+            "(temperature at nine depth nodes, soil water as "
+            "column-integrated kg m-2 over eight layers) as before.  No "
+            "sea-ice fraction: ICON-EU publishes none.  Cycles every 3 h; "
+            "00/06/12/18Z to f120, the others to f051.  Data: Deutscher "
+            "Wetterdienst, CC BY 4.0.  Not yet accepted by unchanged "
+            "stock WRF."
         ),
     ),
     _adapter(
@@ -1821,7 +1852,7 @@ _ADAPTERS = (
     ),
     _adapter(
         "aifs", parent_family="ai",
-        archives=(_ECMWF_OPEN_DOOR, _AIFS_OPEN_ARCHIVE),
+        archives=(_ECMWF_OPEN_DOOR, _AIFS_OPEN_ARCHIVE, _AIFS_GOOGLE_ARCHIVE),
         name="ECMWF AIFS single (open data)",
         aliases=("aifs-v2", "aifs-single"),
         file_family="GRIB2",
@@ -2150,6 +2181,7 @@ _ADAPTERS = (
     _adapter(
         "rrfs-ens",
         ensemble_source="rrfs-ens",
+        archives=(_RRFS_ENS_ARCHIVE,),
         name="RRFS ensemble (public member subset)", aliases=("rrfsens",),
         kind=SourceKind.ENSEMBLE_MEMBERS,
         file_family="GRIB2",

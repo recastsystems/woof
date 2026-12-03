@@ -1046,6 +1046,10 @@ mod tests {
     fn compressed_frame_round_trip_preserves_words_order_and_attributes() -> Result<()> {
         // A history frame written lossless-compressed (hexcore asks for it on history and diagnostics files)
         // reads back through netCDF-C with the uncompressed frame's every word, dimension, variable and attribute.
+        // The plain write, the inspects and the reads are netCDF-C (and HDF5 for the packed file): without the
+        // lock this test ran beside the other two file tests and the binary died on SIGSEGV or SIGBUS in 3 to 7
+        // of 10 parallel runs (the binary itself makes one request per process, on its main thread).
+        let _netcdf=netcdf();
         let base=std::env::var_os("RW_MPAS_STREAM_TEST_DIRECTORY").map(PathBuf::from).unwrap_or_else(std::env::temp_dir);
         let nonce=std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)?.as_nanos();
         let root=base.join(format!("mpas-stream-compressed-{}-{nonce}",std::process::id()));

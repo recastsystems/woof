@@ -92,6 +92,11 @@ def cuda_cache(*, maxsize=None, stream=False, ready=False):
 
         call.cache_clear = clear
         call.cache_info = cached.cache_info
+        # Read by code that rebuilds a factory in another namespace and must cache it the same way (woof hex's
+        # same-host rank scope). Breakage it prevents: the scope recognised only functools' cache_parameters, so its
+        # rank copies of every cuda_cache factory ran uncached; RRTMGP's McICA jump tables were rebuilt for every
+        # radiation chunk (a warm radiation call at 120 km on two ranks of one card took 175-272 ms, 70-72 ms cached).
+        call.cuda_cache_parameters = {"maxsize": maxsize, "stream": stream, "ready": ready}
         return call
     return decorate
 

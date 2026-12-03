@@ -17,7 +17,7 @@ pub const P0_STD: f64 = 1013.25; // Standard sea level pressure (hPa)
 pub const T0_STD: f64 = 288.15; // Standard sea level temperature (K)
 
 // --- Ambaum (2020) / MetPy constants for saturation vapor pressure ---
-// Triple-point temperature (K): used as the auto-phase boundary.
+// Triple-point temperature (K) — used as the auto-phase boundary.
 const T0: f64 = 273.16;
 // Saturation vapor pressure at 0 C (Pa). MetPy: 611.2 Pa = 6.112 hPa.
 const SAT_PRESSURE_0C: f64 = 611.2;
@@ -25,7 +25,7 @@ const SAT_PRESSURE_0C: f64 = 611.2;
 const CP_L: f64 = 4219.4; // Liquid water
 const CP_V: f64 = 1860.078011865639; // Water vapor (MetPy exact)
 const CP_I: f64 = 2090.0; // Ice
-                          // Water vapor gas constant (J/(kg·K)), MetPy's exact value
+                          // Water vapor gas constant (J/(kg·K)) — MetPy's exact value
 const RV_METPY: f64 = 461.52311572606084;
 // Reference latent heats at T0 (J/kg)
 const LV_0: f64 = 2_500_840.0; // Vaporization
@@ -449,7 +449,7 @@ pub fn cape_cin_core(
                     let buoy_prev = tv_parc_prev - tv_env_prev;
 
                     if buoy_prev >= 0.0 {
-                        // Previous level is also buoyant: no real crossing.
+                        // Previous level is also buoyant — no real crossing.
                         // The parcel is buoyant from the LCL (or surface)
                         // upward, so the LFC is at the LCL pressure.
                         p_lcl
@@ -587,26 +587,30 @@ pub fn cape_cin_core(
         p_prof[n - 1]
     };
 
-    // CIN is accumulated below the LFC.  We track the *last*
-    // transition from negative to positive buoyancy (the true LFC).
-    // This handles superadiabatic surface layers correctly.
-
-    // First, find the index of the last neg→pos crossing (the true LFC)
-    let mut last_lfc_idx: Option<usize> = None;
+    // CAPE, CIN and LFC of the dominant positive layer (AMS glossary for CIN: the negative area from the parcel's
+    // start to its LFC). The parcel's layers begin at each negative-to-positive crossing of this pass's buoyancy;
+    // each gathers the positive area from its crossing up to the next one, and its CIN is the negative area up to and
+    // including its crossing segment. The layer with the most positive area is the parcel's (the lowest of equals).
+    // With one crossing this is the CAPE and CIN this function always gave. A parcel buoyant from its start (no
+    // crossing) has one layer from its start: CIN 0. No positive area at all: no LFC, CAPE 0, CIN 0 (the planes'
+    // writers mark CIN missing where the LFC is missing). A capped CAPE (top_m Some) keeps the old totals.
+    let mut crossings: Vec<usize> = Vec::new();
     for i in 1..n {
         if tv_parc_arr[i].is_nan() || tv_parc_arr[i - 1].is_nan() {
             continue;
         }
-        let tv_e = tv_env_arr[i] + ZEROCNK;
-        let tv_p = tv_parc_arr[i] + ZEROCNK;
-        let tv_e_prev = tv_env_arr[i - 1] + ZEROCNK;
-        let tv_p_prev = tv_parc_arr[i - 1] + ZEROCNK;
-        let buoy = tv_p - tv_e;
-        let buoy_prev = tv_p_prev - tv_e_prev;
+        let buoy = (tv_parc_arr[i] + ZEROCNK) - (tv_env_arr[i] + ZEROCNK);
+        let buoy_prev = (tv_parc_arr[i - 1] + ZEROCNK) - (tv_env_arr[i - 1] + ZEROCNK);
         if buoy > 0.0 && buoy_prev <= 0.0 {
-            last_lfc_idx = Some(i);
+            crossings.push(i);
         }
     }
+    let last_lfc_idx = crossings.last().copied();
+    let per_layer = top_m.is_none();
+    let starts: Vec<usize> = if crossings.is_empty() { vec![0] } else { crossings.clone() };
+    let mut layer_cape = vec![0.0_f64; starts.len()];
+    let mut layer_cin = vec![0.0_f64; starts.len()];
+    let mut any_positive = false;
 
     for i in 1..n {
         if p_prof[i] <= 0.0 || tv_parc_arr[i].is_nan() || tv_parc_arr[i - 1].is_nan() {
@@ -629,6 +633,24 @@ pub fn cape_cin_core(
         let buoy_hi = (tv_p_hi - tv_e_hi) / tv_e_hi;
         let val = G * (buoy_lo + buoy_hi) / 2.0 * dz;
 
+        if per_layer {
+            if val > 0.0 {
+                any_positive = true;
+                // The layer whose crossing is the last at or below this segment (the lowest gathers what is under it).
+                let j = starts.iter().rposition(|&s| s <= i).unwrap_or(0);
+                if crossings.is_empty() || i >= starts[0] {
+                    layer_cape[j] += val;
+                }
+            } else if val < 0.0 {
+                for (j, &s) in starts.iter().enumerate() {
+                    if i <= s && !crossings.is_empty() {
+                        layer_cin[j] += val;
+                    }
+                }
+            }
+            continue;
+        }
+
         if let Some(lfc_i) = last_lfc_idx {
             if val > 0.0 && i >= lfc_i {
                 total_cape += val;
@@ -636,12 +658,35 @@ pub fn cape_cin_core(
                 total_cin += val;
             }
         } else {
-            // No LFC found: accumulate everything
+            // No LFC found — accumulate everything
             if val > 0.0 {
                 total_cape += val;
             } else {
                 total_cin += val;
             }
+        }
+    }
+
+    if per_layer {
+        if !any_positive {
+            return (0.0, 0.0, h_lcl, f64::NAN);
+        }
+        let mut best = 0;
+        for j in 1..starts.len() {
+            if layer_cape[j] > layer_cape[best] {
+                best = j;
+            }
+        }
+        total_cape = layer_cape[best];
+        total_cin = layer_cin[best];
+        if best + 1 < starts.len() {
+            // A lower layer than the last crossing: its LFC is where this pass's buoyancy crosses zero.
+            let i = starts[best];
+            let b0 = tv_parc_arr[i - 1] - tv_env_arr[i - 1];
+            let b1 = tv_parc_arr[i] - tv_env_arr[i];
+            let w = if b1 != b0 { -b0 / (b1 - b0) } else { 0.0 };
+            let lfc_h = z_use[i - 1] + w * (z_use[i] - z_use[i - 1]);
+            return (total_cape, total_cin, h_lcl, lfc_h);
         }
     }
 
@@ -689,9 +734,9 @@ pub fn saturation_vapor_pressure(t_c: f64) -> f64 {
 /// Saturation vapor pressure (hPa) with explicit phase selection.
 ///
 /// Uses the Ambaum (2020) formulation matching MetPy exactly.
-/// - `Phase::Liquid`: saturation over liquid water (same as [`saturation_vapor_pressure`]).
-/// - `Phase::Solid`: saturation over ice.
-/// - `Phase::Auto`: liquid when T > 273.16 K, solid otherwise.
+/// - `Phase::Liquid` — saturation over liquid water (same as [`saturation_vapor_pressure`]).
+/// - `Phase::Solid`  — saturation over ice.
+/// - `Phase::Auto`   — liquid when T > 273.16 K, solid otherwise.
 ///
 /// Input: temperature in Celsius. Output: hPa.
 pub fn saturation_vapor_pressure_with_phase(t_c: f64, phase: Phase) -> f64 {
@@ -737,7 +782,7 @@ fn svp_solid_pa(t_k: f64) -> f64 {
 /// Dewpoint (Celsius) from temperature (Celsius) and relative humidity (%).
 ///
 /// Computes vapor pressure using the Ambaum SVP, then inverts via the Bolton (1980)
-/// formula: matching MetPy's approach.
+/// formula — matching MetPy's approach.
 pub fn dewpoint_from_rh(t_c: f64, rh: f64) -> f64 {
     let rh_frac = rh / 100.0;
     let es = saturation_vapor_pressure(t_c);
@@ -2357,6 +2402,35 @@ pub fn isentropic_interpolation(
 mod tests {
     use super::*;
 
+    /// The columns rw-wrfbatch's tests/cin_dominant_layer.rs lifts through wrf-core: ground row first, heights
+    /// 8400 ln(1013/p) m.
+    const SHALLOW_WITH_BLIP: (&[f64], &[f64], &[f64]) = (
+        &[1010.0, 1000.0, 975.0, 950.0, 925.0, 900.0, 875.0, 850.0, 825.0, 800.0, 750.0, 700.0, 650.0, 600.0, 550.0, 500.0, 400.0, 300.0, 200.0, 100.0],
+        &[26.0, 25.2, 23.4, 21.8, 20.2, 18.6, 17.0, 15.4, 20.0, 21.0, 19.0, 16.0, 13.0, 9.5, 5.5, 1.0, -8.0, -28.0, -42.0, -58.0],
+        &[24.0, 23.5, 22.5, 21.3, 19.9, 18.4, 16.8, 15.2, 0.0, -5.0, -10.0, -14.0, -18.0, -22.0, -26.0, -30.0, -40.0, -50.0, -70.0, -85.0],
+    );
+    const THIN_UNDER_CAP: (&[f64], &[f64], &[f64]) = (
+        &[1000.0, 975.0, 950.0, 925.0, 900.0, 875.0, 850.0, 825.0, 800.0, 750.0, 700.0, 650.0, 600.0, 550.0, 500.0, 400.0, 300.0, 250.0, 200.0, 150.0, 100.0],
+        &[26.0, 24.0, 21.6, 20.0, 18.6, 21.0, 23.0, 21.5, 19.0, 14.5, 10.0, 6.0, 1.5, -3.5, -9.0, -21.5, -37.0, -46.5, -55.0, -60.0, -65.0],
+        &[22.0, 21.5, 21.0, 19.8, 18.4, 5.0, 0.0, -2.0, -4.0, -8.0, -12.0, -16.0, -20.0, -25.0, -30.0, -40.0, -50.0, -55.0, -65.0, -70.0, -75.0],
+    );
+
+    fn lift_column(c: (&[f64], &[f64], &[f64])) -> (f64, f64, f64, f64) {
+        let (p, t, td) = c;
+        let z: Vec<f64> = p.iter().map(|p| 8400.0 * (1013.0_f64 / p).ln()).collect();
+        let h: Vec<f64> = z[1..].iter().map(|z1| z1 - z[0]).collect();
+        cape_cin_core(&p[1..], &t[1..], &td[1..], &h, p[0], t[0], td[0], "sb", 100.0, 300.0, None)
+    }
+
+    /// CAPE, CIN and LFC are the dominant buoyant layer's; CIN is the negative area from the start to its LFC.
+    #[test]
+    fn test_cin_is_the_dominant_layers() {
+        let (cape, cin, _, lfc) = lift_column(SHALLOW_WITH_BLIP);
+        assert!(lfc < 1000.0 && cin > -30.0 && cin <= 0.0 && cape > 1.0, "shallow: CAPE {cape} CIN {cin} LFC {lfc}");
+        let (cape, cin, _, lfc) = lift_column(THIN_UNDER_CAP);
+        assert!(lfc > 2000.0 && cin < -50.0 && cape > 1500.0, "deep over a cap: CAPE {cape} CIN {cin} LFC {lfc}");
+    }
+
     #[test]
     fn test_wobf_negative() {
         let result = wobf(-10.0);
@@ -2588,7 +2662,7 @@ mod tests {
 
     #[test]
     fn test_equivalent_potential_temperature_typical() {
-        // At 1000 hPa, 25C, Td=20C: MetPy gives 341.53K (Bolton eq 39)
+        // At 1000 hPa, 25C, Td=20C — MetPy gives 341.53K (Bolton eq 39)
         let theta_e = equivalent_potential_temperature(1000.0, 25.0, 20.0);
         assert!(
             (theta_e - 341.53).abs() < 0.5,

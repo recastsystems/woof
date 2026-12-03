@@ -3313,7 +3313,7 @@ TEMPO_HDN inline void semilagrangian_sedimentation(const TempoParams& P, const T
     } else {
       qpi[k] = qa[k] + 0.5f * (dip + dim) * dza[k];
       qmi[k] = 2.0f * qa[k] - qpi[k];
-      if (qpi[k] > 0.0f || qmi[k] < 0.0f) {
+      if ((C.semi_sedi_flag >= 2 ? qpi[k] < 0.0f : qpi[k] > 0.0f) || qmi[k] < 0.0f) {
         qpi[k] = qa[k];
         qmi[k] = qa[k];
       }
@@ -4594,7 +4594,11 @@ def _column_source(numerics: str | None = None, corrections=()) -> str:
     if not _base._fast(numerics):
         return column
     from woof.hex.mpasphys.rrfs.tempo_fast_v325 import fast_column
-    return fast_column(column)
+    from woof.hex.mpasphys.rrfs import tempo_math as _tempo_math
+    fast_col = fast_column(column)
+    if _tempo_math.mixed_selected():
+        fast_col = _tempo_math.apply_mixed_guardrails(fast_col)
+    return fast_col
 
 
 def cuda_source(device_math_source: str, *, max_levels: int = 100, numerics: str | None = None,
@@ -4711,7 +4715,8 @@ def launch_mpas(p, *, dt_dyn, flags, bucket, diagnostics, hourly):
     if phase:
         # Fast numerics: the (level, cell) phase kernels and the warp tail (tempo_phase_v325), as tempo_v303.
         from woof.hex.mpasphys.rrfs import tempo_phase_v325 as _phase
-        pmod,module,sizes,_,_=_phase._modules(device,p["device_math_source"],nz,_phase.inline_mode(),corrections)
+        from woof.hex.mpasphys.rrfs import tempo_math as _tempo_math
+        pmod,module,sizes,_,_=_phase._modules(device,p["device_math_source"],nz,_phase.inline_mode(),corrections,_tempo_math.mixed_selected())
         tables=_phase.float_blob(p["tables"])
         if not tables.flags.c_contiguous or tables.nbytes!=sizes[2]:
             raise ValueError("TEMPO table blob has a different layout than the native module")
@@ -4794,7 +4799,7 @@ def _launch_warp(module,resident,sizes,device,nz,cells,f,pbl,s,profiles,p,flags,
 # later than the tag.  Exact mode and every caller that passes no id get _COLUMN itself.
 # ---------------------------------------------------------------------------------------------------
 #: The fork correction ids this column applies as a text pair.
-CORRECTIONS = ("TP4", "TP5", "TP6")
+CORRECTIONS = ("TP4", "TP5", "TP6", "TP7")
 #: TP4 (NCAR/TEMPO 71588d1, #62, check_over_depletion): the riming graupel volume terms follow their mass
 #: terms through the cloud-water limiter, in upstream's order (after prg_gcw, before prh_hcw).
 _TP4_OLD = """        T.prg_gcw[k] = T.prg_gcw[k] * ratio;
@@ -4826,6 +4831,27 @@ _TP5_TAIL = ("""    smo2_ = tempo_pow((*smob / a_), (1.0f / b_));
   }
 """)
 
+#: TP7 (fork_corrections TP7; no upstream fix: NCAR/TEMPO v3.0.3, v3.2.5 and main a62e2d6 all have the defect):
+#: the depletion limiters scale every part of the collections they cut.  Below freezing the rain-snow collection
+#: is three parts that sum to zero (prr_rcs, prs_rcs, prg_rcs); the rain limiter scaled only prr_rcs and the snow
+#: limiter only prs_rcs, and the production clipped each part to its own bound, so the graupel and snow parts
+#: stayed whole and the call made water.  The ice and rain limiters each cut one addend of the rain-ice graupel
+#: gain prg_rci = pri_rci + prr_rci.  Closed, one factor scales a whole collection (mass, number and volume).
+_TP7_PAIRS = (
+    ('          T.prg_rcs[k] = TQS(tmr_racs1) + TQS(tcr_sacr1) + TQS(tcs_racs1) + TQS(tms_sacr1);\n          T.prr_rcs[k] = tmax(-rr[k] * C.global_inverse_dt, T.prr_rcs[k]);\n          T.prs_rcs[k] = tmax(-rs[k] * C.global_inverse_dt, T.prs_rcs[k]);\n          T.prg_rcs[k] = tmin((rr[k] + rs[k]) * C.global_inverse_dt, T.prg_rcs[k]);\n          T.pnr_rcs[k] = TQS(tnr_racs1) + TQS(tnr_racs2) + TQS(tnr_sacr1) + TQS(tnr_sacr2);\n          T.pnr_rcs[k] = tmin(nr[k] * C.global_inverse_dt, T.pnr_rcs[k]);\n          T.png_rcs[k] = TQS(tnr_racs1) + TQS(tnr_sacr1);\n',
+     '          T.prg_rcs[k] = TQS(tmr_racs1) + TQS(tcr_sacr1) + TQS(tcs_racs1) + TQS(tms_sacr1);\n          // Correct mode TP7 (closed collection): one factor for the three parts, so rain + snow + graupel\n          // stays zero; upstream clips each part to its own bound and the graupel part can outgrow the losses.\n          float tp7_rcs = 1.0f;\n          if (T.prr_rcs[k] < -rr[k] * C.global_inverse_dt) {\n            const float f_ = (float)((-rr[k] * C.global_inverse_dt) / T.prr_rcs[k]);\n            tp7_rcs = f_ < tp7_rcs ? f_ : tp7_rcs;\n          }\n          if (T.prs_rcs[k] < -rs[k] * C.global_inverse_dt) {\n            const float f_ = (float)((-rs[k] * C.global_inverse_dt) / T.prs_rcs[k]);\n            tp7_rcs = f_ < tp7_rcs ? f_ : tp7_rcs;\n          }\n          if (T.prg_rcs[k] > (rr[k] + rs[k]) * C.global_inverse_dt) {\n            const float f_ = (float)(((rr[k] + rs[k]) * C.global_inverse_dt) / T.prg_rcs[k]);\n            tp7_rcs = f_ < tp7_rcs ? f_ : tp7_rcs;\n          }\n          T.prr_rcs[k] = T.prr_rcs[k] * tp7_rcs;\n          T.prs_rcs[k] = T.prs_rcs[k] * tp7_rcs;\n          T.prg_rcs[k] = T.prg_rcs[k] * tp7_rcs;\n          T.pnr_rcs[k] = (TQS(tnr_racs1) + TQS(tnr_racs2) + TQS(tnr_sacr1) + TQS(tnr_sacr2)) * tp7_rcs;\n          T.pnr_rcs[k] = tmin(nr[k] * C.global_inverse_dt, T.pnr_rcs[k]);\n          T.png_rcs[k] = (TQS(tnr_racs1) + TQS(tnr_sacr1)) * tp7_rcs;\n',
+     'TP7 rain-snow production'),
+    ('        T.prs_sci[k] = T.prs_sci[k] * ratio;\n        T.pri_rci[k] = T.pri_rci[k] * ratio;\n      }\n',
+     '        T.prs_sci[k] = T.prs_sci[k] * ratio;\n        T.pri_rci[k] = T.pri_rci[k] * ratio;\n        {\n          // Correct mode TP7: the rain-ice collection is one process; its rain part and the graupel, number\n          // and volume it feeds scale with the ice it may still take (graupel gain = pri_rci + prr_rci).\n          T.prr_rci[k] = T.prr_rci[k] * ratio;\n          T.prg_rci[k] = T.prg_rci[k] * ratio;\n          T.pbg_rci[k] = T.pbg_rci[k] * ratio;\n          T.pni_rci[k] = T.pni_rci[k] * ratio;\n          T.pnr_rci[k] = T.pnr_rci[k] * ratio;\n          T.png_rci[k] = T.png_rci[k] * ratio;\n        }\n      }\n',
+     'TP7 ice limiter rain-ice'),
+    ('        T.prr_rcg[k] = T.prr_rcg[k] * ratio;\n        T.prr_rch[k] = T.prr_rch[k] * ratio;\n      }\n',
+     '        T.prr_rcg[k] = T.prr_rcg[k] * ratio;\n        T.prr_rch[k] = T.prr_rch[k] * ratio;\n        {\n          // Correct mode TP7: every part of the rain-ice and (below freezing) rain-snow collections the rain\n          // limiter cut scales with it, so each collection still moves water without making any.\n          T.pri_rci[k] = T.pri_rci[k] * ratio;\n          T.prg_rci[k] = T.prg_rci[k] * ratio;\n          T.pbg_rci[k] = T.pbg_rci[k] * ratio;\n          T.pni_rci[k] = T.pni_rci[k] * ratio;\n          T.pnr_rci[k] = T.pnr_rci[k] * ratio;\n          T.png_rci[k] = T.png_rci[k] * ratio;\n          if (temp[k] < PS(t0)) {\n            T.prs_rcs[k] = T.prs_rcs[k] * ratio;\n            T.prg_rcs[k] = T.prg_rcs[k] * ratio;\n            T.pbg_rcs[k] = T.pbg_rcs[k] * ratio;\n            T.pnr_rcs[k] = T.pnr_rcs[k] * ratio;\n            T.png_rcs[k] = T.png_rcs[k] * ratio;\n          }\n        }\n      }\n',
+     'TP7 rain limiter collections'),
+    ('        T.prr_sml[k] = T.prr_sml[k] * ratio;\n        T.prs_rcs[k] = T.prs_rcs[k] * ratio;\n      }\n',
+     '        T.prr_sml[k] = T.prr_sml[k] * ratio;\n        T.prs_rcs[k] = T.prs_rcs[k] * ratio;\n        // Correct mode TP7: below freezing the rain and graupel parts of the rain-snow collection follow.\n        if (temp[k] < PS(t0)) {\n            T.prr_rcs[k] = T.prr_rcs[k] * ratio;\n            T.prg_rcs[k] = T.prg_rcs[k] * ratio;\n            T.pbg_rcs[k] = T.pbg_rcs[k] * ratio;\n            T.pnr_rcs[k] = T.pnr_rcs[k] * ratio;\n            T.png_rcs[k] = T.png_rcs[k] * ratio;\n        }\n      }\n',
+     'TP7 snow limiter rain-snow'),
+)
+
 
 def _corrections_key(corrections) -> tuple:
     """The ids of ``corrections`` this column applies, in a fixed order (the module cache key)."""
@@ -4849,6 +4875,11 @@ def corrected_column(corrections=()) -> str:
         for old, new in (_TP6_CTX, _base._TP6_CALL):
             if column.count(old) != 1:
                 raise ValueError(f"TEMPO v3.2.5 correct mode: TP6 anchor found {column.count(old)} times")
+            column = column.replace(old, new)
+    if "TP7" in _corrections_key(corrections):
+        for old, new, what in _TP7_PAIRS:
+            if column.count(old) != 1:
+                raise ValueError(f"TEMPO v3.2.5 correct mode: {what} anchor found {column.count(old)} times")
             column = column.replace(old, new)
     return column
 

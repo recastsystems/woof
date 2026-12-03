@@ -89,14 +89,14 @@ class SpectralNudger:
         # Warm plans only on scratch. No model values change during construction.
         cp.cuda.get_current_stream().synchronize()
         with self.stream, cp.cuda.using_allocator(self.pool.malloc):
-            self.scratch = {name: cp.zeros(b.values.shape, dtype=cp.complex64)
+            self.fft_work = {name: cp.zeros(b.values.shape, dtype=cp.complex64)
                             for name, b in self.bindings.items()}
             self.held = {name: (b.held_tendency if b.held_tendency is not None else
                                cp.zeros_like(b.values)) for name, b in self.bindings.items()}
             self.plans = ({name: get_fft_plan(work, axes=(-2, -1), value_type="C2C")
-                          for name, work in self.scratch.items()} if config.mode == "spectral" else {})
+                          for name, work in self.fft_work.items()} if config.mode == "spectral" else {})
             for name in self.plans:
-                work = self.scratch[name]
+                work = self.fft_work[name]
                 with self.plans[name]:
                     cp.fft.ifft2(cp.fft.fft2(work, axes=(-2, -1)), axes=(-2, -1))
         self.stream.synchronize()
@@ -148,7 +148,7 @@ class SpectralNudger:
             n = binding.values.size
             grid, block = ((n + 255) // 256,), (256,)
             ints = tuple(np.int32(v) for v in (n, nx, ny))
-            work = self.scratch[name]
+            work = self.fft_work[name]
             self.kernels["difference"](grid, block, (
                 binding.values, binding.analysis_start, binding.analysis_end,
                 work, self.clock, self.error, ints[0], wrf, cadence, end, ramp,

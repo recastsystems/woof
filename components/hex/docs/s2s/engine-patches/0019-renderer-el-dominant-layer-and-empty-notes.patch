@@ -1,0 +1,1070 @@
+diff --git a/tools/rustwx/crates/rustwx-products/src/derived.rs b/tools/rustwx/crates/rustwx-products/src/derived.rs
+index 5390f33d..767417d5 100644
+--- a/tools/rustwx/crates/rustwx-products/src/derived.rs
++++ b/tools/rustwx/crates/rustwx-products/src/derived.rs
+@@ -3552,6 +3552,7 @@ pub(crate) struct DerivedLaneStyle {
+     pub render_density: rustwx_render::RenderDensity,
+     pub legend: rustwx_render::LegendControls,
+     pub title: String,
++    pub empty_note: Option<String>,
+ }
+ 
+ /// Resolve the production render styling for one derived/heavy store slug
+@@ -3600,6 +3601,7 @@ pub(crate) fn derived_store_variable_style(
+             render_density: request.render_density,
+             legend: request.legend,
+             title: recipe.title().to_string(),
++            empty_note: request.empty_note,
+         });
+     }
+ 
+@@ -3632,6 +3634,7 @@ pub(crate) fn derived_store_variable_style(
+         render_density: artifact.request.render_density,
+         legend: artifact.request.legend,
+         title: recipe.title().to_string(),
++        empty_note: artifact.request.empty_note,
+     })
+ }
+ 
+diff --git a/tools/rustwx/crates/rustwx-products/src/viewer.rs b/tools/rustwx/crates/rustwx-products/src/viewer.rs
+index 47f56b52..2bcbcecc 100644
+--- a/tools/rustwx/crates/rustwx-products/src/viewer.rs
++++ b/tools/rustwx/crates/rustwx-products/src/viewer.rs
+@@ -146,6 +146,10 @@ pub struct StoreVariableStyle {
+     /// Stepped vs smooth-ramp colorbar painting (also carried inside
+     /// `colormap_options.legend.mode`).
+     pub legend_mode: LegendMode,
++    /// The product's note for a map with nothing to draw
++    /// (`MapRenderRequest::empty_note`); `None` keeps the renderer's
++    /// generic note.
++    pub empty_note: Option<String>,
+ }
+ 
+ /// One operational color-table template a UI can clone into a user-editable
+@@ -461,6 +465,7 @@ pub fn category_style_for_store_variable(
+         },
+         cbar_tick_step: None,
+         legend_mode: legend.mode,
++        empty_note: None,
+     })
+ }
+ 
+@@ -503,6 +508,7 @@ fn generic_style_on_a_settled_range(
+         },
+         cbar_tick_step: None,
+         legend_mode: legend.mode,
++        empty_note: None,
+     }
+ }
+ 
+@@ -736,6 +742,7 @@ pub fn operational_style_for_store_variable(
+         colormap_options: filtered_options(render_density, legend),
+         cbar_tick_step,
+         legend_mode: legend.mode,
++        empty_note: None,
+     })
+ }
+ 
+@@ -765,6 +772,7 @@ fn derived_style(slug: &str, stored_units: &str) -> Option<StoreVariableStyle> {
+         colormap_options: filtered_options(lane.render_density, lane.legend),
+         cbar_tick_step: lane.cbar_tick_step,
+         legend_mode: lane.legend.mode,
++        empty_note: lane.empty_note,
+     })
+ }
+ 
+@@ -920,6 +928,7 @@ fn weather_product_style(slug: &str, stored_units: &str) -> Option<StoreVariable
+         colormap_options: filtered_options(request.render_density, request.legend),
+         cbar_tick_step: request.cbar_tick_step,
+         legend_mode: request.legend.mode,
++        empty_note: request.empty_note.clone(),
+     })
+ }
+ 
+@@ -937,6 +946,7 @@ fn windowed_uh_style(stored_units: &str) -> StoreVariableStyle {
+         colormap_options: filtered_options(request.render_density, request.legend),
+         cbar_tick_step: request.cbar_tick_step,
+         legend_mode: request.legend.mode,
++        empty_note: None,
+     }
+ }
+ 
+@@ -955,6 +965,7 @@ fn windowed_wind10m_style() -> StoreVariableStyle {
+         colormap_options: filtered_options(request.render_density, request.legend),
+         cbar_tick_step: request.cbar_tick_step,
+         legend_mode: request.legend.mode,
++        empty_note: None,
+     }
+ }
+ 
+@@ -973,6 +984,7 @@ fn windowed_qpf_1h_style() -> StoreVariableStyle {
+         colormap_options: filtered_options(request.render_density, request.legend),
+         cbar_tick_step: request.cbar_tick_step,
+         legend_mode: request.legend.mode,
++        empty_note: None,
+     }
+ }
+ 
+@@ -993,6 +1005,7 @@ fn windowed_product_style(product: HrrrWindowedProduct) -> Option<StoreVariableS
+         colormap_options: filtered_options(request.render_density, request.legend),
+         cbar_tick_step: request.cbar_tick_step,
+         legend_mode: request.legend.mode,
++        empty_note: None,
+     })
+ }
+ 
+@@ -2263,6 +2276,7 @@ fn sea_ice_concentration_style() -> StoreVariableStyle {
+         colormap_options: filtered_options(request.render_density, request.legend),
+         cbar_tick_step: request.cbar_tick_step,
+         legend_mode: request.legend.mode,
++        empty_note: None,
+     }
+ }
+ 
+@@ -2299,5 +2313,6 @@ fn snow_level_style() -> StoreVariableStyle {
+         colormap_options: filtered_options(request.render_density, request.legend),
+         cbar_tick_step: request.cbar_tick_step,
+         legend_mode: request.legend.mode,
++        empty_note: None,
+     }
+ }
+diff --git a/tools/rustwx/crates/rustwx-render/src/request.rs b/tools/rustwx/crates/rustwx-render/src/request.rs
+index b3adc509..fd4e6ebb 100644
+--- a/tools/rustwx/crates/rustwx-render/src/request.rs
++++ b/tools/rustwx/crates/rustwx-render/src/request.rs
+@@ -958,6 +958,7 @@ impl MapRenderRequest {
+         request.cbar_tick_step = product.default_tick_step();
+         request.semantics = Some(product.semantics());
+         request.visual_mode = product.default_visual_mode();
++        request.empty_note = product.empty_note().map(str::to_string);
+         request.product_metadata = Some(
+             core::ProductKeyMetadata::new(product.display_title())
+                 .with_native_units(request.field.units.clone()),
+diff --git a/tools/rustwx/crates/rustwx-render/src/weather.rs b/tools/rustwx/crates/rustwx-render/src/weather.rs
+index cb1030f5..c726742f 100644
+--- a/tools/rustwx/crates/rustwx-render/src/weather.rs
++++ b/tools/rustwx/crates/rustwx-render/src/weather.rs
+@@ -320,6 +320,21 @@ impl WeatherProduct {
+         }
+     }
+ 
++    /// The product's note for a map with nothing to draw (`MapRenderRequest::empty_note`); `None` keeps the
++    /// renderer's generic note. Each note states why such a map is empty, so a cold day does not read as a failed
++    /// render:
++    /// - SB/ML/MU CIN and the LFC are missing exactly where the parcel has no LFC, and every value they can take has a
++    ///   colour on their scale, so an empty map means no parcel reached its LFC.
++    /// - The EL is missing where the parcel has no LFC, and its scale starts at 4 km, so an empty map means no EL
++    ///   reached 4 km.
++    pub fn empty_note(self) -> Option<&'static str> {
++        match self {
++            Self::Sbcin | Self::Mlcin | Self::Mucin | Self::Lfc => Some("No parcel reaches its LFC"),
++            Self::El => Some("No equilibrium level reaches 4 km"),
++            _ => None,
++        }
++    }
++
+     pub fn scale_preset(self) -> WeatherPreset {
+         match self {
+             Self::Sbcape | Self::Mlcape | Self::Mucape => WeatherPreset::Cape,
+diff --git a/tools/rustwx/crates/rustwx-render/tests/parcel_empty_note.rs b/tools/rustwx/crates/rustwx-render/tests/parcel_empty_note.rs
+new file mode 100644
+index 00000000..688681b8
+--- /dev/null
++++ b/tools/rustwx/crates/rustwx-render/tests/parcel_empty_note.rs
+@@ -0,0 +1,92 @@
++//! A CIN, LFC or EL map with nothing to draw says why, instead of the generic "No values to plot" that reads like a
++//! failed render. On a cold day no parcel reaches an LFC, CIN and the LFC are missing everywhere, and every CIN map is
++//! empty. The note is a row of the product table (`WeatherProduct::empty_note`).
++
++use rustwx_render::{
++    ColormapBuildOptions, Field2D, GridShape, LatLonGrid, MapRenderRequest, ProductKey, ProjectedDomain,
++    ProjectedExtent, WeatherProduct, build_colormap, render_image,
++};
++
++const NO_LFC: &str = "No parcel reaches its LFC";
++
++fn request(product: WeatherProduct, value: f32) -> MapRenderRequest {
++    let shape = GridShape::new(60, 40).expect("grid shape");
++    let mut lat = Vec::with_capacity(shape.len());
++    let mut lon = Vec::with_capacity(shape.len());
++    for j in 0..shape.ny {
++        for i in 0..shape.nx {
++            lat.push(38.0 + 6.0 * j as f32 / (shape.ny - 1) as f32);
++            lon.push(-100.0 + 10.0 * i as f32 / (shape.nx - 1) as f32);
++        }
++    }
++    let grid = LatLonGrid::new(shape, lat, lon).expect("grid");
++    let field = Field2D::new(ProductKey::named(product.slug()), "J/kg", grid, vec![value; shape.len()])
++        .expect("field");
++    let mut request = MapRenderRequest::for_weather_product(field, product);
++    request.projected_domain = Some(ProjectedDomain {
++        x: (0..shape.ny).flat_map(|_| (0..shape.nx).map(|i| i as f64)).collect(),
++        y: (0..shape.ny).flat_map(|j| std::iter::repeat_n(j as f64, shape.nx)).collect(),
++        extent: ProjectedExtent {
++            x_min: 0.0,
++            x_max: (shape.nx - 1) as f64,
++            y_min: 0.0,
++            y_max: (shape.ny - 1) as f64,
++        },
++    });
++    request
++}
++
++#[test]
++fn an_all_missing_cin_map_says_no_parcel_reaches_its_lfc() {
++    for product in [WeatherProduct::Sbcin, WeatherProduct::Mlcin, WeatherProduct::Mucin, WeatherProduct::Lfc] {
++        assert_eq!(request(product, f32::NAN).empty_note.as_deref(), Some(NO_LFC), "{product:?}");
++    }
++    assert_eq!(
++        request(WeatherProduct::El, f32::NAN).empty_note.as_deref(),
++        Some("No equilibrium level reaches 4 km")
++    );
++    // Products whose empty map has other reasons keep the generic note.
++    assert_eq!(request(WeatherProduct::Sbcape, f32::NAN).empty_note, None);
++    assert_eq!(request(WeatherProduct::Sbecin, f32::NAN).empty_note, None);
++
++    // The note is drawn: the all-missing SBCIN map differs from the same map with the generic note.
++    let noted = request(WeatherProduct::Sbcin, f32::NAN);
++    let mut generic = noted.clone();
++    generic.empty_note = None;
++    let noted_image = render_image(&noted).expect("render the noted map");
++    let generic_image = render_image(&generic).expect("render the generic map");
++    assert_ne!(noted_image.as_raw(), generic_image.as_raw(), "the CIN note must replace the generic one");
++    if let Some(dir) = std::env::var_os("RW_EMPTY_NOTE_PNG_DIR") {
++        let dir = std::path::PathBuf::from(dir);
++        std::fs::create_dir_all(&dir).expect("png dir");
++        noted_image.save(dir.join("sbcin-all-missing.png")).expect("save the noted map");
++        generic_image.save(dir.join("sbcin-all-missing-generic.png")).expect("save the generic map");
++    }
++
++    // A map with any parcel that reaches an LFC draws it, so it never carries the note.
++    let drawn = request(WeatherProduct::Sbcin, 0.0);
++    assert_ne!(render_image(&drawn).expect("render").as_raw(), noted_image.as_raw());
++}
++
++/// Why each note is true: every value CIN and the LFC take has a colour, so their maps are empty only where every
++/// parcel lacks an LFC; the EL scale starts at 4 km.
++#[test]
++fn the_notes_match_the_scales() {
++    let visible = |product: WeatherProduct, value: f64| {
++        let request = request(product, f32::NAN);
++        let options = ColormapBuildOptions { render_density: request.render_density, legend: request.legend };
++        build_colormap(&request.scale, options).map(value).a > 0
++    };
++    for product in [WeatherProduct::Sbcin, WeatherProduct::Mlcin, WeatherProduct::Mucin] {
++        for cin in [0.0, -0.4, -24.0, -150.0, -300.0, -1500.0] {
++            assert!(visible(product, cin), "{product:?}: CIN {cin} must have a colour");
++        }
++    }
++    for lfc in [0.0, 10.0, 2500.0, 8000.0, 15000.0] {
++        assert!(visible(WeatherProduct::Lfc, lfc), "LFC {lfc} m must have a colour");
++    }
++    for el in [4000.0, 9000.0, 20000.0] {
++        assert!(visible(WeatherProduct::El, el), "EL {el} m must have a colour");
++    }
++    assert!(!visible(WeatherProduct::El, 3000.0), "the EL scale starts at 4 km");
++}
+diff --git a/tools/rustwx/crates/rusty-weather/src/store_render.rs b/tools/rustwx/crates/rusty-weather/src/store_render.rs
+index 6d9ab48d..b36739f3 100644
+--- a/tools/rustwx/crates/rusty-weather/src/store_render.rs
++++ b/tools/rustwx/crates/rusty-weather/src/store_render.rs
+@@ -520,6 +520,7 @@ pub fn render_generic_store_variable(
+     request.cbar_tick_step = style.cbar_tick_step;
+     request.render_density = style.colormap_options.render_density;
+     request.legend = style.colormap_options.legend;
++    request.empty_note = style.empty_note;
+     request.subtitle_left = Some(subtitle_left);
+     request.subtitle_right = Some(subtitle_right);
+     request.projected_domain = Some(ProjectedDomain {
+diff --git a/tools/rustwx/crates/rw-wrfbatch/src/postproc_severe.rs b/tools/rustwx/crates/rw-wrfbatch/src/postproc_severe.rs
+index 47d6f7f6..3a93b90e 100644
+--- a/tools/rustwx/crates/rw-wrfbatch/src/postproc_severe.rs
++++ b/tools/rustwx/crates/rw-wrfbatch/src/postproc_severe.rs
+@@ -47,9 +47,7 @@
+ //! below-normal priority, matching the import-worker rule for the owner's
+ //! machine.
+ 
+-use rayon::prelude::*;
+ use wrf_core::met::composite as met;
+-use wrf_core::met::thermo;
+ 
+ pub(crate) const APPROX_SEVERE_SLUGS: [&str; 16] = [
+     "approx_sbcape",
+@@ -167,24 +165,38 @@ pub(crate) fn compute(
+         progress(format!("severe suite [{:.0?}]: {what}", started.elapsed()));
+     };
+ 
+-    // Thermodynamics: one parcel-lift pass per parcel type. LCL/LFC come from
+-    // the "sb" pass, matching the heavy path's `lcl`/`lfc` default parcel.
+-    stage("surface-based CAPE/CIN/LCL/LFC");
+-    let (sbcape, sbcin, lcl, lfc) = in_pool(&pool, || cape_cin(inputs, "sb"));
++    // Thermodynamics: one parcel-lift pass per parcel type. LCL/LFC/EL come from
++    // the "sb" pass, matching the heavy path's `lcl`/`lfc`/`el` default parcel;
++    // the EL is that of the layer the CAPE, CIN and LFC come from.
++    stage("surface-based CAPE/CIN/LCL/LFC/EL");
++    let (sbcape, sbcin, lcl, lfc, el) = in_pool(&pool, || {
++        met::compute_cape_cin_el(
++            inputs.pressure_pa,
++            inputs.temperature_c,
++            inputs.qvapor,
++            inputs.height_agl_m,
++            inputs.psfc_pa,
++            inputs.t2_k,
++            inputs.q2_kgkg,
++            inputs.nx,
++            inputs.ny,
++            inputs.nz,
++            "sb",
++        )
++    });
+     stage("mixed-layer CAPE/CIN");
+     let (mlcape, mlcin, _, ml_lfc) = in_pool(&pool, || cape_cin(inputs, "ml"));
+     stage("most-unstable CAPE/CIN");
+     let (mucape, mucin, _, mu_lfc) = in_pool(&pool, || cape_cin(inputs, "mu"));
+     // CIN is the work needed to lift the parcel to its LFC: missing where the parcel has none.
+-    let cin_plane = |cin: Vec<f64>, lfc: &[f64]| -> Vec<f64> {
+-        cin.into_iter().zip(lfc).map(|(c, &l)| if l.is_nan() { f64::NAN } else { c }).collect()
++    let missing_without_lfc = |values: Vec<f64>, lfc: &[f64]| -> Vec<f64> {
++        values.into_iter().zip(lfc).map(|(v, &l)| if l.is_nan() { f64::NAN } else { v }).collect()
+     };
+-    let sbcin = cin_plane(sbcin, &lfc);
+-    let mlcin = cin_plane(mlcin, &ml_lfc);
+-    let mucin = cin_plane(mucin, &mu_lfc);
+-
+-    stage("equilibrium level");
+-    let el = in_pool(&pool, || compute_el_grid(inputs, cells));
++    let sbcin = missing_without_lfc(sbcin, &lfc);
++    let mlcin = missing_without_lfc(mlcin, &ml_lfc);
++    let mucin = missing_without_lfc(mucin, &mu_lfc);
++    // The EL is missing where the parcel has no LFC, as CIN is.
++    let el = missing_without_lfc(el, &lfc);
+ 
+     if !include_kinematics {
+         stage("wind rotation unavailable; omitting kinematic/composite products");
+@@ -332,76 +344,6 @@ fn shear_pair(inputs: &SevereInputs<'_>) -> (Vec<f64>, Vec<f64>) {
+     (shear1, shear6)
+ }
+ 
+-/// Equilibrium-level height (m AGL) for every column: the parallel port of
+-/// wrf-core `diag::cape::compute_el` (surface-based parcel, 0.0 where the
+-/// column has no EL — the heavy path's convention), built on the public
+-/// `met::thermo::el` + `get_height_at_pres` kernels.
+-fn compute_el_grid(inputs: &SevereInputs<'_>, cells: usize) -> Vec<f64> {
+-    let nz = inputs.nz;
+-    (0..cells)
+-        .into_par_iter()
+-        .map_init(
+-            || {
+-                (
+-                    Vec::with_capacity(nz),
+-                    Vec::with_capacity(nz),
+-                    Vec::with_capacity(nz),
+-                    Vec::with_capacity(nz),
+-                    Vec::with_capacity(nz.saturating_add(1)),
+-                    Vec::with_capacity(nz.saturating_add(1)),
+-                    Vec::with_capacity(nz.saturating_add(1)),
+-                )
+-            },
+-            |(p_prof, t_prof, td_prof, h_prof, mod_p, mod_t, mod_td), ij| {
+-                p_prof.clear();
+-                t_prof.clear();
+-                td_prof.clear();
+-                h_prof.clear();
+-                mod_p.clear();
+-                mod_t.clear();
+-                mod_td.clear();
+-                for k in 0..nz {
+-                    let idx = k * cells + ij;
+-                    let p = inputs.pressure_hpa[idx];
+-                    p_prof.push(p);
+-                    t_prof.push(inputs.temperature_c[idx]);
+-                    td_prof.push(met::dewpoint_from_q(inputs.qvapor[idx], p));
+-                    h_prof.push(inputs.height_agl_m[idx]);
+-                }
+-
+-                // Surface-based parcel from the synthesized 2 m state, same
+-                // normalization as diag::cape::surface_parcel_from_2m.
+-                let psfc_hpa = inputs.psfc_pa[ij] / 100.0;
+-                let t2_c = inputs.t2_k[ij] - 273.15;
+-                let td2_c = met::dewpoint_from_q(inputs.q2_kgkg[ij], psfc_hpa).min(t2_c);
+-
+-                // Profile starting at the parcel: parcel point + every model
+-                // level above it (p < parcel pressure).
+-                mod_p.push(psfc_hpa);
+-                mod_t.push(t2_c);
+-                mod_td.push(td2_c);
+-                for k in 0..nz {
+-                    if p_prof[k] < psfc_hpa {
+-                        mod_p.push(p_prof[k]);
+-                        mod_t.push(t_prof[k]);
+-                        mod_td.push(td_prof[k]);
+-                    }
+-                }
+-
+-                if mod_p.len() < 2 {
+-                    return 0.0;
+-                }
+-                match thermo::el(&mod_p, &mod_t, &mod_td) {
+-                    Some((el_pres, _)) if el_pres > 0.0 => {
+-                        thermo::get_height_at_pres(el_pres, p_prof, h_prof)
+-                    }
+-                    _ => 0.0,
+-                }
+-            },
+-        )
+-        .collect()
+-}
+-
+ /// Narrow a kernel plane to the store's f32 with the same sentinel handling
+ /// as the heavy path's `wrf_process::clean_values` (non-finite, |v| >= 1e30,
+ /// and <= -9998 fill values all become NaN).
+@@ -535,11 +477,8 @@ mod tests {
+     fn supercell_column_produces_positive_severe_suite() {
+         // (p hPa, h m AGL, T C, Td C, u m/s, v m/s), surface first. Winds
+         // veer surface -> 6 km with ~35 m/s of deep shear. The isothermal
+-        // stratosphere above 200 hPa matters: `met::thermo::el` reports an EL
+-        // only where parcel buoyancy actually crosses zero (a column still
+-        // buoyant at its top has no EL and lands the heavy-path 0.0), and
+-        // this surface parcel stays warmer than the environment through the
+-        // tropopause layers below.
++        // stratosphere above 200 hPa gives the parcel's buoyant layer a real
++        // top (its EL) below the top of the column.
+         let column = [
+             (1000.0, 0.0, 30.0, 23.0, -2.0, 2.0),
+             (925.0, 700.0, 24.0, 20.0, 0.0, 8.0),
+@@ -631,6 +570,31 @@ mod tests {
+             let value = first_finite(&fields, slug);
+             assert_eq!(value, 0.0, "{slug} must be zero for a stable column");
+         }
++        // No LFC: the EL is missing, as CIN is (it was 0 m).
++        for slug in ["approx_el", "approx_lfc", "approx_sbcin"] {
++            assert!(field(&fields, slug).values.iter().all(|v| v.is_nan()), "{slug} must be missing without an LFC");
++        }
++    }
++
++    /// The EL is the dominant buoyant layer's, the layer the CAPE, CIN and LFC come from. A shallow cloud under a warm,
++    /// dry layer, with a thin buoyant layer near 300 hPa: the shallow layer holds the most positive area, so the EL is
++    /// its top (about 1.6 km), not the thin layer's top near 10 km that the EL map used to show.
++    #[test]
++    fn the_el_is_the_dominant_layers_not_the_topmost() {
++        let p: [f64; 20] = [1010.0, 1000.0, 975.0, 950.0, 925.0, 900.0, 875.0, 850.0, 825.0, 800.0, 750.0, 700.0, 650.0, 600.0, 550.0, 500.0, 400.0, 300.0, 200.0, 100.0];
++        let t: [f64; 20] = [26.0, 25.2, 23.4, 21.8, 20.2, 18.6, 17.0, 15.4, 20.0, 21.0, 19.0, 16.0, 13.0, 9.5, 5.5, 1.0, -8.0, -28.0, -42.0, -58.0];
++        let td: [f64; 20] = [24.0, 23.5, 22.5, 21.3, 19.9, 18.4, 16.8, 15.2, 0.0, -5.0, -10.0, -14.0, -18.0, -22.0, -26.0, -30.0, -40.0, -50.0, -70.0, -85.0];
++        let column: Vec<(f64, f64, f64, f64, f64, f64)> = (0..p.len())
++            .map(|k| (p[k], 8400.0 * (p[0] / p[k]).ln(), t[k], td[k], 0.0, 5.0 + k as f64))
++            .collect();
++        let grid = grid_from_column(2, 2, &column);
++        let fields = compute(&inputs(&grid), true, &mut |_| {});
++        let lfc = first_finite(&fields, "approx_lfc");
++        let el = first_finite(&fields, "approx_el");
++        let cin = first_finite(&fields, "approx_sbcin");
++        eprintln!("LFC {lfc:.0} m, EL {el:.0} m, CIN {cin:.1} J/kg");
++        assert!(lfc < 1000.0, "the shallow layer's LFC, got {lfc} m");
++        assert!(el > lfc && el < 3000.0, "the shallow layer's EL, got {el} m (LFC {lfc} m)");
+     }
+ 
+     #[test]
+diff --git a/tools/rustwx/crates/rw-wrfbatch/tests/cin_dominant_layer.rs b/tools/rustwx/crates/rw-wrfbatch/tests/cin_dominant_layer.rs
+index 56975b5c..86c68ad9 100644
+--- a/tools/rustwx/crates/rw-wrfbatch/tests/cin_dominant_layer.rs
++++ b/tools/rustwx/crates/rw-wrfbatch/tests/cin_dominant_layer.rs
+@@ -4,7 +4,7 @@
+ //! The columns are the ones sharprs and wx-math test with (vendor/sharprs/src/params/cape.rs,
+ //! vendor/wx-math/src/thermo.rs): ground row first, heights 8400 ln(1013/p) m.
+ 
+-use wrf_core::met::thermo::cape_cin_core;
++use wrf_core::met::thermo::{cape_cin_core, cape_cin_lfc_el_core};
+ 
+ /// (pressure hPa, temperature C, dewpoint C), ground first.
+ type Column = (&'static [f64], &'static [f64], &'static [f64]);
+@@ -64,3 +64,35 @@ fn a_parcel_with_no_lfc_has_no_lfc() {
+     assert_eq!(cin, 0.0, "the routine gives 0 (the maps mark it missing by the missing LFC)");
+     assert!(lfc.is_nan());
+ }
++
++fn lift_el(c: Column) -> (f64, f64, f64, f64, f64) {
++    let (p, t, td) = c;
++    let z: Vec<f64> = p.iter().map(|p| 8400.0 * (1013.0_f64 / p).ln()).collect();
++    let h: Vec<f64> = z[1..].iter().map(|z1| z1 - z[0]).collect();
++    cape_cin_lfc_el_core(&p[1..], &t[1..], &td[1..], &h, p[0], t[0], td[0], "sb", 100.0, 300.0, None)
++}
++
++/// The EL is the dominant layer's, the one the CAPE, CIN and LFC come from: under a thin layer aloft, the shallow
++/// cloud's top, not the thin layer's.
++#[test]
++fn the_el_is_the_dominant_layers() {
++    let (cape, cin, lcl, lfc, el) = lift_el(SHALLOW_WITH_BLIP);
++    eprintln!("shallow: CAPE {cape:.1} CIN {cin:.1} LFC {lfc:.0} m EL {el:.0} m");
++    assert_eq!((cape, cin, lcl, lfc), lift(SHALLOW_WITH_BLIP), "the four values are cape_cin_core's");
++    assert!(el > lfc && el < 3000.0, "the shallow layer's EL, got {el} m (LFC {lfc} m)");
++
++    let (cape, _, _, lfc, el) = lift_el(THIN_UNDER_CAP);
++    eprintln!("deep: CAPE {cape:.1} LFC {lfc:.0} m EL {el:.0} m");
++    assert!(el > 9000.0, "the deep layer is the topmost here, so its EL is the top one, got {el} m");
++}
++
++#[test]
++fn a_parcel_with_no_lfc_has_no_el() {
++    let p: Vec<f64> = vec![1000.0, 950.0, 900.0, 850.0, 800.0, 700.0, 600.0, 500.0, 400.0, 300.0, 200.0, 100.0];
++    let t: Vec<f64> = vec![5.0, 4.0, 5.0, 6.0, 4.0, -2.0, -9.0, -17.0, -27.0, -40.0, -52.0, -60.0];
++    let td: Vec<f64> = vec![-10.0, -12.0, -20.0, -25.0, -28.0, -32.0, -38.0, -45.0, -55.0, -60.0, -70.0, -80.0];
++    let z: Vec<f64> = p.iter().map(|p| 8400.0 * (1013.0_f64 / p).ln()).collect();
++    let h: Vec<f64> = z[1..].iter().map(|z1| z1 - z[0]).collect();
++    let (_, _, _, lfc, el) = cape_cin_lfc_el_core(&p[1..], &t[1..], &td[1..], &h, p[0], t[0], td[0], "sb", 100.0, 300.0, None);
++    assert!(lfc.is_nan() && el.is_nan(), "LFC {lfc} EL {el}");
++}
+diff --git a/tools/rustwx/vendor/crates-io/wrf-core/.cargo-checksum.json b/tools/rustwx/vendor/crates-io/wrf-core/.cargo-checksum.json
+index 1f67956d..1e7ab771 100644
+--- a/tools/rustwx/vendor/crates-io/wrf-core/.cargo-checksum.json
++++ b/tools/rustwx/vendor/crates-io/wrf-core/.cargo-checksum.json
+@@ -1 +1 @@
+-{"files":{"Cargo.toml":"042e3d2766b81cbb3f0ec0c98f570dda241665bfe82f8c84cc3bed406a11e52b","src/classic_netcdf_reader.rs":"29def7fb54c84bf99374afde97296c3bae9ee90000a74e5905fef28d4cdc1978","src/compute.rs":"f117b4a6b7148b9c71820a22ea0be9ff37ccff1830803fd2a85ead848dd4c12a","src/diag/cape.rs":"8edd41bb2e1002dc7f9aa4e5b363dc8cdcefdfce0aad4914bca7d77c594fba27","src/diag/cloud.rs":"9dc420f2d219997653c1af72a2bf469ad2776e1e7a43787ef01abf2a37904b1d","src/diag/ecape.rs":"44aa4511857c7fdc77f6fbaaac139ee18b2445efaa3c23bc5e80a2731c852d3e","src/diag/extra.rs":"bf92d4c7b555deccedb05fa425e0293249327b9c5dfb9697eff68cc9a9151a57","src/diag/helicity.rs":"ed2e68659d9b1591fc3ae51f3cda07d451771eefd77e29f63a60a5a1592dfe97","src/diag/mod.rs":"f7b90100081e969727e676d9f12c556c97cdaaa839eca8c2aa701ede4c0572ea","src/diag/moisture.rs":"80f4ce819ebe50977ba368b36e7ae2e54f8472b064f297662884f4f43e1cd0b1","src/diag/pressure.rs":"47d75e9edd595faceea87ddf7aa8b647979851c8d6272b14148d49c25322e917","src/diag/radar.rs":"0f915ef9050fc93e70253fea841661acf9bf2f1f8948b167297d7193bd7fc679","src/diag/severe.rs":"98476e9aa32889fa46131eb81d1471066ff736b2a11f77de31305c4f0cedccd7","src/diag/srh.rs":"92bae6dd3bc7237e0e124c72bd0c4712531b48dedc0f6c235a0355808d9b372a","src/diag/thermo.rs":"5dc3f0fd2ea6c3e68f201c65ac325b046e7294ffbfd788e3a51f3322ac35b597","src/diag/vorticity.rs":"ce18921ed09112c916aff7429b70181246a82c17f91a18cc6a5b4e996de1b13a","src/diag/wind.rs":"5a55523ac64cf15bb5e32e4e25edd0b5d1ee5c997fd13c61eea17ffdfed11bd7","src/error.rs":"279ba772c5d0ae9b4856efac20574d6e4c89554f2bcf694477f674460f17a082","src/extract.rs":"a138a38c4affbc3e73217a4889fd6c402efb0ee5dfbe8f8ddbcea257cc9ff915","src/file.rs":"66ddde6611ddb2a22a15162e1b8052a5667df5a712137bba5e497a420f6743db","src/grid.rs":"e85509b59fd6cb01e39845f35026720aa33a71f1a5d53058328558b0b4969f8c","src/hdf5_reader.rs":"5b37dcfc595576b8be7f7b40005574553d64a614685adcefc3dbf20967183524","src/lib.rs":"a823a814554f7b5252e88a7dec22fda46bdc43a037f9c52ebd7f8085642828be","src/met/composite.rs":"f06276a782a41936f0adb15f2f95fd8ab4807736f8092533a532cc83646eac87","src/met/dynamics.rs":"547907524ab5fc174f8fefe3603df25320e23923b0da3d50bf35449a9f7a72d0","src/met/mod.rs":"e6c17aa00c3669dfdcec4fa1da6ffa32d088db54f31d4c37112314a086f0e626","src/met/thermo.rs":"249a18f42bb4b31ebb319f70342ec5b9d68059dbcbe5c92c72d9f142ddc76771","src/met/wind.rs":"b16bf17c70b352a5326d5a40e392771acc97014863e18ad4b9e08276a4c1d855","src/multi.rs":"ad83f48854b433b484b86d56a8de992259776113fbf7490ae9261f32de7110b8","src/projection.rs":"fe882551ac2de74ee49ce9e5efd6c89fb749917874b9abc2268e1e00a188b603","src/pure_reader.rs":"29db5412ffdc001b3595690a754c4d7693ec9f1542e9c5376ac1f36d035ea425","src/units.rs":"0036b559904de79a802a1314d7e3f050998cf8709ab3a7897eab8f71c39b7926","src/variables.rs":"e4c3a80cd4c045ae174306b239b83b19d9e62b773b4d3a62ccc323471f8ee743"},"package":null}
+\ No newline at end of file
++{"files":{"Cargo.toml":"042e3d2766b81cbb3f0ec0c98f570dda241665bfe82f8c84cc3bed406a11e52b","src/classic_netcdf_reader.rs":"29def7fb54c84bf99374afde97296c3bae9ee90000a74e5905fef28d4cdc1978","src/compute.rs":"f117b4a6b7148b9c71820a22ea0be9ff37ccff1830803fd2a85ead848dd4c12a","src/diag/cape.rs":"45ff361c10e3e8044cefd46597a49df057d7da7b893c75e2b8a0d8bb8c3caf0d","src/diag/cloud.rs":"9dc420f2d219997653c1af72a2bf469ad2776e1e7a43787ef01abf2a37904b1d","src/diag/ecape.rs":"44aa4511857c7fdc77f6fbaaac139ee18b2445efaa3c23bc5e80a2731c852d3e","src/diag/extra.rs":"bf92d4c7b555deccedb05fa425e0293249327b9c5dfb9697eff68cc9a9151a57","src/diag/helicity.rs":"ed2e68659d9b1591fc3ae51f3cda07d451771eefd77e29f63a60a5a1592dfe97","src/diag/mod.rs":"f7b90100081e969727e676d9f12c556c97cdaaa839eca8c2aa701ede4c0572ea","src/diag/moisture.rs":"80f4ce819ebe50977ba368b36e7ae2e54f8472b064f297662884f4f43e1cd0b1","src/diag/pressure.rs":"47d75e9edd595faceea87ddf7aa8b647979851c8d6272b14148d49c25322e917","src/diag/radar.rs":"0f915ef9050fc93e70253fea841661acf9bf2f1f8948b167297d7193bd7fc679","src/diag/severe.rs":"98476e9aa32889fa46131eb81d1471066ff736b2a11f77de31305c4f0cedccd7","src/diag/srh.rs":"92bae6dd3bc7237e0e124c72bd0c4712531b48dedc0f6c235a0355808d9b372a","src/diag/thermo.rs":"5dc3f0fd2ea6c3e68f201c65ac325b046e7294ffbfd788e3a51f3322ac35b597","src/diag/vorticity.rs":"ce18921ed09112c916aff7429b70181246a82c17f91a18cc6a5b4e996de1b13a","src/diag/wind.rs":"5a55523ac64cf15bb5e32e4e25edd0b5d1ee5c997fd13c61eea17ffdfed11bd7","src/error.rs":"279ba772c5d0ae9b4856efac20574d6e4c89554f2bcf694477f674460f17a082","src/extract.rs":"a138a38c4affbc3e73217a4889fd6c402efb0ee5dfbe8f8ddbcea257cc9ff915","src/file.rs":"66ddde6611ddb2a22a15162e1b8052a5667df5a712137bba5e497a420f6743db","src/grid.rs":"e85509b59fd6cb01e39845f35026720aa33a71f1a5d53058328558b0b4969f8c","src/hdf5_reader.rs":"5b37dcfc595576b8be7f7b40005574553d64a614685adcefc3dbf20967183524","src/lib.rs":"a823a814554f7b5252e88a7dec22fda46bdc43a037f9c52ebd7f8085642828be","src/met/composite.rs":"a9cc17245f3b9ae85d27c62a59c2cbb997484421cba95d2a563f1ecbed6421c0","src/met/dynamics.rs":"547907524ab5fc174f8fefe3603df25320e23923b0da3d50bf35449a9f7a72d0","src/met/mod.rs":"e6c17aa00c3669dfdcec4fa1da6ffa32d088db54f31d4c37112314a086f0e626","src/met/thermo.rs":"eac91e2a583b9f89883bcdaebf2f80884e466e3c6c311de526e52f01ed11b706","src/met/wind.rs":"b16bf17c70b352a5326d5a40e392771acc97014863e18ad4b9e08276a4c1d855","src/multi.rs":"ad83f48854b433b484b86d56a8de992259776113fbf7490ae9261f32de7110b8","src/projection.rs":"fe882551ac2de74ee49ce9e5efd6c89fb749917874b9abc2268e1e00a188b603","src/pure_reader.rs":"29db5412ffdc001b3595690a754c4d7693ec9f1542e9c5376ac1f36d035ea425","src/units.rs":"0036b559904de79a802a1314d7e3f050998cf8709ab3a7897eab8f71c39b7926","src/variables.rs":"e4c3a80cd4c045ae174306b239b83b19d9e62b773b4d3a62ccc323471f8ee743"},"package":null}
+\ No newline at end of file
+diff --git a/tools/rustwx/vendor/crates-io/wrf-core/src/diag/cape.rs b/tools/rustwx/vendor/crates-io/wrf-core/src/diag/cape.rs
+index e7aa8941..7d7d6fb8 100644
+--- a/tools/rustwx/vendor/crates-io/wrf-core/src/diag/cape.rs
++++ b/tools/rustwx/vendor/crates-io/wrf-core/src/diag/cape.rs
+@@ -9,7 +9,7 @@ use crate::compute::ComputeOpts;
+ use crate::error::WrfResult;
+ use crate::file::{SharedField, WrfFile};
+ 
+-const CAPE_STACK_FIELDS: usize = 4;
++const CAPE_STACK_FIELDS: usize = 5;
+ const EFFECTIVE_LAYER_STACK_FIELDS: usize = 6;
+ 
+ fn cape_cache_key(parcel_type: &str, top_m: Option<f64>, lake_interp: Option<f64>) -> String {
+@@ -24,20 +24,20 @@ fn cape_cache_key(parcel_type: &str, top_m: Option<f64>, lake_interp: Option<f64
+     format!("cape_stack_{parcel_type}_{top_m}_{lake_interp}")
+ }
+ 
+-fn pack_cape_stack(cape: &[f64], cin: &[f64], lcl: &[f64], lfc: &[f64]) -> Vec<f64> {
++type CapeFields = (Vec<f64>, Vec<f64>, Vec<f64>, Vec<f64>, Vec<f64>);
++
++fn pack_cape_stack(cape: &[f64], cin: &[f64], lcl: &[f64], lfc: &[f64], el: &[f64]) -> Vec<f64> {
+     let nxy = cape.len();
+     let mut stacked = Vec::with_capacity(CAPE_STACK_FIELDS * nxy);
+     stacked.extend_from_slice(cape);
+     stacked.extend_from_slice(cin);
+     stacked.extend_from_slice(lcl);
+     stacked.extend_from_slice(lfc);
++    stacked.extend_from_slice(el);
+     stacked
+ }
+ 
+-fn unpack_cape_stack(
+-    stacked: &[f64],
+-    nxy: usize,
+-) -> Option<(Vec<f64>, Vec<f64>, Vec<f64>, Vec<f64>)> {
++fn unpack_cape_stack(stacked: &[f64], nxy: usize) -> Option<CapeFields> {
+     if stacked.len() != CAPE_STACK_FIELDS * nxy {
+         return None;
+     }
+@@ -47,6 +47,7 @@ fn unpack_cape_stack(
+         stacked[nxy..2 * nxy].to_vec(),
+         stacked[2 * nxy..3 * nxy].to_vec(),
+         stacked[3 * nxy..4 * nxy].to_vec(),
++        stacked[4 * nxy..5 * nxy].to_vec(),
+     ))
+ }
+ 
+@@ -59,6 +60,19 @@ pub(crate) fn compute_cape_fields(
+     top_m: Option<f64>,
+     lake_interp: Option<f64>,
+ ) -> WrfResult<(Vec<f64>, Vec<f64>, Vec<f64>, Vec<f64>)> {
++    let (cape, cin, lcl, lfc, _) = compute_cape_fields_el(f, t, parcel_type, top_m, lake_interp)?;
++    Ok((cape, cin, lcl, lfc))
++}
++
++/// [`compute_cape_fields`] with a fifth plane: the EL height (m AGL) of the positive layer the CAPE, CIN and LFC come
++/// from (`met::thermo::cape_cin_lfc_el_core`), NaN where the parcel has no LFC.
++pub(crate) fn compute_cape_fields_el(
++    f: &WrfFile,
++    t: usize,
++    parcel_type: &str,
++    top_m: Option<f64>,
++    lake_interp: Option<f64>,
++) -> WrfResult<CapeFields> {
+     let nxy = f.nx * f.ny;
+     let cache_key = cape_cache_key(parcel_type, top_m, lake_interp);
+     if let Some(stacked) = f.cached_field(&cache_key) {
+@@ -90,7 +104,7 @@ pub(crate) fn compute_cape_fields(
+     // internally.  Do NOT pre-convert here.
+     // Use crate::met's grid-parallel CAPE computation if no top_m specified
+     if top_m.is_none() {
+-        let (cape, cin, lcl, lfc) = crate::met::composite::compute_cape_cin(
++        let (cape, cin, lcl, lfc, el) = crate::met::composite::compute_cape_cin_el(
+             &pres,
+             &tc,
+             &qv,
+@@ -103,9 +117,9 @@ pub(crate) fn compute_cape_fields(
+             nz,
+             parcel_type,
+         );
+-        let stacked = pack_cape_stack(&cape, &cin, &lcl, &lfc);
++        let stacked = pack_cape_stack(&cape, &cin, &lcl, &lfc, &el);
+         f.store_cached_field(cache_key, stacked);
+-        return Ok((cape, cin, lcl, lfc));
++        return Ok((cape, cin, lcl, lfc, el));
+     }
+ 
+     // With top_m: use column-by-column cape_cin_core.
+@@ -114,13 +128,15 @@ pub(crate) fn compute_cape_fields(
+     let mut cin = vec![0.0f64; nxy];
+     let mut lcl = vec![0.0f64; nxy];
+     let mut lfc = vec![0.0f64; nxy];
++    let mut el = vec![0.0f64; nxy];
+ 
+     cape.par_iter_mut()
+         .zip(cin.par_iter_mut())
+         .zip(lcl.par_iter_mut())
+         .zip(lfc.par_iter_mut())
++        .zip(el.par_iter_mut())
+         .enumerate()
+-        .for_each(|(ij, (((cape_v, cin_v), lcl_v), lfc_v))| {
++        .for_each(|(ij, ((((cape_v, cin_v), lcl_v), lfc_v), el_v))| {
+             // Extract column profiles -- pass Pa pressure to cape_cin_core
+             // which auto-detects units.
+             let mut p_prof = Vec::with_capacity(nz);
+@@ -144,7 +160,7 @@ pub(crate) fn compute_cape_fields(
+ 
+             // Pass hPa/C -- consistent units so auto-detect doesn't double-convert
+             let (psfc_hpa, t2_c, td2_c) = surface_parcel_from_2m(psfc[ij], t2[ij], q2[ij]);
+-            let (c, ci, l, lf) = crate::met::thermo::cape_cin_core(
++            let (c, ci, l, lf, e) = crate::met::thermo::cape_cin_lfc_el_core(
+                 &p_prof,
+                 &t_prof,
+                 &td_prof,
+@@ -162,11 +178,12 @@ pub(crate) fn compute_cape_fields(
+             *cin_v = ci;
+             *lcl_v = l;
+             *lfc_v = lf;
++            *el_v = e;
+         });
+ 
+-    let stacked = pack_cape_stack(&cape, &cin, &lcl, &lfc);
++    let stacked = pack_cape_stack(&cape, &cin, &lcl, &lfc, &el);
+     f.store_cached_field(cache_key, stacked);
+-    Ok((cape, cin, lcl, lfc))
++    Ok((cape, cin, lcl, lfc, el))
+ }
+ 
+ fn resolve_parcel_type(opts: &ComputeOpts, default: &str) -> String {
+@@ -276,13 +293,14 @@ pub(crate) fn find_effective_inflow_layer(
+     let mut eff_top: Option<usize> = None;
+     let mut mu_cape = 0.0f64;
+     let mut mu_idx: Option<usize> = None;
++    let mut mu_el_h: Option<f64> = None;
+ 
+     for k in 0..p_prof.len() {
+         if p_prof.len() - k < 2 {
+             break;
+         }
+ 
+-        let (cape_k, cin_k, _, _) = crate::met::thermo::cape_cin_core(
++        let (cape_k, cin_k, _, _, el_k) = crate::met::thermo::cape_cin_lfc_el_core(
+             &p_prof[k..],
+             &t_prof[k..],
+             &td_prof[k..],
+@@ -304,33 +322,19 @@ pub(crate) fn find_effective_inflow_layer(
+             if cape_k > mu_cape {
+                 mu_cape = cape_k;
+                 mu_idx = Some(k);
++                // The EL of the layer this parcel's CAPE comes from (its dominant layer).
++                mu_el_h = el_k.is_finite().then_some(el_k);
+             }
+         } else if eff_base.is_some() {
+             break;
+         }
+     }
+ 
+-    let (base_idx, top_idx, mu_idx) = match (eff_base, eff_top, mu_idx) {
+-        (Some(base_idx), Some(top_idx), Some(mu_idx)) => (base_idx, top_idx, mu_idx),
++    let (base_idx, top_idx) = match (eff_base, eff_top, mu_idx) {
++        (Some(base_idx), Some(top_idx), Some(_)) => (base_idx, top_idx),
+         _ => return None,
+     };
+ 
+-    let mu_el_h = if p_prof.len() - mu_idx >= 2 {
+-        crate::met::thermo::el(&p_prof[mu_idx..], &t_prof[mu_idx..], &td_prof[mu_idx..]).and_then(
+-            |(el_pres, _)| {
+-                if el_pres > 0.0 {
+-                    Some(crate::met::thermo::get_height_at_pres(
+-                        el_pres, p_prof, h_prof,
+-                    ))
+-                } else {
+-                    None
+-                }
+-            },
+-        )
+-    } else {
+-        None
+-    };
+-
+     Some(EffectiveLayerColumn {
+         base_idx,
+         base_h: h_prof[base_idx],
+@@ -462,81 +466,22 @@ pub fn compute_lfc(f: &WrfFile, t: usize, opts: &ComputeOpts) -> WrfResult<Vec<f
+     Ok(lfc)
+ }
+ 
++/// The EL height (m AGL) of the parcel's dominant positive layer: the same layer, parcel and surface state as its
++/// CAPE, CIN and LFC maps (`compute_cape_fields_el`). Missing (NaN) where the parcel has no LFC, as CIN is.
+ pub fn compute_el(f: &WrfFile, t: usize, opts: &ComputeOpts) -> WrfResult<Vec<f64>> {
+-    // EL not directly returned by compute_cape_cin, compute column-by-column
+-    let pres_hpa = f.pressure_hpa(t)?;
+-    let tc = f.temperature_c(t)?;
+-    let qv = f.qvapor(t)?;
+-    let h_agl = f.height_agl(t)?;
+-    let psfc_raw = f.psfc(t)?;
+-    let t2_raw = f.t2(t)?;
+-    let q2 = f.q2(t)?;
+-
+-    let nx = f.nx;
+-    let ny = f.ny;
+-    let nz = f.nz;
+-    let nxy = nx * ny;
+     let pt = resolve_parcel_type(opts, "sb");
++    let (_, _, _, lfc, el) = compute_cape_fields_el(f, t, &pt, None, opts.lake_interp)?;
++    Ok(el_plane(el, &lfc))
++}
+ 
+-    let mut el = vec![0.0f64; nxy];
+-    el.par_iter_mut().enumerate().for_each(|(ij, el_v)| {
+-        let mut p_prof = Vec::with_capacity(nz);
+-        let mut t_prof = Vec::with_capacity(nz);
+-        let mut td_prof = Vec::with_capacity(nz);
+-        let mut h_prof = Vec::with_capacity(nz);
+-
+-        for k in 0..nz {
+-            let idx = k * nxy + ij;
+-            p_prof.push(pres_hpa[idx]);
+-            t_prof.push(tc[idx]);
+-            let q = qv[idx].max(1e-10);
+-            let e = q * pres_hpa[idx] / (0.622 + q);
+-            let ln_e = (e / 6.112).max(1e-10).ln();
+-            td_prof.push((243.5 * ln_e) / (17.67 - ln_e));
+-            h_prof.push(h_agl[idx]);
+-        }
+-
+-        // Select parcel based on parcel_type, then build a modified profile
+-        // with the parcel at the base for the el() function.
+-        let (psfc_hpa, t2_c, td2_c) = surface_parcel_from_2m(psfc_raw[ij], t2_raw[ij], q2[ij]);
+-
+-        // Prepend surface data for parcel selection
+-        let mut full_p = vec![psfc_hpa];
+-        let mut full_t = vec![t2_c];
+-        let mut full_td = vec![td2_c];
+-        full_p.extend_from_slice(&p_prof);
+-        full_t.extend_from_slice(&t_prof);
+-        full_td.extend_from_slice(&td_prof);
+-
+-        // Select the parcel based on type
+-        let (p_parcel, t_parcel, td_parcel) = match pt.as_str() {
+-            "ml" => crate::met::thermo::get_mixed_layer_parcel(&full_p, &full_t, &full_td, 100.0),
+-            "mu" => crate::met::thermo::get_most_unstable_parcel(&full_p, &full_t, &full_td, 300.0),
+-            _ => (psfc_hpa, t2_c, td2_c), // "sb"
+-        };
+-
+-        // Build profile starting from the parcel level
+-        let mut mod_p = vec![p_parcel];
+-        let mut mod_t = vec![t_parcel];
+-        let mut mod_td = vec![td_parcel];
+-        for k in 0..p_prof.len() {
+-            if p_prof[k] < p_parcel {
+-                mod_p.push(p_prof[k]);
+-                mod_t.push(t_prof[k]);
+-                mod_td.push(td_prof[k]);
+-            }
+-        }
+-
+-        if mod_p.len() >= 2 {
+-            if let Some((el_pres, _t_el)) = crate::met::thermo::el(&mod_p, &mod_t, &mod_td) {
+-                if el_pres > 0.0 {
+-                    *el_v = crate::met::thermo::get_height_at_pres(el_pres, &p_prof, &h_prof);
+-                }
+-            }
++/// An EL plane as the maps show it: missing (NaN) where the parcel has no LFC.
++fn el_plane(mut el: Vec<f64>, lfc: &[f64]) -> Vec<f64> {
++    for (value, lfc) in el.iter_mut().zip(lfc) {
++        if lfc.is_nan() {
++            *value = f64::NAN;
+         }
+-    });
+-
+-    Ok(el)
++    }
++    el
+ }
+ 
+ /// cape2d: backward-compatible with wrf-python. Returns `[cape, cin, lcl, lfc]` interleaved (4 * nxy).
+@@ -610,7 +555,7 @@ fn compute_cape_fields_custom(
+     parcel_t_c: f64,
+     parcel_td_c: f64,
+     top_m: Option<f64>,
+-) -> WrfResult<(Vec<f64>, Vec<f64>, Vec<f64>, Vec<f64>)> {
++) -> WrfResult<CapeFields> {
+     let pres_hpa = f.pressure_hpa(t)?;
+     let tc = f.temperature_c(t)?;
+     let qv = f.qvapor(t)?;
+@@ -625,13 +570,15 @@ fn compute_cape_fields_custom(
+     let mut cin = vec![0.0f64; nxy];
+     let mut lcl = vec![0.0f64; nxy];
+     let mut lfc = vec![0.0f64; nxy];
++    let mut el = vec![f64::NAN; nxy];
+ 
+     cape.iter_mut()
+         .zip(cin.iter_mut())
+         .zip(lcl.iter_mut())
+         .zip(lfc.iter_mut())
++        .zip(el.iter_mut())
+         .enumerate()
+-        .for_each(|(ij, (((cape_v, cin_v), lcl_v), lfc_v))| {
++        .for_each(|(ij, ((((cape_v, cin_v), lcl_v), lfc_v), el_v))| {
+             let mut p_prof = Vec::with_capacity(nz);
+             let mut t_prof = Vec::with_capacity(nz);
+             let mut td_prof = Vec::with_capacity(nz);
+@@ -669,7 +616,7 @@ fn compute_cape_fields_custom(
+             }
+ 
+             // Use "sb" parcel type with the custom parcel as the surface
+-            let (c, ci, l, lf) = crate::met::thermo::cape_cin_core(
++            let (c, ci, l, lf, e) = crate::met::thermo::cape_cin_lfc_el_core(
+                 &filt_p,
+                 &filt_t,
+                 &filt_td,
+@@ -687,9 +634,10 @@ fn compute_cape_fields_custom(
+             *cin_v = ci;
+             *lcl_v = l;
+             *lfc_v = lf;
++            *el_v = e;
+         });
+ 
+-    Ok((cape, cin, lcl, lfc))
++    Ok((cape, cin, lcl, lfc, el))
+ }
+ 
+ /// Determine whether opts specifies a custom parcel (all three of pressure, temperature,
+@@ -710,7 +658,8 @@ fn resolve_cape_fields(
+         let p = opts.parcel_pressure.unwrap();
+         let tc = opts.parcel_temperature.unwrap();
+         let td = opts.parcel_dewpoint.unwrap();
+-        compute_cape_fields_custom(f, t, p, tc, td, opts.top_m)
++        let (cape, cin, lcl, lfc, _) = compute_cape_fields_custom(f, t, p, tc, td, opts.top_m)?;
++        Ok((cape, cin, lcl, lfc))
+     } else {
+         let pt = resolve_parcel_type(opts, "sb");
+         compute_cape_fields(f, t, &pt, opts.top_m, opts.lake_interp)
+@@ -754,62 +703,11 @@ pub fn compute_lfc_generic(f: &WrfFile, t: usize, opts: &ComputeOpts) -> WrfResu
+ /// custom parcel's temperature and dewpoint as the surface values in the profile.
+ pub fn compute_el_generic(f: &WrfFile, t: usize, opts: &ComputeOpts) -> WrfResult<Vec<f64>> {
+     if has_custom_parcel(opts) {
+-        let parcel_p = opts.parcel_pressure.unwrap();
+-        let parcel_t = opts.parcel_temperature.unwrap();
+-        let parcel_td = opts.parcel_dewpoint.unwrap();
+-
+-        let pres_hpa = f.pressure_hpa(t)?;
+-        let tc = f.temperature_c(t)?;
+-        let qv = f.qvapor(t)?;
+-        let h_agl = f.height_agl(t)?;
+-
+-        let nx = f.nx;
+-        let ny = f.ny;
+-        let nz = f.nz;
+-        let nxy = nx * ny;
+-
+-        let mut el = vec![0.0f64; nxy];
+-        el.iter_mut().enumerate().for_each(|(ij, el_v)| {
+-            let mut p_prof = Vec::with_capacity(nz);
+-            let mut t_prof = Vec::with_capacity(nz);
+-            let mut td_prof = Vec::with_capacity(nz);
+-            let mut h_prof = Vec::with_capacity(nz);
+-
+-            for k in 0..nz {
+-                let idx = k * nxy + ij;
+-                p_prof.push(pres_hpa[idx]);
+-                t_prof.push(tc[idx]);
+-                let q = qv[idx].max(1e-10);
+-                let e = q * pres_hpa[idx] / (0.622 + q);
+-                let ln_e = (e / 6.112).max(1e-10).ln();
+-                td_prof.push((243.5 * ln_e) / (17.67 - ln_e));
+-                h_prof.push(h_agl[idx]);
+-            }
+-
+-            // Build a modified profile starting from the custom parcel level:
+-            // insert the custom parcel at the base and use el() to find the EL.
+-            let mut mod_p = vec![parcel_p];
+-            let mut mod_t = vec![parcel_t];
+-            let mut mod_td = vec![parcel_td];
+-
+-            for k in 0..nz {
+-                if p_prof[k] < parcel_p {
+-                    mod_p.push(p_prof[k]);
+-                    mod_t.push(t_prof[k]);
+-                    mod_td.push(td_prof[k]);
+-                }
+-            }
+-
+-            if mod_p.len() >= 2 {
+-                if let Some((el_pres, _)) = crate::met::thermo::el(&mod_p, &mod_t, &mod_td) {
+-                    if el_pres > 0.0 {
+-                        *el_v = crate::met::thermo::get_height_at_pres(el_pres, &p_prof, &h_prof);
+-                    }
+-                }
+-            }
+-        });
+-
+-        Ok(el)
++        let p = opts.parcel_pressure.unwrap();
++        let tc = opts.parcel_temperature.unwrap();
++        let td = opts.parcel_dewpoint.unwrap();
++        let (_, _, _, lfc, el) = compute_cape_fields_custom(f, t, p, tc, td, None)?;
++        Ok(el_plane(el, &lfc))
+     } else {
+         // Delegate to existing EL function for named parcel types
+         compute_el(f, t, opts)
+@@ -974,12 +872,13 @@ mod tests {
+ 
+     #[test]
+     fn cape_stack_round_trip_preserves_field_order() {
+-        let stacked = pack_cape_stack(&[1.0, 2.0], &[3.0, 4.0], &[5.0, 6.0], &[7.0, 8.0]);
++        let stacked = pack_cape_stack(&[1.0, 2.0], &[3.0, 4.0], &[5.0, 6.0], &[7.0, 8.0], &[9.0, 10.0]);
+         let unpacked = unpack_cape_stack(&stacked, 2).unwrap();
+         assert_eq!(unpacked.0, vec![1.0, 2.0]);
+         assert_eq!(unpacked.1, vec![3.0, 4.0]);
+         assert_eq!(unpacked.2, vec![5.0, 6.0]);
+         assert_eq!(unpacked.3, vec![7.0, 8.0]);
++        assert_eq!(unpacked.4, vec![9.0, 10.0]);
+     }
+ 
+     #[test]
+diff --git a/tools/rustwx/vendor/crates-io/wrf-core/src/met/composite.rs b/tools/rustwx/vendor/crates-io/wrf-core/src/met/composite.rs
+index 4afd3dde..0f7dab52 100644
+--- a/tools/rustwx/vendor/crates-io/wrf-core/src/met/composite.rs
++++ b/tools/rustwx/vendor/crates-io/wrf-core/src/met/composite.rs
+@@ -194,11 +194,32 @@ pub fn compute_cape_cin(
+     nz: usize,
+     parcel_type: &str,
+ ) -> (Vec<f64>, Vec<f64>, Vec<f64>, Vec<f64>) {
++    let (cape, cin, lcl, lfc, _) = compute_cape_cin_el(
++        pressure_3d, temperature_c_3d, qvapor_3d, height_agl_3d, psfc, t2, q2, nx, ny, nz, parcel_type,
++    );
++    (cape, cin, lcl, lfc)
++}
++
++/// [`compute_cape_cin`] with a fifth plane, the EL height (m AGL) of the same positive layer the CAPE, CIN and LFC
++/// are taken from (`metfuncs::cape_cin_lfc_el_core`), NaN where the parcel has no LFC.
++pub fn compute_cape_cin_el(
++    pressure_3d: &[f64],
++    temperature_c_3d: &[f64],
++    qvapor_3d: &[f64],
++    height_agl_3d: &[f64],
++    psfc: &[f64],
++    t2: &[f64],
++    q2: &[f64],
++    nx: usize,
++    ny: usize,
++    nz: usize,
++    parcel_type: &str,
++) -> (Vec<f64>, Vec<f64>, Vec<f64>, Vec<f64>, Vec<f64>) {
+     let n2d = ny * nx;
+     let nxy = n2d;
+     let parcel_type_owned = parcel_type.to_string();
+ 
+-    let results: Vec<(f64, f64, f64, f64)> = (0..n2d)
++    let results: Vec<(f64, f64, f64, f64, f64)> = (0..n2d)
+         .into_par_iter()
+         .map_init(
+             || {
+@@ -237,7 +258,7 @@ pub fn compute_cape_cin(
+                 let t2m_c = t2[idx] - ZEROCNK;
+                 let td2m_c = dewpoint_from_q(q2[idx], psfc_hpa);
+ 
+-                metfuncs::cape_cin_core(
++                metfuncs::cape_cin_lfc_el_core(
+                     p_col,
+                     t_col,
+                     td_col,
+@@ -258,15 +279,17 @@ pub fn compute_cape_cin(
+     let mut cin_2d = Vec::with_capacity(n2d);
+     let mut lcl_2d = Vec::with_capacity(n2d);
+     let mut lfc_2d = Vec::with_capacity(n2d);
++    let mut el_2d = Vec::with_capacity(n2d);
+ 
+-    for (cape, cin, lcl, lfc) in results {
++    for (cape, cin, lcl, lfc, el) in results {
+         cape_2d.push(cape);
+         cin_2d.push(cin);
+         lcl_2d.push(lcl);
+         lfc_2d.push(lfc);
++        el_2d.push(el);
+     }
+ 
+-    (cape_2d, cin_2d, lcl_2d, lfc_2d)
++    (cape_2d, cin_2d, lcl_2d, lfc_2d, el_2d)
+ }
+ 
+ // ---------------------------------------------------------------------------
+diff --git a/tools/rustwx/vendor/crates-io/wrf-core/src/met/thermo.rs b/tools/rustwx/vendor/crates-io/wrf-core/src/met/thermo.rs
+index af816629..430b6a78 100644
+--- a/tools/rustwx/vendor/crates-io/wrf-core/src/met/thermo.rs
++++ b/tools/rustwx/vendor/crates-io/wrf-core/src/met/thermo.rs
+@@ -308,6 +308,28 @@ pub fn cape_cin_core(
+     mu_depth: f64,
+     top_m: Option<f64>,
+ ) -> (f64, f64, f64, f64) {
++    let (cape, cin, h_lcl, h_lfc, _) = cape_cin_lfc_el_core(
++        p_prof, t_prof, td_prof, height_agl, psfc, t2m, td2m, parcel_type, ml_depth, mu_depth, top_m,
++    );
++    (cape, cin, h_lcl, h_lfc)
++}
++
++/// [`cape_cin_core`] with the EL height (m AGL) as a fifth value: the EL of the same positive layer the CAPE, CIN and
++/// LFC are taken from (the dominant layer; with `top_m`, which keeps the totals, the topmost layer's). A layer still
++/// buoyant at the top of the profile ends there. NaN when the parcel has no LFC.
++pub fn cape_cin_lfc_el_core(
++    p_prof: &[f64],
++    t_prof: &[f64],
++    td_prof: &[f64],
++    height_agl: &[f64],
++    psfc: f64,
++    t2m: f64,
++    td2m: f64,
++    parcel_type: &str,
++    ml_depth: f64,
++    mu_depth: f64,
++    top_m: Option<f64>,
++) -> (f64, f64, f64, f64, f64) {
+     // --- 0. Unit Standardization ---
+     let pressure_in_pa = psfc > 2000.0;
+     let temperature_in_k = t2m > 150.0;
+@@ -475,7 +497,7 @@ pub fn cape_cin_core(
+ 
+     // Return zeros if no instability found
+     if !found_positive_layer {
+-        return (0.0, 0.0, h_lcl, f64::NAN);
++        return (0.0, 0.0, h_lcl, f64::NAN, f64::NAN);
+     }
+ 
+     // If LFC is below LCL, set to LCL
+@@ -645,7 +667,8 @@ pub fn cape_cin_core(
+     }
+ 
+     if !per_layer || layers.is_empty() {
+-        return (total_cape, total_cin, h_lcl, h_lfc);
++        let el_h = get_height_at_pres(el_p, &p_prof, &height_agl);
++        return (total_cape, total_cin, h_lcl, h_lfc, el_h);
+     }
+     let mut best = 0;
+     for j in 1..layers.len() {
+@@ -655,7 +678,8 @@ pub fn cape_cin_core(
+     }
+     let cin = if layer_cin[best].is_nan() { neg_run } else { layer_cin[best] };
+     let lfc_h = if best == layers.len() - 1 { h_lfc } else { get_height_at_pres(layers[best].0, &p_prof, &height_agl) };
+-    (layer_cape[best], cin, h_lcl, lfc_h)
++    let el_h = get_height_at_pres(layers[best].1, &p_prof, &height_agl);
++    (layer_cape[best], cin, h_lcl, lfc_h, el_h)
+ }
+ 
+ // =============================================================================

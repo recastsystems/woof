@@ -1,0 +1,57 @@
+{
+  "source": "gpuwm/core/kernels/sfire_ideal_atmos.cu",
+  "source_sha256": "c6f79e84e8202aff09d2f93650ad12f258c812230735f405e27eb603437990fb",
+  "scalar_type": "float",
+  "kernels": [
+    {
+      "name": "sfire_ideal_interp",
+      "tl_name": "sfire_ideal_interp_tl",
+      "ad_name": "sfire_ideal_interp_ad",
+      "args": [
+        {"name": "v", "type": "float", "role": "in", "array_id": 0},
+        {"name": "z", "type": "float", "role": "in", "array_id": 1},
+        {"name": "target", "type": "float", "role": "in", "array_id": 2},
+        {"name": "out", "type": "float", "role": "out"},
+        {"name": "n", "type": "int", "role": "passive_scalar"},
+        {"name": "m", "type": "int", "role": "passive_scalar"}
+      ]
+    },
+    {
+      "name": "sfire_ideal_prepare_sounding",
+      "tl_name": "sfire_ideal_prepare_sounding_tl",
+      "ad_name": "sfire_ideal_prepare_sounding_ad",
+      "args": [
+        {"name": "height", "type": "float", "role": "in", "array_id": 0},
+        {"name": "theta", "type": "float", "role": "in", "array_id": 1},
+        {"name": "qv_gkg", "type": "float", "role": "in", "array_id": 2},
+        {"name": "surface", "type": "float", "role": "in", "array_id": 3},
+        {"name": "pm", "type": "float", "role": "inout", "array_id": 4},
+        {"name": "pd", "type": "float", "role": "inout", "array_id": 5},
+        {"name": "rho", "type": "float", "role": "inout", "array_id": 6},
+        {"name": "qv", "type": "float", "role": "inout", "array_id": 7},
+        {"name": "n", "type": "int", "role": "passive_scalar"},
+        {"name": "dry", "type": "int", "role": "passive_scalar"}
+      ]
+    },
+    {
+      "name": "sfire_ideal_wind",
+      "tl_name": "sfire_ideal_wind_tl",
+      "ad_name": "sfire_ideal_wind_ad",
+      "args": [
+        {"name": "phb", "type": "float", "role": "in", "array_id": 0},
+        {"name": "z", "type": "float", "role": "in", "array_id": 1},
+        {"name": "pm", "type": "float", "role": "in", "array_id": 2},
+        {"name": "wind", "type": "float", "role": "in", "array_id": 3},
+        {"name": "c3h", "type": "float", "role": "in", "array_id": 4},
+        {"name": "c4h", "type": "float", "role": "in", "array_id": 5},
+        {"name": "ptop", "type": "float", "role": "in", "array_id": 6},
+        {"name": "out", "type": "float", "role": "out"},
+        {"name": "nx", "type": "int", "role": "passive_scalar"},
+        {"name": "ny", "type": "int", "role": "passive_scalar"},
+        {"name": "nz", "type": "int", "role": "passive_scalar"},
+        {"name": "n", "type": "int", "role": "passive_scalar"},
+        {"name": "axis", "type": "int", "role": "passive_scalar"}
+      ]
+    }
+  ]
+}

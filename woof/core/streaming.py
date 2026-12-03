@@ -645,13 +645,22 @@ def admit_resident_road(exp, decision=None, *, machine=None, estimate=None,
                 urban_columns=urban_columns, mynn_column_chunk=width)
         from woof.boundary_fields import source_boundary_species
         with preflight.required_mynn_pricing(exp, width, only_given=True):
-            return preflight.estimate_experiment(
+            priced = preflight.estimate_experiment(
                 exp, column_chunk=exp.column_chunk,
                 forcing_intervals=max(1, int(forcing_intervals)),
                 profile=getattr(machine, "device_profile", None),
                 boundary_species=source_boundary_species(source),
                 urban_columns=urban_columns,
                 **preflight.single_card_residue_terms(exp))
+        # The history frame's device snapshot only takes the room the card
+        # leaves (preflight.fit_history_snapshot), as the `woof go` gate and
+        # admission_estimate price it.  Priced whole here, the 790 x 630 x 49
+        # HRRR suite was refused on a 32 GB card at 31.91 GiB right after the
+        # gate admitted it at 30.03 (RTX 5090, 26 Nov).  Only the snapshot is
+        # fitted: every other term keeps this door's own pricing.
+        if getattr(priced, "history_snapshot_bytes", 0):
+            priced = preflight.fit_history_snapshot(priced, int(machine.vram_bytes))
+        return priced
 
     free = int(machine.vram_bytes)
     narrowed = False
@@ -1811,7 +1820,12 @@ def streamed_envelope(cfg, options: "StreamingOptions | None" = None, *,
     terms = dict(fp.terms(window_cells, nbuffers, window_shape))
     terms["host/store_bytes"] = int(store)
     terms["host/arena_bytes"] = int(arena)
-    terms["host/pinned_bytes"] = int(store + arena)
+    # Each part rounded on its own, as StreamedEnvelope.pinned_bytes sums
+    # them: rounding the float sum could land a byte above that figure, so
+    # the document's pinned term and host total disagreed with its own
+    # pinned_bytes by one byte.
+    pinned = int(store) + int(arena)
+    terms["host/pinned_bytes"] = pinned
     boundary = _boundary_series_host_bytes(
         cfg, forcing_interval_seconds, forcing_intervals, source=source)
     terms["host/boundary_table_bytes"] = int(boundary)
@@ -1821,7 +1835,7 @@ def streamed_envelope(cfg, options: "StreamingOptions | None" = None, *,
     ntiles, redundancy = tiling_shape(cfg, tile_nx, tile_ny, halo)
     return StreamedEnvelope(
         vram_bytes=int(vram), store_bytes=int(store), arena_bytes=int(arena),
-        host_bytes=int(store + arena) + int(boundary),
+        host_bytes=pinned + int(boundary),
         boundary_table_bytes=int(boundary),
         host_budget_bytes=(None if host_total is None
                            else int(host_total * autoplan.PINNED_FRACTION)),
@@ -9292,12 +9306,16 @@ def defer_step_health(stepper, state, cfg, *, boundary_width: int,
              | (cp.logical_not(cp.isfinite(record[5])).astype(cp.uint32) << 1))
 
     def refuse(bits):
+        from woof.core.health import StepStabilityError
         detail = ("a non-finite state" if bits & 1 else
                   "a non-finite vertical Courant number: a model layer's "
                   "live thickness is non-positive or non-finite")
-        raise RuntimeError(
+        # Typed, so the nested health recovery sees it (jacobbieker/woof#115).
+        raise StepStabilityError(
             f"d{grid_id:02d} integration produced {detail} by model step "
-            f"{step_count}" + health_ledger.deferred_note())
+            f"{step_count}" + health_ledger.deferred_note(),
+            grid_id=grid_id, step=step_count,
+            variable="u/w/theta'" if bits & 1 else "vertical Courant number")
 
     ledger.record(f"d{grid_id:02d}.integration", flags.reshape(1), refuse)
     return True

@@ -178,7 +178,11 @@ def test_producer_identity_is_the_installed_distribution():
     assert identity["distribution"] == woof.DISTRIBUTION_NAME
     assert identity["version"] == woof.__version__
     from woof.io.restart import RESTART_FORMAT_VERSION
-    assert identity["restart_format_version"] == str(RESTART_FORMAT_VERSION) == "6"
+    # v7 since 0e21ecf29a (the independent MF_VX_INV words); a v6 file is
+    # refused by name (RETIRED_RESTART_FORMAT_VERSIONS), not misread.
+    assert identity["restart_format_version"] == str(RESTART_FORMAT_VERSION) == "7"
+    from woof.io.restart import RETIRED_RESTART_FORMAT_VERSIONS
+    assert 6 in RETIRED_RESTART_FORMAT_VERSIONS
 
 
 # ---------------------------------------------------------------------------

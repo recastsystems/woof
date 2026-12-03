@@ -63,7 +63,7 @@ pub const USAGE: &str = "usage: gpuwm_mapped_engine {decode|compose|inspect} \
 /// The port is arriving in stages, so "which paths does the engine
 /// decode?" is a question about the binary in hand, not about the
 /// release notes.  gpuwm routes a bare run on the answer, and its
-/// `ENGINE_CAPABILITIES` table is checked against this output, so a
+/// `ENGINE_CAPABILITIES` table is checked against this output — so a
 /// build that gains `compose` is picked up by the route the moment it
 /// says so here, and a table that drifts from the binary fails a test
 /// instead of misrouting a user.
@@ -250,7 +250,7 @@ pub fn read_input_list(path: &str) -> Result<Vec<String>> {
         // Verbatim, exactly as Python's `read_input_list` takes it: a line
         // is skipped when it is whitespace-only, and otherwise used AS
         // WRITTEN.  Trimming the surviving lines would be a divergence, not
-        // a courtesy: the path is caller data, and the two engines must
+        // a courtesy — the path is caller data, and the two engines must
         // open the same bytes.  (Both refuse identically on a list written
         // with a UTF-8 BOM, because both keep the BOM on the first line.)
         if line.trim().is_empty() {
@@ -341,7 +341,7 @@ pub fn verify_input_manifest(
 /// `mapped_composition._verify_manifest`, as far as the engine can see it.
 ///
 /// The composition manifest is a DIFFERENT document from the decode
-/// manifest above: schema `gpuwm-mapped-composition-inputs-v1`, with the
+/// manifest above — schema `gpuwm-mapped-composition-inputs-v1`, with the
 /// mapping and the composition both sealed, the primary inventory in
 /// `primary_files`, and one row (or one list of rows) per declared
 /// supplement, provenance and decoder role.  `_compose_through_engine`
@@ -352,7 +352,7 @@ pub fn verify_input_manifest(
 /// checked: the manifest's own digest, the two contract digests against
 /// the bytes this run loaded, and every named file's size and sha256
 /// against the bytes this run is about to read.  The `path` strings are
-/// deliberately not compared: they are written RELATIVE to the manifest
+/// deliberately not compared — they are written RELATIVE to the manifest
 /// directory, and resolving them for comparison would canonicalize on
 /// Windows and prepend the `\\?\` verbatim prefix this engine never
 /// applies.  Python owns the path-equality half of the check and runs it
@@ -1981,8 +1981,8 @@ fn carve(collection: &mut DecodedCollection, key: &crate::assemble::TimeKey) -> 
 ///   * there is no grid DECLARATION cross-check.  A GRIB1 mapping declares
 ///     `embedded_grid`; the lambert declaration path is GRIB2-only.
 ///
-/// Objects are decoded one at a time, in input-list order (the messages
-/// inside one object are what the work is parallel over) so record
+/// Objects are decoded one at a time, in input-list order — the messages
+/// inside one object are what the work is parallel over — so record
 /// provenance (`<path>:<index>`) and the first refusal are the serial
 /// engine's by construction.
 fn decode_grib1_collection(
@@ -2018,7 +2018,7 @@ fn decode_grib1_collection(
 /// split is what keeps the progress stream identical under threads.
 enum FileOutcome {
     /// Failed at read, codec staging, envelope hygiene, parse or
-    /// selection, before anything was announced for this object.
+    /// selection — before anything was announced for this object.
     Unopened(Refusal),
     /// Inventoried.  The records either decoded or refused.
     Inventoried {

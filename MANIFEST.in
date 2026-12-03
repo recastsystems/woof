@@ -46,10 +46,17 @@
 prune recast-woof-data
 prune gpuwm-kernels
 prune gpuwm-kernels-startup
-# The native oracle fixtures (tests/data/oracles, 374 MB) stay in the
-# repository and out of the sdist: carried, the 3.0.0 sdist measured
-# 251,012,258 B against PyPI's 100,000,000 B per-file cap (SIZE-01).
-prune tests/data/oracles
+# The test suite stays in the repository and out of the sdist.  setuptools'
+# default file set sweeps `tests/test*.py` and nothing else under tests/, so
+# the 3.0.8 candidate's sdist carried 3,304 test files without the
+# tests/conftest.py, tests/data, tests/fixtures and tools/battery they import
+# and read: no test that imports conftest collected from it.  Carrying what
+# they need does not fit: tests/data is 763 MB (its native oracle fixtures
+# alone are 374 MB; carried, the 3.0.0 sdist measured 251,012,258 B against
+# PyPI's 100,000,000 B per-file cap, SIZE-01) beside an 88 MB sdist.  The
+# suite is run from a clone of the public repository.
+# tests/test_sdist_carries_no_tests.py measures it.
+prune tests
 
 # The staged Rust artifacts are wheel payload, and a SOURCE
 # distribution has no business carrying one platform's executables.
@@ -80,22 +87,6 @@ prune tilestream/skeptic
 # both.
 recursive-exclude tilestream test_*.py skeptic_*.py
 
-# RELEASE-EXCLUDE.txt drops this test with the campaign harness it drives
-# (tools/n5s/**) from the public tree, but that manifest governs the
-# snapshot builders only and `python -m build` never read it: the 2.7.0
-# candidate's sdist carried the test without the harness it imports.  Named
-# here so the sdist and the public tree agree; the harness itself is not a
-# package in `packages.find` and never reached either artifact.
-exclude tests/test_n5s_toolchain.py
-# The branch-dispositions gate is development bookkeeping and RELEASE-EXCLUDE.txt
-# drops it from the public tree, so the sdist drops it too.
-exclude tests/test_branch_dispositions.py
-# The tests c358db8e5 dropped from the public tree with the 2.8.9
-# speed-lane bench harness (tools/bench/**) they import; the sdist drops
-# them too, or it carries tests without the harness they drive.
-exclude tests/test_regional_packing_bench.py
-exclude tests/test_timeline_qualification.py
-
 # Files the export drops from the public tree are named only in
 # RELEASE-EXCLUDE.txt (which the export also drops): setup.py filters them out
 # of every sdist and wheel built from any tree, so this public file names none.
@@ -123,6 +114,27 @@ include docs/ADAPTIVE-TIMESTEP.md docs/AUTOMATIC-STREAMING-SEARCH.md
 include docs/ENSEMBLE_PROVIDERS.md docs/SFIRE-IDEAL.md docs/SFIRE-STATIC.md
 include docs/adapt-validation-contract.md docs/arbitrary-verified-adapters.md
 include docs/amd-backend.md docs/rocm-license-audit.json
+include docs/ad.md
+# The pages the release note and the README send readers to (tests/test_sdist_carries_named_docs.py).
+include docs/adjoint.md docs/adjoint-exact-against-held.md docs/ad-torch.md docs/gfs-v17.md docs/samf-ccpp.md
+include docs/adjoint-five-tests.md docs/adjoint-linear-window.md
+include docs/PHYSICS-PARAMETERS.md
+# Every page the README, the CHANGELOG or the package's own text (a refusal, a
+# help line, a doctor finding, a registry row) sends a reader to, so a link
+# followed inside the unpacked source finds its page.  The 3.0.8 candidate's
+# sdist carried neither the CHANGELOG nor 27 more pages those three name, among
+# them the NetCDF format contract `woof doctor` and `woof adapt` cite and the
+# pages the `--storm-nests` and `--smoke-radiation` help lines name.
+# tests/test_sdist_carries_referenced_docs.py walks all three sources.
+include CHANGELOG.md PROVENANCE.md PERF-SURVEY.md tools/arwen-tui/README.md
+include docs/release-1.9-assembly-notes.md
+include docs/SNOW-PAPERS.md docs/analysis-bundle-wrf.md docs/background-contract.md
+include docs/cumulus-bmj.md docs/cumulus-cu6.md docs/cumulus-cu99.md docs/cumulus-osas.md
+include docs/dev/GUI-API.md docs/dynamics-options.md docs/intermediate-format.md
+include docs/les/ATTEMPT1-EXPECTATIONS.md docs/les/ATTEMPT1-INGEST-FINDING.md docs/microphysics-retiming.md
+include docs/native-mapped-source-authoring.md docs/obs-goes-cwp-operator-spec.md docs/physics/pxsfclay.md
+include docs/rrtmg-controls-proof.md docs/shallow-wrf471.md docs/solar-products.md docs/storm-nests.md
+include docs/wdm6_oracle_known_deltas.md docs/wind-farms.md docs/wrf_ruc_runtime_admission.md
 include tools/amd_qualification.sh
 include docs/benchmark.md docs/cells.md docs/cumulus-new-tiedtke.md
 include docs/public-cumulus-aerosol.md docs/cumulus-mskf.md docs/mp40-aerosol-status.md
@@ -140,14 +152,18 @@ recursive-include docs/integration-kit *.md *.json *.py
 # Machine-readable evidence linked by the README measurement page.
 include docs/public/receipts/readme-292-measurements.json
 
-# The exported test runner requires its declared gate manifest.
-include tools/battery/must_run_gates.txt
+# Recast WOOF's own pages a reader is sent to: the README links FAMILY.md and names WOOF-HEX-A's manual under
+# components/hex/, and the folded woof.hex's refusals and help lines name hex's pages (docs/<page>.md in hex's
+# own layout, components/hex/docs/<page>.md here).  Without these lines the 1.2.0 sdist carried none of them.
+# tests/test_sdist_carries_referenced_docs.py walks all three.
+include FAMILY.md components/hex/README.md
+recursive-include components/hex/docs *.md
 
 # 3.0.0 verification oracles (woof.data_assets.VERIFY_ORACLE_TREES).  pyproject's
 # exclude-package-data keeps them out of the woof wheel, and setuptools applies
 # that to the source archive too; these lines keep them IN it, as through 2.9.x,
-# because the archive is the whole source: the in-tree tests and the Rust
-# crates that embed oracle columns read them from woof/data.  A wheel built
+# because the archive carries the package's whole gpuwm/ tree: the repository's
+# tests and the Rust crates that embed oracle columns read them from woof/data.  A wheel built
 # from this archive still leaves them out (exclude-package-data applies there).
 # tests/test_package_data_coverage.py pins these lines to the tuple.
 recursive-include woof/data/fogdes/oracle *
@@ -155,6 +171,7 @@ recursive-include woof/data/gbmpbl/oracle *
 recursive-include woof/data/gecros/oracle *
 recursive-include woof/data/gfs_pbl/oracle *
 recursive-include woof/data/keps/oracle *
+recursive-include woof/data/keps/wrf471 *
 recursive-include woof/data/lake/oracle *
 recursive-include woof/data/mrf/oracle *
 recursive-include woof/data/mynn/oracle *

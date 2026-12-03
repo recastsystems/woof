@@ -1,4 +1,5 @@
 pub mod advisory;
+pub mod bare_frame;
 pub mod chrome_plan;
 mod color;
 mod colorbar;
@@ -25,6 +26,7 @@ mod rasterize_cuda;
 mod render;
 mod request;
 mod text;
+pub mod sink;
 pub mod theme;
 pub mod weather;
 
@@ -112,6 +114,7 @@ use crate::render::{
     trim_vertical_canvas_whitespace,
 };
 pub use crate::text::{format_tick, format_tick_labels};
+pub use crate::render::{MarkRules, contour_extrema_candidates, mark_rules};
 // The text primitives a SHEET of finished panels writes its shared header
 // with (`rw_compare`): the same font owner and the same pixel sizes the
 // panels' own titles use, so a header band does not bring a second face.
@@ -644,7 +647,20 @@ impl RustRenderer {
         {
             return outcome;
         }
-        self.save_drawn_png(request, output_path.as_ref(), png_options, plot_style)
+        // A bare frame (`bare_frame.rs`): the product's filled field alone on a latitude-longitude box, for a globe
+        // or a web map. With none installed this is one uncontended lock and the map is drawn as always.
+        if let Some(outcome) =
+            bare_frame::intercept(request, output_path.as_ref(), png_options, plot_style)
+        {
+            return outcome;
+        }
+        // A second output (data tiles, `sink.rs`) is handed the same finished request and the band
+        // list the PNG is coloured with. With no sink installed this is one atomic load.
+        if let Some(timing) = sink::intercept(request, output_path.as_ref(), plot_style) {
+            return Ok(timing);
+        }
+        // The highs and lows the picture draws go to the sink as well (`sink::around_png`).
+        sink::around_png(request, output_path.as_ref(), || self.save_drawn_png(request, output_path.as_ref(), png_options, plot_style))
     }
 
     /// Draw `request` and write it to `output_path`: the save path with no
@@ -987,6 +1003,9 @@ pub fn save_rgba_png_profile_with_options<P: AsRef<Path>>(
     png_options: &PngWriteOptions,
 ) -> Result<RenderSaveTiming, RustwxRenderError> {
     if let Some(refusal) = difference::refuse_composed(output_path.as_ref()) {
+        return Err(refusal);
+    }
+    if let Some(refusal) = bare_frame::refuse_composed(output_path.as_ref()) {
         return Err(refusal);
     }
     let total_start = Instant::now();
@@ -1399,7 +1418,7 @@ fn with_render_state_profile_with_style<T>(
 }
 
 /// Build the exact [`LeveledColormap`] the rasterizer uses for `scale` under
-/// `options`: the same function the PNG render path calls, exposed so
+/// `options` — the same function the PNG render path calls, exposed so
 /// external viewers (e.g. the egui data viewer) can color values with
 /// literally `cmap.map(value)` and stay bit-identical to the plot output.
 ///
@@ -1420,7 +1439,7 @@ pub fn build_colormap(scale: &ColorScale, options: ColormapBuildOptions) -> Leve
 }
 
 /// The colorbar tick VALUES the PNG renderer would label for `cmap` with the
-/// request's `cbar_tick_step`: the same `pick_ticks` over the same legend
+/// request's `cbar_tick_step` — the same `pick_ticks` over the same legend
 /// levels the production colorbar uses, or for a category colormap the
 /// code at the centre of every band. Label the whole set with
 /// [`format_tick_labels`] and position each value at [`legend_tick_rel`] to

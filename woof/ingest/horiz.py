@@ -2573,8 +2573,9 @@ def interpolate_era5_to_lambert(snapshot: Era5Snapshot, grid: ProjectedGrid, *,
         # the WPS-parity donor set is the binarized flag, not the fraction.
         source_land = source_landsea > 0.5
         # ... and the fraction ungrib threw away, kept for the second-chance
-        # land pass below.  Any cell the source says is PART land can carry a
-        # land surface state; ECMWF's IFS integrates a land tile there.
+        # land pass below of the skin and snow fields.  Soil takes none: a
+        # cell at fraction <= 0.5 carries the ocean's soil state (see the
+        # masked chain call below).
         source_partial_land = source_landsea > 0.0
     if target_landmask is None:
         if source_land is None:
@@ -2719,6 +2720,7 @@ def interpolate_era5_to_lambert(snapshot: Era5Snapshot, grid: ProjectedGrid, *,
                         "LANDSEA is required to interpolate masked fields")
                 source_land_host = _as_host_bool(source_land)
                 partial_land_host = _as_host_bool(source_partial_land)
+                no_partial_land_host = np.zeros_like(partial_land_host)
                 target_land_host = _as_host_bool(target_land)
                 if name in _MATCH_SURFACE_FIELDS:
                     chain = _WPS_FULL_CHAIN
@@ -2808,9 +2810,19 @@ def interpolate_era5_to_lambert(snapshot: Era5Snapshot, grid: ProjectedGrid, *,
                     water_temperature_statics,
                     whole_source_search=inland_water_search)
                           if mode == "skin" else None)
+                # Soil takes no fractional donor: WPS parity (ungrib
+                # make_zero_or_one, rrpr.F:869-876, and metgrid searches only
+                # the cells left land). An ECMWF cell at land fraction <= 0.5
+                # holds the ocean's soil state, not a land one: ARCO ERA5
+                # 2026-09-27 18Z has top-layer soil water 0.0000 at the median
+                # of every fraction bin up to 0.3, Marianas and Philippines.
+                # Taken here, it started Kiritimati at 0.000 from a 0.003 cell
+                # 300 km away. With no binarized land, island_soil_columns
+                # builds the column (skin temperature, field capacity).
                 called = native.wps_masked_chain(
                     layers, donors,
-                    None if mode == "plain" else partial_land_host,
+                    None if mode == "plain" else (
+                        no_partial_land_host if soil else partial_land_host),
                     target_y, target_x, targets, chain, mode=mode,
                     fill_value=np.nan if soil else fill,
                     physical_range=bounds, workers=chain_workers,

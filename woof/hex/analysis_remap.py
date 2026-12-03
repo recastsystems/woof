@@ -9,6 +9,10 @@ The analysis remap as a hexcore function: the conservative horizontal map
 (``woof.hex.moving_vertical``) and the atmosphere reconstruction on the target
 Jacobian (``woof.hex.moving_state``), the same operators the moving nest uses.
 It moves an analysis (or any native hex state) onto a regional or finer mesh.
+The vertical setting is named (``--height-remap``, ``moving_vertical.HEIGHT_REMAPS``):
+``absolute`` by default, the moving nest's own; ``terrain`` keeps the previous
+stretched columns. The receipt's ``surface_pressure_step`` says how far each
+moved column's surface pressure stands from its source's, and where.
 
 The target may be a covered regional subset. This is initialization, not a
 lateral-boundary generator. The target template supplies terrain, reference
@@ -255,7 +259,8 @@ def transfer(args):
         state, saved = source.state, source.saved_diagnostics
         receipt = dict(identity_geometry=True, momentum='native carriers copied without reconstruction')
     else:
-        state, saved, receipt = remap(source, target, sg, tg, args.operator, species)
+        state, saved, receipt = remap(source, target, sg, tg, args.operator, species,
+                                      height=getattr(args, 'height_remap', None))
     values = native_fields(state, saved, target.vertical, species)
     if construct:
         values.update(rho_base=target.reference.rho_base, theta_base=base_theta)
@@ -265,8 +270,12 @@ def transfer(args):
         write_fields(d, values)
         if construct:
             receipt['surface_transfer'] = carry_surface(source_file, d, source, target, sg, tg, args.operator, state)
+            diagnosed = ['surface_pressure', 'precipw']
+        else:
+            diagnosed = write_surface_diagnostics(d, vapour_first(state, species), target.vertical)
+        receipt['surface_diagnostics_written'] = diagnosed
         valid_time = stamp_analysis_time(d, source_file)
-        retained = sorted(set(d.variables) - set(values) - {'Time', 'xtime', 'initial_time'})
+        retained = sorted(set(d.variables) - set(values) - set(diagnosed) - {'Time', 'xtime', 'initial_time'})
         d.setncattr('da_parent_analysis_sha256', digest(args.analysis))
         d.setncattr('da_transfer_method', 'hex conservative physical-height mass and Cartesian momentum')
         d.setncattr('da_transfer_qualification', 'initialization experiment; no forecast or lateral-boundary proof')
@@ -294,21 +303,91 @@ def transfer(args):
     return receipt
 
 
-def remap(source, target, sg, tg, operator, species):
-    from woof.hex.moving_vertical import HeightConservativeMap
+def source_exner(state, vertical):
+    """The source's dry Exner function (MPAS's own, ``driver._pressure_exner``) for the sub-ground extension."""
+    from woof.hex.driver import _pressure_exner
+    return _pressure_exner(state, vertical, rgas=287., cp=1004.5, reference_pressure=1e5)[1]
+
+
+def remap(source, target, sg, tg, operator, species, *, height=None):
+    """Move the source state onto the target mesh.  ``height`` names the vertical setting
+    (``woof.hex.moving_vertical.HEIGHT_REMAPS``; None is the default, ``absolute``).
+
+    Under an absolute-height setting the payload carries the source's Exner function, so the remap
+    (``moving_state.remap_atmosphere``) gives the map each donor's hydrostatic extension below its
+    ground: a target column whose ground lies below its donors' takes the air between the two grounds
+    as the donors' own lowest layer continued downward, not stretched columns.
+    """
+    from woof.hex.moving_vertical import HeightConservativeMap, height_remap_options
     from woof.hex.moving_state import remap_atmosphere
+    options = height_remap_options(height)
     weights = horizontal_map(source, target, sg, tg, operator)
     weights = HeightConservativeMap(weights, source.vertical.zgrid, target.vertical.zgrid,
-                                   source.vertical.dzw, target.vertical.dzw,
-                                   endpoint_alignment=True)
+                                   source.vertical.dzw, target.vertical.dzw, **options)
     payload = dict(state={name: getattr(source.state, name) for name in
                           ('rho', 'rho_theta', 'rho_u', 'rho_w', 'scalars')},
                    vertical=source.vertical, scalar_names=species, time_seconds=0.0)
     payload['state'].update(normal_velocity=source.saved_diagnostics.normal_velocity,
                             vertical_velocity=source.saved_diagnostics.vertical_velocity)
-    return remap_atmosphere(payload, weights, source_mesh=source.mesh,
-                                            target_prepared=target, config=None,
-                                            balance_continuity=bool(target.mesh.is_regional))
+    if not options['endpoint_alignment']:
+        payload['state']['exner'] = source_exner(source.state, source.vertical)
+    state, saved, receipt = remap_atmosphere(payload, weights, source_mesh=source.mesh,
+                                             target_prepared=target, config=None,
+                                             balance_continuity=bool(target.mesh.is_regional))
+    receipt = dict(receipt, height_remap=dict(name=height or 'absolute', **options,
+                                              below_ground_extension=weights.below_ground is not None))
+    receipt['surface_pressure_step'] = surface_pressure_step(source, target, weights.horizontal, state, species)
+    return state, saved, receipt
+
+
+def surface_pressure_step(source, target, horizontal, state, species, *, worst=5):
+    """How far the moved state's surface pressure stands from the source's, carried to the target ground.
+
+    Each target cell's expected surface pressure is the overlap-area mean of its donors' surface
+    pressures, each moved hydrostatically from its own ground to the target's at the target's
+    lowest-layer virtual temperature: ``p * exp(-g * dz / (R * Tv))``.  (Moving the area-mean pressure
+    by the change of the area-mean ground instead misreads a steep coarse cell, whose donors' grounds
+    differ by kilometres, by several hPa: the mean of exponentials is not the exponential of the mean.)
+    Both surface pressures are the engine's own (``atmospheric_surface_diagnostics``, MPAS_to_physics).
+    The step is what a forecast started from the moved state must shed as gravity waves in its first
+    minutes; ``mean_ground`` gives the area-mean form for comparison.
+    """
+    before, _ = atmospheric_surface_diagnostics(vapour_first(source.state, species), source.vertical)
+    after, _ = atmospheric_surface_diagnostics(vapour_first(state, species), target.vertical)
+    exner = source_exner(state, target.vertical)[0].astype(np.float64)
+    virtual = (state.rho_theta[0].astype(np.float64) / state.rho[0]) * exner
+    ground = np.asarray(target.vertical.zgrid, dtype=np.float64)[0]
+    donor_ground = np.asarray(source.vertical.zgrid, dtype=np.float64)[0]
+    rise = ground - horizontal.intensive(donor_ground)
+    pairs = horizontal.overlap.tocoo()
+    rows, cols, areas = pairs.row, pairs.col, pairs.data
+    moved = before.astype(np.float64)[cols] * np.exp(-9.80616 * (ground[rows] - donor_ground[cols]) / (287. * virtual[rows]))
+    covered = np.bincount(rows, weights=areas, minlength=len(ground))
+    expected = np.bincount(rows, weights=areas * moved, minlength=len(ground)) / np.where(covered > 0, covered, 1.)
+    mean_ground = horizontal.intensive(before.astype(np.float64)) * np.exp(-9.80616 * rise / (287. * virtual))
+    step = (after.astype(np.float64) - expected) / 100.
+    size = np.abs(step)
+    mean_ground_step = np.abs(after.astype(np.float64) - mean_ground) / 100.
+    arrays = getattr(target.mesh, 'arrays', {})
+    lat, lon = (np.degrees(np.asarray(arrays[name], dtype=np.float64)) if name in arrays else None
+                for name in ('latCell', 'lonCell'))
+    spread = np.zeros(len(ground))
+    np.maximum.at(spread, rows, np.abs(ground[rows] - donor_ground[cols]))
+    worst_rows = []
+    for cell in np.argsort(-size)[:worst]:
+        row = dict(cell=int(cell), step_hpa=round(float(step[cell]), 3), ground_rise_m=round(float(rise[cell]), 1),
+                   ground_m=round(float(ground[cell]), 1), donor_ground_offset_max_m=round(float(spread[cell]), 1))
+        if lat is not None:
+            row.update(lat=round(float(lat[cell]), 3), lon=round(float((lon[cell] + 180.) % 360. - 180.), 3))
+        worst_rows.append(row)
+    return dict(rms_hpa=float(np.sqrt(np.mean(step ** 2))), p99_hpa=float(np.percentile(size, 99.)),
+                max_hpa=float(size.max()), worst=worst_rows,
+                mean_ground=dict(rms_hpa=float(np.sqrt(np.mean(mean_ground_step ** 2))),
+                                 p99_hpa=float(np.percentile(mean_ground_step, 99.)),
+                                 max_hpa=float(mean_ground_step.max())),
+                method='target EOS surface pressure minus the overlap-area mean of the donors\' surface pressures, '
+                       'each moved hydrostatically from its ground to the target ground at the target lowest-layer '
+                       'virtual temperature')
 
 
 def horizontal_map(source, target, sg, tg, operator):
@@ -348,6 +427,33 @@ def atmospheric_surface_diagnostics(state, vertical):
     vapor = np.sum(state.rho.astype(np.float64) * state.scalars[0] *
                    np.asarray(vertical.dzw)[:, None], axis=0).astype(f)
     return surface, vapor
+
+
+def vapour_first(state, species):
+    """The state with water vapour as its only scalar, as ``atmospheric_surface_diagnostics`` reads it."""
+    index = tuple(species).index('qv')
+    return SimpleNamespace(rho=state.rho, rho_theta=state.rho_theta, scalars=state.scalars[index:index + 1])
+
+
+def write_surface_diagnostics(dataset, state, vertical):
+    """Write the moved state's own surface pressure and precipitable water over the template's.
+
+    THE BREAKAGE: an initialized template kept its own ``surface_pressure`` and ``precipw`` (the target's
+    cold start, hours away from the moved state), so the forecast's first frame published the template's
+    surface pressure and a map or a tendency read from it showed the template, not the start.  Returns the
+    names written (a template without one keeps none)."""
+    pressure, vapour = atmospheric_surface_diagnostics(state, vertical)
+    written = []
+    for name, value in (('surface_pressure', pressure), ('precipw', vapour)):
+        if name not in dataset.variables:
+            continue
+        variable = dataset[name]
+        if tuple(d for d in variable.dimensions if d != 'Time') != ('nCells',):
+            raise ValueError(f'{name}: unsupported dimensions {variable.dimensions}')
+        key = tuple(0 if d == 'Time' else slice(None) for d in variable.dimensions)
+        variable[key] = value.astype(variable.dtype)
+        written.append(name)
+    return written
 
 
 def carry_surface(source_file, target_file, source, target, sg, tg, operator, state):
@@ -429,9 +535,11 @@ def carry_surface(source_file, target_file, source, target, sg, tg, operator, st
         if old.shape != target_file[name].shape:
             raise ValueError(f'parent and target reference profile shapes differ: {name}')
         target_file[name][:] = old
-    from woof.hex.moving_vertical import HeightConservativeMap
+    from woof.hex.moving_vertical import HeightConservativeMap, height_remap_options
+    # Ratios of mass products (temperature, tke, humidity profiles), not mass: the terrain-stretched
+    # column keeps each profile's shape from ground to top, which is what these reference columns are.
     vertical = HeightConservativeMap(weights, source.vertical.zgrid, target.vertical.zgrid,
-                                    source.vertical.dzw, target.vertical.dzw)
+                                    source.vertical.dzw, target.vertical.dzw, **height_remap_options('terrain'))
     for name in ('t_init', 'tke', 'relhum'):
         value, dims = read(source_file, name)
         if dims not in (('nCells', 'nVertLevels'), ('nVertLevels', 'nCells')):
@@ -461,6 +569,11 @@ def main():
         p.add_argument('--' + name, type=Path, required=True)
     p.add_argument('--species', default=','.join(SPECIES))
     p.add_argument('--template-kind', choices=('initialized', 'vertical'), default='initialized')
+    from woof.hex.moving_vertical import DEFAULT_HEIGHT_REMAP, HEIGHT_REMAPS
+    p.add_argument('--height-remap', choices=tuple(HEIGHT_REMAPS), default=DEFAULT_HEIGHT_REMAP,
+                   help='vertical setting of the move: absolute (default; physical heights, sub-ground '
+                        'extension, global totals), terrain (the previous default: columns stretched '
+                        'ground to top) or absolute-local')
     p.add_argument('--parent-subset', choices=('auto', 'off'), default='auto',
                    help='a regional target of a global parent reads only the parent cells around it')
     args = p.parse_args()

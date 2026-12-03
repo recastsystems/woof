@@ -12,7 +12,7 @@
 //!
 //! - `model` (in rw-store terms) is the satellite slug (`g19`, `g18`).
 //! - `run` is `<sector>_c<band>_<YYYYMMDD>` in UTC of the SCAN START time
-//!   (from the filename `s` timestamp, never the local clock). When a
+//!   (from the filename `s` timestamp — never the local clock). When a
 //!   mesoscale sector is repositioned mid-day its fixed grid changes, so a
 //!   new run dir `..._2`, `..._3` is opened; CONUS/full-disk grids are
 //!   stable and stay in one dir per day.
@@ -22,7 +22,7 @@
 //!   factor 0..1 for C01-06, brightness temperature Kelvin for C07-16) with
 //!   a self-describing `{"goes": {...}}` selector carrying satellite,
 //!   product, band, scan times, and the geostationary projection
-//!   parameters. The `.rwg` projection slot is `None`: `GridProjection`
+//!   parameters. The `.rwg` projection slot is `None` — `GridProjection`
 //!   has no geostationary variant; the per-pixel lat/lon mesh is the
 //!   geometry of record.
 
@@ -131,7 +131,7 @@ pub fn frame_time(run_name: &str, hhmm: u16) -> Option<DateTime<Utc>> {
 
 /// Stride-`step` decimation of a field (values and both scan-angle axes),
 /// for keeping hi-res bands (CONUS C02 is 10000x6000) at a sane store size.
-/// Exact subsampling (no smoothing) so the science values pass through
+/// Exact subsampling — no smoothing — so the science values pass through
 /// untouched. `step <= 1` returns the field unchanged.
 pub fn downsample_field(field: GoesAbiField, step: usize) -> GoesAbiField {
     if step <= 1 {

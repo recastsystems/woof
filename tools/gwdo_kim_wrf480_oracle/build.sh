@@ -7,7 +7,7 @@
 # REFEREE_480 is the native build tree WRF-4.8.0-serial-pristine (commit
 # 06d4240ae989cc3e50af412bb472df3d9048783c, the pinned strict recipe: GNU
 # Fortran 13.3.0, glibc 2.39, FCOPTIM -O2 -fno-fast-math -ffp-contract=off
-# -fno-tree-vectorize; a development machine ~/wrf480-port/build).  REFEREE_471 is
+# -fno-tree-vectorize; test host B, <scratch>/wrf480-port/build).  REFEREE_471 is
 # WRF-4.7.1-serial-pristine from the same recipe (commit f52c197ed39d...),
 # for the two-sided replay of the frozen WRF v4.6.1/v4.7.1 kernel.  Run it
 # inside the recipe's container (localhost/wrfref2404:1), whose gfortran and

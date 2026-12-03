@@ -84,7 +84,7 @@ pub struct WrfProcessOptions {
     /// reach a variable a user added to their own WRF Registry: without it
     /// the science route writes only its two fixed catalogs and the
     /// renderer refuses with `stored 2-D variable "wrf_<name>" does not
-    /// exist`. Turning it OFF is a SPEED choice, not a correctness one:
+    /// exist`. Turning it OFF is a SPEED choice, not a correctness one —
     /// enumerating a file's variables needs the NetCDF metadata index that
     /// the wrf-core fast path otherwise never builds.
     #[serde(default = "default_true")]
@@ -125,6 +125,12 @@ pub struct WrfProcessOptions {
     /// and leaves every other phase whole.
     #[serde(default)]
     pub required_fields: Option<Vec<String>>,
+    /// With [`Self::required_fields`]: every plane the frame itself carries (the raw extras and the stored-plane
+    /// sweep: a hex frame's `wrf_mpas_*` record planes, a user's own Registry fields) is kept as on the whole plan,
+    /// whatever the required names, because it is read, not computed. Set by the `globe` keep profile
+    /// ([`crate::keep_profile`]); off everywhere else, so no other plan changes.
+    #[serde(default)]
+    pub keep_frame_planes: bool,
 }
 
 /// The store names a scoped import keeps whatever the products read.
@@ -150,6 +156,7 @@ impl Default for WrfProcessOptions {
             named_products_only: false,
             snow_since: None,
             required_fields: None,
+            keep_frame_planes: false,
         }
     }
 }
@@ -182,6 +189,11 @@ impl WrfProcessOptions {
                 if names.iter().any(|name| *name == key) {
                     names.push((*derived_plane).to_string());
                 }
+            }
+            // Total cloud cover is the largest of the three layer planes (push_level_cloud_cover).
+            let total = FieldSelector::entire_atmosphere(CanonicalField::TotalCloudCover).key();
+            if names.iter().any(|name| *name == total) {
+                names.extend(DIAGNOSTIC_CHART_PLANES.iter().map(|(_, derived_plane, _)| (*derived_plane).to_string()));
             }
             names.sort();
             names.dedup();
@@ -277,8 +289,23 @@ impl WrfProcessOptions {
         let Some(required) = &self.required_fields else {
             return true;
         };
+        if self.keep_frame_planes {
+            return true;
+        }
+        let published = self.whole_plan_published(file);
+        required.iter().any(|name| {
+            !published.iter().any(|known| known == name)
+                && !name.starts_with("approx_")
+                && !ALWAYS_REQUIRED_FIELDS.contains(&name.as_str())
+        })
+    }
+
+    /// Every store name the whole plan of these options could publish from `file` (catalog fields and selectors, and
+    /// every wrf-core 2-D diagnostic name with its splits), whatever [`Self::required_fields`] says.
+    pub(crate) fn whole_plan_published(&self, file: &WrfFile) -> Vec<String> {
         let whole = Self {
             required_fields: None,
+            keep_frame_planes: false,
             ..self.clone()
         };
         let mut published: Vec<String> = whole.planned_store_fields_for(file);
@@ -295,11 +322,15 @@ impl WrfProcessOptions {
             published.push(derived_name(def.name, None));
             published.extend((0..DIAGNOSTIC_SPLIT_LIMIT).map(|index| derived_name(def.name, Some(index))));
         }
-        required.iter().any(|name| {
-            !published.iter().any(|known| known == name)
-                && !name.starts_with("approx_")
-                && !ALWAYS_REQUIRED_FIELDS.contains(&name.as_str())
-        })
+        published
+    }
+
+    /// Whether a plane the frame itself carries (a raw extra, or a stored 2-D plane of the sweep) is kept: as
+    /// [`Self::should_process`] for the Raw group, and on a scoped plan with [`Self::keep_frame_planes`] whatever the
+    /// required names.
+    pub(crate) fn should_keep_frame_plane(&self, wrf_name: &str, store_name: Option<&str>) -> bool {
+        self.filters_allow(wrf_name, store_name, WrfProductGroup::Raw)
+            && (self.keep_frame_planes || self.required_allows(store_name))
     }
 
     /// The store field names the current selection WOULD write, for the
@@ -342,7 +373,7 @@ impl WrfProcessOptions {
         }
         for raw in RAW_EXTRA_CATALOG {
             let store_name = derived_name(raw, None);
-            if self.should_process(raw, Some(&store_name), WrfProductGroup::Raw) {
+            if self.should_keep_frame_plane(raw, Some(&store_name)) {
                 names.push(store_name);
             }
         }
@@ -431,6 +462,12 @@ impl WrfProcessOptions {
                 let key = selector.key();
                 if self.should_process(&key, Some(&key), WrfProductGroup::Diagnostic) {
                     selectors.push(selector);
+                }
+                // The total, from the same three layers (push_level_cloud_cover).
+                let total = FieldSelector::entire_atmosphere(CanonicalField::TotalCloudCover);
+                let key = total.key();
+                if self.should_process(&key, Some(&key), WrfProductGroup::Diagnostic) {
+                    selectors.push(total);
                 }
             }
         }
@@ -847,7 +884,8 @@ const ISOBARIC_RECIPE_FIELDS: [CanonicalField; 7] = [
 /// Diagnostic outputs republished under canonical entire-atmosphere
 /// selectors: (source diagnostic, split store plane, canonical field).
 /// The named import, field plan and writer share these dependency rows.
-/// No source produces total cloud cover, so no row publishes that field.
+/// Total cloud cover has no row of its own: it is the largest of the three
+/// (`push_level_cloud_cover`).
 const DIAGNOSTIC_CHART_PLANES: [(&str, &str, CanonicalField); 3] = [
     (
         "cloudfrac",
@@ -865,6 +903,304 @@ const DIAGNOSTIC_CHART_PLANES: [(&str, &str, CanonicalField); 3] = [
         CanonicalField::HighCloudCover,
     ),
 ];
+
+/// The model's own layer cloud fractions (0 to 1) that stand in for the cloud-cover chart planes on a frame with no
+/// 3-D state to diagnose them from: (canonical field, the record planes that carry it, first present wins).
+/// `MPAS_CLDFRAC_*_UPP` are MPAS's own cloud-layer diagnostics, where a model's diag stream writes them;
+/// `MPAS_CLDFRAC_BL_*` are the layer maxima of the boundary-layer scheme's cloud fraction (`cldfrac_bl`, the one
+/// model-level cloud fraction a hex diag stream carries today), written beside the diag fields by the keeper:
+/// total = the column, low = below 2 km above the ground, middle = 2 to 6 km, high = above 6 km.
+/// A new source of the same four fields is a name in a row here.
+const MODEL_OWN_CLOUD_COVER: [(CanonicalField, [&str; 2]); 4] = [
+    (CanonicalField::TotalCloudCover, ["MPAS_CLDFRAC_TOT_UPP", "MPAS_CLDFRAC_BL_TOT"]),
+    (CanonicalField::LowCloudCover, ["MPAS_CLDFRAC_LOW_UPP", "MPAS_CLDFRAC_BL_LOW"]),
+    (CanonicalField::MiddleCloudCover, ["MPAS_CLDFRAC_MID_UPP", "MPAS_CLDFRAC_BL_MID"]),
+    (CanonicalField::HighCloudCover, ["MPAS_CLDFRAC_HIGH_UPP", "MPAS_CLDFRAC_BL_HIGH"]),
+];
+
+/// The cloud layers of the four cloud-cover planes, in metres above the ground at a model level's mass point: low
+/// below 2 km, middle 2 to 6 km, high above (the globe cloud layer's bounds, 25 Nov 2026).
+pub(crate) const CLOUD_LAYER_TOPS_AGL_M: [f64; 2] = [2000.0, 6000.0];
+
+/// Diagnosed cloud fraction (0 to 1) at one model level, Xu and Randall (1996), J. Atmos. Sci. 53, 3084-3102:
+/// RH^0.25 (1 - exp(-100 l / ((1 - RH) r_s)^0.49)), l = cloud water + cloud ice (kg/kg), RH = r / r_s over water at
+/// or above 0 C and over ice below (Magnus). The same statements and constants as the Regional route's post,
+/// `rw_post::group_d::column::cloud_fraction` (its diagnosed fraction when a history has no CLDFRA), from the paper.
+/// Missing input gives missing.
+pub(crate) fn xu_randall_cloud_fraction(p_pa: f64, t_k: f64, qv: f64, qc: f64, qi: f64) -> f64 {
+    const EPS: f64 = 287.0 / 461.6;
+    if !(p_pa.is_finite() && t_k.is_finite() && qv.is_finite() && qc.is_finite() && qi.is_finite()) {
+        return f64::NAN;
+    }
+    let l = qc.max(0.0) + qi.max(0.0);
+    let tc = t_k - 273.15;
+    let es = if tc >= 0.0 {
+        610.94 * (17.625 * tc / (tc + 243.04)).exp()
+    } else {
+        611.21 * (22.587 * tc / (tc + 273.86)).exp()
+    };
+    if !(p_pa > es) {
+        return if l > 0.0 { 1.0 } else { 0.0 };
+    }
+    let rs = EPS * es / (p_pa - es);
+    let rh = qv / rs;
+    if rh >= 1.0 {
+        return 1.0;
+    }
+    if !(rh > 0.0) || !(l > 0.0) {
+        return 0.0;
+    }
+    let arg = 100.0 * l / ((1.0 - rh) * rs).powf(0.49);
+    (rh.powf(0.25) * (1.0 - (-arg).exp())).clamp(0.0, 1.0)
+}
+
+/// One level's cloud fraction (0 to 1) for the cloud-cover planes: the model's own (CLDFRA) where the frame carries
+/// it, as it is (clamped to 0..1); else the larger of the diagnosed fraction and the boundary-layer scheme's
+/// (CLDFRA_BL) where that is carried; else the diagnosed fraction; missing when there is none.
+///
+/// The cover a map shows is the cloud the model's own radiation saw, and on every route that writes both fields the
+/// written CLDFRA already is the radiation's combination of the grid-scale and boundary-layer fractions, so it is
+/// used as written and CLDFRA_BL is never combined with it again (doing so would mix the radiation call's fraction
+/// with the boundary layer's later state):
+/// - gpuwm (ArWen, WRF physics), MYNN with icloud_bl=1: `gpuwm/core/mynn_radiation.py:94-96` (and `:144` for
+///   gsd_41) sets the radiation's fraction to CLDFRA_BL after the first step (WRF `module_radiation_driver.F:1403-1414`,
+///   `CLDFRA(i,k,j)=CLDFRA_BL(i,k,j)` at :1410), and `gpuwm/io/history_layout.py:861-867` writes that array as CLDFRA;
+/// - hex MPAS-A v8.4.2 with `config_hex_icloud_bl` (the hrrr-like profiles): `hexcore/mpasphys/radshared_v842.py:36`
+///   (`merge_mynn_bl_clouds`, the same WRF lines) inside `cloudiness_slot`, which writes the merged fraction to
+///   `diag_physics.cldfrac` at `radshared_v842.py:753`, the history's `cldfrac`;
+/// - hex RRFS physics, `cld_fraction_mynn`: the `cloud_from` kernel (`hexcore/mpasphys/rrfs/radiation_rrfs.py:59-75`;
+///   `:66` takes CLDFRA_BL where above 0.001 after the first step, then the Grell-Freitas-Li convective fraction is
+///   added, capped at 1), written to `diag.cldfrac` at `radiation_rrfs.py:350`.
+///
+/// Routes whose radiation does not use CLDFRA_BL keep their own CLDFRA as it is too: hex MPAS-A v8.4.2 suites without
+/// `config_hex_icloud_bl` (convection_permitting, mesoscale_reference: `cld_fraction` or `cld_fraction_thompson`
+/// alone). A frame that carries CLDFRA_BL without CLDFRA (a history asked for `cldfrac_bl` alone on such a route)
+/// keeps the diagnosis raised to it.
+pub(crate) fn level_cloud_fraction(model_own: Option<f64>, boundary_layer: Option<f64>, diagnosed: Option<f64>) -> f64 {
+    match (model_own, diagnosed) {
+        (Some(own), _) => if own.is_finite() { own.clamp(0.0, 1.0) } else { f64::NAN },
+        (None, Some(d)) => match boundary_layer {
+            Some(bl) if bl.is_finite() => d.max(bl.clamp(0.0, 1.0)),
+            _ => d,
+        },
+        (None, None) => f64::NAN,
+    }
+}
+
+/// Low, middle, high and total cloud cover of one column, in percent, from its levels' cloud fractions (0 to 1) and
+/// heights above the ground: each layer the largest fraction of its levels (maximum overlap within a layer), the total
+/// the three combined by random overlap, 1 - (1 - L)(1 - M)(1 - H) (maximum-random overlap). A column with any level
+/// missing is missing.
+pub(crate) fn column_cloud_cover(levels: usize, fraction: impl Fn(usize) -> f64, height_agl: impl Fn(usize) -> f64) -> [f32; 4] {
+    let mut layer = [0.0_f64; 3];
+    for k in 0..levels {
+        let (f, z) = (fraction(k), height_agl(k));
+        if !f.is_finite() || !z.is_finite() {
+            return [f32::NAN; 4];
+        }
+        let i = if z < CLOUD_LAYER_TOPS_AGL_M[0] { 0 } else if z < CLOUD_LAYER_TOPS_AGL_M[1] { 1 } else { 2 };
+        layer[i] = layer[i].max(f.clamp(0.0, 1.0));
+    }
+    let total = 1.0 - (1.0 - layer[0]) * (1.0 - layer[1]) * (1.0 - layer[2]);
+    [layer[0], layer[1], layer[2], total].map(|v| (100.0 * v) as f32)
+}
+
+/// Low, middle, high and total "cloud" of one column as yes/no, 100 or 0: a layer is 100 where any of its levels
+/// holds cloud water or ice above 1e-6 kg/kg (the threshold of the Regional post's cloud base and wrf-core's cloud
+/// diagnostics), the total 100 where any layer is. A column with any level missing is missing.
+pub(crate) fn column_condensate_presence(levels: usize, condensate: impl Fn(usize) -> f64, height_agl: impl Fn(usize) -> f64) -> [f32; 4] {
+    let mut layer = [false; 3];
+    for k in 0..levels {
+        let (c, z) = (condensate(k), height_agl(k));
+        if !c.is_finite() || !z.is_finite() {
+            return [f32::NAN; 4];
+        }
+        let i = if z < CLOUD_LAYER_TOPS_AGL_M[0] { 0 } else if z < CLOUD_LAYER_TOPS_AGL_M[1] { 1 } else { 2 };
+        layer[i] |= c > 1.0e-6;
+    }
+    let total = layer.iter().any(|l| *l);
+    [layer[0], layer[1], layer[2], total].map(|v| if v { 100.0 } else { 0.0 })
+}
+
+/// Low, middle, high and total cloud cover from the frame's model levels, stored as the four cloud-cover chart planes
+/// (each only where the import wrote none). The cloud fraction of a level is the model's own when the frame carries it
+/// (CLDFRA: MPAS `cldfrac`, WRF CLDFRA), else the larger of the Xu and Randall (1996) diagnosis and the boundary-layer
+/// scheme's fraction (CLDFRA_BL, MPAS `cldfrac_bl`) where the frame carries that, else the diagnosis alone
+/// ([`xu_randall_cloud_fraction`], [`column_cloud_cover`]). A frame that carries the model's own layer covers
+/// (MPAS_CLDFRAC_*_UPP) or no 3-D state is left to [`push_model_own_planes`].
+/// THE BREAKAGE THIS PREVENTS (globe, fresh 6 h hex run, 26 Nov 2026): the cloud products were wrf-core `cloudfrac`'s
+/// 0 or 100 per layer (cloud water or ice anywhere in it), so Cloud Cover was a hard-edged mask under a 10-100 %
+/// legend; the run's history carries no cloud fraction of its own.
+fn push_level_cloud_cover(
+    fields: &mut WrfHourFields,
+    file: &WrfFile,
+    timeidx: usize,
+    grid: &LatLonGrid,
+    projection: Option<GridProjection>,
+    options: &WrfProcessOptions,
+) {
+    use rayon::prelude::*;
+    let fields_out = [
+        CanonicalField::LowCloudCover,
+        CanonicalField::MiddleCloudCover,
+        CanonicalField::HighCloudCover,
+        CanonicalField::TotalCloudCover,
+    ];
+    let wanted: Vec<bool> = fields_out
+        .iter()
+        .map(|field| {
+            let key = FieldSelector::entire_atmosphere(*field).key();
+            !fields.canonical.iter().any(|(stored, _)| *stored == key)
+                && options.should_process(&key, Some(&key), WrfProductGroup::Diagnostic)
+        })
+        .collect();
+    if !wanted.iter().any(|w| *w) {
+        return;
+    }
+    if ["MPAS_CLDFRAC_LOW_UPP", "MPAS_CLDFRAC_MID_UPP", "MPAS_CLDFRAC_HIGH_UPP"].iter().all(|v| file.has_var(v)) {
+        return;
+    }
+    let cells = grid.lat_deg.len();
+    let nz = file.nz;
+    let volume = |name: &str, units: Option<&str>| -> Result<Vec<f64>, String> {
+        let out = compute_var(file, name, timeidx, units)?;
+        if out.shape != [nz, file.ny, file.nx] || out.data.len() != nz * cells {
+            return Err(format!("{name}: expected [{nz}, {}, {}], got {:?}", file.ny, file.nx, out.shape));
+        }
+        Ok(out.data)
+    };
+    let model_own = file.has_var("CLDFRA").then(|| volume("CLDFRA", None)).transpose();
+    let boundary_layer = file.has_var("CLDFRA_BL").then(|| volume("CLDFRA_BL", None)).transpose();
+    let inputs = (|| -> Result<_, String> {
+        Ok((
+            volume("height_agl", Some("m"))?,
+            model_own?,
+            boundary_layer?,
+        ))
+    })();
+    let (height, model_own, boundary_layer) = match inputs {
+        Ok(v) => v,
+        Err(why) => {
+            fields.notes.push(format!("cloud cover from the model levels unavailable: {why}"));
+            return;
+        }
+    };
+    // (diagnosed fraction, condensate qc + qi) on every level, when the frame has no cloud fraction of its own.
+    let diagnosed = if model_own.is_none() {
+        let read = (|| -> Result<_, String> {
+            Ok((
+                volume("pres", Some("Pa"))?,
+                volume("temp", Some("K"))?,
+                volume("QVAPOR", None)?,
+                volume("QCLOUD", None)?,
+                cloud_ice_or_none(file.has_var("QICE"), nz * cells, || volume("QICE", None))?,
+            ))
+        })();
+        match read {
+            Ok((p, t, qv, qc, qi)) => {
+                let fraction = (0..nz * cells)
+                    .into_par_iter()
+                    .map(|j| xu_randall_cloud_fraction(p[j], t[j], qv[j], qc[j], qi[j]))
+                    .collect::<Vec<f64>>();
+                let condensate = qc.iter().zip(&qi).map(|(c, i)| c.max(0.0) + i.max(0.0)).collect::<Vec<f64>>();
+                Some((fraction, condensate))
+            }
+            Err(why) => {
+                fields.notes.push(format!("cloud cover from the model levels unavailable: {why}"));
+                return;
+            }
+        }
+    } else {
+        None
+    };
+    let source = match (&model_own, &boundary_layer) {
+        (Some(_), _) => "the model's own cloud fraction (CLDFRA)",
+        (None, Some(_)) => {
+            "the larger of the Xu and Randall (1996) fraction from humidity and cloud water and ice, and the \
+             boundary-layer scheme's (CLDFRA_BL)"
+        }
+        (None, None) => "the Xu and Randall (1996) fraction from humidity and cloud water and ice (no model cloud fraction in the frame)",
+    };
+    let fraction_at = |j: usize| -> f64 {
+        level_cloud_fraction(
+            model_own.as_ref().map(|own| own[j]),
+            boundary_layer.as_ref().map(|bl| bl[j]),
+            diagnosed.as_ref().map(|(d, _)| d[j]),
+        )
+    };
+    let mut columns: Vec<[f32; 4]> = (0..cells)
+        .into_par_iter()
+        .map(|i| column_cloud_cover(nz, |k| fraction_at(k * cells + i), |k| height[k * cells + i]))
+        .collect();
+    let mut how = format!(
+        "cloud cover (low, middle, high, total) from the model levels: {source}; low below 2 km above the ground, \
+         middle 2 to 6 km, high above, each the largest level fraction in it; total by maximum-random overlap, \
+         1 - (1 - L)(1 - M)(1 - H)"
+    );
+    // A frame with no cloud fraction of its own (neither CLDFRA nor CLDFRA_BL) is stored as yes/no: cloud water or
+    // ice in the layer, 100, or none, 0 (column_condensate_presence); the maps then say "yes/no", not a percentage
+    // (rustwx_products::plot_design::cloud_plane_is_yes_no). On such a run the Xu and Randall diagnosis is a mask from
+    // the first forecast hour (cloudy levels saturated: 0.2 % of cloudy columns graded at F001 and 1.5 % at F006 on the
+    // fresh 6 h hex run); only its analysis hour was graded (30 %). Every hour takes the same form, so a run's maps
+    // and their one legend agree. The planes say which form they are in their units (cloud_cover_units): the
+    // renderer draws yes/no from that, never from the values.
+    let units = cloud_cover_units(model_own.is_some(), boundary_layer.is_some());
+    if let (None, None, Some((_, condensate))) = (&model_own, &boundary_layer, &diagnosed) {
+        columns = (0..cells)
+            .into_par_iter()
+            .map(|i| column_condensate_presence(nz, |k| condensate[k * cells + i], |k| height[k * cells + i]))
+            .collect();
+        how = "cloud (low, middle, high, total) as yes/no: this frame carries no cloud fraction (no CLDFRA or \
+               CLDFRA_BL), so each plane is 100 where its layer holds cloud water or ice (qc + qi > 1e-6 kg/kg) and 0 \
+               where it holds none; low below 2 km above the ground, middle 2 to 6 km, high above, total any"
+            .to_string();
+    }
+    for (n, field) in fields_out.iter().enumerate() {
+        if !wanted[n] {
+            continue;
+        }
+        let selector = FieldSelector::entire_atmosphere(*field);
+        let values: Vec<f32> = columns.iter().map(|c| c[n]).collect();
+        push_canonical_values(fields, grid, projection.clone(), &selector.key(), selector, units, values);
+    }
+    fields.notes.push(how);
+}
+
+/// The cloud ice of a frame's levels: QICE where the frame carries it, else zero on every level. A microphysics
+/// scheme with no ice category (WRF Kessler, mp_physics=1; a warm-rain history) writes no QICE, and its cloud is its
+/// cloud water alone, as wrf-core's cloud diagnostics read it (`diag/cloud.rs`: an absent QICE is zeros).
+/// THE BREAKAGE THIS PREVENTS: the cloud cover read QICE as required, so a frame without it lost all four cloud-cover
+/// maps (low, middle, high, total) with only an import note, where the release before drew them from its cloud water.
+pub(crate) fn cloud_ice_or_none(
+    has_qice: bool,
+    len: usize,
+    read: impl FnOnce() -> Result<Vec<f64>, String>,
+) -> Result<Vec<f64>, String> {
+    if has_qice { read() } else { Ok(vec![0.0; len]) }
+}
+
+/// The units of the four cloud-cover planes, by what the frame carries: a fraction ("%") when it has the model's own
+/// cloud fraction (CLDFRA) or the boundary-layer scheme's (CLDFRA_BL), else yes/no
+/// ([`rustwx_models::CLOUD_YES_NO_UNITS`]). It is decided by the frame's fields, which every hour of a run shares,
+/// never by the values.
+/// THE BREAKAGE THIS PREVENTS (globe, 60 km hex run with `--history-field cldfrac --history-field cldfrac_bl`, 27 Nov
+/// 2026): F000's cloud fraction is 0 everywhere (radiation has not run), the renderer took the all-0 plane for a mask
+/// and drew F000 yes/no, and the globe served that style for every hour: graded cover read as yes/no.
+pub(crate) fn cloud_cover_units(model_own: bool, boundary_layer: bool) -> &'static str {
+    if model_own || boundary_layer { "%" } else { rustwx_models::CLOUD_YES_NO_UNITS }
+}
+
+/// A model's convective inhibition as the CIN planes hold it: negative (or zero), whichever sign the model wrote it
+/// with. A missing value stays missing.
+fn model_cin_negative(value: f32) -> f32 {
+    if value.is_finite() { -value.abs() } else { f32::NAN }
+}
+
+/// A layer cloud fraction (0 to 1) as the cloud-cover planes hold it: percent, 0 to 100. A missing value stays
+/// missing.
+fn cloud_fraction_percent(values: Vec<f32>) -> Vec<f32> {
+    values.into_iter().map(|v| if v.is_finite() { (v * 100.0).clamp(0.0, 100.0) } else { f32::NAN }).collect()
+}
 
 /// Isobaric sounding volumes written alongside the `Core` group (skew-T
 /// columns). 3D `pressure3d` store variables, not 2D fields.
@@ -941,11 +1277,49 @@ const PROFILE_FNV64_PRIME: u64 = 0x0000_0100_0000_01b3;
 /// either v7 alone is not reused. v9: a frame whose REFC holds more than its
 /// volume draws its composite from REFC (`composite_draws_refc`), so an import
 /// that took such a frame's composite from the volume is not reused.
-const WRF_PROCESS_SCIENCE_MARKER: &str = "wrf_science_v9_refc_holds_parameterised_rain";
+/// v10: a frame with no cloud fraction stores its four cloud planes in [`rustwx_models::CLOUD_YES_NO_UNITS`], not
+/// "%" ([`cloud_cover_units`]); a store whose run manifest names an older writer may hold yes/no cloud stored as "%"
+/// ([`old_store_cloud_mask`]).
+const WRF_PROCESS_SCIENCE_MARKER: &str = "wrf_science_v10_cloud_planes_say_yes_no";
+
+/// The first science version whose import stores yes/no cloud planes in their own units.
+pub const CLOUD_UNITS_SCIENCE_VERSION: u32 = 10;
+
+/// The `wrf_science_vN` version a store's writer build names (its run manifest's `writer.build`), if any.
+pub fn writer_science_version(writer_build: &str) -> Option<u32> {
+    let at = writer_build.find("wrf_science_v")? + "wrf_science_v".len();
+    let digits: String = writer_build[at..].chars().take_while(char::is_ascii_digit).collect();
+    digits.parse().ok()
+}
+
+/// Whether a kept cloud-cover plane is a yes/no mask stored as a percentage by an importer older than
+/// [`CLOUD_UNITS_SCIENCE_VERSION`]: its writer predates the units rule, it is stored in "%", and every value is 0 or
+/// 100 with at least one 100. Such a plane cannot be told from a fraction by its units, so a draw from that store is
+/// refused and the run is to be kept again (a store this build keeps says yes/no in its units and is never refused).
+/// An all-0 plane is not refused: it draws nothing under either title. A small view of an old fraction store that is
+/// all overcast is refused too; keeping the run again clears it.
+/// THE BREAKAGE THIS PREVENTS: a no-fraction run kept before the units rule, retiled by this build, drew its cloud
+/// mask as "Cloud Cover (%)" under the 10-100 % legend (the 26 Nov globe defect back again).
+pub fn old_store_cloud_mask(writer_build: &str, units: &str, values: &[f32]) -> bool {
+    if writer_science_version(writer_build).is_some_and(|v| v >= CLOUD_UNITS_SCIENCE_VERSION) || units != "%" {
+        return false;
+    }
+    let mut cloud = false;
+    for v in values.iter().filter(|v| v.is_finite()) {
+        if *v == 100.0 {
+            cloud = true;
+        } else if *v != 0.0 {
+            return false;
+        }
+    }
+    cloud
+}
 const COMPOSITE_REFLECTIVITY_FILTER: &str = "maxdbz";
 const COMPOSITE_REFLECTIVITY_STORE: &str = "composite_reflectivity";
 const REFLECTIVITY_1KM_FILTER: &str = "reflectivity_1km";
 const REFLECTIVITY_1KM_STORE: &str = "reflectivity_1km";
+/// The model's own 1 km AGL reflectivity on a converted MPAS frame (rw_mpas_convert's record plane of `refl10cm_1km`).
+const MODEL_REFLECTIVITY_1KM: &str = "MPAS_REFL10CM_1KM";
 // The reflectivity range and the composite live in rustwx-calc (shared with the any-point column store).
 use rustwx_calc::surface::{
     MAX_VALID_REFLECTIVITY_DBZ, MIN_VALID_REFLECTIVITY_DBZ, composite_reflectivity_from_dbz, valid_reflectivity_dbz,
@@ -1155,6 +1529,11 @@ fn volume_omission_note(retained_2d_products: usize, error: &str) -> String {
     format!(
         "WRF 3-D pressure-volume products omitted; retained {retained_2d_products} independently available 2-D product{suffix}: {error}"
     )
+}
+
+/// The run key of a kept store fed one hour at a time (`RUSTWX_INCREMENTAL_RUN`), when one is set.
+fn kept_store_run_key() -> Option<String> {
+    std::env::var("RUSTWX_INCREMENTAL_RUN").ok().map(|key| key.trim().to_string()).filter(|key| !key.is_empty())
 }
 
 pub fn spawn_process_paths(
@@ -1730,7 +2109,20 @@ fn process_paths_with_target(
     // worker itself canonical makes direct/internal callers obey the same
     // filtering semantics and guarantees the profile key describes the plan
     // actually executed.
-    let normalized_options = options.clone().normalized();
+    let mut normalized_options = options.clone().normalized();
+    // A kept store fed one hour at a time (RUSTWX_INCREMENTAL_RUN) holds one frame per call, so the snowfall
+    // windows, which this import integrates over the run's consecutive frames, cannot be made here: they are left
+    // out by name (their inputs, the model's own snow accumulations, are stored planes), never drawn from one frame.
+    if incremental && kept_store_run_key().is_some() {
+        let windows = crate::snowfall::integrated_products();
+        normalized_options.skip.extend(windows.iter().map(|name| (*name).to_string()));
+        normalized_options = normalized_options.normalized();
+        let _ = tx.send(WrfProcessMessage::Progress(format!(
+            "KEPT-STORE not imported: {}: each is integrated over the run's consecutive frames at import, and an \
+             hour-by-hour store is handed one frame a call",
+            windows.join(", ")
+        )));
+    }
     let options = &normalized_options;
 
     let mut files = paths
@@ -1748,7 +2140,8 @@ fn process_paths_with_target(
     // check, so a revised intermediate frame cannot reuse an old total.
     let mut dependencies = files.clone();
     let mut history = Vec::new();
-    if crate::snowfall::PRODUCTS.iter().any(|(name,field)|
+    // Only the integrated products read them: the standing depth is one frame's own (snowfall::integrated_products).
+    if crate::snowfall::PRODUCTS.iter().filter(|(_, field)| crate::snowfall::is_integrated(*field)).any(|(name,field)|
         options.should_process(&FieldSelector::surface(*field).key(), Some(name), WrfProductGroup::Diagnostic)) {
         for path in &files { history.extend(crate::snowfall::history_paths(path)?); }
         history.sort(); history.dedup();
@@ -1806,7 +2199,23 @@ fn process_paths_with_target(
         let writer = import_writer_identity().ok_or("cannot identify incremental import executable")?;
         let digest = Sha256::digest(format!("{}:{writer}:{processing_profile}", first.identity).as_bytes());
         let stamp = discovered_run.split('_').nth(1).ok_or("incremental import has no initialization stamp")?;
-        format!("local_{stamp}_incremental_{digest:x}")
+        // A kept store fed one hour at a time (`RUSTWX_INCREMENTAL_RUN=KEY`): every hour of the run lands in the
+        // one run `local_<stamp>_incremental_<KEY>`, so a call that names only the newest frame appends it and the
+        // frames before it may already be gone. Without the key the run is keyed by the series' first frame, so
+        // each call must name every frame from the first. THE BREAKAGE THIS PREVENTS: a forecast's kept store
+        // could grow only while every converted frame of the run stayed on disk (a 2.25 km hex run's frames are
+        // about 1 GB an hour), so no store was kept at all.
+        match kept_store_run_key() {
+            Some(key) => {
+                if key.len() > 64 || !key.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit()) {
+                    return Err(format!(
+                        "RUSTWX_INCREMENTAL_RUN '{key}' must be 1-64 lower-case letters and digits"
+                    ));
+                }
+                format!("local_{stamp}_incremental_{key}")
+            }
+            None => format!("local_{stamp}_incremental_{digest:x}"),
+        }
     } else {
         discovered_run
     };
@@ -1858,10 +2267,19 @@ fn process_paths_with_target(
     if incremental && moves.is_some() {
         return Err("incremental imports require a fixed grid".into());
     }
+    // A kept store's hour is reused when its record names the same source. A scoped plan (a keep profile) keys its
+    // record by its plan as well, so an hour kept with one plan is never reused for another. THE BREAKAGE THIS
+    // PREVENTS: `--record-all` over a store kept with the `globe` profile reused each globe hour and kept none of
+    // the whole plan's planes. A whole plan keys by the source alone, as before, so every store kept today still
+    // reuses its hours.
     let source_keys: Vec<Option<String>> = plans.iter().map(|plan| {
         if incremental {
             crate::local_import::capture_source_set_identity_with_history(&[plan.path.clone()], &[])
-                .map(|s| Some(s.identity))
+                .map(|s| Some(if options.required_fields.is_some() {
+                    format!("{}#plan={processing_profile}", s.identity)
+                } else {
+                    s.identity
+                }))
         } else { Ok(None) }
     }).collect::<Result<_, String>>()?;
 
@@ -1932,7 +2350,7 @@ fn process_paths_with_target(
             for record in lane_records {
                 let storage_slot = record.storage_slot;
                 // Post-processed climate wrfout (CONUS-I/II, GDEX: derived
-                // TK/Z/P, no raw T/PB), wrf-core can't open these, so route
+                // TK/Z/P, no raw T/PB) — wrf-core can't open these, so route
                 // them through the netcrust-based reader before reporting the
                 // raw open error below.
                 match crate::local_import::try_postprocessed_wrf_shared(
@@ -1985,16 +2403,15 @@ fn process_paths_with_target(
                             })
                             .collect::<Vec<_>>();
                         // Raw `wrf_*` planes from the 2-D wrf2d route (empty on
-                        // the 3-D route), the wrench flow imports pure surface
+                        // the 3-D route) — the wrench flow imports pure surface
                         // archives the same way the light import does.
                         derived_refs.extend(
                             raw_2d
                                 .iter()
                                 .filter(|field| {
-                                    options.should_process(
+                                    options.should_keep_frame_plane(
                                         field.name.as_str(),
                                         Some(field.name.as_str()),
-                                        WrfProductGroup::Raw,
                                     )
                                 })
                                 .map(|field| DerivedFieldInput {
@@ -2085,7 +2502,7 @@ fn process_paths_with_target(
         // hail was drawn as a unitless -1..1 field instead of in inches on
         // the precipitation palette, although the file declares `mm`.
         let raw_extras_selected = RAW_EXTRA_CATALOG.iter().any(|raw| {
-            options.should_process(raw, Some(&derived_name(raw, None)), WrfProductGroup::Raw)
+            options.should_keep_frame_plane(raw, Some(&derived_name(raw, None)))
         });
         // A scoped plan builds the index only when a required name is one
         // no catalog of this import publishes (a user's own Registry plane).
@@ -2602,6 +3019,13 @@ fn read_wrf_products(
         notes: Vec::new(),
     };
     let mut parts: [WrfHourFields; 12] = std::array::from_fn(|_| part());
+    // The stored-plane sweep reads the frame alone (2-D planes, a few hundred
+    // MB at 60 km), so it is read beside the groups and joined where it always
+    // was (push_stored_planes).
+    let mut stored_read: Option<Result<Vec<crate::local_import::RawField2D>, String>> = None;
+    // The index may exist for a raw extra's units alone; the sweep
+    // runs only when a required plane is one no catalog publishes.
+    let sweep_index = if options.wants_stored_planes(file) { stored_plane_index } else { None };
     {
         let progress_lock = std::sync::Mutex::new(&mut *progress);
         let report = &|message: String| {
@@ -2612,7 +3036,13 @@ fn read_wrf_products(
         let grid = &grid;
         let projection = &projection;
         let snowfall_cache = &mut *snowfall_cache;
+        let stored_slot = &mut stored_read;
         rayon::scope(|scope| {
+        scope.spawn(move |_| {
+            let _timer = ImportStageTimer::new("gn-stored-planes", report);
+            let progress = &mut |message: String| report(message);
+            *stored_slot = read_stored_planes(file, sweep_index, timeidx, shape, options, progress);
+        });
         scope.spawn(move |_| {
             let _timer = ImportStageTimer::new("ga-core", report);
             #[allow(unused_mut)]
@@ -2762,7 +3192,7 @@ fn read_wrf_products(
                     Err(err) => fields.notes.push(format!("mslp unavailable: {err}")),
                 }
             }
-            // Surface pressure (Pa), required by the skew-T column builder. WRF PSFC
+            // Surface pressure (Pa) — required by the skew-T column builder. WRF PSFC
             // is a raw field (no `getvar` diagnostic), so push it explicitly with a
             // forced "Pa" unit rather than through `push_core!`.
             if options.should_process("PSFC", Some("surface_pressure"), WrfProductGroup::Core) {
@@ -2946,23 +3376,56 @@ fn read_wrf_products(
                         && options.should_process_diagnostic(def.name, &store_name, group)
                 })
                 .collect::<Vec<_>>();
-            // One after another: wrf-core keeps a stacked result that the
-            // second of a pair reuses (CAPE with CIN per parcel, both
-            // helicity depths) and the composites read; computed at once they
-            // each build their own (measured: 1.7x the frame's peak memory
-            // for no shorter frame).
-            for (index, def) in selected.iter().enumerate() {
+            // In two waves, each wave's diagnostics at once. wrf-core keeps a
+            // stacked result that the rest of its family reuses (CAPE with CIN,
+            // LCL and LFC per parcel; the storm-motion stack under both
+            // helicity depths, the shears and the Bunkers motions; the
+            // effective layer) and the composites read. Computed all at once
+            // each member of a family built the same stack itself (measured:
+            // 1.7x the frame's peak memory for no shorter frame), so the loop
+            // ran one after another and was the import's long pole: 15.4 s of
+            // a 25.1 s 60 km import on 6.5 of 16 cores, every other group done
+            // by 7.5 s. The first wave builds each stack once, one after
+            // another ([`GK_STACK_LEADERS`]); the second computes the rest at
+            // once from the warm cache. A cached stack is the value its builder computes
+            // whoever asks first, so every plane holds the values the serial
+            // loop wrote, and the parts are joined in the plan's order, so the
+            // hour holds the same planes in the same order.
+            let cells = shape.len();
+            let mut slots: Vec<(Vec<OwnedDerivedField>, Vec<String>)> =
+                (0..selected.len()).map(|_| (Vec::new(), Vec::new())).collect();
+            let run_one = |index: usize, slot: &mut (Vec<OwnedDerivedField>, Vec<String>)| {
+                let def = selected[index];
                 report(format!(
                     "Computing WRF diagnostic {}/{total_twod}: {}",
                     index + 1,
                     def.name
                 ));
                 match compute_var(file, def.name, timeidx, None) {
-                    Ok(output) => push_derived_output(gk, def.name, output, shape.len()),
-                    Err(err) => gk
-                        .notes
-                        .push(format!("{} unavailable: {err}", def.name)),
+                    Ok(output) => push_derived_output_into(&mut slot.0, &mut slot.1, def.name, output, cells),
+                    Err(err) => slot.1.push(format!("{} unavailable: {err}", def.name)),
                 }
+            };
+            {
+                use rayon::prelude::*;
+                let leader = |index: usize| GK_STACK_LEADERS.contains(&selected[index].name);
+                // One stack at a time: each is parallel over its columns inside wrf-core, and the stacks side by
+                // side put three parcels' temporaries on top of every other group's (60 km: 8.7 GB against 6.4).
+                for (index, slot) in slots.iter_mut().enumerate().filter(|(index, _)| leader(*index)) {
+                    run_one(index, slot);
+                }
+                // The rest from the warm cache, GK_SIDE_BY_SIDE at a time: a helicity or shear call builds its own
+                // earth-rotated wind columns (two 3-D f64 copies), so the whole wave at once spiked the 60 km hour's
+                // peak from 6.4 to 9.4 GB for under a second of loop.
+                let mut rest: Vec<(usize, &mut (Vec<OwnedDerivedField>, Vec<String>))> =
+                    slots.iter_mut().enumerate().filter(|(index, _)| !leader(*index)).collect();
+                for wave in rest.chunks_mut(GK_SIDE_BY_SIDE) {
+                    wave.par_iter_mut().for_each(|(index, slot)| run_one(*index, slot));
+                }
+            }
+            for (derived, notes) in slots {
+                gk.derived.extend(derived);
+                gk.notes.extend(notes);
             }
         });
         scope.spawn(move |_| {
@@ -2971,7 +3434,7 @@ fn read_wrf_products(
             let mut fields = gl;
             for raw in RAW_EXTRA_CATALOG {
                 let store_name = derived_name(raw, None);
-                if !options.should_process(raw, Some(&store_name), WrfProductGroup::Raw) {
+                if !options.should_keep_frame_plane(raw, Some(&store_name)) {
                     continue;
                 }
                 if let Ok(mut output) = compute_var(file, raw, timeidx, None) {
@@ -3011,56 +3474,21 @@ fn read_wrf_products(
         fields.notes.extend(part.notes);
     }
 
-    push_stored_planes(
-        &mut fields,
-        file,
-        // The index may exist for a raw extra's units alone; the sweep
-        // runs only when a required plane is one no catalog publishes.
-        if options.wants_stored_planes(file) { stored_plane_index } else { None },
-        timeidx,
-        shape,
-        options,
-        progress,
-    );
+    let tail_started = std::time::Instant::now();
+    let tail_stage = |progress: &mut (dyn FnMut(String) + Send), name: &str, since: &mut std::time::Instant| {
+        if timings {
+            progress(format!("IMPORT_STAGE tail-{name} {:.3}s", since.elapsed().as_secs_f64()));
+        }
+        *since = std::time::Instant::now();
+    };
+    let mut since = tail_started;
+    push_stored_planes(&mut fields, stored_read, shape, progress);
 
-    // The cloud-cover chart recipes resolve canonical entire-atmosphere
-    // selectors.  wrf-core's `cloudfrac` diagnostic (already computed and
-    // split into the wrf_cloudfrac_* browse planes above, in %) is the
-    // same low/mid/high layer-maximum cloud fraction; publish the three
-    // planes under their canonical selectors so the recipes see them.
-    // WRF carries no total-cloud field, so `cloud_cover` (total) stays
-    // accurately unstored.
-    for (_, derived_plane, canonical_field) in DIAGNOSTIC_CHART_PLANES {
-        let Some(source) = fields
-            .derived
-            .iter()
-            .find(|field| field.name == derived_plane)
-        else {
-            continue;
-        };
-        if source.units != "%" {
-            fields.notes.push(format!(
-                "{derived_plane} not published as a canonical cloud-cover \
-                 plane: units '{}' are not '%'",
-                source.units
-            ));
-            continue;
-        }
-        let selector = FieldSelector::entire_atmosphere(canonical_field);
-        let store_name = selector.key();
-        let values = source.values.clone();
-        if options.should_process(&store_name, Some(&store_name), WrfProductGroup::Diagnostic) {
-            push_canonical_values(
-                &mut fields,
-                &grid,
-                projection.clone(),
-                &store_name,
-                selector,
-                "%",
-                values,
-            );
-        }
-    }
+    tail_stage(&mut *progress, "stored-planes", &mut since);
+    // Cloud cover, low, middle, high and total, from the model levels (push_level_cloud_cover): the model's own
+    // cloud fraction where the frame carries one, else the fraction diagnosed from humidity and cloud condensate.
+    push_level_cloud_cover(&mut fields, file, timeidx, &grid, projection.clone(), options);
+    tail_stage(&mut *progress, "cloud-cover", &mut since);
 
     // The named derived heat, fire and lightning products read wrf-core's
     // memoized 3-D fields (temp, pres, QVAPOR, height_agl, PH, PHB, ua, va,
@@ -3069,7 +3497,8 @@ fn read_wrf_products(
     // after the release each of their reads rebuilt its whole chain (7.5 s of
     // a 1400x981x59 hex window frame's 30 s import, 2026-11-15). Their part
     // joins the hour where it always joined, after the volumes, so the hour
-    // holds the same fields in the same order.
+    // holds the same fields in the same order. (Computed beside the groups
+    // instead, the 60 km hour's peak rose from 6.9 to 9.1-9.4 GB.)
     let mut derived_part = WrfHourFields {
         grid: fields.grid.clone(),
         projection: fields.projection.clone(),
@@ -3079,10 +3508,12 @@ fn read_wrf_products(
         notes: Vec::new(),
     };
     derived_diagnostics::compute(&mut derived_part, file, timeidx, &grid, projection.clone(), options);
+    tail_stage(&mut *progress, "derived", &mut since);
+
 
     // Isobaric sounding volumes (temperature_iso/dewpoint_iso/u_iso/v_iso/
     // height_iso) so imported WRF runs produce skew-T soundings like the
-    // downloaded models. Failure here never fails the hour: the 2D fields
+    // downloaded models. Failure here never fails the hour — the 2D fields
     // still write; only the sounding is unavailable.
     //
     // NOTE: wrf-core's per-timestep intermediate cache must stay WARM into
@@ -3174,9 +3605,13 @@ fn read_wrf_products(
         }
     }
 
+    tail_stage(&mut *progress, "volumes", &mut since);
     fields.canonical.extend(derived_part.canonical);
     fields.derived.extend(derived_part.derived);
     fields.notes.extend(derived_part.notes);
+
+    push_model_own_planes(&mut fields, file, timeidx, &grid, projection.clone(), options);
+    tail_stage(&mut *progress, "model-planes", &mut since);
 
     // Release wrf-core's per-timestep intermediate cache before the caller
     // writes the hour to the store. `getvar` memoizes every 3-D f64
@@ -3185,8 +3620,8 @@ fn read_wrf_products(
     // *timestep changes* (`prepare_cache_for_time`); its `clear_cache` is
     // never invoked upstream despite its doc comment. On a 250 m Enderlin
     // grid (800x800x79 ≈ 50.5 M cells, ~400 MB per cached field) that cache
-    // holds ~5 GB. Dropping it here (after the hour's last `getvar`, before
-    // `write_hour_from_fields_with_derived`) releases that memory for the
+    // holds ~5 GB. Dropping it here — after the hour's last `getvar`, before
+    // `write_hour_from_fields_with_derived` — releases that memory for the
     // write phase and beyond at zero recompute cost (measured: working set
     // fell 8.8 GB -> 1.3 GB at this point instead of riding the write).
     // Usually a no-op now that `build_iso_volumes` clears after its last
@@ -3195,6 +3630,7 @@ fn read_wrf_products(
     // diagnostic panic above poisoned the cache mutex, clearing would
     // re-panic; a stuck cache must not fail the hour.
     let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| file.clear_cache()));
+    tail_stage(&mut *progress, "clear-cache", &mut since);
 
     // wrf-core has no ml/mu parcel ECAPE diagnostic (`wrf_product_slug`
     // leaves those variants unmapped) and no ECAPE / derived-CAPE ratio at
@@ -3209,6 +3645,328 @@ fn read_wrf_products(
     }
 
     Ok(fields)
+}
+
+/// The model's own 2-D fields standing in for the planes this import computes from 3-D state, when a frame carries
+/// no 3-D state to compute them and does carry the model's own (a hex frame converted from MPAS diag files alone,
+/// whose record planes are `MPAS_<NAME>`, rw-mpas record field set).
+///
+/// Each row is used only when the import wrote no plane of that name, so a frame with its 3-D state imports exactly
+/// as before. Each plane taken this way is named in the hour's notes with the field it came from.
+///
+/// THE BREAKAGE THIS PREVENTS (store-is-the-record proof, 24 Nov 2026): the 23 Nov 18Z live cycle was kept from its
+/// diag files (its history files were not kept). Its store held the model's own sea-level pressure,
+/// precipitable water, 1 km reflectivity and 50 to 925 hPa height, temperature, dewpoint, humidity and winds, yet
+/// about 25 styled maps (MSLP and winds, the 250 to 925 mb charts, precipitable water, 2 m dewpoint and humidity,
+/// 1 km reflectivity) were refused "not stored", drawable only as generic `var:` maps.
+fn push_model_own_planes(
+    fields: &mut WrfHourFields,
+    file: &WrfFile,
+    timeidx: usize,
+    grid: &LatLonGrid,
+    projection: Option<GridProjection>,
+    options: &WrfProcessOptions,
+) {
+    let cells = grid.lat_deg.len();
+    let have = |fields: &WrfHourFields, name: &str| fields.canonical.iter().any(|(stored, _)| stored == name);
+    let read = |source: &str| -> Option<Vec<f32>> {
+        compute_var(file, source, timeidx, None)
+            .ok()
+            .and_then(|output| single_plane(output, cells).ok())
+            .map(|(values, _units)| values)
+    };
+    let mut taken: Vec<String> = Vec::new();
+    let mut take = |fields: &mut WrfHourFields, store: &str, selector: FieldSelector, units: &str, sources: &[String],
+                    adjust: &dyn Fn(Vec<f32>) -> Vec<f32>| {
+        if have(fields, store) || !options.should_process(store, Some(store), WrfProductGroup::Core) {
+            return;
+        }
+        for source in sources {
+            if let Some(values) = read(source) {
+                push_canonical_values(fields, grid, projection.clone(), store, selector, units, adjust(values));
+                taken.push(format!("{store} <- {source}"));
+                return;
+            }
+        }
+    };
+    let same = |values: Vec<f32>| values;
+    // The model's own CAPE and CIN (MPAS-A's diagnostics write them as `cape` and `cin`; a hex or MPAS frame carries
+    // them as the record planes MPAS_CAPE and MPAS_CIN) and top-of-atmosphere outgoing longwave (OLR, the field map's
+    // row from `olrtoa`). CIN is held negative, as every CIN chart is: MPAS-A writes its magnitude.
+    // THE BREAKAGE THIS PREVENTS (globe card gate, 26 Nov 2026): these were in every hex store yet drawable only as
+    // generic `var:` maps (OLR with the generic ramp's colours), which the globe does not tile, so a fresh hex run's
+    // globe had no CAPE, CIN or OLR of the model's own.
+    let negative = |values: Vec<f32>| values.into_iter().map(model_cin_negative).collect::<Vec<f32>>();
+    take(fields, &FieldSelector::surface(CanonicalField::ModelCape).key(),
+         FieldSelector::surface(CanonicalField::ModelCape), "J/kg", &["MPAS_CAPE".to_string()], &same);
+    take(fields, &FieldSelector::surface(CanonicalField::ModelCin).key(),
+         FieldSelector::surface(CanonicalField::ModelCin), "J/kg", &["MPAS_CIN".to_string()], &negative);
+    {
+        let selector = FieldSelector::nominal_top(CanonicalField::OutgoingLongwaveRadiationFlux);
+        take(fields, &selector.key(), selector, "W/m^2", &["OLR".to_string(), "MPAS_OLRTOA".to_string()], &same);
+    }
+    // The model's own grid-scale snow since the run began (SNOWNC, the field map's row from `snownc`), liquid
+    // equivalent in mm: one frame's own value, so a store kept hour by hour has it (the snowfall windows, which
+    // integrate frames, do not). THE BREAKAGE THIS PREVENTS (globe 6 h card run, 26 Nov 2026): a history written with
+    // `--history-field snownc` carried it, yet the globe's `nc` was "not in the renderer's catalog".
+    {
+        let selector = FieldSelector::surface(CanonicalField::GridScaleSnowAccumulation);
+        take(fields, &selector.key(), selector, "mm", &["SNOWNC".to_string(), "MPAS_SNOWNC".to_string()], &same);
+    }
+    let terrain: Option<Vec<f32>> = file
+        .terrain(timeidx)
+        .ok()
+        .filter(|z| z.len() == cells)
+        .map(|z| z.iter().map(|&v| v as f32).collect());
+    // Sea-level pressure, smoothed over high ground exactly as the computed one is (crate::mslp_smoothing).
+    let smoothed = |mut values: Vec<f32>| {
+        if let Some(terrain) = &terrain {
+            crate::mslp_smoothing::display_mslp(
+                &mut values,
+                terrain,
+                &grid.lat_deg,
+                &grid.lon_deg,
+                grid.shape.nx,
+                grid.shape.ny,
+            );
+        }
+        values
+    };
+    take(fields, "pwat", core_field_selector("pwat"), "mm", &["MPAS_PRECIPW".to_string()], &same);
+    take(
+        fields,
+        REFLECTIVITY_1KM_STORE,
+        reflectivity_1km_selector(),
+        "dBZ",
+        &["MPAS_REFL10CM_1KM".to_string()],
+        &same,
+    );
+    // Cloud cover, total and by layer, from the model's own layer cloud fractions (MODEL_OWN_CLOUD_COVER).
+    // THE BREAKAGE THIS PREVENTS (the globe's Cloud layer, 25 Nov 2026): a run kept from its diag files had no cloud
+    // map at all. The cloud-cover charts are diagnosed from 3-D humidity, which such a frame does not carry, so the
+    // only cloud plane in its store was outgoing longwave as a generic `var:` map with a placeholder colour band.
+    for (field, sources) in MODEL_OWN_CLOUD_COVER {
+        let selector = FieldSelector::entire_atmosphere(field);
+        let store = selector.key();
+        let sources: Vec<String> = sources.iter().map(|name| (*name).to_string()).collect();
+        take(fields, &store, selector, "%", &sources, &cloud_fraction_percent);
+    }
+    // The chart levels, from the model's own isobaric diagnostics (and its z/t_isobaric levels for height and
+    // temperature where the named levels stop). Absolute vorticity is the relative vorticity the model writes on its
+    // vertices (the record set's cell mean of each cell's corners) plus the Coriolis parameter.
+    let coriolis: Vec<f32> = grid
+        .lat_deg
+        .iter()
+        .map(|&lat| (2.0 * 7.292_115e-5 * (lat as f64).to_radians().sin()) as f32)
+        .collect();
+    let plus_f = |values: Vec<f32>| values.iter().zip(&coriolis).map(|(v, f)| v + f).collect::<Vec<f32>>();
+    for level in ISOBARIC_RECIPE_LEVELS_HPA {
+        let rows: [(CanonicalField, &str, Vec<String>); 6] = [
+            (
+                CanonicalField::GeopotentialHeight,
+                "gpm",
+                vec![format!("MPAS_HEIGHT_{level}HPA"), format!("MPAS_Z_ISOBARIC_{level}HPA")],
+            ),
+            (
+                CanonicalField::Temperature,
+                "K",
+                vec![format!("MPAS_TEMPERATURE_{level}HPA"), format!("MPAS_T_ISOBARIC_{level}HPA")],
+            ),
+            (CanonicalField::Dewpoint, "K", vec![format!("MPAS_DEWPOINT_{level}HPA")]),
+            (CanonicalField::UWind, "m/s", vec![format!("MPAS_UZONAL_{level}HPA")]),
+            (CanonicalField::VWind, "m/s", vec![format!("MPAS_UMERIDIONAL_{level}HPA")]),
+            (CanonicalField::AbsoluteVorticity, "s-1", vec![format!("MPAS_VORTICITY_{level}HPA")]),
+        ];
+        for (field, units, sources) in rows {
+            let selector = FieldSelector::isobaric(field, level);
+            let store = selector.key();
+            if field == CanonicalField::AbsoluteVorticity {
+                take(fields, &store, selector, units, &sources, &plus_f);
+            } else {
+                take(fields, &store, selector, units, &sources, &same);
+            }
+        }
+    }
+    // 2 m dewpoint and humidity from the frame's own Q2 and T2, as wrf-core computes them (dp2m, rh2m), with the
+    // surface pressure the frame lacks from the hypsometric equation, down from the lowest of the model's own isobaric
+    // levels at least 250 m clear of the ground (its height and temperature; the layer's mean virtual temperature from
+    // that level and T2). A level below the ground is the model's extrapolation and is not used: interpolating through
+    // them read the surface pressure 15 % high at 1.5 to 2.5 km and 39 % high above (California run, F006, against the
+    // model's own surface pressure); this way the error is 0.21 % at the 99th percentile and the dewpoint's 0.03 K
+    // (0.14 K at worst). The surface pressure itself is not stored: the soundings read that plane as the model's.
+    // Where the frame carries the model's 2 m potential temperature (TH2M), the surface pressure is exact:
+    // p = 1e5 (T2 / TH2M)^(cp/Rd), as the model's surface layer relates the two (0.65 Pa at the 99th percentile on
+    // the California run against its own surface pressure); the hypsometric estimate below is the fallback.
+    let th2m = read("MPAS_TH2M");
+    // The surface pressure both stand-ins below start from (stand_in_surface_pressure): the frame's own PSFC where it
+    // carries one, else T2 / TH2M, never T2 / TH2M at the run's initial time.
+    // Read only when a stand-in below will run: a frame with its 3-D state (every WRF frame) reads nothing more.
+    let stand_in = !have(fields, "mslp") || !have(fields, "dewpoint_2m") || !have(fields, "relative_humidity_2m");
+    let psfc = stand_in
+        .then(|| read("PSFC"))
+        .flatten()
+        .filter(|plane| plane.iter().any(|&p| surface_pressure_usable(p as f64)));
+    let at_start = stand_in && frame_at_initial_time(file, timeidx);
+    let surface_pressure = |c: usize, t2_k: Option<f64>| {
+        stand_in_surface_pressure(
+            psfc.as_ref().map(|plane| plane[c] as f64),
+            t2_k,
+            th2m.as_ref().map(|plane| plane[c] as f64),
+            at_start,
+        )
+    };
+    if !have(fields, "dewpoint_2m") || !have(fields, "relative_humidity_2m") {
+        let q2 = read("Q2");
+        let t2 = read("T2");
+        let mut levels: Vec<(f64, Vec<f32>, Vec<f32>)> = Vec::new();
+        for level in [1000u16, 925, 850, 700, 500, 250, 200, 100, 50] {
+            if let (Some(height), Some(temperature)) =
+                (read(&format!("MPAS_HEIGHT_{level}HPA")), read(&format!("MPAS_TEMPERATURE_{level}HPA")))
+            {
+                levels.push((f64::from(level) * 100.0, height, temperature));
+            }
+        }
+        if let (Some(q2), Some(t2), Some(terrain)) = (q2, t2, terrain.as_ref()) {
+            if !levels.is_empty() || th2m.is_some() || psfc.is_some() {
+                let mut dew = vec![f32::NAN; cells];
+                let mut rh = vec![f32::NAN; cells];
+                for c in 0..cells {
+                    let ground = terrain[c] as f64;
+                    let q = q2[c] as f64;
+                    let t_k = t2[c] as f64;
+                    if !ground.is_finite() || !q.is_finite() || !t_k.is_finite() {
+                        continue;
+                    }
+                    let exact = surface_pressure(c, Some(t_k)).map(|(p, _)| p);
+                    let Some(p_pa) = exact.or_else(|| levels.iter().find_map(|(p, z, t)| {
+                        let (z, t) = (z[c] as f64, t[c] as f64);
+                        (z.is_finite() && t.is_finite() && z - ground >= 250.0).then(|| {
+                            let virtual_mean = 0.5 * (t_k + t) * (1.0 + 0.61 * q);
+                            p * (9.80665 * (z - ground) / (287.04 * virtual_mean)).exp()
+                        })
+                    })) else {
+                        continue;
+                    };
+                    dew[c] = (wrf_core::diag::moisture::dewpoint_2m_c(q, p_pa) + 273.15) as f32;
+                    let t_c = t_k - 273.15;
+                    let e = q * (p_pa / 100.0) / (0.622 + q);
+                    let es = 6.112 * (17.67 * t_c / (t_c + 243.5)).exp();
+                    rh[c] = (e / es * 100.0).clamp(0.0, 100.0) as f32;
+                }
+                let source = if psfc.is_some() {
+                    "Q2, T2 and the frame's own surface pressure (PSFC)"
+                } else if th2m.is_some() && !at_start {
+                    "Q2, T2 and the surface pressure from T2 and TH2M"
+                } else {
+                    "Q2, T2 and a hypsometric surface pressure (MPAS isobaric level 250 m clear of the ground)"
+                };
+                for (store, units, values) in [("dewpoint_2m", "K", dew), ("relative_humidity_2m", "%", rh)] {
+                    if !have(fields, store) && options.should_process(store, Some(store), WrfProductGroup::Core) {
+                        push_canonical_values(fields, grid, projection.clone(), store, core_field_selector(store), units, values);
+                        taken.push(format!("{store} <- {source}"));
+                    }
+                }
+            }
+        }
+    }
+    // Sea-level pressure by the history route's own reduction (NCEP Shuell, rw_mpas::mslp, as mpas_bridge_mslp reduces
+    // a frame with its 3-D state), from the diag stream's fields: the exact surface pressure (T2 / TH2M), the lowest
+    // model level's temperature (MPAS temperature_surface IS that level's) and vapour (from dewpoint_surface), at the
+    // terrain. THE BREAKAGE THIS PREVENTS (store-is-the-record proof 2, 24 Nov 2026): the model's own mslp (the
+    // DCOMPUTESEAPRS reduction, which warms cold columns) stood in, and over high ground it read 2.0 hPa low on
+    // average at 500 to 1,500 m and 2.9 hPa above (7 at the 99th percentile) against the history route. This way, on
+    // the California run's native cells: 0.02 hPa at 500 to 1,500 m, 0.06 above (0.12 at the 99th percentile; the
+    // rest is the lowest level's height above the ground, which a diag file does not carry). Over the sea it is the
+    // surface pressure itself, as before. The model's own mslp is the fallback for a frame without these fields, and
+    // is named so in the notes.
+    // The surface pressure the reduction starts from is the frame's own PSFC where it carries one, else T2 / TH2M,
+    // and never T2 / TH2M at the run's initial time (stand_in_surface_pressure). THE BREAKAGE THIS PREVENTS (globe
+    // card gate, 26 Nov 2026): at the initial time the model has not run its surface layer, so its T2 and TH2M are
+    // the start file's pair, not related by the surface pressure. On the 18Z mesh (705,794 cells) the pressure they
+    // give at F000 was 17.9 hPa RMS off the model's surface_pressure, 229 hPa at worst (F001: 0.009 RMS), and a
+    // frame kept without 3-D heights drew sea-level pressure from 936 to 1072 hPa: a tangle of closed isobars over
+    // every range, 16.5 hPa high on average over the sea, and a 1085.6 hPa high on the globe. A frame converted from
+    // a history carries the model's surface pressure itself as PSFC; a diag-only frame at its initial time has no
+    // surface pressure to start from and draws the model's own mslp, named so in the notes.
+    if !have(fields, "mslp") && options.should_process("mslp", Some("mslp"), WrfProductGroup::Core) {
+        let mut reduced: Option<(Vec<f32>, String)> = None;
+        let t2 = read("T2");
+        let start = (0..cells).find_map(|c| surface_pressure(c, t2.as_ref().map(|t| t[c] as f64))).map(|(_, from)| from);
+        if let (Some(from), Some(t1), Some(td1), Some(terrain)) =
+            (start, read("MPAS_TEMPERATURE_SURFACE"), read("MPAS_DEWPOINT_SURFACE"), terrain.as_ref())
+        {
+            let values = (0..cells)
+                .map(|c| {
+                    let (t, td, z) = (t1[c] as f64, td1[c] as f64, terrain[c] as f64);
+                    match surface_pressure(c, t2.as_ref().map(|t| t[c] as f64)) {
+                        Some((ps, _)) if t.is_finite() && td.is_finite() && z.is_finite() => {
+                            rw_mpas::mslp::shuell_mslp_pa(ps, z, t, mixing_ratio_from_dewpoint(td, ps), z) as f32
+                        }
+                        _ => f32::NAN,
+                    }
+                })
+                .collect::<Vec<f32>>();
+            reduced = Some((
+                values,
+                format!(
+                    "NCEP Shuell, the history route's reduction, from {} and the lowest level's temperature_surface \
+                     and dewpoint_surface",
+                    from.describe()
+                ),
+            ));
+        } else if let Some(values) = read("MPAS_MSLP") {
+            let why = if at_start && th2m.is_some() && psfc.is_none() {
+                "at the run's initial time T2 and TH2M are the start file's pair, not the surface pressure, and this \
+                 frame carries no PSFC"
+            } else {
+                "this frame has no surface pressure, TH2M or temperature_surface for the history route's"
+            };
+            reduced = Some((values, format!("MPAS_MSLP, the model's own reduction (it reads low over high ground; {why})")));
+        }
+        if let Some((values, source)) = reduced {
+            push_canonical_values(fields, grid, projection.clone(), "mslp", core_field_selector("mslp"), "Pa",
+                                  smoothed(values));
+            taken.push(format!("mslp <- {source}"));
+        }
+    }
+    // The chart humidity over water, from the level's own temperature and dewpoint, as the history route computes it
+    // (wrf-core rh: e / es over water, Bolton, clamped 0 to 100 %; the model's dewpoint is Bolton's inverse of the
+    // same e). THE BREAKAGE THIS PREVENTS (store-is-the-record proof 2): the model's relhum, taken over ice in cold
+    // air, stood in: 10.5 % higher on average at 500 hPa than the history route, up to 165 % at 200 hPa. A level with
+    // no dewpoint gets no humidity plane (its maps are refused by name), never the model's relhum.
+    for level in ISOBARIC_RECIPE_LEVELS_HPA {
+        let selector = FieldSelector::isobaric(CanonicalField::RelativeHumidity, level);
+        let store = selector.key();
+        if have(fields, &store) || !options.should_process(&store, Some(&store), WrfProductGroup::Core) {
+            continue;
+        }
+        let temperature = read(&format!("MPAS_TEMPERATURE_{level}HPA"))
+            .or_else(|| read(&format!("MPAS_T_ISOBARIC_{level}HPA")));
+        let (Some(temperature), Some(dewpoint)) = (temperature, read(&format!("MPAS_DEWPOINT_{level}HPA"))) else {
+            continue;
+        };
+        let values = temperature
+            .iter()
+            .zip(&dewpoint)
+            .map(|(&t, &td)| {
+                if t.is_finite() && td.is_finite() {
+                    rh_over_water_from_dewpoint(t as f64, td as f64)
+                } else {
+                    f32::NAN
+                }
+            })
+            .collect::<Vec<f32>>();
+        push_canonical_values(fields, grid, projection.clone(), &store, selector, "%", values);
+        taken.push(format!(
+            "{store} <- MPAS_TEMPERATURE_{level}HPA and MPAS_DEWPOINT_{level}HPA, over water as the history route"
+        ));
+    }
+    if !taken.is_empty() {
+        fields.notes.push(format!(
+            "model's own fields stand in for planes the frame has no 3-D state to compute: {}",
+            taken.join("; ")
+        ));
+    }
 }
 
 /// Add every heavy (ECAPE-class) recipe grid the shared lane realizes and
@@ -3566,6 +4324,37 @@ fn push_reflectivity_products(
         }
     }
 
+    // The same for the 1 km reflectivity: a frame with no 3-D REFL_10CM that carries the model's own reflectivity at
+    // 1 km above ground (hex's MPAS diagnostic refl10cm_1km, the record plane MPAS_REFL10CM_1KM rw_mpas_convert writes)
+    // draws the 1 km map from it, not from the renderer's hydrometeor estimate. THE BREAKAGE THIS PREVENTS (globe store
+    // profile, 27 Nov 2026): the 60 km and variable-mesh globes drew 1 km reflectivity from a generic dBZ volume
+    // built for it alone (4.2 s an hour at 60 km), while the composite on the same globe was the model's own and the
+    // model's own 1 km plane sat unused in the same store, so the two maps disagreed about what the model said.
+    let mut want_1km = want_1km;
+    if want_1km && !file.has_var("REFL_10CM") && file.has_var(MODEL_REFLECTIVITY_1KM) {
+        match compute_var(file, MODEL_REFLECTIVITY_1KM, timeidx, None)
+            .and_then(|output| single_plane(output, grid.shape.len()))
+        {
+            Ok((values, _units)) => {
+                progress(format!("Reading the model's own 1 km reflectivity {MODEL_REFLECTIVITY_1KM}"));
+                push_canonical_values(
+                    fields,
+                    grid,
+                    projection.clone(),
+                    REFLECTIVITY_1KM_STORE,
+                    reflectivity_1km_selector(),
+                    "dBZ",
+                    values,
+                );
+                want_1km = false;
+            }
+            Err(err) => fields.notes.push(format!("{MODEL_REFLECTIVITY_1KM} unreadable, using the fallback: {err}")),
+        }
+    }
+    if !want_composite && !want_1km {
+        return;
+    }
+
     let native_present = file.has_var("REFL_10CM");
     // The model's own column maximum (REFC: an MPAS run's refl10cm_max from
     // its diagnostics stream, carried by rw_mpas_convert) draws the composite
@@ -3694,8 +4483,8 @@ fn push_reflectivity_products(
 /// that this import has not already produced under some other name.
 ///
 /// The concrete breakage this prevents: a variable a user added to their
-/// own WRF Registry (`MSLP_ANOM`, a bespoke tracer, an in-house
-/// diagnostic) is in the wrfout but in neither of this route's two fixed
+/// own WRF Registry — `MSLP_ANOM`, a bespoke tracer, an in-house
+/// diagnostic — is in the wrfout but in neither of this route's two fixed
 /// catalogs, so it never reached the store and the generic
 /// `--products var:wrf_mslp_anom` answered
 /// `stored 2-D variable "wrf_mslp_anom" does not exist`. The remedy is
@@ -3709,22 +4498,57 @@ fn push_reflectivity_products(
 /// existing `wrf_t2` browse plane from the diagnostic registry). And the
 /// planes answer the same `--only`/`--skip` token grammar under the Raw
 /// group as the rest of the import.
-fn push_stored_planes(
-    fields: &mut WrfHourFields,
+/// The stored-plane sweep, read half: every stored 2-D plane of the frame its options keep, read beside the import's
+/// groups (it reads the frame alone). `None` when the sweep does not run. [`push_stored_planes`] then leaves out each
+/// plane a product of the hour already wrote under the same name, which is the order the sweep always decided in.
+fn read_stored_planes(
     file: &WrfFile,
     index: Option<&netcrust::File>,
     timeidx: usize,
     shape: GridShape,
     options: &WrfProcessOptions,
+    progress: &mut dyn FnMut(String),
+) -> Option<Result<Vec<crate::local_import::RawField2D>, String>> {
+    if !options.stored_planes {
+        return None;
+    }
+    // `None` only when the caller could not build the metadata index; it
+    // already reported why, and the science suite is unaffected, so this is
+    // a note-free no-op rather than a refusal.
+    let index = index?;
+    // A scoped plan that keeps the frame's own planes (the `globe` keep profile) leaves some of the whole plan's
+    // planes uncomputed. A stored plane of the same name must not take their place: the store would hold the
+    // frame's raw variable under a name the whole plan gives a diagnostic (raw PW under `wrf_pw`). Every name the
+    // whole plan could publish is therefore left to the whole plan.
+    let whole_plan: std::collections::HashSet<String> = if options.keep_frame_planes && options.required_fields.is_some() {
+        options.whole_plan_published(file).into_iter().collect()
+    } else {
+        std::collections::HashSet::new()
+    };
+    let source = crate::local_import::PlaneSource::new(index, Some(file), timeidx);
+    Some(
+        crate::local_import::read_raw_wrf_mass_grid_fields_where(
+            &source,
+            shape.nx,
+            shape.ny,
+            progress,
+            &mut |wrf_name, store_name| {
+                !whole_plan.contains(store_name) && options.should_keep_frame_plane(wrf_name, Some(store_name))
+            },
+        )
+        .map_err(|err| err.to_string()),
+    )
+}
+
+/// The stored-plane sweep, write half: the planes [`read_stored_planes`] read, less each one a product of the hour
+/// already wrote under the same name, carried into the hour.
+fn push_stored_planes(
+    fields: &mut WrfHourFields,
+    read: Option<Result<Vec<crate::local_import::RawField2D>, String>>,
+    shape: GridShape,
     progress: &mut impl FnMut(String),
 ) {
-    if !options.stored_planes {
-        return;
-    }
-    let Some(index) = index else {
-        // Only reachable when the caller could not build the metadata
-        // index; it already reported why, and the science suite above is
-        // unaffected, so this is a note-free no-op rather than a refusal.
+    let Some(planes) = read else {
         return;
     };
     let mut produced = fields
@@ -3733,19 +4557,7 @@ fn push_stored_planes(
         .map(|(name, _)| name.clone())
         .collect::<std::collections::HashSet<_>>();
     produced.extend(fields.derived.iter().map(|field| field.name.clone()));
-
-    let source = crate::local_import::PlaneSource::new(index, Some(file), timeidx);
-    let planes = crate::local_import::read_raw_wrf_mass_grid_fields_where(
-        &source,
-        shape.nx,
-        shape.ny,
-        progress,
-        &mut |wrf_name, store_name| {
-            !produced.contains(store_name)
-                && options.should_process(wrf_name, Some(store_name), WrfProductGroup::Raw)
-        },
-    );
-    match planes {
+    match planes.map(|planes| planes.into_iter().filter(|plane| !produced.contains(&plane.name)).collect::<Vec<_>>()) {
         Ok(planes) => {
             if !planes.is_empty() {
                 progress(format!(
@@ -3988,25 +4800,37 @@ fn push_derived_output(
     output: VarOutput,
     cells: usize,
 ) {
+    push_derived_output_into(&mut fields.derived, &mut fields.notes, wrf_name, output, cells);
+}
+
+/// [`push_derived_output`] into the two lists alone, for a worker that holds no hour of its own (the diagnostic
+/// loop's families, which run at once and are joined in the plan's order).
+fn push_derived_output_into(
+    derived: &mut Vec<OwnedDerivedField>,
+    notes: &mut Vec<String>,
+    wrf_name: &str,
+    output: VarOutput,
+    cells: usize,
+) {
     let units = output.units.clone();
     match output.shape.as_slice() {
         [ny, nx] => {
             let plane_cells = match checked_horizontal_cells(*ny, *nx) {
                 Ok(value) => value,
                 Err(err) => {
-                    fields.notes.push(format!("{wrf_name} skipped: {err}"));
+                    notes.push(format!("{wrf_name} skipped: {err}"));
                     return;
                 }
             };
             if plane_cells != cells || output.data.len() != cells {
-                fields.notes.push(format!(
+                notes.push(format!(
                     "{wrf_name} skipped: shape {:?} describes {plane_cells} cells and carries {} values; expected {cells}",
                     output.shape,
                     output.data.len()
                 ));
                 return;
             }
-            fields.derived.push(OwnedDerivedField {
+            derived.push(OwnedDerivedField {
                 name: derived_name(wrf_name, None),
                 units,
                 values: clean_values(&output.data),
@@ -4016,12 +4840,12 @@ fn push_derived_output(
             let plane_cells = match checked_horizontal_cells(*ny, *nx) {
                 Ok(value) => value,
                 Err(err) => {
-                    fields.notes.push(format!("{wrf_name} skipped: {err}"));
+                    notes.push(format!("{wrf_name} skipped: {err}"));
                     return;
                 }
             };
             if plane_cells != cells {
-                fields.notes.push(format!(
+                notes.push(format!(
                     "{wrf_name} skipped: shape {:?} describes {plane_cells} cells per plane; expected {cells}",
                     output.shape
                 ));
@@ -4030,14 +4854,14 @@ fn push_derived_output(
             let expected_values = match count.checked_mul(cells) {
                 Some(value) => value,
                 None => {
-                    fields.notes.push(format!(
+                    notes.push(format!(
                         "{wrf_name} skipped: component count {count} times {cells} cells overflows the platform address space"
                     ));
                     return;
                 }
             };
             if output.data.len() != expected_values {
-                fields.notes.push(format!(
+                notes.push(format!(
                     "{wrf_name} skipped: shape {:?} requires {expected_values} values, got {}",
                     output.shape,
                     output.data.len()
@@ -4046,32 +4870,32 @@ fn push_derived_output(
             }
             for index in 0..*count {
                 let Some(start) = index.checked_mul(cells) else {
-                    fields.notes.push(format!(
+                    notes.push(format!(
                         "{wrf_name} skipped split {index}: component offset overflow"
                     ));
                     return;
                 };
                 let Some(end) = start.checked_add(cells) else {
-                    fields.notes.push(format!(
+                    notes.push(format!(
                         "{wrf_name} skipped split {index}: component end offset overflow"
                     ));
                     return;
                 };
                 let Some(values) = output.data.get(start..end) else {
-                    fields.notes.push(format!(
+                    notes.push(format!(
                         "{wrf_name} skipped split {index}: offsets {start}..{end} exceeded data length {}",
                         output.data.len()
                     ));
                     return;
                 };
-                fields.derived.push(OwnedDerivedField {
+                derived.push(OwnedDerivedField {
                     name: derived_name(wrf_name, Some(index)),
                     units: units.clone(),
                     values: clean_values(values),
                 });
             }
         }
-        other => fields.notes.push(format!(
+        other => notes.push(format!(
             "{wrf_name} skipped: unsupported shape {:?} for 2D store",
             other
         )),
@@ -4257,7 +5081,7 @@ pub fn compute_var(
     };
     // Isolate each diagnostic: a panic inside wrf-core (or a crate it calls
     // into, e.g. ecape-rs) on a pathological grid/profile must cost that ONE
-    // field (recorded as a note) not the whole multi-minute import. Without
+    // field — recorded as a note — not the whole multi-minute import. Without
     // this, the unwind kills the rw-ui-wrf-process worker and the entire
     // import dies with "WRF worker stopped unexpectedly".
     isolate_panics(name, || {
@@ -4269,7 +5093,7 @@ pub fn compute_var(
 /// field computation degrades to a per-field note instead of unwinding the
 /// import worker thread (shared with `local_import`'s volume build, which
 /// needs the same guarantee). Inputs are shared references plus `WrfFile`'s
-/// internal mutex (which poisons (and is then handled) rather than being
+/// internal mutex (which poisons — and is then handled — rather than being
 /// observed broken) and progress closures that only append/send messages,
 /// so `AssertUnwindSafe` is sound here.
 pub(crate) fn isolate_panics<T>(
@@ -4325,6 +5149,16 @@ fn derived_name(wrf_name: &str, split_index: Option<usize>) -> String {
     wrf_product_slug(&base)
         .map(str::to_string)
         .unwrap_or_else(|| format!("wrf_{base}"))
+}
+
+/// The wrf-core diagnostic whose 2-D result the wrfout import stores under the plane `store_name` (a derived recipe's
+/// slug: `sbcape` is wrf-core `sbcape`), or `None` when the import writes no such plane at all. The product list
+/// names the plane a derived recipe lacks with it.
+pub fn wrf_core_diagnostic_for_store_name(store_name: &str) -> Option<&'static str> {
+    VARS.iter()
+        .filter(|def| def.dim == VarDim::TwoD)
+        .find(|def| derived_name(def.name, None) == store_name)
+        .map(|def| def.name)
 }
 
 /// Canonical store names for authoritative raw-wrfout diagnostics. The
@@ -4583,6 +5417,10 @@ fn processing_profile_suffix(options: &WrfProcessOptions) -> String {
             hash = profile_hash_update(hash, &(name.len() as u64).to_le_bytes());
             hash = profile_hash_update(hash, name.as_bytes());
         }
+        // Hashed only when set, so every plan without it keeps its run key.
+        if normalized.keep_frame_planes {
+            hash = profile_hash_update(hash, b"keep-frame-planes-v1\0");
+        }
     }
     if normalized.viewer_2d {
         hash = profile_hash_update(hash, b"viewer-2d-v1\0");
@@ -4635,6 +5473,146 @@ fn filter_token_matches(key: &str, token: &str) -> bool {
     key == token || key.contains(token)
 }
 
+/// Surface pressure (Pa) from the 2 m temperature and 2 m potential temperature (K), as the model's surface layer
+/// relates them: theta = T (p0 / p)^(Rd/cp), Rd/cp = 2/7, p0 = 1000 hPa. `None` for a value that is not a temperature.
+pub(crate) fn surface_pressure_from_t2_th2m(t2_k: f64, th2m_k: f64) -> Option<f64> {
+    (t2_k.is_finite() && th2m_k.is_finite() && t2_k > 100.0 && th2m_k > 100.0)
+        .then(|| 100_000.0 * (t2_k / th2m_k).powf(3.5))
+}
+
+/// Where a stand-in's surface pressure came from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum SurfacePressureFrom {
+    /// The frame's own PSFC: the model's surface pressure itself.
+    Psfc,
+    /// 1e5 (T2 / TH2M)^(cp/Rd), as the model's surface layer relates the two.
+    T2Th2m,
+}
+
+impl SurfacePressureFrom {
+    pub(crate) fn describe(self) -> &'static str {
+        match self {
+            SurfacePressureFrom::Psfc => "the frame's own surface pressure (PSFC)",
+            SurfacePressureFrom::T2Th2m => "the T2/TH2M surface pressure",
+        }
+    }
+}
+
+/// A surface pressure (Pa) a stand-in may start from: finite and above 100 hPa.
+pub(crate) fn surface_pressure_usable(p_pa: f64) -> bool {
+    p_pa.is_finite() && p_pa > 10_000.0
+}
+
+/// The surface pressure (Pa) of one column of a frame with no 3-D heights, for the stand-in reductions: the frame's
+/// own PSFC when it carries a usable one; else the T2 / TH2M pair's, except at the run's initial time (`at_start`),
+/// where the model has not yet run its surface layer and the pair is the start file's, not related by the surface
+/// pressure (the 18Z mesh's F000: 17.9 hPa RMS off the model's surface_pressure, 229 hPa at worst); else none.
+pub(crate) fn stand_in_surface_pressure(
+    psfc_pa: Option<f64>,
+    t2_k: Option<f64>,
+    th2m_k: Option<f64>,
+    at_start: bool,
+) -> Option<(f64, SurfacePressureFrom)> {
+    if let Some(p) = psfc_pa.filter(|&p| surface_pressure_usable(p)) {
+        return Some((p, SurfacePressureFrom::Psfc));
+    }
+    if at_start {
+        return None;
+    }
+    surface_pressure_from_t2_th2m(t2_k?, th2m_k?).map(|p| (p, SurfacePressureFrom::T2Th2m))
+}
+
+/// True when record `timeidx` of the frame is its run's initial time: its `Times` entry is the frame's
+/// `SIMULATION_START_DATE` (rw_mpas_convert writes both). A frame that names no start is not taken for one.
+pub(crate) fn frame_at_initial_time(file: &WrfFile, timeidx: usize) -> bool {
+    let Ok(start) = file.global_attr_str("SIMULATION_START_DATE") else {
+        return false;
+    };
+    file.times()
+        .ok()
+        .and_then(|times| times.get(timeidx).cloned())
+        .is_some_and(|time| is_same_wrf_time(&time, &start))
+}
+
+/// Two WRF time labels name the same time: equal once trimmed of padding (NUL or blank) and with `T` or `_` alike
+/// between the date and the time.
+pub(crate) fn is_same_wrf_time(a: &str, b: &str) -> bool {
+    let norm = |s: &str| s.trim_matches(|c: char| c == '\0' || c.is_whitespace()).replace('T', "_");
+    let (a, b) = (norm(a), norm(b));
+    !a.is_empty() && a == b
+}
+
+/// Water-vapour mixing ratio (kg/kg) at pressure `p_pa` from the dewpoint (K): Bolton's vapour pressure over water,
+/// of which the model's dewpoint is the inverse.
+pub(crate) fn mixing_ratio_from_dewpoint(td_k: f64, p_pa: f64) -> f64 {
+    let e = 611.2 * (17.67 * (td_k - 273.15) / (td_k - 29.65)).exp();
+    (0.622 * e / (p_pa - e).max(1.0)).max(0.0)
+}
+
+/// Relative humidity (%) over water from temperature and dewpoint (K): wrf-core's rh (e / es, Bolton over water,
+/// clamped to 0..100) with e the dewpoint's vapour pressure.
+pub(crate) fn rh_over_water_from_dewpoint(t_k: f64, td_k: f64) -> f32 {
+    let es = |k: f64| 6.112 * (17.67 * (k - 273.15) / (k - 29.65)).exp();
+    (es(td_k) / es(t_k) * 100.0).clamp(0.0, 100.0) as f32
+}
+
+/// Whether a stored plane or a product (`var:` and the store's `wrf_` prefix allowed) is of the heavy (ECAPE-class)
+/// family, by [`is_heavy_wrf_diagnostic`]. The catalog lists such a raw plane as kind "heavy", so no door draws it by
+/// default. THE BREAKAGE THIS PREVENTS (store-is-the-record proof 2, 24 Nov 2026): from a store kept with --heavy,
+/// `redraw --products all` drew var:ecape_el, var:ecape_lfc and var:wrf_ecape_cape without --heavy.
+pub fn is_heavy_plane_name(name: &str) -> bool {
+    let trimmed = name.strip_prefix("var:").unwrap_or(name);
+    let base = trimmed.strip_prefix("wrf_").unwrap_or(trimmed);
+    is_heavy_wrf_diagnostic(trimmed) || is_heavy_wrf_diagnostic(base)
+}
+
+/// The wrf-core 2-D diagnostics that build a stack the rest of their family reads from wrf-core's cache: one per
+/// parcel's CAPE stack (wrf-core `cape_stack_{sb,ml,mu}`: CAPE, CIN, LCL, LFC, read again by every composite), the
+/// Bunkers storm-motion stack (`bunkers_stack_*`: right and left movers, mean wind), the effective layer
+/// (`effective_layer_stack_*`) and, with `--heavy`, the ECAPE stack. The diagnostic loop computes these first, one after
+/// another, so no two members of a family build the same stack at once.
+const GK_STACK_LEADERS: &[&str] = &["sbcape", "mlcape", "mucape", "bunkers_rm", "effective_inflow", "ecape"];
+
+/// How many of the diagnostic loop's second wave run at once.
+const GK_SIDE_BY_SIDE: usize = 2;
+
+/// The pressure-level planes the hour's sounding volumes publish ([`push_isobaric_recipe_planes`]: every recipe field
+/// at every chart level), by store name, for the keep profiles.
+pub fn isobaric_level_plane_names() -> Vec<String> {
+    let mut names = Vec::new();
+    for field in ISOBARIC_RECIPE_FIELDS {
+        for level in ISOBARIC_RECIPE_LEVELS_HPA {
+            names.push(store_name_for_selector(FieldSelector::isobaric(field, level)));
+        }
+    }
+    names
+}
+
+/// The sounding volumes an hour keeps (`temperature_iso` ... `height_iso`), for the keep profiles.
+pub fn sounding_volume_names() -> &'static [&'static str] {
+    ISO_VOLUME_NAMES
+}
+
+/// The store names of every wrf-core 2-D diagnostic of the heavy (ECAPE) family, with their split planes: what a keep
+/// profile adds when `--heavy` asks for the family.
+pub fn heavy_diagnostic_store_names() -> Vec<String> {
+    let mut names = Vec::new();
+    for def in VARS {
+        if def.dim != VarDim::TwoD || excluded_from_full_twod_pass(def.name) {
+            continue;
+        }
+        let store_name = derived_name(def.name, None);
+        if is_heavy_wrf_diagnostic(&store_name) || is_heavy_wrf_diagnostic(def.name) {
+            names.push(store_name);
+            names.extend((0..DIAGNOSTIC_SPLIT_LIMIT).map(|index| derived_name(def.name, Some(index))));
+        }
+    }
+    let mut derived = rustwx_products::derived::store_heavy_recipe_slugs();
+    derived.sort_unstable();
+    names.extend(derived.into_iter().map(str::to_string));
+    names
+}
+
 fn is_heavy_wrf_diagnostic(name: &str) -> bool {
     let key = slug(name);
     // "ncape" is a full ecape-rs solve (normalized CAPE) but does not
@@ -4674,7 +5652,7 @@ fn writer_build() -> &'static str {
         env!("CARGO_PKG_NAME"),
         " ",
         env!("CARGO_PKG_VERSION"),
-        " wrf_science_v9_refc_holds_parameterised_rain"
+        " wrf_science_v10_cloud_planes_say_yes_no"
     )
 }
 
@@ -5147,7 +6125,7 @@ mod tests {
         }
         assert!(
             reader.variable("surface_pressure").is_some(),
-            "surface_pressure missing: the skew-T column builder needs it"
+            "surface_pressure missing — the skew-T column builder needs it"
         );
 
         // An interior column pull carries real, physical data: temperatures
@@ -5197,21 +6175,21 @@ mod tests {
     }
 
     /// Instrumented harness for the large-grid full-diagnostics "crash"
-    /// (FABLE_BACKLOG #9): runs the DEFAULT full-diagnostics import (the
+    /// (FABLE_BACKLOG #9): runs the DEFAULT full-diagnostics import — the
     /// exact path the "Process WRF" dock button drives, including the same
-    /// `spawn_process_paths` worker-thread configuration) on the wrfout named
+    /// `spawn_process_paths` worker-thread configuration — on the wrfout named
     /// by `RW_WRF_CRASH_FIXTURE`, forwarding every Progress message to stderr
     /// with a timestamp so any abort pinpoints WHICH diagnostic died. Run with
     /// `--nocapture` and stderr captured to a file. Env-gated like the sibling
-    /// fixtures; heavy: release builds only on large grids.
+    /// fixtures; heavy — release builds only on large grids.
     ///
     /// Findings from the 2026-07-06 investigation (Enderlin 250 m,
     /// 800x800x79): the import COMPLETES in optimized builds (~275 s,
-    /// 117 variables), the reported `0xffffffff` abort was an external
+    /// 117 variables) — the reported `0xffffffff` abort was an external
     /// kill (only `process::exit(-1)`-style termination yields that code on
     /// this toolchain; a Rust abort/alloc-failure is 0xC0000409, a stack
     /// overflow 0xC00000FD, a panic 101), i.e. a tool-timeout kill of a
-    /// 20-40x-slower debug run, not an in-process bug. See
+    /// 20-40x-slower debug run — not an in-process bug. See
     /// docs/wrf-import-large-grids.md.
     #[test]
     fn optional_real_fixture_default_import_instrumented() {
@@ -5322,8 +6300,8 @@ mod tests {
     }
 
     /// Real-data proof for the UI field selector: the SAME wrfout processed
-    /// with a narrowed selection (core fields only, no diagnostics, raw, or
-    /// heavy eCAPE) must write ONLY the selected fields into the store hour, a
+    /// with a narrowed selection (core fields only — no diagnostics, raw, or
+    /// heavy eCAPE) must write ONLY the selected fields into the store hour — a
     /// strict, strictly-smaller subset of the full default set. This exercises
     /// the exact path the "WRF full diagnostics…" import drives. Gated on
     /// `RW_WRF_PROCESS_FIXTURE` (a `wrfout_*` path) like the sibling fixtures.
@@ -5918,5 +6896,311 @@ fn push_vertical_products(fields: &mut WrfHourFields, file: &WrfFile, timeidx: u
             };
             push_canonical_values(fields,grid,projection.clone(),&row.selector.key(),row.selector,row.selector.native_units(),values);
         },
+    }
+}
+
+
+#[cfg(test)]
+mod model_own_cloud_cover_tests {
+    use super::*;
+
+    /// The four cloud-cover chart planes each have a row, and each row names the model's own diagnostic first and
+    /// the keeper's layer maximum of the boundary-layer cloud fraction second.
+    #[test]
+    fn every_cloud_cover_plane_has_a_row_of_the_models_own_fractions() {
+        let stores: Vec<String> =
+            MODEL_OWN_CLOUD_COVER.iter().map(|(field, _)| FieldSelector::entire_atmosphere(*field).key()).collect();
+        assert_eq!(
+            stores,
+            [
+                "total_cloud_cover_entire_atmosphere",
+                "low_cloud_cover_entire_atmosphere",
+                "middle_cloud_cover_entire_atmosphere",
+                "high_cloud_cover_entire_atmosphere"
+            ]
+        );
+        for (_, sources) in MODEL_OWN_CLOUD_COVER {
+            assert!(sources[0].starts_with("MPAS_CLDFRAC_") && sources[0].ends_with("_UPP"), "{sources:?}");
+            assert!(sources[1].starts_with("MPAS_CLDFRAC_BL_"), "{sources:?}");
+        }
+        // The diagnosed planes (wrf-core cloudfrac, from 3-D state) keep their own rows: these stand in only where
+        // the import wrote none.
+        for (_, _, field) in DIAGNOSTIC_CHART_PLANES {
+            assert!(MODEL_OWN_CLOUD_COVER.iter().any(|(own, _)| *own == field));
+        }
+    }
+
+    /// A fraction is drawn in percent, 0 to 100; a missing cell stays missing (it is never clear sky).
+    #[test]
+    fn a_layer_cloud_fraction_is_stored_in_percent() {
+        let got = cloud_fraction_percent(vec![0.0, 0.25, 1.0, 1.0000001, -1e-7, f32::NAN]);
+        assert_eq!(&got[..5], &[0.0, 25.0, 100.0, 100.0, 0.0]);
+        assert!(got[5].is_nan());
+    }
+}
+
+#[cfg(test)]
+mod store_repair2_tests {
+    use super::*;
+
+    #[test]
+    fn the_surface_pressure_comes_back_from_t2_and_th2m() {
+        for (p, t) in [(101_325.0_f64, 288.0_f64), (85_000.0, 270.0), (62_000.0, 255.0)] {
+            let theta = t * (100_000.0 / p).powf(2.0 / 7.0);
+            let back = surface_pressure_from_t2_th2m(t, theta).unwrap();
+            assert!((back - p).abs() < 1e-6, "{p} {back}");
+        }
+        assert!(surface_pressure_from_t2_th2m(f64::NAN, 290.0).is_none());
+    }
+
+    #[test]
+    fn the_dewpoint_gives_back_the_mixing_ratio_the_model_wrote_it_from() {
+        // the model's dewpoint: e = q p / (0.622 + q), Td = Bolton's inverse of e (wrf-core dewpoint_from_q)
+        for (q, p) in [(0.012_f64, 95_000.0_f64), (0.0008, 60_000.0), (1.0e-5, 30_000.0)] {
+            let e_hpa = q * p / 100.0 / (0.622 + q);
+            let ln_e = (e_hpa / 6.112).ln();
+            let td_k = 243.5 * ln_e / (17.67 - ln_e) + 273.15;
+            let back = mixing_ratio_from_dewpoint(td_k, p);
+            assert!((back - q).abs() < 1e-9 * q.max(1e-3) * 1e3, "{q} {back}");
+        }
+    }
+
+    #[test]
+    fn chart_humidity_is_over_water_and_never_above_100() {
+        assert!((rh_over_water_from_dewpoint(260.0, 260.0) - 100.0).abs() < 1e-4);
+        // Saturated over ice at -30 C (e = 0.380 hPa) is about 75 % over water (es 0.509 hPa): the model's relhum
+        // reads 100 % there, the history route about 75 %.
+        let e_ice: f64 = 0.380;
+        let ln_e = (e_ice / 6.112).ln();
+        let td = 243.5 * ln_e / (17.67 - ln_e) + 273.15;
+        let rh = rh_over_water_from_dewpoint(243.15, td);
+        assert!((70.0..80.0).contains(&rh), "{rh}");
+        assert_eq!(rh_over_water_from_dewpoint(250.0, 255.0), 100.0);
+        assert_eq!(rh_over_water_from_dewpoint(250.0, 150.0) >= 0.0, true);
+    }
+
+    #[test]
+    fn the_diag_reduction_is_the_history_routes_reduction() {
+        // The same column: what mpas_bridge_mslp reduces from the frame's 3-D state, and what the diag stand-in
+        // reduces from T2/TH2M, temperature_surface and dewpoint_surface, with the lowest level at the ground.
+        let (ps, z, t1, q1) = (84_000.0_f64, 1_600.0_f64, 279.0_f64, 0.004_f64);
+        let history = rw_mpas::mslp::shuell_mslp_pa(ps, z, t1, q1, z);
+        let theta = 281.0 * (100_000.0 / ps).powf(2.0 / 7.0);
+        let ps_diag = surface_pressure_from_t2_th2m(281.0, theta).unwrap();
+        let e_hpa = q1 * ps / 100.0 / (0.622 + q1);
+        let ln_e = (e_hpa / 6.112).ln();
+        let td1 = 243.5 * ln_e / (17.67 - ln_e) + 273.15;
+        let diag = rw_mpas::mslp::shuell_mslp_pa(ps_diag, z, t1, mixing_ratio_from_dewpoint(td1, ps_diag), z);
+        assert!((history - diag).abs() < 0.5, "{history} {diag}");
+    }
+
+    #[test]
+    fn a_stand_in_starts_from_the_frames_own_surface_pressure() {
+        // A high column at a run's initial time: the model's surface_pressure 757.6 hPa, T2 and TH2M the start
+        // file's pair, whose pressure (718.0 hPa) is about 40 hPa off.
+        let (psfc, t2, th2m) = (75_758.5_f64, 272.0_f64, 299.0_f64);
+        let from_pair = surface_pressure_from_t2_th2m(t2, th2m).unwrap();
+        assert!((from_pair - psfc).abs() > 3_000.0, "{from_pair}");
+        // PSFC wins at any time.
+        for at_start in [true, false] {
+            assert_eq!(
+                stand_in_surface_pressure(Some(psfc), Some(t2), Some(th2m), at_start),
+                Some((psfc, SurfacePressureFrom::Psfc))
+            );
+        }
+        // No PSFC: the pair after the initial time, nothing at it (the defect: the pair was used there).
+        assert_eq!(
+            stand_in_surface_pressure(None, Some(t2), Some(th2m), false),
+            Some((from_pair, SurfacePressureFrom::T2Th2m))
+        );
+        assert_eq!(stand_in_surface_pressure(None, Some(t2), Some(th2m), true), None);
+        // An unusable PSFC (missing, zero fill) is no PSFC.
+        for bad in [f64::NAN, 0.0, -1.0] {
+            assert_eq!(
+                stand_in_surface_pressure(Some(bad), Some(t2), Some(th2m), false),
+                Some((from_pair, SurfacePressureFrom::T2Th2m))
+            );
+            assert_eq!(stand_in_surface_pressure(Some(bad), Some(t2), Some(th2m), true), None);
+        }
+        assert_eq!(stand_in_surface_pressure(None, None, Some(th2m), false), None);
+    }
+
+    #[test]
+    fn the_initial_time_is_the_frames_own_start_label() {
+        assert!(is_same_wrf_time("2026-11-25_18:00:00", "2026-11-25_18:00:00"));
+        assert!(is_same_wrf_time("2026-11-25_18:00:00\0\0", " 2026-11-25T18:00:00 "));
+        assert!(!is_same_wrf_time("2026-11-25_19:00:00", "2026-11-25_18:00:00"));
+        assert!(!is_same_wrf_time("", ""));
+    }
+
+    #[test]
+    fn heavy_planes_are_named_heavy_with_or_without_their_prefixes() {
+        for name in ["var:ecape_el", "ecape_lfc", "wrf_ecape_cape", "var:wrf_ncape", "sbecape"] {
+            assert!(is_heavy_plane_name(name), "{name}");
+        }
+        for name in ["var:wrf_mpas_cape", "wrf_t2", "sbcape", "var:stp"] {
+            assert!(!is_heavy_plane_name(name), "{name}");
+        }
+    }
+}
+
+#[cfg(test)]
+mod globe_open_products_tests {
+    use super::*;
+
+    /// A level's diagnosed cloud fraction grades with humidity and condensate (Xu and Randall 1996), and the layers
+    /// and total follow: maximum overlap within a layer, random between the three. Fails before: the layers were
+    /// wrf-core cloudfrac's 0 or 100 and the total the largest of them.
+    #[test]
+    fn cloud_cover_grades_and_overlaps_maximum_random() {
+        // Clear air: no condensate, no cloud; saturated air: overcast.
+        assert_eq!(xu_randall_cloud_fraction(85000.0, 280.0, 0.004, 0.0, 0.0), 0.0);
+        let rs = 287.0 / 461.6 * 610.94 * (17.625 * 6.85_f64 / (6.85 + 243.04)).exp()
+            / (85000.0 - 610.94 * (17.625 * 6.85_f64 / (6.85 + 243.04)).exp());
+        assert_eq!(xu_randall_cloud_fraction(85000.0, 280.0, rs * 1.01, 1e-5, 0.0), 1.0);
+        // Partly cloudy: 90 % humidity, a little cloud water: a fraction strictly between 0 and 1, by the formula.
+        let (rh, l) = (0.9_f64, 2.0e-5_f64);
+        let want = rh.powf(0.25) * (1.0 - (-(100.0 * l / ((1.0 - rh) * rs).powf(0.49))).exp());
+        let got = xu_randall_cloud_fraction(85000.0, 280.0, rh * rs, l, 0.0);
+        assert!((got - want).abs() < 1e-12 && got > 0.05 && got < 0.95, "{got} {want}");
+        // More condensate, more cloud.
+        assert!(xu_randall_cloud_fraction(85000.0, 280.0, rh * rs, 1.0e-4, 0.0) > got);
+        // Layers by height above the ground; total by random overlap of the three.
+        let f = [0.2, 0.5, 0.0, 0.3, 0.1, 0.4];
+        let z = [100.0, 1500.0, 2500.0, 5000.0, 7000.0, 12000.0];
+        let got = column_cloud_cover(6, |k| f[k], |k| z[k]);
+        let total = 1.0 - (1.0 - 0.5) * (1.0 - 0.3) * (1.0 - 0.4);
+        assert_eq!(got[..3], [50.0, 30.0, 40.0]);
+        assert!((got[3] as f64 - 100.0 * total).abs() < 1e-4, "{got:?}");
+        assert!(column_cloud_cover(2, |k| [0.1, f64::NAN][k], |k| z[k])[3].is_nan());
+    }
+
+    /// The model's own fraction (CLDFRA, the history's `cldfrac`) is drawn as it is, graded: it comes first, over the
+    /// diagnosis and the boundary-layer fraction, and its layers and total are fractions, not a mask.
+    #[test]
+    fn the_models_own_cloud_fraction_gives_graded_cloud_cover() {
+        // Own first, even below the diagnosis; boundary layer only where there is no own fraction.
+        assert_eq!(level_cloud_fraction(Some(0.4), Some(0.9), Some(1.0)), 0.4);
+        assert_eq!(level_cloud_fraction(None, Some(0.6), Some(0.2)), 0.6);
+        assert_eq!(level_cloud_fraction(None, None, Some(0.2)), 0.2);
+        assert!(level_cloud_fraction(None, None, None).is_nan());
+        // A column of cldfrac 0.4 low, 0.25 middle, 0.85 high: graded covers, total by maximum-random overlap.
+        let own = [0.1, 0.4, 0.25, 0.0, 0.85];
+        let z = [300.0, 1200.0, 3000.0, 5000.0, 8000.0];
+        let got = column_cloud_cover(5, |k| level_cloud_fraction(Some(own[k]), None, None), |k| z[k]);
+        assert_eq!(got[..3], [40.0, 25.0, 85.0]);
+        let total = 100.0 * (1.0 - 0.6 * 0.75 * 0.15);
+        assert!((got[3] as f64 - total).abs() < 1e-4, "{got:?}");
+        assert!(got.iter().all(|v| *v > 0.0 && *v < 100.0), "graded, not a mask: {got:?}");
+    }
+
+    /// With no cloud fraction in the frame, cloud is stored as yes/no from the condensate, by layer. Fails before:
+    /// a mask was stored as a percentage under the cloud-cover table.
+    #[test]
+    fn without_a_cloud_fraction_cloud_is_stored_as_condensate_yes_no() {
+        // Presence by layer: water low, ice high, a trace (under 1e-6) in the middle.
+        let c = [2.0e-5, 0.0, 5.0e-7, 0.0, 1.0e-4];
+        let z = [500.0, 1800.0, 3000.0, 5500.0, 9000.0];
+        assert_eq!(column_condensate_presence(5, |k| c[k], |k| z[k]), [100.0, 0.0, 100.0, 100.0]);
+        assert_eq!(column_condensate_presence(2, |_| 0.0, |k| z[k]), [0.0, 0.0, 0.0, 0.0]);
+        assert!(column_condensate_presence(2, |k| [0.0, f64::NAN][k], |k| z[k])[0].is_nan());
+    }
+
+    /// A frame without QICE (a scheme with no ice category) has its cloud from cloud water alone: the ice reads as zero
+    /// on every level and is never read, and a frame with QICE reads it as before. Fails before: QICE was required,
+    /// and such a frame lost its four cloud-cover planes.
+    #[test]
+    fn a_frame_without_qice_has_its_cloud_from_cloud_water_alone() {
+        let zeros = cloud_ice_or_none(false, 3, || panic!("QICE read on a frame without it")).unwrap();
+        assert_eq!(zeros, vec![0.0; 3]);
+        assert_eq!(cloud_ice_or_none(true, 2, || Ok(vec![1.0e-5, 0.0])).unwrap(), vec![1.0e-5, 0.0]);
+        assert!(cloud_ice_or_none(true, 2, || Err("QICE: bad shape".to_string())).is_err());
+        // Cloud water alone still marks its layer cloudy.
+        let qc = [2.0e-5_f64, 0.0];
+        let z = [500.0, 3000.0];
+        let c: Vec<f64> = qc.iter().zip(&zeros).map(|(c, i)| c.max(0.0) + i.max(0.0)).collect();
+        assert_eq!(column_condensate_presence(2, |k| c[k], |k| z[k]), [100.0, 0.0, 0.0, 100.0]);
+    }
+
+    /// The cloud planes' units say whether they are a fraction or yes/no, by what the frame carries: any cloud
+    /// fraction (the model's own or the boundary layer's) is "%", even on an hour where it is 0 everywhere; none is
+    /// yes/no. Fails before: every plane was "%", and the renderer told a mask from a fraction by its values, so a
+    /// fraction run's all-0 analysis hour was drawn yes/no.
+    #[test]
+    fn the_cloud_planes_units_say_fraction_or_yes_no_by_the_frames_fields() {
+        assert_eq!(cloud_cover_units(true, true), "%");
+        assert_eq!(cloud_cover_units(true, false), "%");
+        assert_eq!(cloud_cover_units(false, true), "%");
+        assert_eq!(cloud_cover_units(false, false), rustwx_models::CLOUD_YES_NO_UNITS);
+    }
+
+    /// The radiation's own written fraction is the cover, as written, wherever the frame carries it: on routes whose
+    /// radiation takes CLDFRA_BL (WRF icloud_bl=1, hex hrrr-like, RRFS cld_fraction_mynn) the written CLDFRA already
+    /// is that combination, so CLDFRA_BL is never combined with it again, above or below it.
+    #[test]
+    fn the_radiations_written_fraction_is_the_cover_and_cldfra_bl_is_not_combined_again() {
+        for (own, bl) in [(0.3, 0.8), (0.8, 0.3), (0.0, 0.6), (1.0, 0.0)] {
+            assert_eq!(level_cloud_fraction(Some(own), Some(bl), None), own);
+            assert_eq!(level_cloud_fraction(Some(own), Some(bl), Some(0.95)), own);
+        }
+    }
+
+    /// A store kept before the units rule (writer science v9 or none) whose cloud plane is stored as "%" but holds
+    /// only 0 and 100 is a yes/no mask that cannot be drawn under its right title: refused, keep it again. Graded or
+    /// all-0 planes, planes stored in the yes/no units, and any store from a v10 writer are drawn. Fails before: there
+    /// was no check, and an old no-fraction store retiled by the units build drew its mask as "Cloud Cover (%)".
+    #[test]
+    fn an_old_store_yes_no_cloud_stored_as_percent_is_refused() {
+        let old = "rw-wrfbatch 0.1.0 wrf_science_v9_refc_holds_parameterised_rain";
+        let new = writer_build();
+        assert_eq!(writer_science_version(old), Some(9));
+        assert_eq!(writer_science_version(new), Some(CLOUD_UNITS_SCIENCE_VERSION));
+        assert_eq!(writer_science_version("rw-wrfbatch 0.1.0"), None);
+        let mask = [0.0_f32, 100.0, f32::NAN, 0.0];
+        assert!(old_store_cloud_mask(old, "%", &mask));
+        assert!(old_store_cloud_mask("rw-wrfbatch 0.1.0", "%", &mask), "a writer naming no science version is old");
+        assert!(!old_store_cloud_mask(new, "%", &mask), "a v10 store's % plane is a fraction");
+        assert!(!old_store_cloud_mask(old, rustwx_models::CLOUD_YES_NO_UNITS, &mask));
+        assert!(!old_store_cloud_mask(old, "%", &[0.0, 100.0, 55.0]), "graded: a fraction");
+        assert!(!old_store_cloud_mask(old, "%", &[0.0, 0.0, f32::NAN]), "all clear draws nothing either way");
+    }
+
+    /// The default plan stores total cloud cover wherever it stores the three layers.
+    #[test]
+    fn the_plan_stores_total_cloud_cover_beside_the_layers() {
+        let keys: Vec<String> = WrfProcessOptions::default().planned_store_selectors().iter().map(|s| s.key()).collect();
+        assert!(keys.iter().any(|k| k == "low_cloud_cover_entire_atmosphere"), "{keys:?}");
+        assert!(keys.iter().any(|k| k == "total_cloud_cover_entire_atmosphere"), "{keys:?}");
+        // Asking for the total alone asks for the three layers it is made of.
+        let scoped = WrfProcessOptions {
+            required_fields: Some(vec!["total_cloud_cover_entire_atmosphere".to_string()]),
+            ..WrfProcessOptions::default()
+        }
+        .normalized();
+        let required = scoped.required_fields.expect("required");
+        for plane in ["wrf_cloudfrac_low", "wrf_cloudfrac_mid", "wrf_cloudfrac_high"] {
+            assert!(required.iter().any(|name| name == plane), "{plane}: {required:?}");
+        }
+    }
+
+    /// The model's CIN is held negative, whichever sign it was written with.
+    #[test]
+    fn the_models_cin_is_held_negative() {
+        assert_eq!(model_cin_negative(211.5), -211.5);
+        assert_eq!(model_cin_negative(-40.0), -40.0);
+        assert_eq!(model_cin_negative(0.0), 0.0);
+        assert!(model_cin_negative(f32::NAN).is_nan());
+    }
+
+    /// A store kept hour by hour leaves out only the products integrated over frames: the standing snow depth is one
+    /// frame's own. Fails before: snow_depth_total was left out with the windows.
+    #[test]
+    fn a_kept_store_hour_keeps_the_standing_snow_depth() {
+        let windows = crate::snowfall::integrated_products();
+        assert!(!windows.contains(&"snow_depth_total"), "{windows:?}");
+        assert_eq!(
+            windows,
+            ["snowfall_window", "snow_10to1_window", "snow_kuchera_window", "snowfall_liquid_equivalent", "snow_depth_change"]
+        );
     }
 }

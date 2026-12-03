@@ -66,11 +66,16 @@ def test_live_registered_rank_preserved_after_parent_death(tmp_path):
         child.wait()
 
 
-def test_mpas_10km_eight_96gb_cards_refused_and_shared_cards_summed():
+def test_mpas_10km_eight_96gb_cards_priced_inside_the_measured_ranks_and_shared_cards_summed():
     profile = CardProfile(name='96 GB card', multiprocessors=188, max_threads_per_sm=1536)
     cells = [-(5_898_242 // -8)] * 8  # lower bound: no halos yet
-    required = rank_requirements(cells, range(8), dict.fromkeys(range(8), profile), 55)
-    assert all(need > 97_887 * MIB for need in required.values())
+    # On 0.6.2 these ranks ran out of memory at 100 GB (2026-11-01), holding dead halo-round temporaries.  Since the
+    # halo-release fix a larger rank (15 km on 3 cards, 882,871 columns) completed on a 96 GB card (26 Nov 2026), so
+    # a 10 km rank on 8 cards is priced between a 15 km 4-card rank and that squeezed one.
+    from woof.hex.mpasphys.rank_ledger import rank_card_bytes
+    required = rank_requirements(cells, range(8), dict.fromkeys(range(8), profile), 55, suite='mesoscale_reference')
+    assert all(rank_card_bytes(664_285, 55, suite='mesoscale_reference', owned_cells=655_356) < need < rank_card_bytes(882_871, 55, suite='mesoscale_reference', owned_cells=873_829)
+               for need in required.values())
     one = rank_requirements([40_962], [0], {0: profile}, 55)[0]
     # Two ranks on one card are co-tenants priced from the measured row (memory_admission.MPAS_COTENANT_RANK_ROWS),
     # not two whole members: never below one member of their combined columns, below two whole members.

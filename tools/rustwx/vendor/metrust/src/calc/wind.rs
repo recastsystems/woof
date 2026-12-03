@@ -70,11 +70,11 @@ fn interp_at_height(profile: &[f64], heights: &[f64], target_h: f64) -> Option<f
 /// exact height levels when they fall between profile points.
 ///
 /// # Arguments
-/// * `u_prof`, u-component profile (m/s), ordered by ascending height
-/// * `v_prof`, v-component profile (m/s)
-/// * `height_prof`, height AGL profile (m), must be monotonically increasing
-/// * `bottom_m`, bottom of the shear layer (m AGL)
-/// * `top_m`, top of the shear layer (m AGL)
+/// * `u_prof` — u-component profile (m/s), ordered by ascending height
+/// * `v_prof` — v-component profile (m/s)
+/// * `height_prof` — height AGL profile (m), must be monotonically increasing
+/// * `bottom_m` — bottom of the shear layer (m AGL)
+/// * `top_m` — top of the shear layer (m AGL)
 ///
 /// # Panics
 /// Panics if slices have mismatched lengths or fewer than 2 levels.
@@ -104,15 +104,15 @@ pub fn bulk_shear(
 ///
 /// # Returns
 /// `(positive_srh, negative_srh, total_srh)` where:
-/// - `positive_srh` >= 0, sum of positive (cyclonic in NH) contributions
-/// - `negative_srh` <= 0, sum of negative (anticyclonic) contributions
+/// - `positive_srh` >= 0 — sum of positive (cyclonic in NH) contributions
+/// - `negative_srh` <= 0 — sum of negative (anticyclonic) contributions
 /// - `total_srh` = positive_srh + negative_srh
 ///
 /// # Arguments
-/// * `u_prof`, `v_prof`, wind components (m/s), ascending height
-/// * `height_prof`, heights AGL (m)
-/// * `depth_m`, integration depth from surface (m), e.g. 1000.0 or 3000.0
-/// * `storm_u`, `storm_v`, storm motion components (m/s)
+/// * `u_prof`, `v_prof` — wind components (m/s), ascending height
+/// * `height_prof` — heights AGL (m)
+/// * `depth_m` — integration depth from surface (m), e.g. 1000.0 or 3000.0
+/// * `storm_u`, `storm_v` — storm motion components (m/s)
 ///
 /// # Panics
 /// Panics on mismatched lengths or fewer than 2 levels.
@@ -197,10 +197,10 @@ pub fn storm_relative_helicity(
 /// average of the wind components.
 ///
 /// # Arguments
-/// * `u_prof`, `v_prof`, wind components (m/s), ascending height
-/// * `height_prof`, heights AGL (m)
-/// * `bottom_m`, bottom of the layer (m AGL)
-/// * `top_m`, top of the layer (m AGL)
+/// * `u_prof`, `v_prof` — wind components (m/s), ascending height
+/// * `height_prof` — heights AGL (m)
+/// * `bottom_m` — bottom of the layer (m AGL)
+/// * `top_m` — top of the layer (m AGL)
 ///
 /// # Returns
 /// `(mean_u, mean_v)` in m/s.
@@ -274,8 +274,8 @@ pub fn mean_wind(
 /// a 7.5 m/s perpendicular deviation.
 ///
 /// # Arguments
-/// * `u_prof`, `v_prof`, wind components (m/s), ascending height
-/// * `height_prof`, heights AGL (m)
+/// * `u_prof`, `v_prof` — wind components (m/s), ascending height
+/// * `height_prof` — heights AGL (m)
 ///
 /// # Returns
 /// `(right_mover, left_mover, mean_wind)` where each is `(u, v)` in m/s.
@@ -388,9 +388,9 @@ pub fn bunkers_storm_motion(
 /// forward-propagating (downwind) MCS modes.
 ///
 /// # Arguments
-/// * `u_prof`, `v_prof`, wind components (m/s), ascending height
-/// * `height_prof`, heights AGL (m)
-/// * `u_850`, `v_850`, 850-hPa wind components (m/s), representing the
+/// * `u_prof`, `v_prof` — wind components (m/s), ascending height
+/// * `height_prof` — heights AGL (m)
+/// * `u_850`, `v_850` — 850-hPa wind components (m/s), representing the
 ///   low-level jet or inflow vector
 ///
 /// # Returns

@@ -121,14 +121,23 @@ def test_the_default_column_workers_give_the_serial_bytes_on_the_rh_lane():
 
 
 def test_every_column_pool_returns_its_threads_freed_memory(monkeypatch):
+    import contextlib
+
     pools, trims = [], []
+    # Since 118b67a1cb a column helper's pool is a block of the process's
+    # reused host threads (real._column_pool over host_parallel's shared
+    # executor), not a ThreadPoolExecutor started per call, so the pools
+    # counted are the multi-thread blocks the helpers open.
+    original = real._column_pool
 
-    class CountingPool(real.ThreadPoolExecutor):
-        def __init__(self, *args, **kwargs):
+    @contextlib.contextmanager
+    def counting_pool(max_workers):
+        if int(max_workers) > 1:
             pools.append(1)
-            super().__init__(*args, **kwargs)
+        with original(max_workers) as executor:
+            yield executor
 
-    monkeypatch.setattr(real, "ThreadPoolExecutor", CountingPool)
+    monkeypatch.setattr(real, "_column_pool", counting_pool)
     monkeypatch.setattr(real, "_return_freed_host_memory",
                         lambda: trims.append(1))
     serial, _ = _analyzed_hrrr_real_init(

@@ -16,7 +16,7 @@
 //!
 //! Variable ids are assigned in add order. `add_pressure3d_deferred` lets a
 //! caller encode a variable's chunks early (freeing the raw planes) while
-//! its id (and therefore its position in the meta/index) is assigned at
+//! its id — and therefore its position in the meta/index — is assigned at
 //! `finish()` AFTER every normally-added variable, exactly as if it had
 //! been added last. The store ingest uses this to encode the extracted
 //! volumes before the derived/heavy compute stages run, without changing
@@ -336,7 +336,7 @@ impl HourWriter {
 
     /// [`Self::add_pressure3d`] with id assignment deferred to `finish()`:
     /// chunks are encoded (and spilled) NOW, but the variable is numbered
-    /// after every normally-added variable, in deferred-add order, the
+    /// after every normally-added variable, in deferred-add order — the
     /// file comes out byte-identical to adding it last. This lets the
     /// store ingest free its raw volume planes before the compute stages
     /// run while keeping the historical variable order
@@ -592,7 +592,7 @@ impl HourWriter {
         // Stream header + meta + index + payload into the atomic temp file
         // (sorted order, exactly the bytes the historical Vec assembly
         // produced). Spilled payloads are read back per chunk; the spill
-        // file was written in add order, so sorted emission seeks: the
+        // file was written in add order, so sorted emission seeks — the
         // pages are warm from the just-finished writes.
         let mut spill = self.spill;
         let chunks = self.chunks;

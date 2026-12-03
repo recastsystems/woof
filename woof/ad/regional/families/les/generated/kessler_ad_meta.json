@@ -1,0 +1,28 @@
+{
+  "source": "gpuwm/core/kernels/kessler.cu",
+  "source_sha256": "e22b6b948f0d2c04da3c167ae6aad12c90e9ed6396c3df737d07405b3d7d4b48",
+  "scalar_type": "real",
+  "kernels": [
+    {
+      "name": "kessler_column",
+      "tl_name": "kessler_column_tl",
+      "ad_name": "kessler_column_ad",
+      "args": [
+        {"name": "t", "type": "real", "role": "inout", "array_id": 0},
+        {"name": "qv", "type": "real", "role": "inout", "array_id": 1},
+        {"name": "qc", "type": "real", "role": "inout", "array_id": 2},
+        {"name": "qr", "type": "real", "role": "inout", "array_id": 3},
+        {"name": "rho", "type": "real", "role": "in", "array_id": 4},
+        {"name": "pii", "type": "real", "role": "in", "array_id": 5},
+        {"name": "z", "type": "real", "role": "in", "array_id": 6},
+        {"name": "dz8w", "type": "real", "role": "in", "array_id": 7},
+        {"name": "rainnc", "type": "real", "role": "inout", "array_id": 8},
+        {"name": "rainncv", "type": "real", "role": "out"},
+        {"name": "dt", "type": "real", "role": "passive_scalar"},
+        {"name": "nz", "type": "int", "role": "passive_scalar"},
+        {"name": "ny", "type": "int", "role": "passive_scalar"},
+        {"name": "nx", "type": "int", "role": "passive_scalar"}
+      ]
+    }
+  ]
+}

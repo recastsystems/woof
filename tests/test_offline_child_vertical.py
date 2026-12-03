@@ -315,7 +315,11 @@ def test_the_child_ladder_count_must_match_the_child_config(tmp_path):
 # --------------------------------------------------------------------------
 
 def test_offline_child_refuses_a_ladder_its_radiation_cannot_run(tmp_path):
-    """nz=120 + RRTMGP + the parent's p_top=5000 Pa exceeds the 128-layer cap.
+    """nz=120 + legacy RRTMG + the parent's p_top=5000 Pa exceeds its 128-layer cap.
+
+    Since 3.0.8 the default RTE+RRTMGP route has no layer ceiling (its bound is the kernels' 32-bit indices), so
+    the refusal is held on the scheme whose ceiling still binds, legacy RRTMG longwave at RLW_MAXLAY = 128, and
+    the same ladder under RTE+RRTMGP builds.
 
     Reachable only once a child may carry its own nz.  ``RunConfig`` has no
     p_top of its own, so ``validate_run_config`` runs the p_top=None branch
@@ -332,11 +336,15 @@ def test_offline_child_refuses_a_ladder_its_radiation_cannot_run(tmp_path):
     with pytest.raises(OfflineChildContractError) as excinfo:
         build_offline_child_domain_state(
             initial,
-            _cfg(120, eta_levels=child_znw, ra_lw_physics=4, ra_sw_physics=4),
+            _cfg(120, eta_levels=child_znw, ra_lw_physics=4, ra_sw_physics=4,
+                 ra_rrtmg_variant="rrtmg_legacy"),
             array_module=np)
     message = str(excinfo.value)
-    assert "model plus cap layers <= 128" in message
-    assert "120+13=133" in message
+    assert "legacy RRTMG longwave" in message and "<= 128" in message
+    assert "got 120+" in message
+    state = build_offline_child_domain_state(
+        initial, _cfg(120, eta_levels=child_znw, ra_lw_physics=4, ra_sw_physics=4), array_module=np)
+    assert state.qv.shape[0] == 120
 
 
 def test_a_ladder_inside_the_radiation_cap_is_admitted(tmp_path):

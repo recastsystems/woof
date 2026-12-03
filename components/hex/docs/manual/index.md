@@ -40,7 +40,8 @@ independent port and is not affiliated with or endorsed by them.)*
    registered meshes and timestep admission, local time stepping and its
    measured cost, restart, and what a run receipt claims and does not claim.
 7. [Rendering products](07-render.md): history files to product PNGs through
-   the Rust renderer, the delivered layout, and the render manifest.
+   the Rust renderer, the delivered layout, the render manifest, and the kept
+   store every map is drawn again from (`woof hex redraw`, 7.7).
 8. [Troubleshooting](08-troubleshooting.md): the most common named refusals,
    what each means, and the remedy for each.
 9. [Reference](09-reference.md): doors and flags, environment variables, the
@@ -105,7 +106,7 @@ in [`docs/declared-divergences.md`](../declared-divergences.md), and never
 hidden behind an option. The dycore identity result and its scope are in
 [MPAS compatibility](../mpas-compatibility.md). Read both before trusting a number.
 
-**Version.** This manual describes woof hex 0.6.2 with the gpuwm 3.0.0
+**Version.** This manual describes woof hex 0.7.0 with the gpuwm 3.0.8
 engine. Chapters 1 to 9 were walked against the earlier wheels named in
 *Conventions*; chapter 10 says where each 0.4 result was measured. Where a
 measurement was taken on specific hardware, the card is named beside the

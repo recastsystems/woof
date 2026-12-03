@@ -26,12 +26,33 @@ class SnapshotTransfer:
             # Keep both ends alive until that producer stream has drained.
             self.wait()
 
-    def download(self, value, cp):
+    def download(self, value, cp=None):
+        # ``cp`` defaults to the transfer's own module. THE BREAKAGE THIS PREVENTS (the 120 km two-rank card check on an RTX 5090,
+        # 27 Nov 2026): the same-host boundary collection (samehost_rank_group_v841, rank 0 and the rank processes)
+        # hands ``transfer.download`` to collect_owned_deferred, which calls it with the array alone, so every
+        # same-host run on perf/070-history-fast-3 stopped at its first boundary with "download() missing 1 required
+        # positional argument: 'cp'".
+        if cp is None:
+            cp = self.cp
+        # Inside a rank process's frame scope (woof.hex.frame_transport.lease_scope) the host side of every copy is
+        # the frame's lease: shared memory segments kept for the run and pinned once, which rank 0 reads in place.
+        # THE COST THIS REMOVES: a fresh pinned buffer for every field of every frame, then a copy into a message.
+        from .frame_transport import current_lease
+        lease = current_lease()
         if not isinstance(value, cp.ndarray):
-            return np.array(value, copy=True, order="C")
+            if lease is None:
+                return np.array(value, copy=True, order="C")
+            host = np.asarray(value)
+            target = lease.array(host.shape, host.dtype)
+            target[...] = host
+            return target
         source = cp.ascontiguousarray(value)
-        storage = cp.cuda.alloc_pinned_memory(source.nbytes)
-        target = np.ndarray(source.shape, dtype=source.dtype, buffer=storage)
+        if lease is None:
+            storage = cp.cuda.alloc_pinned_memory(source.nbytes)
+            target = np.ndarray(source.shape, dtype=source.dtype, buffer=storage)
+        else:
+            storage = None
+            target = lease.array(source.shape, source.dtype)
         self.sources.append((source, storage, target))
         source.get(out=target, stream=self.stream, blocking=False)
         return target

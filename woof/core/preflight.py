@@ -129,6 +129,7 @@ from woof.wrf_exact import ENABLED as WRF_EXACT
 # stages; re-exported here under their historical names.
 from woof.core.device_inventory import (  # noqa: F401
     CONTEXT_RUNTIME_GROWTH_BYTES, MEASURED_LOCAL_MEMORY_PROFILE,
+    LARGE_CARD_LOCAL_MEMORY_PROFILE, LARGE_CARD_MIN_GIB, ABSENT_CARD_PROFILES,
     MODELLED_BARE_CONTEXT_BYTES_PER_RESIDENT_THREAD,
     DeviceLocalMemoryProfile, _lbc_field_dims, lbc_interval_values,
     state_array_shapes)
@@ -1562,6 +1563,74 @@ RANK_POOL_RESIDUE_UNMEASURED_BASIS = (
     "suite above 17 GiB per rank records its pool-held peak")
 
 
+#: Suites whose forecast, on one card with a WIDE legacy RRTMG call priced
+#: (two or four waves: :func:`woof.core.rrtmg_legacy.legacy_wide_chunk_width`),
+#: the RTX PRO 6000 measured holding more than the A163 ratio or the A13
+#: byte bound price, one row per suite with the measured worst ratio in the
+#: A163 sense: (device peak - itemized non-pool - unmodelled residue) /
+#: itemized subtotal.  Measured 26 Nov 2026 on gpuwm 2.9.13 (the live
+#: workers' engine), the HRRR suite (thompson-mp28-mynn-gsd41-mynn-ruc-
+#: rrtmg-legacy-v1), each forecast alone on a whole 96 GB RTX PRO 6000,
+#: priced on this tree at the card's free bytes and its 188-SM census
+#: (non-pool 2.52 GiB):
+#:
+#:   ===========  ===================  ========  =========  ==========  =====
+#:   grid (x 49)  case                 subtotal  pool held  peak        ratio
+#:   ===========  ===================  ========  =========  ==========  =====
+#:   316 x 306    GFS 2024-05-21 18Z,  16.49     18.14      21.31 GiB   1.109
+#:                2 h (Iowa)
+#:   790 x 630    the same, 2 h        33.07     38.13      41.22 GiB   1.155
+#:   316 x 264    RRFS 2026-11-12 18Z  15.23     16.82      19.20 GiB   1.062
+#:                12 h (New York)
+#:   312 x 262    RRFS 2026-11-19 12Z  15.07     19.77      22.23 GiB   1.275
+#:                12 h (Sierra)
+#:   ===========  ===================  ========  =========  ==========  =====
+#:
+#: The pool USED sat at or under the subtotal on every row (the itemization
+#: is complete); what it held beyond that, 1.6 to 6.7 GiB, is the wide
+#: call's blocks re-cut by calls whose width or daylight columns differ,
+#: which the pool keeps, and it varies by case more than by size.  The A13
+#: bound priced 2.25 GiB of it and the ratio 1.13.  A grid too large for a
+#: wide call (one wave: full HRRR on one card, 72.48 GiB measured against
+#: 78.1 GiB itemized) keeps the bound, because no row applies there.
+#: Breakage it prevents: the 790 x 630 run was priced 38.34 GiB with the
+#: width corrected and held 41.22, and the Sierra run 21.11 against 22.23,
+#: so two runs or ensemble members packed on that price run a card out of
+#: memory.
+WIDE_LEGACY_POOL_GAP_ROWS = (
+    {"label": "HRRR physics under legacy RRTMG, a wide legacy call",
+     "radiation": "legacy-rrtmg",
+     "all_of": (("mp_physics", 28), ("bl_pbl_physics", 5),
+                ("sf_sfclay_physics", 5), ("sf_surface_physics", 3)),
+     "ratio": 1.28},
+)
+
+
+def wide_legacy_pool_margin(runs, estimate) -> dict:
+    """``replace`` keywords for an estimate whose legacy call is priced
+    wide: the measured ratio of a matching :data:`WIDE_LEGACY_POOL_GAP_ROWS`
+    row plus :data:`FORECAST_PEAK_RATIO_SAFETY`, and no byte bound; empty
+    when no domain matches (the estimate keeps its own margin)."""
+    from woof.physics_compat import RRTMG_VARIANT_LEGACY, rrtmg_variant
+
+    ratio = None
+    for run in runs:
+        run = getattr(run, "run", run)
+        if tuple(radiation_scheme_ids(run)) != (4, 4):
+            continue
+        if rrtmg_variant(run) != RRTMG_VARIANT_LEGACY:
+            continue
+        for row in WIDE_LEGACY_POOL_GAP_ROWS:
+            if all(int(getattr(run, key, -1)) == int(value)
+                   for key, value in row["all_of"]):
+                ratio = max(ratio or 0.0, float(row["ratio"]))
+    if ratio is None:
+        return {}
+    headroom = round(ratio + FORECAST_PEAK_RATIO_SAFETY, 2)
+    return {"headroom": max(float(estimate.headroom), headroom),
+            "pool_residue_cap_bytes": None}
+
+
 def rank_pool_residue_suite(runs):
     """The :data:`RANK_POOL_RESIDUE_SUITES` row every one of these
     domains' run configs matches, or ``None``: the domains share one
@@ -1997,13 +2066,12 @@ def non_pool_basis(profile: "DeviceLocalMemoryProfile",
                 f"bound {bound} B per thread "
                 f"({_kernel_frame_recordings.ASSUMED_BOUND_PHRASE}; the "
                 "widest frame any module in this tree has been recorded at)")
-        from woof.core.cam3_memory import MEASURED_LOCAL_FRAME_BYTES
+        from woof.core.cam3_memory import cam_mode_pairs, measured_local_frame
 
         unmeasured_cam_levels = sorted({
             int(dc.run.nz) for dc in exp.domains
-            if "cam3_emissivity" in domain_kernel_modules(
-                dc, prices_refl=refl_diagnostic_reachable(exp))
-            and int(dc.run.nz) not in MEASURED_LOCAL_FRAME_BYTES})
+            for pair in cam_mode_pairs(dc.run)
+            if measured_local_frame(dc.run.nz, pair) is None})
         if unmeasured_cam_levels:
             sentence = (
                 f"{sentence}; CAM_LEVELS={unmeasured_cam_levels} priced at "
@@ -2040,7 +2108,7 @@ def _non_pool_profile_basis(profile: "DeviceLocalMemoryProfile") -> str:
             f"(bare {profile.bare_context_bytes / GIB:.2f} + "
             f"{CONTEXT_RUNTIME_GROWTH_BYTES / GIB:.2f} module-load growth) "
             f"plus the local-memory backing store of its kernel set{platform}")
-    if profile is not MEASURED_LOCAL_MEMORY_PROFILE:
+    if not any(profile is absent for absent in ABSENT_CARD_PROFILES):
         # A card that was READ -- its name and shader census are its own
         # -- priced from that census.  The reference profile below is
         # the one object every absent, undeclared card is priced on, so
@@ -2094,17 +2162,25 @@ def card_local_memory_profile(
         vram_gib: float | None) -> DeviceLocalMemoryProfile:
     """The device profile for a card that is NOT in this machine.
 
-    Always the measured reference profile -- the max of known-device
-    intercepts -- whatever capacity is declared.  An absent card's SM
-    count is unknown, and the retired per-class discount above priced a
-    certified margin 18x too generous on the one machine that could
-    check it; hardware that cannot be measured gets the conservative
-    intercept, never a discount.  A live device always overrides this
-    (see :func:`live_device_local_memory_profile`): the absent-card path
-    can over-price relative to the card eventually bought, but it can
-    never be MORE optimistic than a present card's own census.
+    The measured reference profile -- the max of known-device intercepts
+    at 32 GiB and below -- whatever capacity up to that is declared, and
+    for a declared card larger than 32 GiB the RTX PRO 6000's census
+    (:data:`LARGE_CARD_LOCAL_MEMORY_PROFILE`), the largest census of the
+    cards this project runs above 32 GiB.  An absent card's SM count is
+    unknown, and the retired per-class discount above priced a certified
+    margin 18x too generous on the one machine that could check it;
+    hardware that cannot be measured gets the conservative intercept,
+    never a discount.  A live device always overrides this (see
+    :func:`live_device_local_memory_profile`): the absent-card path can
+    over-price relative to the card eventually bought, but it can never
+    be MORE optimistic than a present card's own census.  A declared
+    96 GB card priced on the 170-SM reference was: the HRRR suite at
+    316 x 306 x 49 priced 20.61 GiB and held 21.31 GiB on the RTX PRO 6000
+    (26 Nov 2026).
     """
 
+    if vram_gib is not None and float(vram_gib) > LARGE_CARD_MIN_GIB:
+        return LARGE_CARD_LOCAL_MEMORY_PROFILE
     return MEASURED_LOCAL_MEMORY_PROFILE
 
 
@@ -2247,8 +2323,9 @@ KERNEL_MAX_LOCAL_SIZE_BYTES: dict[str, int] = {
     "flg_column": 928, "flg_driver": 368,
     # Standalone component oracles; never selected by a forecast.
     "flg": 408, "flg_gases": 5256, "flg_streams": 48096,
-    # Production loader, sm_120 / NVRTC 12.9.86, fast and strict, 2026-11-01.
-    "gfs_sas": 192,
+    # Production loader, sm_120 / NVRTC 12.9.86, fast and strict, 2026-11-01:
+    # 192 B; 304 B on sm_120 / 13.4.92 (fast; 288 B strict), 2026-11-29.
+    "gfs_sas": 304,
     # Production unflushed ISHMAEL loader, sm_120 / NVRTC 12.9.86,
     # 2026-11-01: fast column 824 B, strict column 808 B; both below stack.
     "ishmael": 824,
@@ -2272,8 +2349,10 @@ KERNEL_MAX_LOCAL_SIZE_BYTES: dict[str, int] = {
     # WRF's ocean mixed layer, read at 0 B through the production loader
     # by the OML port lane (port289-1-ocean1-oml, tools/vram_reserve_probe.py).
     "oml": 0,
-    # Production loader, test host sm_120 / NVRTC 12.8.93, 2026-10-20.
-    "hail": 7392,
+    # Production loader, sm_120 / NVRTC 12.8.93: 7,392 B (2026-10-20) while the
+    # stone model's column arrays were per-thread locals; 112 B since they live
+    # in the launcher's workspace (woof.core.hail.HAILCAST_WORKSPACE_ARRAYS).
+    "hail": 112,
     # 27,408 B on test host B (RTX 5090, sm_120, NVRTC 13.4.92, 2026-10-17);
     # the G2 reading under NVRTC 12.9.86 was 26,736 B (kernel_frame_recordings).
     # Ceiling: 28,576 B, test host A (RTX 4090, sm_89, NVRTC 13.4.92, fast
@@ -2316,7 +2395,12 @@ KERNEL_MAX_LOCAL_SIZE_BYTES: dict[str, int] = {
     'gsfcgce4ice': 0,
     'gsfcgce4ice_aux': 1408,
 
-    'mskf': 0,
+    # The aercu_opt = 0 image (woof.core.mskf.frame_module): 512 B on sm_120 /
+    # 13.4.92 fast, at most 672 B (sm_89 / 13.4.92 strict); mskf_aerosol is
+    # the aercu_opt > 0 image, 1,440 B on sm_120 / 13.4.92 fast, at most
+    # 2,704 B (sm_89 / 12.9.86 strict).  Readings 2026-11-29.
+    'mskf': 672,
+    'mskf_aerosol': 2704,
     'cumulus_aerosol': 176,
     'cumulus_feedback': 0,
     'mskf_aerosol_replay': 984,
@@ -2878,7 +2962,10 @@ KERNEL_MAX_LOCAL_SIZE_BYTES: dict[str, int] = {
     # Integration production reads: sm_120 / NVRTC 13.4.59, 2026-11-01.
     # Element-wise maximum of the retained fast and strict readings.
     'bmj': 0,
-    'cam3_emissivity': 2048,
+    # The unspecialized source the gate compiles, 18,544 B on sm_120 / 13.4.92
+    # and at most 19,648 B (sm_89), 2026-11-29; CAM is priced per depth and
+    # stream pair from woof.core.cam_frame_readings, not from this row.
+    'cam3_emissivity': 19648,
     'cam3_paths': 0,
     'cam3_prepare': 0,
     'gfdleta_co2_init': 26912,
@@ -3263,7 +3350,7 @@ UNMEASURED_KERNEL_MODULES = frozenset({
     # test host B (NVRTC 13.4.92) at 184 B, mynnsfc_wrf_columns.  The SNICAR
     # LAP unit is appended to snow_papers.cu (snow_papers._lap_module); read
     # through it at 1,360 B, snow_lap_albedo.
-    "mynnsfc_b66187f", "snow_lap",
+    "mynnsfc_b66187f", "snow_lap", "smag2d_wfaces",  # 3.0.8 opt-in unit composed after smag2d: its two kernels read 0 B (sm_89, NVRTC 13.4)
     # New Goddard (golden/ports-rad) sat here while its standalone compile
     # failed; it compiles alone now (read 2026-10-17 on test host B's RTX
     # 5090, sm_120, NVRTC 13.4.92: 43,664 B, its source default
@@ -3284,6 +3371,19 @@ UNMEASURED_KERNEL_MODULES = frozenset({
     # price nothing; the unit that does launch is noah_mosaic_unit in
     # CHAINED_TRANSLATION_UNIT_FRAMES below.
     "noah_mosaic",
+    # GFS v17 sea ice / open-water fluxes (suite gfs_v17, opt-in) launch only
+    # through woof/core/gfs_sice_ocean.py's own RawModule pair (binary64
+    # with --fmad=false, float32 fast), one thread a column, no local arrays.
+    "gfs_sice_ocean",
+    # The rest of the GFS v17 group (physics_order = "gfs_v17_group", experimental, opt-in), 3.0.8:
+    # radiation and its inputs, the surface group, photochemistry, the drag, SAMF's shallow and post
+    # units, the interstitials after TEMPO and the start fields.  They launch only on the MPAS column
+    # seam through their own modules, which this WRF-domain frame census never prices; a gfs_v17
+    # run is priced from its measured whole-run card peaks instead.
+    "gfs_mp_post", "gfs_photochem", "gfs_radiation_inputs", "gfs_rrtmgp", "gfs_surface",
+    "gfs_v17_start", "samf_post", "samf_shal", "ugwpv1_gsldrag",
+    # WOOF_FWD_SPEED=1's binary32 RRTMGP (opt-in): launched only by the binary32 gfs_v17 pool.
+    "gfs_rrtmgp_fast",
     # The fork Thompson unit (thompson_version = "wrf_39_noaa") launches
     # only through woof/core/thompson_fork.py's own NVRTC compile
     # (its MODULE_OPTIONS).  The loader's default-option standalone
@@ -3365,6 +3465,13 @@ PRODUCTION_LOADED_KERNEL_UNITS = {
     "fddaobs": "woof.fddaobs.forecast:frame_module",
     "nextgen_cfe": "woof.hydro.cfe:frame_module",
     "nextgen_reservoirs": "woof.hydro.reservoirs:frame_module",
+    # MSKF compiles a different image per aerosol state; the generic
+    # load_module("mskf") image is the aerosol column, which the default
+    # (aercu_opt = 0) never launches.  Measured through the generic loader the
+    # gate read 1,440 B on sm_120 against a 0 B row and named 108 MB unpriced;
+    # the default launches 512 B (woof.core.mskf.frame_module).
+    "mskf": "woof.core.mskf:frame_module",
+    "mskf_aerosol": "woof.core.mskf:aerosol_frame_module",
 }
 
 
@@ -4496,30 +4603,32 @@ def kernel_local_frame_bytes(
     if "noahmp_gecros" in modules:
         from woof.core.noahmp_selected_frames import gecros_frame
         frames["noahmp_gecros"] = gecros_frame(profile)[0]
+    # MSKF's aercu_opt > 0 domains launch its aerosol image instead of the
+    # default one (woof.core.mskf.frame_module / aerosol_frame_module).
+    if any(int(dc.run.cu_physics) == 11 and int(dc.run.aercu_opt) > 0
+           for dc in exp.domains):
+        frames["mskf"] = max(frames.get("mskf", 0),
+                             KERNEL_MAX_LOCAL_SIZE_BYTES["mskf_aerosol"])
     for dc in exp.domains:
         levels = int(dc.run.nz)
         for module in domain_kernel_modules(dc, prices_refl=prices_refl):
-            if module == "cam3_emissivity":
-                from woof.core.cam3_memory import MEASURED_LOCAL_FRAME_BYTES
-
-                frames[module] = max(
-                    frames.get(module, 0),
-                    MEASURED_LOCAL_FRAME_BYTES.get(levels, assumed_bound))
             specialized = LEVEL_SPECIALIZED_KERNEL_FRAMES.get(module)
             if specialized is None:
                 continue
             frame = specialized.frame_bytes(levels)
             if frame > frames.get(module, -1):
                 frames[module] = frame
-    # CAM's automatic column arrays depend on CAM_LEVELS. Price the source
-    # bound from the same generated ABI as the launcher, including members
-    # and nests with different depths. Other selectors keep their own rows.
-    from woof.core.cam3_memory import local_frame_bound as cam_local_frame_bound
+    # CAM compiles one image per depth and stream pair (CAM_LEVELS = nz,
+    # woof/core/cam3_launch.py).  A pair the recorded compile platforms
+    # measured is priced at the widest of their readings; any other at the
+    # source bound from the same generated ABI as the launcher, which the
+    # basis names.  Members and nests with different depths price apart.
+    from woof.core.cam3_memory import cam_mode_pairs, cam_priced_frame
     for dc in exp.domains:
-        if 3 in radiation_scheme_ids(dc.run):
+        for pair in cam_mode_pairs(dc.run):
             frames["cam3_emissivity"] = max(
                 frames.get("cam3_emissivity", 0),
-                cam_local_frame_bound(dc.run.nz))
+                cam_priced_frame(dc.run.nz, pair, assumed_bound))
             frames["cam3_prepare"] = 0
     # ``acoustic`` is in CORE_KERNEL_MODULES, so it is priced above at its
     # shipped-tier row; a domain deeper than the shipped tier raises that
@@ -4970,7 +5079,10 @@ def satmedmf_column_workspace_bytes(exp: ExperimentConfig) -> int:
         n,k=int(dc.run.nx)*int(dc.run.ny),int(dc.run.nz)
         capacity=(220+16*64)*k+4096
         per_column=capacity*8+((20+2*64)*k+23)*8
-        chunk=min(n,max(1,(512*1024*1024)//per_column))
+        # The launcher widens past its floor only into memory free at the
+        # call (satmedmf._workspace_budget_bytes); admission prices the floor.
+        from woof.core.satmedmf import WORKSPACE_FLOOR_BYTES
+        chunk=min(n,max(1,WORKSPACE_FLOOR_BYTES//per_column))
         # Full input/output bindings, finite-step humidity conversion and pool.
         worst=max(worst,chunk*per_column+n*(180*k+32)*8+7501*8)
     return int(worst)
@@ -5898,6 +6010,10 @@ def physics_field_names_2d(cfg: RunConfig | None = None) -> tuple[str, ...]:
         from woof.core.physics_inventory import TEMF_PBL_STATE_2D, TEMF_SFCLAY_STATE_2D
         union.update(dict.fromkeys((*TEMF_PBL_STATE_2D, *TEMF_SFCLAY_STATE_2D,
                                     "exch_temf", "temf_tskold")))
+    if cfg is not None and int(cfg.sf_sfclay_physics) == 89:
+        # The SCM fixed-flux layer carries WRF's EXCH_TEMF plane by itself
+        # (initialize_physics allocates it for this selector, any PBL).
+        union["exch_temf"] = None
     if cfg is not None and int(cfg.sf_surface_physics) == 7:
         from woof.core.pxlsm_runtime import PX_STATE_2D
         union.update(dict.fromkeys(PX_STATE_2D))
@@ -6025,9 +6141,38 @@ def physics_field_names_2d(cfg: RunConfig | None = None) -> tuple[str, ...]:
     return tuple(union)
 
 
+_DYCORE_PROGNOSTICS = frozenset(("u", "v", "w", "thp", "php", "mup"))
+
+
+def satmedmf_held_scalar_names_for_config(cfg: RunConfig) -> tuple[str, ...]:
+    """:func:`woof.core.physics.satmedmf_held_scalar_names`, asked of the config.
+
+    The driver reads the species off the built state; the estimator has no
+    state, so it reads :func:`state_array_shapes`, which allocates an RK
+    time-t copy (``<name>0``) for exactly the transported fields.  The
+    census child checks the two spellings equal for every microphysics
+    scheme the door admits beside this PBL
+    (tests/test_physics_inventory_census.py).
+    """
+    if int(getattr(cfg, "bl_pbl_physics", 0) or 0) != 901 or float(cfg.bldt) == 0.0:
+        return ()
+    from woof.core.passive_tracer_contract import TRACER_NAMES
+    state = state_array_shapes(cfg)
+    skip = {"qv", "qc", "qr", "qi", "tke_edmf", *TRACER_NAMES}
+    if int(cfg.mp_physics) == 95:
+        # Eta (new) transports its total condensate alone
+        # (moist.ETAMPNEW_SPECIES); its qs/table copies are not advected.
+        return ("tke_edmf", "qt")
+    return ("tke_edmf",) + tuple(
+        name for name in state
+        if name + "0" in state and name not in _DYCORE_PROGNOSTICS
+        and name not in skip)
+
+
 def physics_array_shapes(cfg: RunConfig, *, cam_ozone: bool = False,
                          urban_columns: int | None = None,
-                         lake_columns: int | None = None
+                         lake_columns: int | None = None,
+                         eclipse_window: bool | None = None
                          ) -> dict[str, tuple[int, ...]]:
     """``PhysicsDriver`` persistents per selected scheme (physics.py).
 
@@ -6039,6 +6184,9 @@ def physics_array_shapes(cfg: RunConfig, *, cam_ozone: bool = False,
     ``urban_columns`` is the domain's urban column count where a prepared
     door has read its land cover
     (:func:`woof.core.urban_state.urban_array_shapes`).
+    ``eclipse_window`` says whether the run window meets a table eclipse
+    (:func:`woof.eclipse_windows.eclipses_during`); False prices no eclipse
+    planes, because ``EclipseRadiation.for_run`` attaches nothing then.
     """
     # The runtime-free inventory module, NOT woof.core.physics: that
     # module's body imports cupy, and this estimator is what `woof
@@ -6063,13 +6211,19 @@ def physics_array_shapes(cfg: RunConfig, *, cam_ozone: bool = False,
     if cam_ozone:
         shapes["radiation/o33d_grid"] = m
     shapes["fields/p_hyd"] = m
-    if int(cfg.ra_sw_eclipse):
+    from woof.config import radiation_scheme_ids
+    eclipse_on = bool(int(cfg.ra_sw_eclipse) and radiation_scheme_ids(cfg)[1]
+                      and eclipse_window is not False)
+    if eclipse_on:
+        # EclipseRadiation.for_run binds only beside a shortwave scheme and
+        # only when the run window meets an eclipse.
         for name in ("ecobsc","ecmask","elat_track","elon_track","eclipse_initialized"):
             shapes[f"fields/{name}"] = s2
     if cfg.diag_print == 2:
         shapes["fields/sfcevp"] = s2
     from woof.core.physics_inventory import scm_forcing_fields
-    for name in scm_forcing_fields():
+    # The same cfg the driver asks: the scalars exist only where it carries them.
+    for name in scm_forcing_fields(cfg):
         shapes[f"fields/{name}"] = ()
     if cfg.bl_pbl_physics:
         from woof.core.physics_inventory import pbl_history_rates
@@ -6338,6 +6492,10 @@ def physics_array_shapes(cfg: RunConfig, *, cam_ozone: bool = False,
     from woof.core.passive_tracer_contract import mixed_tracers
     for name in mixed_tracers(cfg):
         shapes[f"pbl_tendencies/extra_scalars/{name}"] = m
+    # CCPP TKE-EDMF at a positive bldt holds its extra-scalar rates between
+    # PBL calls (initialize_physics allocates them beside the tracers' bank).
+    for name in satmedmf_held_scalar_names_for_config(cfg):
+        shapes[f"pbl_tendencies/extra_scalars/{name}"] = m
     if cfg.cu_physics:
         # Mixed-phase KF returns QR/QI/QS independently.  At bldt=0 the fresh
         # PBL stack is the composed target; positive cadence keeps the
@@ -6527,7 +6685,56 @@ def physics_array_shapes(cfg: RunConfig, *, cam_ozone: bool = False,
         for name in spec.persist_outputs:
             shapes[f"fields/{name}"] = ((cfg.nz, ny, nx)
                 if name in spec.level_outputs else (ny, nx))
+    if eclipse_on and eclipse_window:
+        shapes.update(eclipse_bound_shapes(shapes, s2))
     return shapes
+
+
+#: The shortwave planes EclipseRadiation.bind keeps a clear-sky copy of.
+ECLIPSE_CLEAR_FIELDS = ("swdown", "gsw", "rswtoa", "swddir", "swddif", "swddni",
+                        "swupt", "swdnt", "swupb", "swdnb",
+                        "swuptc", "swdntc", "swupbc", "swdnbc")
+
+
+def eclipse_bound_shapes(shapes: dict[str, tuple[int, ...]],
+                         s2: tuple[int, int]) -> dict[str, tuple[int, ...]]:
+    """What an eclipse in the run window adds to the driver.
+
+    woof/eclipse_windows.py: the geometry's coordinates, obscuration and
+    mask (the ``ecobsc``/``ecmask`` fields alias the last two) and its two
+    one-value track cells at attachment; at the first radiation call ``bind`` keeps a clear
+    copy of every shortwave plane the driver holds, of the shortwave heating
+    rate and of the flux diagnostics, beside ``eclipse_initialized`` and the
+    two track planes.
+    """
+    out = {f"fields/eclipse_clear_{name}": shapes[f"fields/{name}"]
+           for name in ECLIPSE_CLEAR_FIELDS if f"fields/{name}" in shapes}
+    out["fields/eclipse_clear_heating"] = shapes["rthratensw"]
+    if "radiation_flux_diagnostics" in shapes:
+        out["fields/eclipse_clear_diagnostics"] = shapes["radiation_flux_diagnostics"]
+    # The geometry's float32 copies of the radiation coordinates.
+    out["eclipse/geometry/latitude"] = s2
+    out["eclipse/geometry/longitude"] = s2
+    out["eclipse/geometry/track_latitude"] = (1,)
+    out["eclipse/geometry/track_longitude"] = (1,)
+    return out
+
+
+def eclipse_window_of(exp: ExperimentConfig, dc: DomainConfig) -> bool:
+    """Whether ``dc``'s part of the run window meets a table eclipse."""
+    from datetime import timedelta
+    from woof.eclipse_windows import eclipses_during
+    from datetime import timezone
+
+    def naive_utc(value):
+        # The eclipse table is naive UTC (EclipseRadiation.for_run reads it
+        # the same way); a door may hand an aware start.
+        return (value if value.tzinfo is None
+                else value.astimezone(timezone.utc).replace(tzinfo=None))
+
+    start = naive_utc(exp.domain_start_time(dc.grid_id))
+    end = naive_utc(exp.start_time) + timedelta(seconds=float(exp.run_seconds))
+    return bool(eclipses_during(start, max(start, end)))
 
 
 #: Halo of the coarse spotting accumulation grids (sfire_spotting), cells.
@@ -6683,6 +6890,105 @@ def mynn_pbl_scratch_slots(cfg: RunConfig, *, tile_buffer: bool = False
     return slots
 
 
+def transient_block_credit_bytes(exp, *, resident_threads=None) -> int:
+    """What the itemization over-counts where MYNN and the legacy RRTMG
+    engines borrow one transient block (woof.core.transient_block).
+
+    The slot registry prices MYNN's borrowed slots one after another
+    (``declared``) and the legacy call's transient prices the engines' take
+    slots (``take``) on top; the run holds one block of
+    ``max(held, take)``, ``held`` being MYNN's borrowed layout with its
+    kernel-private phases sharing one region.  Zero for every configuration
+    that does not borrow (several domains, another PBL, the generated MYNN
+    solvers), so their estimates are unchanged.
+    """
+    from woof.core.transient_block import radiation_borrows_config
+    domains = tuple(exp.domains)
+    if len(domains) != 1:
+        return 0
+    cfg = domains[0].run
+    version = getattr(cfg, "bl_mynn_version", "wrf_461")
+    if not radiation_borrows_config(cfg, domains=1):
+        return 0
+    from woof.core.mynn_pbl_scratch import (
+        mynn_pbl_borrowed_bytes, mynn_pbl_shared_zero_saving)
+    from woof.physics_compat import RRTMG_VARIANT_LEGACY, rrtmg_variant
+    chunk = mynn_pbl_column_chunk(cfg)
+    declared, held = mynn_pbl_borrowed_bytes(
+        chunk, int(cfg.nz), bl_mynn_version=version)
+    zeros = mynn_pbl_shared_zero_saving(chunk, int(cfg.nz), bl_mynn_version=version)
+    take = 0
+    if (4 in radiation_scheme_ids(cfg)
+            and rrtmg_variant(cfg) == RRTMG_VARIANT_LEGACY):
+        from woof.core.rrtmg_legacy import legacy_borrowed_take_bytes
+        ids = radiation_scheme_ids(cfg)
+        take = legacy_borrowed_take_bytes(
+            ncol=int(cfg.nx) * int(cfg.ny), nz=int(cfg.nz),
+            p_top=float(exp.vertical.p_top), resident_threads=resident_threads,
+            longwave=ids[0] == 4, shortwave=ids[1] == 4)
+    return max(0, declared + take - max(held, take)) + zeros
+
+
+def fit_history_snapshot(estimate, card_free_bytes: int, *,
+                         alloc_budget_bytes: int | None = None):
+    """The history snapshot priced at what the card can give it.
+
+    The writer only freezes a frame in memory the driver still holds free
+    (``_history_snapshot_budget``); past that it copies the frame to pinned
+    host memory with the step waiting.  So on a card with room the whole
+    frame is in the peak, and on a tight card the snapshot shrinks to the
+    room the rest of the forecast leaves under the budget, never pushing a
+    run that fits off the card.  Breakage it prevents: priced whole, the
+    790 x 630 x 49 HRRR suite on a declared 32 GB card read 32.08 GiB against
+    a 29.58 GiB budget, a refusal the run itself does not need.
+    """
+    frame = int(estimate.history_snapshot_bytes)
+    budget = int(card_free_bytes) - EXTERNAL_MARGIN_BYTES
+
+    def over(candidate) -> int:
+        # Both legs a door checks: the whole-process envelope, and the
+        # allocation estimate against the door's own allocation budget
+        # (``alloc_budget_bytes``, free less its n0 reserve), or against
+        # free less the n0 reserve's terms where no door handed one in.
+        alloc = int(candidate.alloc_estimate_bytes)
+        alloc_budget = (int(alloc_budget_bytes) if alloc_budget_bytes is not None
+                        else int(card_free_bytes) - int(candidate.non_pool_device_bytes)
+                        - EXTERNAL_MARGIN_BYTES
+                        - math.ceil(POOL_RESERVED_OVER_ESTIMATE_FRACTION * alloc))
+        return max(0, int(candidate.peak_envelope_bytes) - budget,
+                   alloc - alloc_budget)
+
+    snap = frame
+    fitted = replace(estimate, history_snapshot_bytes=snap)
+    while snap > 0 and over(fitted):
+        snap = max(0, snap - max(1 << 20, over(fitted)))
+        fitted = replace(estimate, history_snapshot_bytes=snap)
+    return fitted
+
+
+def borrowed_history_snapshot_bytes(exp) -> int:
+    """One history frame where :func:`transient_block_credit_bytes` applies.
+
+    The writer freezes a frame's fields on the device while the next steps
+    run, in memory the driver still holds free (woof.io.wrfout
+    ``_history_snapshot_budget``), so on a card with room the frame is in
+    the process peak.  Measured (perf/308-hrrr-suite-memory, RTX PRO 6000,
+    Iowa GFS 2024-05-21 18Z): 0.74 GiB live at the 316 x 306 x 49 peak, and
+    7.0 GiB (the 1 h frame with the one before it still draining) at the
+    790 x 630 x 49 peak, where the estimate without it sat 4 % under the
+    measured 32.17 GiB.  Priced only where the credit applies, so every
+    other configuration's estimate is unchanged.
+    """
+    domains = tuple(exp.domains)
+    if len(domains) != 1:
+        return 0
+    from woof.core.transient_block import radiation_borrows_config
+    if not radiation_borrows_config(domains[0].run, domains=1):
+        return 0
+    from woof.io.history_layout import history_frame_bytes
+    return int(history_frame_bytes(domains[0].run, include_reflectivity=True))
+
+
 def mynn_pbl_scratch_bytes_for(cfg: RunConfig) -> int:
     """Device bytes the MYNN workspace occupies for this domain."""
     total = 0
@@ -6705,6 +7011,27 @@ def _wsm_family_preparation_slots() -> tuple[str, ...]:
                  for slot in preparation_slots(mp))
 
 
+_DTYPE_ITEMSIZE = {"float32": 4, "int32": 4, "uint64": 8, "float64": 8,
+                   "complex128": 16}
+
+
+def global_scratch_dtypes(cfg: RunConfig) -> dict[str, str]:
+    """Registry slots of a polar config allocated at other than float32.
+
+    The spherical polar filter keeps float64 FFT work, complex128 spectra
+    and int32 active-row masks (woof/core/global_polar.py:PolarFFT).
+    Pricing them at 4 bytes under-counted a polar domain's workspace, and
+    prewarming them as float32 would make the stepper's own request raise
+    on the dtype check in DomainState.scratch.
+    """
+    if not getattr(cfg, "polar", False):
+        return {}
+    from woof.core.global_state import scratch_slots as _global_slots
+    return {slot: dtype for slot, (_shape, dtype)
+            in _global_slots(cfg.nx, cfg.ny, cfg.nz).items()
+            if dtype != "float32"}
+
+
 def scratch_slot_registry(cfg: RunConfig, *,
                           n_lbc_intervals: int = 0,
                           tile_buffer: bool = False
@@ -6725,6 +7052,14 @@ def scratch_slot_registry(cfg: RunConfig, *,
     fl = (nz + 1, ny, nx)
     s2 = (ny, nx)
     slots: dict[str, tuple[int, ...]] = {}
+    if getattr(cfg, "polar", False):
+        # The dry spherical driver's own workspace (woof/core/global_state
+        # .py::scratch_slots: build_stepper, GlobalHydrostaticStepper with
+        # its PolarFFT buffers, history_fields).  Widths other than float32
+        # are in global_scratch_dtypes below.
+        from woof.core.global_state import scratch_slots as _global_slots
+        slots.update({slot: shape for slot, (shape, _dtype)
+                      in _global_slots(nx, ny, nz).items()})
     if getattr(cfg, "use_theta_m", 0) and cfg.mp_physics:
         slots["mp_theta_m_qv_before"] = m
     from woof.core.passive_tracer_contract import mixed_tracers
@@ -6739,6 +7074,11 @@ def scratch_slot_registry(cfg: RunConfig, *,
     slots.update(trajectory_shapes(cfg))
     if trajectories_active(cfg):
         slots.update(trajectory_mut=s2, trajectory_muu=(ny,nx+1), trajectory_muv=(ny+1,nx))
+    if radiation_scheme_ids(cfg)[0] == 31:
+        # dycore.apply_idealized_momentum_damping: selector 31's haloed
+        # perturbation and base pressure, rebuilt before each RK stage.
+        slots.update(relaxation31_p_halo=(nz, ny + 2, nx + 2),
+                     relaxation31_pb_halo=(nz, ny + 2, nx + 2))
     from woof.core.hail import scratch_shapes as hail_scratch_shapes
     slots.update(hail_scratch_shapes(cfg))
     from woof.core.output_diagnostics import scratch_shapes as output_shapes
@@ -6748,6 +7088,11 @@ def scratch_slot_registry(cfg: RunConfig, *,
 
     from woof.core.level_output import scratch_shapes as level_shapes
     slots.update(level_shapes(cfg))
+    # uh_layers = 1: the vorticity and band work planes uh_layers.update
+    # draws (its maxima are in output_diagnostics' shapes above).  Unpriced
+    # until 3.0.8; the scratch completeness gate found them.
+    from woof.core.uh_layers import work_shapes as uh_layers_work_shapes
+    slots.update(uh_layers_work_shapes(cfg))
     if cfg.lightning_option:
         from woof.lightning_contract import LIGHTNING_OPTIONS
         slots.update({"ltng_" + k: s2 for k in LIGHTNING_OPTIONS[cfg.lightning_option]["fields"]})
@@ -7326,6 +7671,15 @@ def scratch_slot_registry(cfg: RunConfig, *,
         slots.update(morr_aero_work=(22,nz,ny,nx))
         if cfg.aercu_opt>0:
             slots.update(morr_aero_ccn=(7,nz,ny,nx),morr_aero_kzh_up=m)
+    if (getattr(cfg, "sf_surf_irr_scheme", 0) == 3
+            and cfg.mp_physics not in (0, 96)):
+        # woof/core/microphysics.py::apply: sprinkler irrigation (WRF
+        # sf_surf_irr_scheme = 3) runs ahead of the scheme from its own
+        # float32 layer depths, interface heights and dry density.  Only
+        # where microphysics is called (dycore: mp_physics not in 0, 96).
+        # Unpriced before: the run allocated two mass volumes and one
+        # interface volume the fit gate never charged.
+        slots.update(irrigation_dz=m, irrigation_z8w=fl, irrigation_rho=m)
     if cfg.mp_physics:
         # microphysics.py spec-zone ring guard: per-edge snapshot buffers
         # for the WRF tile-clip exclusion (specified/nested only; exact
@@ -7348,6 +7702,11 @@ def scratch_slot_registry(cfg: RunConfig, *,
             mp_graupelnc=s2, mp_graupelncv=s2, mp_sr=s2,
             refl_10cm=m,
         )
+        if str(getattr(cfg, "tempo_profile", "") or "") == "gfs_v17":
+            # tempo_profile gfs_v17 (woof.core.tempo): one zeroed plane per aerosol or hail species the
+            # GFS v17 scalar set does not carry, and the radiation-radii work planes.
+            slots.update({f"mp_tempo_absent_{n}": m for n in ("nc", "nwfa", "nifa", "ng", "volg")})
+            slots.update(gfs_rad_theta=m, gfs_rad_exner=m, gfs_rad_zero=m)
         from woof.core.physics_inventory import spec_zone_ring_save_slots
         slots.update(spec_zone_ring_save_slots(cfg))
     if cfg.mp_physics == 18:
@@ -7687,6 +8046,39 @@ def scratch_slot_registry(cfg: RunConfig, *,
         # physics.py _run_uwpbl: WRF's zero QNC_CURR/WSEDL3D (and the zero
         # QNI_CURR where the microphysics carries no P_QNI), one plane.
         slots["uwpbl_zero"] = m
+    if int(cfg.bl_pbl_physics) == EEPS_PBL_SCHEME:
+        # physics.py _run_eeps _plane: one zero plane standing in for WRF's
+        # 0. QR3D/QG3D, drawn only when the state lacks rain or graupel.
+        carried = state_array_shapes(cfg)
+        if "qr" not in carried or "qg" not in carried:
+            slots["eeps_zero"] = m
+    if int(cfg.bl_pbl_physics) == 3:
+        # physics.py _run_gfs_pbl: BL_GFS's mass-level heights Z.
+        slots["gfs_pbl_z"] = m
+    if int(cfg.bl_pbl_physics) == BOULAC_PBL_SCHEME:
+        # physics.py _run_boulac: phy_prep's density and its (1+qv) factor,
+        # and the five tendency planes; EL_PBL/EXCH_H/EXCH_M are driver
+        # fields.  These are persistent per-state scratch, so they are
+        # priced here, not as step transients (they were, until 3.0.8:
+        # a multi-domain tree then counted them once, at the widest domain,
+        # instead of on every domain that holds them).
+        from woof.core.physics_inventory import BOULAC_COLUMN_OUTPUTS
+        slots["boulac_rho"] = m
+        slots["boulac_moist"] = m
+        for name in BOULAC_COLUMN_OUTPUTS:
+            if name not in ("el_pbl", "exch_h", "exch_m"):
+                slots["boulac_" + name] = m
+    if int(cfg.bl_pbl_physics) == 10:
+        # physics.py _run_temf_pbl: the five raw PBL rates and the chunked
+        # column workspace, persistent per-state scratch (formerly priced
+        # as the transients temf/tendencies and temf/workspace).
+        from woof.core.physics_inventory import (
+            temf_chunk_columns, temf_workspace_floats)
+        from woof.core.temf import PBL_TENDENCIES as _TEMF_RATES
+        for name in _TEMF_RATES:
+            slots["temf_" + name] = m
+        slots["temf_workspace"] = (temf_workspace_floats(
+            nz, temf_chunk_columns(nz, nx * ny)),)
     if cfg.cu_physics:
         # physics.py:451-470 KF driver persistence (restart-serialized).
         slots.update(cu_rainc=s2, cu_nca=s2, cu_pratec=s2, cu_raincv=s2,
@@ -7929,6 +8321,21 @@ SCRATCH_SLOT_LIFETIME_AUDIT = (
         ("morr_aero_work",), "write_before_read",
         "woof/core/kernels/morrison_aero.cu::morrison_aero_process",
         "Process assigns all work planes before sedimentation and finalize"),
+    # aercu_opt > 0 (registry above).  Without this row every mp=40
+    # aercu_opt > 0 domain raised KeyError in scratch_slot_uses_arena while
+    # the shared arena was sized (shared_scratch_arena_shapes).
+    ScratchSlotLifetime(
+        ("morr_aero_ccn", "morr_aero_kzh_up"), "write_before_read",
+        "woof/core/morrison_aero.py:apply; "
+        "woof/core/kernels/morrison_aero.cu::morrison_aero_process",
+        "apply fills every kzh_up level from exch_h before the launch; the "
+        "process kernel assigns all seven CCN planes of every cell (zero "
+        "unless aercu_opt = 2) and apply copies them out in the same call"),
+    ScratchSlotLifetime(
+        ("irrigation_dz", "irrigation_z8w", "irrigation_rho"),
+        "write_before_read", "woof/core/microphysics.py:apply",
+        "Sprinkler irrigation (sf_surf_irr_scheme = 3) writes heights, depths "
+        "and density whole, then reads them in the same call"),
 
     ScratchSlotLifetime(("misc_zero", "misc_pressure_w", "misc_phb", "misc_rho", "misc_zero3d", "misc_surface_pressure", "afwa_severe_*"), "carrying",
         "woof/core/misc_diag_print.py:update; woof/core/afwa_severe.py:update",
@@ -7971,6 +8378,11 @@ SCRATCH_SLOT_LIFETIME_AUDIT = (
         ("hail_temperature", "hail_height", "hail_density", "hail_new_mask",
          "hail_new_duration"), "write_before_read", "woof/core/hail.py:update",
         "Preparation and duration kernels overwrite every entry before use"),
+    ScratchSlotLifetime(
+        ("hail_column_workspace",), "write_before_read",
+        "woof/core/kernels/hailcast_wrf.cuh, hailcast_wrf39.cuh: hailstone_driver",
+        "Each integrated column fills its seven level arrays for k = 1..nz "
+        "before any read; nothing survives the launch"),
     ScratchSlotLifetime(("ieva_*",), "excluded_unproven", "woof/core/ieva.py (zadvect_implicit = 1)", "the explicit/implicit eta mass-flux split and column masses are produced by the dynamics and reused by the scalar split later in the step; no audit has proven a sibling domain cannot interleave, so each domain keeps its own (found by the first HRRR-recipe tree, 2026-10-21)"),
     ScratchSlotLifetime(("trajectory_*",), "excluded_unproven",
         "woof/core/trajectory.py and woof/core/dycore.py",
@@ -7978,7 +8390,22 @@ SCRATCH_SLOT_LIFETIME_AUDIT = (
     ScratchSlotLifetime(("tracer_pblmix_*",), "excluded_unproven",
         "woof/core/tracer_pblmix.py:tracer_pblmix_rates",
         "Column factors and rates are rebuilt before use; address words are rebound to this state's carriers"),
+    # PBL work planes and selector 31's pressure halos entered the registry
+    # in 3.0.8 (they were allocated per state, unpriced or priced as step
+    # transients).  Each is rewritten before every read (restart.py lists
+    # them as REBUILT), but no arena-sharing audit has been made, so they
+    # keep the per-state backing they already had.
+    ScratchSlotLifetime(("eeps_zero", "gfs_pbl_z", "boulac_*", "temf_*",
+                         "relaxation31_p_halo", "relaxation31_pb_halo"),
+        "excluded_unproven",
+        "woof/core/physics.py:_run_eeps,_run_gfs_pbl,_run_boulac,_run_temf_pbl; "
+        "woof/core/dycore.py:apply_idealized_momentum_damping",
+        "Per-state work rebuilt each call; arena admission not audited"),
     ScratchSlotLifetime(("fsbm_*",), "excluded_unproven", "woof/core/fast_sbm_runtime.py:apply", "mixed uint64 pointers, int32 status and float64 tallies are not compatible with the float32 arena; all are rewritten inside each call"),
+    ScratchSlotLifetime(("global_rk_*",), "excluded_unproven",
+        "woof/core/global_state.py:scratch_slots (build_stepper, GlobalHydrostaticStepper, history_fields)",
+        "one captured CUDA graph binds every pointer for the run, and the polar FFT work is float64/complex128/int32, "
+        "so none can be a view into another domain's float32 arena"),
     # Strict WRF mode (woof.wrf_exact.ENABLED).  acoustic_wrf_muts entered
     # the registry (9190ec5f2) without a row here, so every multi-domain
     # strict run raised KeyError in scratch_slot_uses_arena while
@@ -8109,6 +8536,12 @@ SCRATCH_SLOT_LIFETIME_AUDIT = (
          "smag_rqzi",
          "smag_rqi2", "smag_rqi3", "smag_rni2", "smag_rni3", "smag_rqvoli", "smag_rqaoli", "smag_rqvoli2", "smag_rqaoli2", "smag_rqvoli3", "smag_rqaoli3",
          "smag_rkeps_tke_adv", "smag_rkeps_diss_adv", "smag_rkeps_tpe_adv",
+         # EEPS's advected TKE and potential energy (bl_pbl_physics = 16)
+         # and SA-TKE-EDMF's TKE (901): pbl_advected_scalars rows, the same
+         # construction and lifetime as smag_rqke_adv.  Registered without
+         # a row here until 3.0.8, a KeyError in shared_scratch_arena_shapes
+         # for any tree running them with km_opt = 4.
+         "smag_rpek_adv", "smag_rpep_adv", "smag_rtke_edmf",
          "smag_rqt",
          # Chem rows' held tendencies (woof/core/chem_transport.py), one
          # per transported row, named by the chem table.  Same
@@ -8223,6 +8656,11 @@ SCRATCH_SLOT_LIFETIME_AUDIT = (
         "woof/core/theta_m_physics.py:save_vapour,finish_microphysics",
         "Vapour snapshot survives the complete microphysics call; it cannot "
         "alias that call's preparation work, and is dead after its finish"),
+    ScratchSlotLifetime(
+        ("mp_tempo_absent_nc", "mp_tempo_absent_nwfa", "mp_tempo_absent_nifa", "mp_tempo_absent_ng",
+         "mp_tempo_absent_volg", "gfs_rad_theta", "gfs_rad_exner", "gfs_rad_zero"),
+        "write_before_read", "woof/core/tempo.py:apply,gfs_radiation_radii",
+        "tempo_profile gfs_v17: zeroed or written before every TEMPO call and every radiation-radii call"),
     ScratchSlotLifetime(
         ("mp_th", "mp_rho", "mp_pii", "mp_z", "mp_dz8w", "mp_z8w",
          "mp_tempo_temperature", "mp_tempo_w", "mp_tempo_qb",
@@ -8648,6 +9086,12 @@ SCRATCH_SLOT_LIFETIME_AUDIT = (
         "woof/core/uh_diag.py:update_up_heli_max",
         "per-launch column UH and use_column planes, fully rewritten by "
         "every diagnostic call before the smoother reads them"),
+    ScratchSlotLifetime(
+        ("uh_diag_rv_low", "uh_diag_col_bands", "uh_diag_use_bands"),
+        "excluded_unproven", "woof/core/uh_layers.py:update,_levels",
+        "uh_layers' work planes; the vorticity plane's depth is fixed from "
+        "the terrain at the first step and read back from its shape, so it "
+        "stays a per-domain allocation priced at its nz bound"),
     # EXCLUDED (unproven): unlike physics_qi, these dry placeholders are only
     # zero-initialized by DomainState.scratch and are not rewritten in
     # _prepare_atmosphere (physics.py:404-414). Correctness beats tiny savings.
@@ -9115,9 +9559,12 @@ def rrtmgp_workspace_phases(nz: int, column_chunk: int, p_top: float = 5000.0
     lw_g, sw_g = meta["ngpt_lw"], meta["ngpt_sw"]
     lw_upper, sw_upper = rrtmgp_above_model_layer_counts(p_top)
     lw_nz, sw_nz = int(nz) + lw_upper, int(nz) + sw_upper
-    if max(lw_nz, sw_nz) > 128:
-        raise ValueError(
-            "RRTMGP workspace cannot exceed the 128-layer CUDA solver limit")
+    # The default route has no fixed layer ceiling (rrtmgp
+    # STANDALONE_PLANCK_MAX_LAYERS names the one kernel that does); the
+    # chunks cubes must still fit the kernels 32-bit indices.
+    from woof.core.rrtmgp import check_index_extent
+    check_index_extent(c, lw_nz, lw_g)
+    check_index_extent(c, sw_nz, sw_g)
 
     # CARRIED FIRST.  An RTE phase reads back only a few of its optics
     # phase's slots, and `phase()` assigns offsets by walking the layout in
@@ -9305,6 +9752,12 @@ def rrtmgp_column_shapes(
         # branch, and without the row it would reach it priced for no
         # radius columns at all -- the under-priced direction, which lets a
         # run breach the budget rather than refusing it.
+        lay += ["effc", "effi"]
+    elif cfg.mp_physics in (11, 55):
+        # The same two columns for the two other schemes the adapter packs
+        # without a snow radius: CAM-MG hands over its own LRADIUS/IRADIUS
+        # (9c74ab447d), and Jensen-ISHMAEL rides P3's row ("p3" in
+        # woof/core/rrtmgp.py's scheme map) without being a P3 variant.
         lay += ["effc", "effi"]
     for name in lay:
         shapes[f"columns/{name}"] = ((ncol, nz), 4)
@@ -9673,15 +10126,14 @@ _MYJURB_EXTRA_3D = ("exch_m",)
 
 
 def temf_output_transient_shapes(cfg: RunConfig) -> dict[str, tuple[int, ...]]:
+    """TEMF's per-call column inputs (_temf_columns' z and rho and the
+    temporary each expression holds).  The five rates and the column
+    workspace are persistent DomainState scratch, priced by
+    :func:`scratch_slot_registry` (temf_*), not here."""
     if int(cfg.bl_pbl_physics) != 10:
         return {}
-    from woof.core.physics_inventory import (
-        temf_workspace_floats, temf_chunk_columns)
     nz, ny, nx = int(cfg.nz), int(cfg.ny), int(cfg.nx)
-    chunk = temf_chunk_columns(nz, ny * nx)
-    return {"temf/workspace": (temf_workspace_floats(nz, chunk),),
-            "temf/tendencies": (5, nz, ny, nx),
-            "temf/column_inputs": (3, nz, ny, nx),
+    return {"temf/column_inputs": (3, nz, ny, nx),
             "temf/input_temporary": (nz, ny, nx)}
 
 
@@ -9738,27 +10190,17 @@ def gbmpbl_output_transient_shapes(
 
 def boulac_output_transient_shapes(
         cfg: RunConfig) -> dict[str, tuple[int, ...]]:
-    """BouLac work buffers before coupling consumes them.
+    """BouLac's per-call transient: the KPBL diagnosis's int32 plane.
 
-    The driver reuses five tendency planes and two density-input planes
-    through state.scratch. EL_PBL, EXCH_H, EXCH_M, PBLH and the four
-    native turbulent-flux diagnostics alias carried
-    fields already priced by physics_array_shapes. KPBL diagnosis returns
-    one temporary int32 plane. Every word is four bytes.
+    The five tendency planes and the two density-input planes are
+    persistent DomainState scratch (boulac_*), priced by
+    :func:`scratch_slot_registry`.  EL_PBL, EXCH_H, EXCH_M, PBLH and the
+    four native turbulent-flux diagnostics alias carried fields already
+    priced by physics_array_shapes.  Every word is four bytes.
     """
     if int(cfg.bl_pbl_physics) != BOULAC_PBL_SCHEME:
         return {}
-    from woof.core.physics_inventory import (
-        BOULAC_COLUMN_OUTPUTS)
-    m = (cfg.nz, cfg.ny, cfg.nx)
-    s2 = (cfg.ny, cfg.nx)
-    shapes = {f"boulac_output/{name}": m
-              for name in BOULAC_COLUMN_OUTPUTS
-              if name not in ("el_pbl", "exch_h", "exch_m")}
-    shapes["boulac_output/kpbl"] = s2
-    shapes["boulac_input/rho"] = m
-    shapes["boulac_input/moist"] = m
-    return shapes
+    return {"boulac_output/kpbl": (cfg.ny, cfg.nx)}
 
 
 def keps_output_transient_shapes(
@@ -10025,6 +10467,7 @@ def estimate_domain(dc: DomainConfig, *, spec_bdy_width: int | None = None,
                     urban_columns: int | None = None,
                     lake_columns: int | None = None,
                     dfi_step_seconds: float | None = None,
+                    eclipse_window: bool | None = None,
                     ) -> DomainMemoryEstimate:
     """Itemized :class:`DomainMemoryEstimate` for one domain.
 
@@ -10049,7 +10492,8 @@ def estimate_domain(dc: DomainConfig, *, spec_bdy_width: int | None = None,
         # boundary. Its original owner remains alive through initialization.
         items += _items("dfi", {"original_physics/"+name:shape
             for name,shape in physics_array_shapes(run,cam_ozone=cam_ozone,
-                urban_columns=urban_columns,lake_columns=lake_columns).items()})
+                urban_columns=urban_columns,lake_columns=lake_columns,
+                eclipse_window=eclipse_window).items()})
     items += _items("state", state_array_shapes(run))
     from woof.spectral_nudging.memory import memory_inventory
     items += tuple(MemoryItem(*row) for row in memory_inventory(run, nudging))
@@ -10059,7 +10503,7 @@ def estimate_domain(dc: DomainConfig, *, spec_bdy_width: int | None = None,
             name, "physics", tuple(shape), 4)
         for name, shape in physics_array_shapes(
             run, cam_ozone=cam_ozone, urban_columns=urban_columns,
-            lake_columns=lake_columns).items())
+            lake_columns=lake_columns, eclipse_window=eclipse_window).items())
     from woof.core.cfl_inventory import (
         WRF_CFL_SHAPE, wrf_cfl_recording_requested)
     if wrf_cfl_recording_requested(run, adaptive=cfl_recording):
@@ -10085,9 +10529,10 @@ def estimate_domain(dc: DomainConfig, *, spec_bdy_width: int | None = None,
     # their own itemization category (architecture section E contract).
     items += _items("lbc", {slot: shape for slot, shape in registry.items()
                             if slot.startswith("lbc_")})
-    wide_fsbm={"fsbm_pointers":"uint64","fsbm_tally":"float64"}
+    wide_fsbm={"fsbm_pointers":"uint64","fsbm_tally":"float64",
+               **global_scratch_dtypes(run)}
     items += tuple(MemoryItem(slot,"scratch",tuple(shape),
-                    8 if slot in wide_fsbm else 4,
+                    _DTYPE_ITEMSIZE[wide_fsbm.get(slot,"float32")],
                     wide_fsbm.get(slot,"float32"))
               for slot,shape in registry.items() if not slot.startswith("lbc_"))
     if dc.parent_id != 0:
@@ -10222,6 +10667,14 @@ class ExperimentMemoryEstimate:
     # once per domain. Separate from radiation's shared k-tables so a
     # legacy radiation workspace is never mistaken for a fixed floor.
     physics_tables_bytes: int = 0
+    #: Bytes the shared transient block saves against the itemization
+    #: (:func:`transient_block_credit_bytes`): subtracted from the resident
+    #: total, 0 where nothing borrows.
+    transient_block_credit_bytes: int = 0
+    #: One history frame's device snapshot (woof.io.wrfout: frozen on the
+    #: device while the next steps run), priced where the transient block
+    #: credit applies (:func:`borrowed_history_snapshot_bytes`).
+    history_snapshot_bytes: int = 0
     # Table-selected hydro is priced outside the static RunConfig physics
     # roster. Missing owner hooks are explicit gaps in this same envelope.
     hydro_memory: dict | None = None
@@ -10263,7 +10716,9 @@ class ExperimentMemoryEstimate:
             per_domain -= self.dycore_state_request_bytes
             per_domain += self.dycore_state_workspace_bytes
         return (per_domain + self.k_tables_bytes + self.physics_tables_bytes
-                + int((self.hydro_memory or {}).get("resident_bytes", 0)))
+                + int((self.hydro_memory or {}).get("resident_bytes", 0))
+                - self.transient_block_credit_bytes
+                + self.history_snapshot_bytes)
 
     @property
     def dycore_state_request_bytes(self) -> int:
@@ -11675,6 +12130,7 @@ def estimate_phases(exp: ExperimentConfig, *, source: str,
                     urban_columns=None,
                     resident_forcing_intervals: int | None = None,
                     alloc_budget_bytes: int | None = None,
+                    card_free_bytes: int | None = None,
                     ) -> PhaseMemoryEstimate:
     """Price every phase of ``exp`` and say which one binds the card.
 
@@ -11714,6 +12170,18 @@ def estimate_phases(exp: ExperimentConfig, *, source: str,
     Only the resident forecast term reads it; the ingest phase and a
     streamed domain's host series keep ``forcing_intervals``.
 
+    ``card_free_bytes`` is the free figure of a card the caller declared
+    but holds no planner machine for (the domain wizard's resident road:
+    ``--vram-gib`` or ``--card``, and ``--free-gib``).  The forecast term
+    then prices the legacy RRTMG width the run takes on that card, as it
+    does for a machine's ``vram_bytes``; a machine's figure wins when both
+    are given.  Breakage it prevents: the wizard printed and sized on the
+    one-wave price (15.85 GiB for the HRRR suite at 316 x 306 x 49 on a
+    declared 96 GB card) while the check it runs on its own output priced
+    20.61 GiB and the forecast held 19.2-22.4 GiB on an RTX PRO 6000
+    (gpuwm 2.9.13, 26 Nov 2026), so a front end that packs a second job
+    beside it on the printed figure runs the card out of memory.
+
     ``boundary_source`` is the source whose published hydrometeors the
     root's boundary tables carry, in every forecast term here; it is
     ``source`` unless given.  A surface that prices no ingest phase
@@ -11737,8 +12205,11 @@ def estimate_phases(exp: ExperimentConfig, *, source: str,
         boundary_species=source_boundary_species(boundary_source),
         urban_columns=urban_columns,
         # The card the planner machine names prices the legacy RRTMG width
-        # the run takes there.
-        card_free_bytes=_machine_vram_bytes(machine),
+        # the run takes there; a declared card with no machine, its own
+        # free figure.
+        card_free_bytes=(_machine_vram_bytes(machine)
+                         if _machine_vram_bytes(machine) is not None
+                         else card_free_bytes),
         # ...and a door with an allocation leg hands its budget over, so
         # the width priced never fails a leg that one wave passes.
         alloc_budget_bytes=alloc_budget_bytes,
@@ -12057,7 +12528,8 @@ def estimate_experiment(
                   float(exp.root.run.clock_dt or exp.root.run.dt))}
                if exp.root.run.dfi_opt and exp.root.run.time_step_dfi > 0 else {}),
             urban_columns=(urban_columns or {}).get(int(dc.grid_id)),
-            lake_columns=(lake_columns or {}).get(int(dc.grid_id)))
+            lake_columns=(lake_columns or {}).get(int(dc.grid_id)),
+            eclipse_window=eclipse_window_of(exp, dc))
         for dc in exp.domains)
     from woof.spectral_nudging.prepared import selected as selected_nudging
     from woof.spectral_nudging.surface_forecast import memory_shapes as surface_fdda_shapes
@@ -12200,7 +12672,13 @@ def estimate_experiment(
             exp, profile=(card_local_memory_profile(vram_gib)
                           if profile is None else profile)),
         physics_tables_bytes=experiment_thompson_coefficient_bytes(exp) + (sum(((n * 4 + 511) // 512) * 512 for n in (10789, 7501, 7501, 43, 17, 1)) if any(int(dc.run.mp_physics) == 95 for dc in exp.domains) else 0),
+        transient_block_credit_bytes=transient_block_credit_bytes(
+            exp, resident_threads=device_profile.resident_thread_capacity),
+        history_snapshot_bytes=borrowed_history_snapshot_bytes(exp),
     )
+    if estimate.history_snapshot_bytes and card_free_bytes is not None:
+        estimate = fit_history_snapshot(estimate, int(card_free_bytes),
+                                        alloc_budget_bytes=alloc_budget_bytes)
     if not uses_legacy or card_free_bytes is None:
         return estimate
     # THE WIDTH THE CALL TAKES ON THIS CARD.  A legacy call takes two or
@@ -12248,12 +12726,15 @@ def estimate_experiment(
         legacy_saturation_chunk, legacy_wide_chunk_width)
     base = legacy_saturation_chunk(device_profile.resident_thread_capacity)
     beside = estimate.envelope_intercept_bytes + estimate.resident_bytes
+    from woof.core.transient_block import radiation_borrows_config
     take_widths = tuple(
         legacy_wide_chunk_width(
             base=base, ncol_day=None,
             free_bytes=max(0, int(card_free_bytes)
                            + device_profile.cuda_context_bytes - beside),
-            **legacy_terms(dc)) if is_legacy(dc) else None
+            **legacy_terms(dc))
+        if is_legacy(dc) and not radiation_borrows_config(
+            dc.run, domains=len(exp.domains)) else None
         for dc in exp.domains)
     budget = int(card_free_bytes) - EXTERNAL_MARGIN_BYTES
 
@@ -12267,7 +12748,9 @@ def estimate_experiment(
             workspace_bytes=(estimate.workspace_bytes if uses_rrtmgp
                              else max(calls) + flg_storage),
             legacy_call_peak_by_domain=calls if uses_rrtmgp else (),
-            legacy_radiation_widths=widths if any(widths) else ())
+            legacy_radiation_widths=widths if any(widths) else (),
+            **(wide_legacy_pool_margin(exp.domains, estimate)
+               if any(widths) else {}))
 
     if not any(take_widths):
         return estimate
@@ -13071,8 +13554,9 @@ def run_alloc_preflight(
             # scratch prewarmed at setup).  The root's packed forcing
             # tables come from the REAL attach below, not a prewarm.
             registry = scratch_slot_registry(dc.run, n_lbc_intervals=0)
+            wide = global_scratch_dtypes(dc.run)
             for slot, shape in registry.items():
-                state.scratch(shape, slot)
+                state.scratch(shape, slot, dtype=wide.get(slot))
             if dc.parent_id == 0 and dc.run.specified:
                 attach_lateral_boundaries(
                     state, _synthetic_root_boundaries(
@@ -14067,8 +14551,20 @@ def _required_memory_without_kernels(exp, args, *,
 
     recorded = (prepared.boundary_source if prepared is not None else
                 config_forcing_source(args.config, priced_only=False))
+    # THE FORCING SLOTS THE CARD HOLDS, as check_main's declared route, the
+    # `woof go` gate and `run-plan --estimate` price them
+    # (chained_resident_forcing_slots); the ingest below keeps the schedule.
+    # Pricing every interval here read this route 2,773,472 B above the
+    # declared route for the same six-hour file on the same card.
+    from woof.ingest.boundary_stream import chained_resident_forcing_slots
+    resident_slots = (chained_resident_forcing_slots(exp)
+                      if prepared is None and not config_declares_case_data(args.config)
+                      else None)
+    resident_intervals = (forcing_intervals if resident_slots is None
+                          else resident_slots if forcing_intervals is None
+                          else min(int(forcing_intervals), resident_slots))
     estimate = estimate_experiment(
-        exp, column_chunk=args.column_chunk, forcing_intervals=forcing_intervals,
+        exp, column_chunk=args.column_chunk, forcing_intervals=resident_intervals,
         forcing_interval_seconds=interval, vram_gib=vram_gib,
         profile=profile, boundary_species=source_boundary_species(recorded),
         urban_columns=urban_columns)
@@ -14116,6 +14612,17 @@ def _required_memory_without_kernels(exp, args, *,
         "memory_verdict": "unavailable",
         "note": "Free VRAM and the admission budget are unavailable. No fit or streamed-road judgment was made; declare target memory to compare.",
     }
+
+
+def config_declares_case_data(config) -> bool:
+    """Whether ``config`` declares ``[case_data]``: the config-driven route
+    ``woof run`` executes with no chained preparation (``woof go`` refuses
+    it), whose forecast holds every forcing interval it supplies."""
+    import tomllib
+
+    from woof.config_authority import read_config_authority
+    payload = read_config_authority(config).payload.decode("utf-8")
+    return "case_data" in tomllib.loads(payload)
 
 
 def target_capacity_source(sampled, target_hardware) -> str:
@@ -14465,9 +14972,12 @@ def _check_main(args) -> int:
     # whole schedule here refused a full-grid 18 h HRRR on a 96 GB card by
     # 0.50 GiB (19 hourly intervals, 8.24 GiB of boundary tables) that the
     # go gate admits.  The ingest phase keeps the whole schedule.
+    # A [case_data] config is the config-driven route `woof run` executes
+    # with no chain (go refuses it): it holds every interval it supplies.
     from woof.ingest.boundary_stream import chained_resident_forcing_slots
     resident_slots = (chained_resident_forcing_slots(exp)
-                      if prepared is None else None)
+                      if prepared is None and not config_declares_case_data(args.config)
+                      else None)
     resident_intervals = (forcing_intervals if resident_slots is None
                           else resident_slots if forcing_intervals is None
                           else min(int(forcing_intervals), resident_slots))
@@ -14855,6 +15365,20 @@ def _check_main(args) -> int:
     phases = estimate_phases(exp, **phase_terms)
     widths = getattr(phases.forecast, "legacy_radiation_widths", ()) or ()
     take_widths = getattr(phases.forecast, "legacy_radiation_take_widths", ()) or ()
+    if (report is None and free is not None
+            and getattr(estimate, "history_snapshot_bytes", 0)
+            != getattr(phases.forecast, "history_snapshot_bytes", 0)):
+        # ONE HISTORY SNAPSHOT ON THE PAGE.  The estimate above priced the
+        # whole frame (no card read yet); this card's budget fits it to the
+        # room the card leaves (fit_history_snapshot).  Without this the
+        # allocation gate read the whole 3.97 GiB frame of the 790 x 630
+        # HRRR suite on a 32 GB card the envelope had fitted, and refused.
+        estimate = replace(estimate, history_snapshot_bytes=(
+            phases.forecast.history_snapshot_bytes))
+        gates = evaluate_alloc_gates(
+            measured_used_bytes=measured_used,
+            estimate_bytes=estimate.alloc_estimate_bytes,
+            measured_free_bytes=free, reserve=reserve)
     if report is None and (any(widths) or any(take_widths)):
         # ONE LEGACY WIDTH ON THE PAGE.  The estimate above was priced
         # before this card's free bytes were read, at the one-wave legacy
@@ -15088,6 +15612,10 @@ def _check_main(args) -> int:
                     estimate.legacy_radiation_take_envelope_bytes}
                if any(getattr(estimate, "legacy_radiation_take_widths", ()) or ())
                else {}),
+            **({"transient_block_credit_bytes":
+                    estimate.transient_block_credit_bytes,
+                "history_snapshot_bytes": estimate.history_snapshot_bytes}
+               if getattr(estimate, "transient_block_credit_bytes", 0) else {}),
             "scratch_arena_bytes": estimate.scratch_arena_bytes,
             "scratch_arena_request_bytes":
                 estimate.scratch_arena_request_bytes,
@@ -16235,7 +16763,7 @@ __all__ = [
     "KERNEL_MAX_LOCAL_SIZE_BYTES", "KERNEL_LOCAL_FRAME_RECORDINGS",
     "KernelFrameRecording", "kernel_frame_recording_for",
     "UnderPricedKernelFrame", "under_priced_kernel_frames",
-    "MEASURED_LOCAL_MEMORY_PROFILE",
+    "MEASURED_LOCAL_MEMORY_PROFILE", "LARGE_CARD_LOCAL_MEMORY_PROFILE",
     "CHAINED_TRANSLATION_UNIT_FRAMES", "ChainedTranslationUnitFrame",
     "UNMEASURED_KERNEL_MODULES", "local_memory_profile_from_device",
     "cap_free_to_physical", "cap_free_to_device_wide", "device_physical_total_bytes",
@@ -16296,6 +16824,7 @@ __all__ = [
     "POOL_RESIDUE_SWING_BYTES", "RANK_POOL_RESIDUE_GAP_BASIS",
     "RANK_POOL_RESIDUE_SUITES", "RANK_POOL_RESIDUE_UNMEASURED_BASIS",
     "rank_pool_residue_cap_bytes", "rank_pool_residue_suite",
+    "WIDE_LEGACY_POOL_GAP_ROWS", "wide_legacy_pool_margin",
     "single_card_pool_residue_cap_bytes", "single_card_residue_terms",
     "mynn_width_adjustable", "required_mynn_pricing",
     "rank_pool_residue_basis",

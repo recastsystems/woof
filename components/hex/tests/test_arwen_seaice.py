@@ -49,7 +49,8 @@ def test_energy_changes_ice_and_preserves_nonice_words(cp):
 def test_series_sst_threshold_and_dt_pbl_ownership(cp,monkeypatch,threshold):
     from woof.hex.arwen_seaice import install_noahmp_seaice
     from woof.hex.mpasphys import seaice_v842 as si
-    seam=make(threshold);service=SimpleNamespace(owned={"sstsk":cp.full(4,278.,cp.float32)})
+    # the hook snapshots the surface service classification at each Noah-MP call (arwen_seaice, b7838e516)
+    seam=make(threshold);service=SimpleNamespace(owned={"sstsk":cp.full(4,278.,cp.float32)},classification={})
     install_noahmp_seaice(SimpleNamespace(_surface_updates=service),seam)
     calls=[];original=si.driver_seaice
     def run(diag,sfc,shared,options,**kw):

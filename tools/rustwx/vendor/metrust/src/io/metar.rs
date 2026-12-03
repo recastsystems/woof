@@ -138,7 +138,7 @@ fn parse_visibility(tokens: &[&str], idx: usize) -> (Option<f64>, usize) {
         }
     }
 
-    // Check for compound like "1 1/2SM": integer token followed by fraction+SM.
+    // Check for compound like "1 1/2SM" — integer token followed by fraction+SM.
     if idx + 1 < tokens.len() {
         let next = tokens[idx + 1];
         if next.ends_with("SM") {
@@ -218,7 +218,7 @@ impl Metar {
         while i < tokens.len() {
             let tok = tokens[i];
 
-            // ── AUTO / COR: skip ──
+            // ── AUTO / COR — skip ──
             if tok == "AUTO" || tok == "COR" {
                 i += 1;
                 continue;
@@ -309,7 +309,7 @@ impl Metar {
                 }
             }
 
-            // ── RMK and beyond: stop parsing ──
+            // ── RMK and beyond — stop parsing ──
             if tok == "RMK" {
                 break;
             }

@@ -246,6 +246,21 @@ def mode_frames() -> dict:
                 continue
             widest = max(widest, local_bytes)
         frames[path.stem] = widest
+    # Production units with no .cu of their own (mskf_aerosol: mskf.cu's
+    # aercu_opt > 0 image), through the same loader the gate reads.
+    for unit in sorted(set(PRODUCTION_LOADED_KERNEL_UNITS) - set(frames)):
+        try:
+            module, text = load_production_kernel_unit(unit)
+        except Exception:  # noqa: BLE001
+            uncompilable.append(unit)
+            continue
+        widest = 0
+        for name in sorted(set(_SYMBOL.findall(text))):
+            try:
+                widest = max(widest, kernel_local_size_bytes(module.get_function(name)))
+            except Exception:  # noqa: BLE001
+                continue
+        frames[unit] = widest
     return {
         "mode": "frames",
         "host": _host(),

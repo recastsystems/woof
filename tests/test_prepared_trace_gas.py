@@ -117,7 +117,7 @@ def test_prepared_initializer_passes_gas_vertical_chunk_and_parent_to_factory(
                   GREENFRAC=np.full((12,*shape),.5), LAI12M=np.full((12,*shape),2.),
                   SNOALB=80*one)
     cfg = SimpleNamespace(nx=3, ny=3, sf_surface_physics=2, num_soil_layers=4,
-                          hypsometric_opt=2, rdmaxalb=True)
+                          hypsometric_opt=2, rdmaxalb=True, sf_sfclay_physics=2)
     grid = SimpleNamespace(ref_lat=38., latlon_mass=lambda: (38*one,-97*one))
     attrs = dict(MMINLU="MODIFIED_IGBP_MODIS_NOAH",ISWATER=17,ISLAKE=21,ISICE=15)
     parent = object()
@@ -277,6 +277,9 @@ def test_external_input_provider_carries_pinned_gas_and_declared_column_cap(tmp_
     monkeypatch.setattr(wrfinput_forecast,"wrf_initial_result",lambda *a:object())
     monkeypatch.setattr(lateral_bc,"attach_lateral_boundaries",lambda *a:None)
     monkeypatch.setattr(radiation_composition,"make_radiation",factory)
+    # Each domain's restored bundle, as WrfTreeInputs carries them (the
+    # provider checks their cumulus-aerosol inputs before restoring).
+    inputs.domains = tuple(bundle for _ in exp.domains)
     provider = (metem_forecast.MetemInitialization(inputs) if kind=="metem"
                 else wrfinput_forecast.WrfInitialization(inputs))
     initialized = provider.restore_domain(domain,grid,bundle,start_time=when,

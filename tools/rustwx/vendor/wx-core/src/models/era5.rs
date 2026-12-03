@@ -15,7 +15,7 @@ impl Era5Config {
     /// - `month`: 2-digit month (e.g. `"03"`)
     /// - `variable`: ERA5 variable name (e.g. `"2m_temperature"`, `"mean_sea_level_pressure"`)
     ///
-    /// Returns a NetCDF URL, **not GRIB2**. Each file contains one month of hourly data.
+    /// Returns a NetCDF URL — **not GRIB2**. Each file contains one month of hourly data.
     pub fn aws_url(year: &str, month: &str, variable: &str) -> String {
         format!(
             "https://era5-pds.s3.amazonaws.com/{}/{}/data/{}.nc",

@@ -185,6 +185,34 @@ def test_coupled_hydro_resident_state_is_an_inventoried_envelope_component():
     assert model.required_bytes(1) == 400
 
 
+def test_borrowed_transient_block_credit_and_history_snapshot_are_inventoried():
+    # 3.0.8 GPU gate: a one-domain MYNN + legacy RRTMG ensemble was refused "ordinary preflight inventory
+    # has an unclassified memory category": preflight's resident total takes off the shared transient
+    # block's credit and adds one history frame's device snapshot, and the inventory carried neither.
+    # The bytes are the gate case's (16 x 12 x 40, MYNN, legacy RRTMG, 32 GB card).
+    class Domain:
+        items = tuple(SimpleNamespace(category=category)
+                      for category in ("state", "scratch", "physics", "transient"))
+        def category_bytes(self, category):
+            return {"state": 1421864, "scratch": 10060724, "physics": 1842176,
+                    "transient": 401920}.get(category, 0)
+    credit, snapshot = 2618368, 1275520
+    estimate = SimpleNamespace(domains=(Domain(),), dycore_state_saved_bytes=0,
+        scratch_arena_saved_bytes=0, k_tables_bytes=0, workspace_bytes=0,
+        transient_peak_bytes=401920, transient_block_credit_bytes=credit,
+        history_snapshot_bytes=snapshot,
+        subtotal_bytes=1421864 + 10060724 + 1842176 - credit + snapshot + 401920,
+        peak_envelope_bytes=2975408391, envelope_basis="ordinary envelope, borrowed transient block")
+    model = ordinary_memory_model_from_estimate(estimate)
+    inventory = model.inventory(1)["category_bytes"]
+    assert inventory["scratch_boundary_nest"] == 10060724 - credit
+    assert inventory["history_snapshot"] == snapshot
+    assert model.required_bytes(1) == model.required_bytes(4) == 2975408391
+    estimate.history_snapshot_bytes = 0
+    with pytest.raises(ValueError, match="unclassified"):
+        ordinary_memory_model_from_estimate(estimate)
+
+
 def test_future_preflight_memory_category_is_inherited_without_suite_specific_code():
     from woof.core.preflight import DomainMemoryEstimate, MemoryItem
     domain = DomainMemoryEstimate(1, (MemoryItem("field", "new_physics_bank", (10,), 4),))

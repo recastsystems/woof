@@ -54,6 +54,13 @@ def test_the_declared_ceiling_is_the_compiled_kernel_ceiling(
 
     import woof.core.kernels as kernels
 
+    if module_name == "ysu":
+        # ysu.cu was removed (ff92f3006a); the default generation's module
+        # is the one a plain YSU run compiles.
+        from woof.ysu_generations import (
+            YSU_DEFAULT_GENERATION, ysu_kernel_selection)
+        module_name = ysu_kernel_selection(
+            YSU_DEFAULT_GENERATION, strict=False)[0]
     source = (Path(kernels.__file__).with_name(f"{module_name}.cu")
               .read_text(encoding="utf-8"))
     line = next(ln for ln in source.splitlines()

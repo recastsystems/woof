@@ -636,6 +636,11 @@ _PHYSICS_ALLOCATION_INVENTORY = {
     'woof/core/mynn_pbl_runtime.py': {
         # One growable int32 status block per (device, stream), not per step.
         '_validity_flags': 1,
+        # Its deferred twin (33 int32 words per device and stream, held for
+        # the process): the per-step tendency verdicts folded into one status
+        # word the health ledger reads at the step drain
+        # (perf/308-hrrr-suite-memory).
+        '_deferred_validity_flags': 1,
         # One became three with the mixscalars landing (4a0bb3f69): the
         # qn-family output planes (five (nz, ny, nx) fields on the
         # bl_mynn_mixscalars=1 lane) and the qnbca zero column mp=28's
@@ -2038,7 +2043,15 @@ _PHYSICS_ALLOCATION_INVENTORY['woof/core/noah_sfcdiags.py'] = {'refresh_any': 1}
 # NSCV shallow convection: mass-shaped tendency outputs, one (ny, nx)
 # pratesh plane, one uint32 status word, and a column workspace of exactly
 # nscv_workspace_floats(nz, tile) floats, bounded by the tile, not the nest.
-_PHYSICS_ALLOCATION_INVENTORY['woof/core/shcu_nscv.py'] = {'launch_shcu_nscv': 4}
+# 3.0.8: the NSCV column workspace is kept per card between calls (_get_workspace), one
+# allocation moved out of launch_shcu_nscv, not added.
+# 3.0.8 (feat/308-sas-convective-cloud): launch_shcu_nscv(convective_cloud=True) also
+# returns the output-only convective cloud water and cover, one mass-shaped float32
+# plane each, only when asked (two sites; none on the default call).
+_PHYSICS_ALLOCATION_INVENTORY['woof/core/shcu_nscv.py'] = {'launch_shcu_nscv': 5, '_get_workspace': 1}
+# 3.0.8 (GFS v17 fold): the NSCV column workspace is borrowed from the card's one scratch arena
+# (woof.core.column_scratch) instead of its own _get_workspace allocation: one site gone, none added.
+_PHYSICS_ALLOCATION_INVENTORY['woof/core/shcu_nscv.py'] = {'launch_shcu_nscv': 5}
 # KF trigger 2: the moisture-advection stencil writes one mass-shaped
 # perturbation volume, and a second only when separate=True.  Per call,
 # kfeta_trigger=2 only.
@@ -2110,3 +2123,32 @@ _PHYSICS_ALLOCATION_INVENTORY['woof/core/wind_fitch480.py'] = {}
 _PHYSICS_ALLOCATION_INVENTORY['woof/core/physics.py'].update({'initialize_physics': 79})
 _PHYSICS_ALLOCATION_INVENTORY['woof/core/sfclay.py']['_dx_plane'] = 1
 _PHYSICS_ALLOCATION_INVENTORY['woof/core/shinhong.py']['launch_shinhong_480'] = 4
+# - satmedmf (SA-TKE-EDMF, bl_pbl_physics = 901) fetches its kernels through get_kernel
+#   since 3.0.8, so the discovery sees the module; its allocations are 3.0.7's, entered
+#   here: build_table, the saturation table, once a process (its manifest's elements,
+#   float64); bind_physics_columns, the packed species (columns, nz, species + 1), the
+#   Exner plane, one surface word a column and the 16-word surface block, float64;
+#   run_device, the per-call outputs (columns x levels), and per launch the packed
+#   output, kpbl, the high-water word and the column workspace, whose width is a
+#   quarter of the card's free memory held between 512 MiB and 4 GiB
+#   (_workspace_budget_bytes).
+#   run_physics_fused (the forecast's call since perf/308-satmedmf-sas-speed): the float32
+#   copies of fields that are not contiguous float32, the per-tracer pointer table, the four
+#   tendency planes and one plane a tracer, the 32-column-tile workspace (the same budget)
+#   and the three-word status: one cp.empty/zeros site each, 11 in all.
+# - physics.py __init__ 26 -> 27: the held TKE and extra-species rates of SA-TKE-EDMF
+#   at a positive bldt, one (nz, ny, nx) float32 a held name (one zeros_like in a
+#   comprehension); nothing at bldt = 0 or under any other PBL.
+# 3.0.8: the SA-TKE-EDMF column workspace is kept per card between calls (_get_workspace),
+# one allocation moved out of run_device, not added.
+_PHYSICS_ALLOCATION_INVENTORY['woof/core/satmedmf.py'] = {'build_table': 1, 'run_device': 5, '_get_workspace': 1, 'bind_physics_columns': 4, 'run_physics_fused': 11}
+# 3.0.8 (GFS v17 fold): the SA-TKE-EDMF column workspace is borrowed from the card's one scratch arena,
+# as NSCV's above: _get_workspace's one site gone, none added.
+_PHYSICS_ALLOCATION_INVENTORY['woof/core/satmedmf.py'] = {'build_table': 1, 'run_device': 5, 'bind_physics_columns': 4, 'run_physics_fused': 11}
+_PHYSICS_ALLOCATION_INVENTORY['woof/core/physics.py'].update({'__init__': 27})
+# 3.0.8: the GFS v17 group (suite gfs_v17, experimental, opt-in; nothing here runs under a default suite).
+#   Recorded as the merge brought them (gfs_mp_post, gfs_photochem, gfs_surface); each array is sized by the
+#   column pool (columns x levels), so the bound is the run's column count.
+_PHYSICS_ALLOCATION_INVENTORY['woof/core/gfs_mp_post.py'] = {'mp_generic_post_tempo': 4, 'maximum_hourly': 1, 'interface_tke': 1}
+_PHYSICS_ALLOCATION_INVENTORY['woof/core/gfs_photochem.py'] = {'rates': 2}
+_PHYSICS_ALLOCATION_INVENTORY['woof/core/gfs_surface.py'] = {'__init__': 2}

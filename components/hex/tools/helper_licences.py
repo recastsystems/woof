@@ -52,9 +52,33 @@ PROGRAMS = (("S", "hex_obs_scorecard", "the observation scorer (rust/obs-scoreca
                   "rw_mpas_rrfs_connectivity, rw_mpas_rrfs_damping and rw_mpas_rrfs_deformation",
              "the bundled engine bridges (crate rw-mpas)"),
             ("O", "rw_igra2", "the IGRA2 radiosonde door (crate rw-obs)"),
-            ("W", "rw_wrfbatch and rw_ensbatch", "the renderer and the ensemble renderer (crate rw-wrfbatch)"),
-            ("C", "rw_mpas_convert", "the chemistry-aware history converter (crate rw-mpas)"),
+            # rw_hex_points and rw_wxtiles ride beside the renderer (setup.py s2s_renderer_bridge). The tile packer is
+            # crate rw-wxtiles, which renderer patch 0015 adds; it links only crates rw-wrfbatch already links.
+            # rw_hexpath (crate rw-hexpath) rides beside the renderer too (hex 0.7.0, renderer patch 0017); every
+            # third-party crate it links is one rw-wrfbatch links.
+            ("W", "rw_wrfbatch, rw_ensbatch, rw_hex_points, rw_wxtiles and rw_hexpath",
+             "the renderer, the ensemble renderer and the sounding renderer (crate rw-wrfbatch), the data-tile "
+             "packer (crate rw-wxtiles) and the hex path walker (crate rw-hexpath)"),
+            # THE BREAKAGE THIS PREVENTS (hex 0.7.0): the wheel ships rw_soundings beside the renderer (setup.py
+            # s2s_renderer_bridge), crate rw-soundings, whose closure is not rw-wrfbatch's.
+            ("K", "rw_soundings", "the column-store and sounding writer (crate rw-soundings)"),
+            # THE BREAKAGE THIS PREVENTS (hex 0.7.0, renderer patch 0017): the wheel ships rw_mpas_columns beside the
+            # renderer, crate rw-columns, which links the renderer's crates and the sounding writer's egui stack. Every
+            # third-party crate it links is one [W] or [K] links, so its row lists their union (the renderer's source
+            # carries no rw-columns crate until the patch is applied).
+            ("X", "rw_mpas_columns", "the level planes' column companion (crate rw-columns; listed as [W] and [K] together)"),
+            # rw_mpas_keepplan and rw_mpas_levels are built beside the converter from the same source (hex 0.7.0).
+            ("C", "rw_mpas_convert, rw_mpas_keepplan and rw_mpas_levels",
+             "the chemistry-aware history converter, the store's start-up and the native model levels (crate rw-mpas)"),
             ("F", "rw_sfc_series", "the surface series producer (crate rw-sfc-series)"),
+            # THE BREAKAGE THIS PREVENTS (hex 0.7.0, the globe store door): the wheel ships rw_mpas_store and
+            # rw_store_mesh (crates rw-mpas-store and rw-store-mesh, feature tools), built from their own engine
+            # revision (engine-bridges.json source_prebuilts.files.rw_mpas_store); no row listed their closure.
+            # rw_store_preview (the store's low-detail level, `globe-store --previews`) is a program of crate
+            # rw-store-mesh, feature tools, so the row's closure already holds every crate it links.
+            ("G", "rw_mpas_store, rw_store_mesh and rw_store_preview",
+             "the globe store writer, its container tool and its preview writer (crates rw-mpas-store and "
+             "rw-store-mesh)"),
             ("P", "rw_mpas_physics_pool", "the Registry pool reader (rust/physics-pool)"),
             # THE BREAKAGE THIS PREVENTS (0.4.2 licence census, 2026-10-22): the wheel ships rw_s2s (this tree's
             # tools/rustwx workspace, crate rw-s2s) and rw_hex_chem_sources (rust/chem-sources), which link rayon,
@@ -71,7 +95,12 @@ PROGRAMS = (("S", "hex_obs_scorecard", "the observation scorer (rust/obs-scoreca
             # THE BREAKAGE THIS PREVENTS (hex 0.5.0): the wheel ships ad-binder and libhexad_phys.so (rust/hexad),
             # which link serde, serde_json, sha2 and flate2 (zlib-rs); without this row their texts would not travel
             # with the binaries.
-            ("D", "ad-binder and libhexad_phys.so", "the differentiable-engine runner and its C ABI (rust/hexad)"))
+            ("D", "ad-binder and libhexad_phys.so", "the differentiable-engine runner and its C ABI (rust/hexad)"),
+            # THE BREAKAGE THIS PREVENTS (hex 0.7.0 history speed fold): the wheel ships libhex_history_deflate.so
+            # (rust/history-deflate), which compiles libdeflate (MIT) in through the crate libdeflate-sys and links cc
+            # at build time; no program row listed it, so its crates' texts did not travel with the binary.
+            ("L", "libhex_history_deflate.so", "the history writer's parallel deflate (rust/history-deflate; libdeflate, "
+                  "MIT, compiled in by libdeflate-sys: licenses/LICENSE-libdeflate-MIT.txt)"))
 
 
 def cargo_tree(cwd: Path, *args: str, linked: bool, target: str = "all") -> list[tuple[str, str, str | None]]:
@@ -85,6 +114,8 @@ def cargo_tree(cwd: Path, *args: str, linked: bool, target: str = "all") -> list
     text = result.stdout
     rows = set()
     for line in text.splitlines():
+        if not line.strip():  # cargo tree separates the trees of several -p packages with a blank line
+            continue
         match = re.fullmatch(r"(\S+) v(\S+)((?: \([^()]*\))*)", line.strip())
         if match is None:
             raise SystemExit(f"cannot read cargo tree line: {line!r}")
@@ -124,8 +155,11 @@ def closures(engines: dict[str, Path], work: Path) -> dict[str, dict[str, list]]
                               ("B", ("-p", "rw-mpas"), ("--locked",)),
                               ("O", ("-p", "rw-obs"), ("--locked",)),
                               ("W", ("-p", "rw-wrfbatch"), ("--locked",)),
+                              ("K", ("-p", "rw-soundings"), ("--locked",)),
                               ("C", ("-p", "rw-mpas"), ("--locked",)),
                               ("F", ("--manifest-path", str(sfc / "Cargo.toml")), ("--locked",)),
+                              ("G", ("-p", "rw-mpas-store", "-p", "rw-store-mesh", "--features", "rw-store-mesh/tools"),
+                               ("--locked",)),
                               ("P", ("--manifest-path", str(TREE / "rust/physics-pool/Cargo.toml")), ("--locked",)),
                               ("R", ("-p", "rw-s2s"), ("--locked",)),
                               ("H", ("--manifest-path", str(TREE / "rust/chem-sources/Cargo.toml")), ("--locked",)),
@@ -133,17 +167,30 @@ def closures(engines: dict[str, Path], work: Path) -> dict[str, dict[str, list]]
                               ("D", ("--manifest-path", str(TREE / "rust/hexad/Cargo.toml"), "--features",
                                      "capi-exports"), ("--locked",)),
                               ("V", ("--manifest-path", str(TREE / "rust/wave-products/Cargo.toml")), ("--locked",)),
+                              ("L", ("--manifest-path", str(TREE / "rust/history-deflate/Cargo.toml")), ("--locked",)),
                               ("E", ("--manifest-path", str(energy / "Cargo.toml")), ("--locked",))):
         # E resolves from the engine workspace directory so its vendored sources apply, exactly as
         # tools/build_s2s_energy.sh builds it.
         root = {"F": sfc, "P": TREE / "rust/physics-pool", "R": TREE / "tools/rustwx",
                 "H": TREE / "rust/chem-sources", "U": TREE / "rust/ugwp-oro", "D": TREE / "rust/hexad",
-                "V": TREE / "rust/wave-products"}.get(key, engines[key] / "tools/rustwx")
-        target = "x86_64-unknown-linux-gnu" if key in ("F", "P", "R", "H", "E", "U", "V", "D") else "all"
+                "V": TREE / "rust/wave-products", "L": TREE / "rust/history-deflate"}.get(key, engines[key] / "tools/rustwx")
+        target = "x86_64-unknown-linux-gnu" if key in ("F", "P", "R", "H", "E", "U", "V", "D", "L") else "all"
         linked = cargo_tree(root, *locked, *args, linked=True, target=target)
         every = cargo_tree(root, *locked, *args, linked=False, target=target)
+        if key == "S":
+            # The scorer names the engine through its project's lexical link (build_obs_scorecard.engine_link), so
+            # cargo prints the engine crates' sources under the link. THE BREAKAGE THIS PREVENTS: on a host that can
+            # make the link, every engine crate the scorer links was read as a crate of no known engine, the scorer
+            # lost its tag on netcrust, wx-core, metrust and the others, and rw-http left the first-party list.
+            link, real = str(work / "scorer" / "engine"), str(engines["S"])
+            linked, every = ([(n, v, real + s[len(link):] if s and s.startswith(link + "/") else s)
+                              for n, v, s in rows] for rows in (linked, every))
         out[key] = {"linked": linked,
                     "compile_only": sorted({(n, v) for n, v, _ in every} - {(n, v) for n, v, _ in linked})}
+    union = set(out["W"]["linked"]) | set(out["K"]["linked"])
+    out["X"] = {"linked": sorted(union, key=lambda row: (row[0], row[1], row[2] or "")),
+                "compile_only": sorted((set(out["W"]["compile_only"]) | set(out["K"]["compile_only"]))
+                                       - {(n, v) for n, v, _ in union})}
     # THE BREAKAGE THIS PREVENTS (hex 0.4.5 release review, 2026-10-24): rw_mpas_mesh is built from woof
     # 3c41c9c551, whose rw-mpas links static-fields and through it chrono 0.4.45, while [B] was listed from
     # the stream's workspace only, so the wheel would ship the mesh bridge without that version's text.
@@ -218,7 +265,46 @@ def parse_notice(text: str) -> dict:
         if crate not in untexted and not inventory[crate][1]:
             untexted[crate] = reason
     texts.update(extra_texts)
-    return {"section_two": section_two, "inventory": inventory, "untexted": untexted, "texts": texts}
+    return {"section_two": section_two, "inventory": inventory, "untexted": untexted, "texts": texts,
+            "sounding": sounding_appendix(text)}
+
+
+SOUNDING_HEAD = "PUBLIC SOUNDING WINDOW \u2014 LOCKED DEPENDENCY NOTICES"
+SOUNDING_END = "END PUBLIC SOUNDING WINDOW DEPENDENCY NOTICES"
+
+
+def sounding_appendix(text: str) -> tuple[dict, dict]:
+    """Inventory rows and texts of the source notice's sounding-window appendix (SOUNDING-n).
+
+    THE BREAKAGE THIS PREVENTS (hex 0.7.0): the wheel ships rw_soundings, whose closure (egui, accesskit and the
+    rest of the sounding window) the source notice inventories only in this appendix, and some of those crates
+    vendored no licence file of their own (accesskit 0.24.1), so the tool stopped ("licence text absent from
+    resolved source") and the wheel could not carry the writer's notices. :func:`supplement_notice` takes a row
+    from here only for a crate whose resolved source carries no text. An absent appendix contributes nothing.
+    """
+    start = text.find(SOUNDING_HEAD)
+    if start < 0:
+        return {}, {}
+    end = text.index(SOUNDING_END, start)
+    block = text[start:end]
+    inventory = {}
+    for line in block.splitlines():
+        match = re.fullmatch(r"(\S+) (\d\S*) \| (.+?) \| (SOUNDING-\d+(?:,SOUNDING-\d+)*)", line)
+        if match:
+            inventory[(match.group(1), match.group(2))] = (match.group(3), tuple(match.group(4).split(",")))
+    texts = {}
+    parts = re.split(r"^={78}\n(?=SOUNDING-\d+\n)", block, flags=re.M)
+    for part in parts[1:]:
+        ref, _, rest = part.partition("\n")
+        _, _, body = rest.partition("\n\n")  # the carrying paths, a blank line, then the text
+        body = re.sub(r"\n={78}\n*$", "\n", body.rstrip("\n") + "\n")
+        body = body.rstrip("\n") + "\n"
+        texts[ref] = (hashlib.sha256(body.encode()).hexdigest(), body)
+    cited = {ref for _, refs in inventory.values() for ref in refs}
+    if not inventory or cited - set(texts):
+        raise SystemExit(f"read {len(inventory)} crates from the source notice's sounding appendix, whose texts "
+                         f"{sorted(cited - set(texts))[:5]} are missing")
+    return inventory, texts
 
 
 RADAR_HEAD = "WOOF SIMULATED RADAR -- ADDED DEPENDENCY LICENCE TEXTS"
@@ -287,6 +373,13 @@ def identity(engine: Path) -> tuple[str, str]:
             if (row.get("cargo_lock_sha256") == lock and row.get("gpuwm_source_rev")
                     and hashlib.sha256((engine / row["source"]).read_bytes()).hexdigest() == row["source_sha256"]):
                 return row["gpuwm_source_rev"], lock
+        # The store writer's own revision (source_prebuilts.files.rw_mpas_store): its export is known by the lock
+        # and the writer crate's manifest it was pinned with.
+        for row in pins.get("source_prebuilts", {}).get("files", {}).values():
+            crate = row.get("crate_manifest_sha256")
+            if (row.get("cargo_lock_sha256") == lock and crate and (engine / row["crate_manifest"]).is_file()
+                    and hashlib.sha256((engine / row["crate_manifest"]).read_bytes()).hexdigest() == crate):
+                return row["gpuwm_source_rev"], lock
         raise SystemExit("source export does not match a pinned source and Cargo.lock identity")
     rev = subprocess.run(["git", "-C", str(engine), "rev-parse", "HEAD"], check=True, capture_output=True,
                          text=True).stdout.strip()
@@ -332,6 +425,12 @@ def supplement_notice(notice, sets, engines, work):
                      re.match(r"(?i)^(?:licen[cs]e|copying|copyright|notice)(?:[._-]|$)", p.name)]
             if package.get("license-file"):
                 texts.append(path / package["license-file"])
+            sounding, sounding_texts = notice.get("sounding") or ({}, {})
+            if not texts and (name, version) in sounding:
+                grant, refs = sounding[(name, version)]
+                notice["inventory"][(name, version)] = (grant, refs)
+                notice["texts"].update((ref, sounding_texts[ref]) for ref in refs)
+                continue
             if not texts:
                 raise SystemExit(f"{name} {version}: licence text absent from resolved source {path}")
             refs = []
@@ -399,6 +498,10 @@ def render(engines: dict[str, Path], notice_sha: str, notice: dict, sets: dict, 
         commit, lock = identity(extra)
         out.append(f"  [B] also resolved against woof commit {commit},\n"
                    f"                           Cargo.lock sha256 {lock}\n")
+    store = identity(engines["G"])
+    if store != bridges:
+        out.append(f"  [G] resolved against     woof commit {store[0]},\n"
+                   f"                           Cargo.lock sha256 {store[1]}\n")
     prebuilt = identity(engines["W"])
     if prebuilt != bridges:
         out.append(f"  [W][C] resolved against   woof commit {prebuilt[0]},\n"
@@ -412,6 +515,9 @@ def render(engines: dict[str, Path], notice_sha: str, notice: dict, sets: dict, 
     if any(isinstance(ref, str) for ref in refs):
         out.append("A [RADAR-DEPS-n] reference is a text the source notice carries in its WOOF\n"
                    "simulated radar appendix, which is where it inventories that crate.\n")
+    if any(isinstance(ref, str) and ref.startswith("SOUNDING-") for ref in refs):
+        out.append("A [SOUNDING-n] reference is a text the source notice carries in its public\n"
+                   "sounding window appendix, for a crate whose source vendored no licence file.\n")
     out.append(f"\n{RULE}\n1.  THE PROGRAMS' OWN CODE\n{DASH}\n\n"
                "rust/obs-scorecard is this project's own code (Apache-2.0, LICENSE).  The\n"
                "WOOF-ArWen crates below are the rustwx workspace's own under MIT; its text ships as\n"
@@ -480,6 +586,9 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--bridge-engine", type=Path, action="append", default=[],
                         help="another woof source a bundled bridge is built from (a row's own gpuwm_source_rev "
                              "in engine-bridges.json, e.g. rw_mpas_mesh); its rw-mpas closure joins [B]")
+    parser.add_argument("--store-engine", type=Path,
+                        help="the woof source the globe store writer is built from (engine-bridges.json "
+                             "source_prebuilts.files.rw_mpas_store gpuwm_source_rev), when it is another one")
     parser.add_argument("--out", type=Path, default=OUTPUT)
     parser.add_argument("--source-notice", type=Path,
                         help="bridge notice from the sealed engine wheel when the build source export omits licenses/")
@@ -493,9 +602,10 @@ def main(argv: list[str] | None = None) -> int:
     # (rw_mpas_convert) are built from a newer
     # engine source than the bridges (source_prebuilts); listing their crates from the bridges' source would
     # ship texts for crates the renderer no longer links and none for those it now does.
-    engines["W"] = engines["C"] = (args.prebuilt_engine or args.engine).resolve()
+    engines["W"] = engines["C"] = engines["K"] = (args.prebuilt_engine or args.engine).resolve()
     # A retained scorer and a newly built energy helper can have different engine inputs.
     engines["E"] = (args.energy_engine or args.scorer_engine or args.engine).resolve()
+    engines["G"] = (args.store_engine or args.engine).resolve()
     extras = tuple(path.resolve() for path in args.bridge_engine if path.resolve() != engine)
     if extras:
         engines["B+"] = extras

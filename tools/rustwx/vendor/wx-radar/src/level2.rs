@@ -22,7 +22,7 @@ const MOMENT_HEADER_SIZE: usize = 28;
 /// Message-31 VOL block layouts this decoder has read, as
 /// `(version major, version minor, LRTUP)`.
 ///
-/// Established the same way the RAD layout was, from the bytes of real
+/// Established the same way the RAD layout was — from the bytes of real
 /// archived volumes, not from a reading of the ICD.  Fifteen volumes off
 /// `unidata-nexrad-level2`, seven sites, 2011 through 2026:
 ///
@@ -109,8 +109,8 @@ enum MessageOutcome {
 /// Message-31 radial points at a VOL block carrying the site latitude,
 /// longitude, the ground elevation of the site (`site_height_m`, metres
 /// MSL) and the height of the feedhorn above it (`feedhorn_height_m`,
-/// metres AGL).  The beam origin (the number every gate height is
-/// computed from) is `site_height_m + feedhorn_height_m`.  The vendored
+/// metres AGL).  The beam origin — the number every gate height is
+/// computed from — is `site_height_m + feedhorn_height_m`.  The vendored
 /// site table stores neither reliably (130 of 141 elevations are a 0.0
 /// placeholder, and the populated ones are ground elevation without the
 /// feedhorn), so a consumer that has the volume in hand should prefer
@@ -307,7 +307,7 @@ impl Level2File {
                         (Some(first), Some(site)) if site != first && mode.is_strict() => {
                             return Err(format!(
                                 "corrupt Level-II volume: two Message-31 radials disagree \
-                                 about the radar's own position, one VOL block says \
+                                 about the radar's own position — one VOL block says \
                                  {first:?}, another says {site:?}. One antenna cannot be in \
                                  two places; the volume is not one radar's volume"
                             ));
@@ -388,7 +388,7 @@ impl Level2File {
     /// True when the bytes after the volume header are an LDM block table.
     ///
     /// Two shapes carry an Archive-II message stream and the magic does not
-    /// tell them apart: it is `AR2V` in both:
+    /// tell them apart — it is `AR2V` in both:
     ///
     /// * **LDM + bzip2**, every plain `_V06` key on the open-data buckets:
     ///   a four-byte block length, then a bzip2 stream, repeated to EOF.
@@ -537,8 +537,8 @@ impl Level2File {
     /// The bound is the point.  Block pointers used to be checked only
     /// against the end of the decompressed volume, so a missing, reordered,
     /// or corrupt pointer read bytes belonging to a *later* radial and got
-    /// a plausible answer: geometry, gates, or (because every block whose
-    /// first byte was `R` was treated as a Nyquist source) a number from a
+    /// a plausible answer: geometry, gates, or — because every block whose
+    /// first byte was `R` was treated as a Nyquist source — a number from a
     /// VOL or ELV block that could land inside the 4–100 m/s plausibility
     /// band and license velocities nothing supports.  Two independent
     /// declarations bound the radial (the message header's size and the
@@ -905,8 +905,8 @@ impl Level2File {
     ///
     /// The version gate is LRTUP, not an allow-list of build numbers.  The
     /// block states how long it is, and both layouts this decoder has been
-    /// checked against (the 20-byte Build 11.5/J block and the 28-byte
-    /// Build 17/P and 24/AA block) put Nyquist at bytes 16..18.  A RAD
+    /// checked against — the 20-byte Build 11.5/J block and the 28-byte
+    /// Build 17/P and 24/AA block — put Nyquist at bytes 16..18.  A RAD
     /// block declaring any other length is a layout nothing here has read,
     /// so bytes 16..18 of it are an unknown quantity rather than a Nyquist
     /// velocity, and guessing is how a fabricated threshold licenses a
@@ -1054,7 +1054,7 @@ impl Level2File {
         // feedhorn height (unsigned int*2, metres AGL) at 18.  The KTLX
         // survey fixture reads 370 m / 19 m here.  Bounds are arithmetic,
         // not judgement: no WSR-88D site sits below the Dead Sea or above
-        // 4500 m, and no feedhorn tower is 200 m tall, four bytes read at
+        // 4500 m, and no feedhorn tower is 200 m tall — four bytes read at
         // the wrong offset almost never satisfy both.
         let site_height = i16::from_be_bytes([data[offset + 16], data[offset + 17]]);
         let feedhorn_height = u16::from_be_bytes([data[offset + 18], data[offset + 19]]);
@@ -2321,7 +2321,7 @@ mod tests {
 
     #[test]
     fn test_incomplete_sweep_end_status() {
-        // Single radial, no end marker: end_status reflects last radial's actual status
+        // Single radial, no end marker — end_status reflects last radial's actual status
         let radials = vec![(1, 0, make_radial(0.0, 0.5, 3))];
 
         let sweeps = Level2File::split_radials_into_sweeps(radials);

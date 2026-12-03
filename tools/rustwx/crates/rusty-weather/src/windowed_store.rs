@@ -5,38 +5,38 @@
 //! lane's semantics (`rustwx_products::windowed` + `windowed_decoder`)
 //! product for product:
 //!
-//! * QPF: `qpf_1h` and `qpf_total` read the trailing 1 h / run-total APCP
+//! * QPF — `qpf_1h` and `qpf_total` read the trailing 1 h / run-total APCP
 //!   accumulations the ingest stored from the anchor hour's sfc file
 //!   (`apcp_1h`, `apcp_run_total`): the GRIB lane's "direct" strategy. The
 //!   fixed trailing windows (`qpf_6h`/`12h`/`24h`) sum stored hourly
 //!   `apcp_1h` increments, exactly the GRIB lane's HRRR path (HRRR never
 //!   carries 6/12/24 h APCP messages, so that lane always summed hourly
-//!   increments too). Millimeters fold first, inches out: the GRIB lane's
+//!   increments too). Millimeters fold first, inches out — the GRIB lane's
 //!   conversion order. A store written by the wrfout import lane carries
-//!   no hourly increment at all, only the run accumulation since
-//!   simulation start, so the hourly windows fall back to differencing
+//!   no hourly increment at all — only the run accumulation since
+//!   simulation start — so the hourly windows fall back to differencing
 //!   two stored run totals, naming both hours in the strategy note.
-//! * 2-5 km UH: pointwise maxima of the stored sub-hourly 1 h max planes
+//! * 2-5 km UH — pointwise maxima of the stored sub-hourly 1 h max planes
 //!   (`uh_2to5km_max_1h`, the native MXUPHL message selected at its window
 //!   start hour), the exact field the GRIB windowed lane reduced. Hours
 //!   ingested before the max field existed fall back to the stored hourly
 //!   `uh_2to5km` plane, with the fallback hours named in the strategy
 //!   note. (In current HRRR sfc files that plane is itself the MXUPHL
-//!   message: the file carries no instantaneous UPHL, so plain selection
-//!   matched MXUPHL by its end-hour score, but the note stays
+//!   message — the file carries no instantaneous UPHL, so plain selection
+//!   matched MXUPHL by its end-hour score — but the note stays
 //!   conservative: a store written from a file that DOES carry
 //!   instantaneous UPHL holds top-of-hour snapshots, a lower bound on the
 //!   sub-hourly max.)
-//! * 10 m wind: pointwise maxima of `wind_speed_10m_max_1h` (the native
+//! * 10 m wind — pointwise maxima of `wind_speed_10m_max_1h` (the native
 //!   sub-hourly `WIND:10 m above ground` max field the GRIB lane
 //!   consumed); m/s folds first, knots out. Hours without it read WRF
 //!   WSPD10MAX as the wrfout import stores it (`wrf_wspd10max`), the
 //!   exact max over the history interval ending at its frame, like
 //!   UP_HELI_MAX ([`HISTORY_INTERVAL_MAX_ROWS`]). Hours with neither fall
-//!   back to top-of-hour hypot(`u_10m`, `v_10m`) speeds: a genuine lower
+//!   back to top-of-hour hypot(`u_10m`, `v_10m`) speeds — a genuine lower
 //!   bound on the sub-hourly max (the sfc file carries no instantaneous
 //!   wind-speed message), named in the strategy note.
-//! * 2 m temp/RH/dewpoint/VPD: pointwise max/min/range over the fixed
+//! * 2 m temp/RH/dewpoint/VPD — pointwise max/min/range over the fixed
 //!   F001-F024 / F025-F048 / F001-F048 snapshot windows. Temperature and
 //!   dewpoint convert K -> degC per hour before the fold and RH clamps to
 //!   0..100, mirroring `surface_snapshot_values_for_hour`; VPD reads the
@@ -44,7 +44,7 @@
 //!   from temp + RH.
 //!
 //! Gap handling mirrors the GRIB lane's blocker pattern exactly: a window
-//! realizes only when EVERY contributing hour is present, in the store
+//! realizes only when EVERY contributing hour is present — in the store
 //! AND carrying the source variable(s) in the expected units. A missing
 //! middle hour blocks the product with a reason naming the gap; it is
 //! never silently skipped. Window minimums (e.g. 24 h products need F024)
@@ -75,7 +75,7 @@
 //!   also needs a stored frame at every whole hour of the window, as the
 //!   whole-hour axis does.
 //!
-//! Memory: accumulations stream hour by hour, each hour file is opened
+//! Memory: accumulations stream hour by hour — each hour file is opened
 //! once, each needed source plane is read once (`read_full_2d`, ~3.6 ms)
 //! and folded into every per-product accumulator that wants it; no
 //! per-hour plane outlives its hour iteration.
@@ -94,7 +94,7 @@ pub(crate) const MM_PER_INCH: f64 = 25.4;
 pub(crate) const MS_TO_KT: f64 = 1.943_844_5;
 
 /// Stored APCP variable names. Spelled once so the plan-time probe and
-/// the per-hour read agree on what "this store carries it" means: a
+/// the per-hour read agree on what "this store carries it" means — a
 /// probe that tested a different spelling than the read would hand a
 /// plan to a reader that cannot serve it.
 const APCP_1H_VAR: &str = "apcp_1h";
@@ -993,7 +993,7 @@ enum Reduce {
     /// Pointwise max - min over the window.
     Range,
     /// Pointwise later - earlier over exactly two stored run totals: the
-    /// accumulation window between them. Two hours, never one: see
+    /// accumulation window between them. Two hours, never one — see
     /// [`AccumState::DifferencePending`].
     Difference,
 }
@@ -1010,21 +1010,21 @@ enum QpfSource {
     DifferencedRunTotal,
 }
 
-/// The windowed products that reduce hourly APCP increments: the only
+/// The windowed products that reduce hourly APCP increments — the only
 /// plans whose source plane depends on what the store actually carries.
 fn reduces_hourly_apcp(product: HrrrWindowedProduct) -> bool {
     use HrrrWindowedProduct::*;
     matches!(product, Qpf1h | Qpf6h | Qpf12h | Qpf24h)
 }
 
-/// Decide [`QpfSource`] from the anchor hour's variable list: a header
+/// Decide [`QpfSource`] from the anchor hour's variable list — a header
 /// read, no plane decode.
 ///
 /// `apcp_1h` present wins unconditionally: it is the measured hourly
 /// increment, and a derived difference must never preempt it. The
 /// fallback is claimed only when a run-total plane is actually there, so
-/// a store carrying neither still blocks naming `apcp_1h` (the plane a
-/// QPF window primarily expects) instead of naming only the substitutes.
+/// a store carrying neither still blocks naming `apcp_1h` — the plane a
+/// QPF window primarily expects — instead of naming only the substitutes.
 /// Any failure to inspect the anchor hour also keeps the native plan: the
 /// per-hour read reports the real cause (unreadable file, bad metadata)
 /// far better than this probe could, and inventing a blocker here would
@@ -1350,7 +1350,7 @@ struct SnapshotPlan {
 }
 
 /// Decompose a 2 m snapshot-window product into its field, window, and
-/// reduction, `None` for QPF/UH/wind products.
+/// reduction — `None` for QPF/UH/wind products.
 fn snapshot_plan(product: HrrrWindowedProduct) -> Option<SnapshotPlan> {
     use HrrrWindowedProduct::*;
     let (source, field_label, units) = match product {
@@ -1529,7 +1529,7 @@ pub fn window_store_reads(product: HrrrWindowedProduct) -> Vec<&'static str> {
     names
 }
 
-/// What one hour's source plane actually measures: recorded so the
+/// What one hour's source plane actually measures — recorded so the
 /// product's strategy note can label the fold accurately.  The
 /// distinction matters scientifically: an instantaneous snapshot makes
 /// the fold a lower bound on the sub-hourly max, while WRF's
@@ -1576,7 +1576,7 @@ impl SourcePlane {
 
 /// Why one stored-variable read failed: the variable is absent from the
 /// hour file (eligible for the documented instantaneous fallback) vs any
-/// other failure (unit drift, codec error, always a blocker, never a
+/// other failure (unit drift, codec error — always a blocker, never a
 /// silent fallback).
 enum ReadFailure {
     MissingVariable(String),
@@ -1593,7 +1593,7 @@ impl ReadFailure {
 
 /// Read one source plane for one hour, unit-checked and transformed to the
 /// per-hour values the fold consumes (the GRIB lane's per-hour transforms:
-/// K -> degC, RH clamp; accumulation/UH/wind planes stay raw, their
+/// K -> degC, RH clamp; accumulation/UH/wind planes stay raw — their
 /// display conversion happens after the fold). UH/wind prefer the stored
 /// sub-hourly max fields and fall back to the instantaneous planes ONLY
 /// when the max variable is absent (older stores); a max field present
@@ -2016,7 +2016,7 @@ impl Accum {
                 for (target, value) in increment.iter_mut().zip(values) {
                     // Round-off guard, not cosmetics: this producer's
                     // RAINC/RAINNC are monotonic (no bucket reset), so a
-                    // true negative increment cannot occur, but the
+                    // true negative increment cannot occur — but the
                     // stored run totals are f32, and differencing two
                     // large near-equal ones can land a hair below zero.
                     // Clamping publishes the physical floor instead of a
@@ -2275,7 +2275,7 @@ mod tests {
 
     /// Run accumulation as the wrfout import lane stores it (`apcp`,
     /// kg/m^2 since simulation start): monotonic in hour, a DIFFERENT
-    /// increment per cell, and already nonzero at F000, so a window
+    /// increment per cell, and already nonzero at F000 — so a window
     /// that published the run total, or differenced the wrong pair of
     /// hours, cannot coincide with the expected increment. Every value
     /// and every difference is an exact binary fraction, so the
@@ -2784,7 +2784,7 @@ mod tests {
         assert_eq!(outcome.anchor_hour, 4);
 
         // The trailing 3 h window F002-F004 is missing F003: blocked, with
-        // the gap named, never computed from the two present hours.
+        // the gap named — never computed from the two present hours.
         let reason = blocker_reason(&outcome, "uh_2to5km_3h_max");
         assert!(reason.contains("F003"), "gap must be named: {reason}");
         assert!(
@@ -3630,7 +3630,7 @@ mod tests {
         // Hand-build an hour whose apcp_1h claims inches and whose UH max
         // field claims knots (beside a perfectly good instantaneous
         // uh_2to5km): the lane must refuse rather than divide by 25.4
-        // again, and unit drift on the max field must block, NOT silently
+        // again, and unit drift on the max field must block — NOT silently
         // fall back to the instantaneous plane.
         let temp = field(
             FieldSelector::height_agl(CanonicalField::Temperature, 2),

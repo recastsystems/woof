@@ -167,7 +167,10 @@ def test_every_kernel_source_has_a_row_or_is_declared_unmeasurable():
     # the third inside the same measured composed longwave translation unit.
     # Observation FDDA composes woof/fddaobs/{kernels,forecast}.cu through
     # woof.fddaobs.forecast.frame_module, outside KERNEL_DIR.
-    sources |= {"ysu", "mynn_dmp_sibling", "rrtmg_lw_chain_coalesced", "fddaobs"}
+    # mskf_aerosol is mskf.cu's aercu_opt > 0 image (woof.core.mskf.
+    # aerosol_frame_module); mskf.cu's own row is its aercu_opt = 0 image.
+    sources |= {"ysu", "mynn_dmp_sibling", "rrtmg_lw_chain_coalesced", "fddaobs",
+                "mskf_aerosol"}
     priced = (set(pf.KERNEL_MAX_LOCAL_SIZE_BYTES)
               | set(pf.UNMEASURED_KERNEL_MODULES))
     assert sources - priced == set(), sorted(sources - priced)
@@ -525,7 +528,7 @@ def test_shinhong_workspace_reading_is_on_every_platform():
 def test_new_partial_recordings_use_public_host_labels():
     from woof.core.kernel_frame_recordings import KERNEL_LOCAL_FRAME_RECORDINGS
     rows = [row for row in KERNEL_LOCAL_FRAME_RECORDINGS if row.box == 'measured-host']
-    assert any(dict(row.frames) == {'hail': 7392} for row in rows)
+    assert any(dict(row.frames) == {'hail': 112} for row in rows)
     assert any(dict(row.frames) == {'chem_radiation': 0} for row in rows)
     assert all(not row.complete for row in rows)
 

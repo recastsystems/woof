@@ -4065,6 +4065,32 @@ class CudaDryDycoreDriver:
             source.vertical_velocity,
         )
 
+    def _eddy_sponge_bands_v841(self):
+        """The eddy sponge's latitude bands, built once (woof.hex.cuda_upper_damping_v841.EddyZonalBands).
+
+        A zonal mean needs the whole globe: a limited-area run is refused, and so is a split mesh whose exchanger
+        carries no host reduction of the per-band sums (each rank would damp toward its own part's mean).
+        """
+        bands = getattr(self, "_eddy_bands_v841", None)
+        if bands is not None:
+            return bands
+        if self.regional_v841 is not None:
+            raise ConfigurationRefusal("config_rayleigh_damp_eddy_levels", self.config.config_rayleigh_damp_eddy_levels,
+                "the eddy sponge relaxes toward the zonal mean, which a limited-area mesh does not hold",
+                "config_rayleigh_damp_eddy_levels=0 on a regional run")
+        reducer, owned = None, None
+        if self.halo_exchanger_v841 is not None:
+            reducer = getattr(self.halo_exchanger_v841, "allreduce_band_sums", None)
+            extents = self._rank_owned_extents_v841()
+            if reducer is None or extents is None:
+                raise ConfigurationRefusal("config_rayleigh_damp_eddy_levels", self.config.config_rayleigh_damp_eddy_levels,
+                    "the eddy sponge's zonal means need every rank's edges, and this split mesh's exchanger carries "
+                    "no reduction of them", "one card, or config_rayleigh_damp_eddy_levels=0")
+            owned = extents[1]
+        from .cuda_upper_damping_v841 import EddyZonalBands
+        self._eddy_bands_v841 = EddyZonalBands(self.atmosphere.mesh, cp=self.cp, owned_edges=owned, reducer=reducer)
+        return self._eddy_bands_v841
+
     def _rank_owned_extents_v841(self) -> tuple[int, int] | None:
         """``(owned cells, owned edges)`` on a rank of a split mesh; None on one card and on LTS classes."""
         tables = getattr(self.halo_exchanger_v841, "tables", None)
@@ -4094,6 +4120,9 @@ class CudaDryDycoreDriver:
 
     def _validate_recovered_stage_v841(self, state: Any, saved: Any, flag: Any) -> None:
         """The recovered-state test over what this rank owns (all of it on one card), before the halo round."""
+        from .turbo_controls import should_validate as _should_validate
+        if not _should_validate():
+            return
         extents = self._rank_owned_extents_v841()
         if self.regional_v841 is not None:
             # The same test, term for term, over the elements native solves: the shared kernel is launched over the
@@ -4116,6 +4145,9 @@ class CudaDryDycoreDriver:
 
     def _validate_finite_scalars_v841(self, scalars: Any, flag: Any) -> None:
         """The finite-scalars test over the columns this rank owns (all of them on one card)."""
+        from .turbo_controls import should_validate as _should_validate
+        if not _should_validate():
+            return
         extents = self._rank_owned_extents_v841()
         if extents is None:
             accumulate_finite_array_cuda_v841(scalars, invalid_flag=flag, kernel_cache=self.cache)
@@ -4431,6 +4463,12 @@ class CudaDryDycoreDriver:
                     days=getattr(self.config,"config_rayleigh_damp_u_timescale_days",5.0),
                     solved=None if self.regional_v841 is None else self.regional_v841.n_edges_solve,
                     cache=self.cache)
+            eddy_levels=int(getattr(self.config,"config_rayleigh_damp_eddy_levels",0) or 0)
+            if eddy_levels>0:
+                from .cuda_upper_damping_v841 import apply_rayleigh_eddy_cuda
+                apply_rayleigh_eddy_cuda(tend_ru,diagnostics.h_edge,current_diag.normal_velocity,
+                    diagnostics.tangential_velocity,bands=self._eddy_sponge_bands_v841(),levels=eddy_levels,
+                    days=float(self.config.config_rayleigh_damp_eddy_timescale_days))
             if short_lifetimes:
                 # The stage's solve diagnostics are last read by the momentum
                 # tendency and the Rayleigh damping just above (h_edge,
@@ -4547,6 +4585,30 @@ class CudaDryDycoreDriver:
             )
             # Only cached_v survives this stage's diagnostic solve inputs.
             diagnostics = None
+            # A driver whose acoustic momentum update the local-time-step interface taps
+            # (cuda_fullstep_lts_scalars.tap_acoustic_momentum) keeps the separate damping and the tapped kernel.
+            from .turbo_controls import fused_damp_ru_multi_enabled as _fused_damp_ru_multi
+            # GPUWM_HEX_FUSED_DAMP_RU_MULTI=1 (experimental, off): the fused pair also on several ranks.
+            _fuse_damp_ru_multi = self.halo_exchanger_v841 is not None and _fused_damp_ru_multi()
+            _fuse_damp_ru = (
+                not getattr(self, "lts_acoustic_tapped", False)
+                and (self.halo_exchanger_v841 is None or _fuse_damp_ru_multi)
+                and damping_reference_in_state
+                and os.environ.get("WOOF_HEX_FUSED_DAMP_RU", "1") != "0"
+                and (
+                    (self.regional_v841 is None and advance_acoustic_step_cuda_v841 is _acoustic_v841_module.advance_acoustic_step_cuda_v841)
+                    or self.regional_v841 is not None
+                )
+            )
+            _fuse_damp_ru_multi = _fuse_damp_ru_multi and _fuse_damp_ru
+            _fused_damp_spec = None
+            if _fuse_damp_ru:
+                _len_disp = float(self.config.config_len_disp)
+                _dlen = float(self.horizontal.mesh.nominal_min_dc) if _len_disp == 0.0 else _len_disp
+                _dbase = np.float32(2.0) * np.float32(float(self.config.config_smdiv)) * np.float32(_dlen)
+                _dcoeff = np.float32(_dbase * (np.float32(1.0) / np.float32(float(stage.acoustic_timestep))))
+                _dsolve = self.horizontal.ncells if self.regional_v841 is None else int(self.regional_v841.n_cells_solve)
+                _fused_damp_spec = (saved_diag.theta_m, self.horizontal.mesh.spec_zone_mask_edge, float(_dcoeff), _dsolve)
             for small_step in range(1, stage.acoustic_steps + 1):
                 # native mpas_atm_time_integration.F:3959 / :3968 -- the damping
                 # reference is zeroed on the first sub-step and otherwise holds
@@ -4579,6 +4641,7 @@ class CudaDryDycoreDriver:
                         rdzw=self.atmosphere.vertical.rdzw,
                         in_place=True,
                         kernel_cache=self.cache,
+                        **({"fused_damp": _fused_damp_spec} if _fuse_damp_ru and small_step > 1 else {}),
                     )
                 else:
                     # The same substep with L5's three specified-zone-aware
@@ -4602,6 +4665,7 @@ class CudaDryDycoreDriver:
                         fzm=self.atmosphere.vertical.fzm,
                         fzp=self.atmosphere.vertical.fzp,
                         rdzw=self.atmosphere.vertical.rdzw,
+                        **({"fused_damp": _fused_damp_spec} if _fuse_damp_ru and small_step > 1 else {}),
                     )
                 if damping_reference_in_state:
                     rtheta_pp_old = acoustic.rtheta_pp_old
@@ -4614,7 +4678,7 @@ class CudaDryDycoreDriver:
                     # K=2 cone).  ru_p moves in the same frame so the peer
                     # damps owner-truth momentum.
                     interior_work = None
-                    if interior_mask is not None:
+                    if interior_mask is not None and not (_fuse_damp_ru_multi and small_step < stage.acoustic_steps):
                         def interior_work():
                             self.horizontal.divergence_damping_3d(
                                 acoustic.ru_p, saved_diag.theta_m,
@@ -4638,6 +4702,8 @@ class CudaDryDycoreDriver:
                 # the strength (Registry.xml:264 default 0.1) and a zero
                 # coefficient is the only way to switch the term off, which is
                 # exactly how native behaves.
+                if _fuse_damp_ru and small_step < stage.acoustic_steps:
+                    continue
                 acoustic.ru_p = self.horizontal.divergence_damping_3d(
                     acoustic.ru_p,
                     saved_diag.theta_m,
@@ -5389,9 +5455,22 @@ class CudaDryDycoreDriver:
             validation_value = 0
             validation_seconds = 0.0
         else:
-            validation_started = time.perf_counter()
-            validation_value = int(cp.asnumpy(validation_flag)[0])
-            validation_seconds = time.perf_counter() - validation_started
+            from .turbo_controls import defer_validation_word as _defer_word
+            if _defer_word(
+                validation_flag,
+                site="hexcore.dycore_step_validation",
+                message=(
+                    "v8.4.1 CUDA validation flag refused the outer step before publish: "
+                    f"time_seconds={float(outer_saved.time_seconds)}"
+                ),
+                error_cls=FloatingPointError,
+            ):
+                validation_value = 0
+                validation_seconds = 0.0
+            else:
+                validation_started = time.perf_counter()
+                validation_value = int(cp.asnumpy(validation_flag)[0])
+                validation_seconds = time.perf_counter() - validation_started
         if validation_value != 0:
             invalid_ranges = {}
             for name in ("rho", "rho_theta", "rho_u", "scalars"):

@@ -947,11 +947,15 @@ def _fetch_and_bind(bbox: FootprintBBox, cache_root: Path, case_date: date,
             f"{component}_{depth}": item.receipt()
             for (component, depth), item in soil_fetched.items()
         },
+        # Which SoilGrids source produced each window, what moved over
+        # the network per source, and what a source that did not answer
+        # said (empty when the soil is the selected WPS geography).
+        "soilgrids_fetch": (soil_fetched.receipt()
+                            if hasattr(soil_fetched, "receipt") else {}),
         "bytes_fetched": (
             terrain_manifest["terrain_bytes_fetched"]
             + sum(item.bytes for item in downloaded if not item.cache_hit)
-            + sum(item.bytes for item in soil_fetched.values()
-                  if not item.cache_hit)),
+            + int(getattr(soil_fetched, "bytes_moved", 0))),
         "landcover_year": year,
         "landcover_anachronism_years": anachronism_years,
     }
@@ -1215,9 +1219,13 @@ def apply_highres_statics(baseline, grid, *, config, domain_id: int,
         if detail.get("mode") == "terrain":
             scope = f"terrain only, {terrain_id}"
         else:
+            soil_from = sorted(set(((detail.get("fetch") or {}).get(
+                "soilgrids_fetch") or {}).get("sources", {}).values()))
             scope = (f"terrain {terrain_id}, land use "
                      f"{detail['landcover']['source_id']}, soil "
-                     + ("soilgrids-v2" if config.soil_source == "soilgrids"
+                     + (("soilgrids-v2" + (f" from {'+'.join(soil_from)}"
+                                           if soil_from else ""))
+                        if config.soil_source == "soilgrids"
                         else "selected WPS geography"))
         print(f"[static.highres] d{int(domain_id):02d}: APPLIED "
               f"({scope}; cells replaced: "

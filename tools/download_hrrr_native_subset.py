@@ -301,16 +301,74 @@ def _hours(raw: str, *, cycle: datetime | None = None) -> tuple[int, ...]:
         values, cycle=cycle, window_flag="--forecast-hours")
 
 
+def _asked_again(ask):
+    """``ask(fresh)``, asked again after a transient network fault, on a new connection.
+
+    The header and index requests of this transport take the same attempt
+    budget (:data:`woof.fetch_endpoints.TRANSIENT_ATTEMPTS`) and the same
+    fault classification and waits (:func:`woof.fetch_endpoints.retry_delay`)
+    as its byte ranges (:func:`_download_range`).  ``fresh`` is True from the
+    second attempt on: the request then goes out on a connection of its own
+    instead of a kept-alive one (:mod:`woof.probe_connections`).  A fault
+    that asking again cannot mend (a 404, a host that does not resolve, a
+    payload that does not verify) is raised at once, as before.
+
+    The breakage this prevents (WOOF hex start sweep, 25 Nov 2026, woof
+    2.9.13 on a rented card machine): an HRDPS start fetches GFS's deep soil for its seven
+    hours at once, and one HEAD answered ``RemoteDisconnected: Remote end
+    closed connection without response`` on both candidate GFS cycles, so
+    the start stopped with "deep soil donor gfs unavailable" while the same
+    objects answered 200 a minute later.  The ranges retried; the HEAD and
+    the ``.idx`` GET did not.
+    """
+
+    from woof import fetch_endpoints
+    from woof.fetch_pool import (TransferCancelled, raise_if_stopped,
+                                  sleep_unless_stopped)
+
+    attempts = fetch_endpoints.TRANSIENT_ATTEMPTS
+    for attempt in range(1, attempts + 1):
+        raise_if_stopped()
+        try:
+            return ask(attempt > 1)
+        except Exception as error:
+            if attempt == attempts or isinstance(error, TransferCancelled):
+                raise
+            delay = fetch_endpoints.retry_delay(
+                error, attempt, wait_limit_s=fetch_endpoints.TRANSIENT_WAIT_LIMIT_S)
+            if delay is None:
+                raise
+            sleep_unless_stopped(delay, sleep=time.sleep)
+    raise AssertionError("unreachable")
+
+
+def _fresh_opener(fresh: bool):
+    """``paced_urlopen``'s opener: its own (kept-alive probes) first, a new connection after a fault."""
+
+    if not fresh:
+        return None
+    from urllib.request import urlopen
+    return urlopen
+
+
 def _request_bytes(url: str) -> tuple[bytes, dict[str, str]]:
     request = Request(url, headers={"User-Agent": "rw-wps-hrrr-range/1"})
-    with paced_urlopen(request, timeout=120) as response:
-        return response.read(), {key.lower(): value for key, value in response.headers.items()}
+
+    def ask(fresh: bool):
+        with paced_urlopen(request, timeout=120, opener=_fresh_opener(fresh)) as response:
+            return response.read(), {key.lower(): value for key, value in response.headers.items()}
+
+    return _asked_again(ask)
 
 
 def _head(url: str) -> dict[str, str]:
     request = Request(url, method="HEAD", headers={"User-Agent": "rw-wps-hrrr-range/1"})
-    with paced_urlopen(request, timeout=120) as response:
-        headers = {key.lower(): value for key, value in response.headers.items()}
+
+    def ask(fresh: bool):
+        with paced_urlopen(request, timeout=120, opener=_fresh_opener(fresh)) as response:
+            return {key.lower(): value for key, value in response.headers.items()}
+
+    headers = _asked_again(ask)
     if "content-length" not in headers or int(headers["content-length"]) <= 0:
         raise ValueError(f"HRRR source omitted a positive Content-Length: {url}")
     if headers.get("accept-ranges", "").lower() != "bytes":

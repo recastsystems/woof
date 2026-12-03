@@ -2357,3 +2357,62 @@ def test_one_pricing_function_answers_from_a_path_or_a_loaded_experiment(
     assert supervisor.priced_reservation_bytes(config) == 7 * 2 ** 30
     assert supervisor.priced_reservation_bytes(str(config)) == 7 * 2 ** 30
     assert supervisor.priced_reservation_bytes(loaded) == 7 * 2 ** 30
+
+
+def test_the_supervisor_prices_a_mynn_run_without_opening_the_card(monkeypatch):
+    """`woof run`'s supervisor prices the run before it spawns the worker,
+    and it must do so without a CUDA context of its own: a context opened
+    there is held for the whole forecast beside the worker's.  The MYNN
+    column-chunk derivation read the card in-process (memGetInfo), which
+    measured 498 MiB of device memory held by the supervisor through a
+    four-domain run on an RTX 5090 (2026-11-28), priced by nothing.  It now
+    reads the card terms from the same device-probe subprocess."""
+    import sys
+    import types
+    from datetime import datetime
+
+    import woof.core.preflight as preflight
+    import woof.supervisor as supervisor
+    from woof.config import RunConfig
+    from woof.experiment import experiment_from_run_config
+
+    calls = []
+
+    class _Runtime:
+        def __getattr__(self, name):
+            def call(*args, **kwargs):
+                calls.append(name)
+                raise RuntimeError("the supervisor opened the card: " + name)
+            return call
+
+    # Everything but the CUDA runtime is NumPy, so a module imported on the
+    # way still finds its dtypes; only a call that would open the card is
+    # recorded, and refused.  (No device is needed: this runs on CPU legs.)
+    import numpy
+
+    import woof.core.mynn_pbl_scratch  # noqa: F401  (its imports bind first)
+    fake = types.ModuleType("cupy")
+    fake.__dict__.update({k: v for k, v in vars(numpy).items()
+                          if not k.startswith("__")})
+    fake.cuda = types.SimpleNamespace(runtime=_Runtime(),
+                                      Device=lambda *a: calls.append("Device"))
+    monkeypatch.setitem(sys.modules, "cupy", fake)
+    monkeypatch.delenv("GPUWM_NO_LOCAL_GPU", raising=False)
+    probe = {"free_bytes": 30 * 2 ** 30, "total_bytes": 32 * 2 ** 30,
+             "profile": {"name": "probe card", "multiprocessor_count": 170,
+                         "max_threads_per_multiprocessor": 1536,
+                         "registers_per_multiprocessor": 65536,
+                         "warp_size": 32, "default_stack_limit_bytes": 1024,
+                         "compile_platform": None, "backend": "cuda"}}
+    monkeypatch.setattr(preflight, "device_memory_probe_subprocess",
+                        lambda *a, **k: probe)
+    cfg = RunConfig(nx=60, ny=50, nz=30, dx=3000.0, dy=3000.0, ztop=16000.0,
+                    dt=15.0, run_seconds=600.0, moist=True, mp_physics=8,
+                    bl_pbl_physics=5, sf_sfclay_physics=5,
+                    sf_surface_physics=2)
+    experiment = experiment_from_run_config(cfg, datetime(2024, 5, 1, 12))
+
+    priced = supervisor.priced_reservation_bytes(experiment)
+
+    assert calls == []
+    assert isinstance(priced, int) and priced > 0

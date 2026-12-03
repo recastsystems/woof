@@ -207,7 +207,7 @@ impl IsoVolume {
 
 /// Lowest-model-level surface fallbacks, in the units the skew-T expects
 /// (Pa, K, K, m/s, m/s). Used to synthesize the 2D surface fields a split
-/// `wrf3d` file (CONUS404 / GDEX CONUS-II) omits (chiefly `PSFC`) so the
+/// `wrf3d` file (CONUS404 / GDEX CONUS-II) omits — chiefly `PSFC` — so the
 /// sounding can still start near the surface. Callers expose these substitutes
 /// only under explicit `approx_*` names, never as true 2 m/10 m products. Each
 /// plane is row-major `ny * nx`.
@@ -456,7 +456,7 @@ fn fill_interface_heights(
 /// and still write the 2D fields) if the required 3D fields are unreadable.
 ///
 /// `progress` receives per-stage messages (which 3D field is being read /
-/// getvar'd, then interpolation percentage), on a 250 m grid each stage is
+/// getvar'd, then interpolation percentage) — on a 250 m grid each stage is
 /// tens of seconds, and both import paths surface these lines in the dock.
 /// The isobaric levels the production direct chart recipes plot.  RH and
 /// absolute vorticity interpolate at these levels only: unlike the five
@@ -561,20 +561,20 @@ pub fn build_iso_volumes(
     }
 
     // The hour's LAST `getvar` is behind us, and every input the interpolator
-    // needs is owned above: release wrf-core's memoized 3-D f64 intermediates
+    // needs is owned above — release wrf-core's memoized 3-D f64 intermediates
     // NOW, before the interpolation loop and the store write. `getvar`
     // memoizes every intermediate (full pressure, theta, temperature,
     // geopotential, heights, QVAPOR, destaggered winds, …) inside `WrfFile`
     // and only evicts on a timestep CHANGE; on the 800×800×79 Enderlin grid
     // that cache is ~5 GB of dead weight from here on. Clearing any EARLIER
     // was measured to more than double the peak (every read recomputes its
-    // whole dependency chain: see docs/wrf-import-large-grids.md); clearing
+    // whole dependency chain — see docs/wrf-import-large-grids.md); clearing
     // here costs zero recompute. catch_unwind: a poisoned cache mutex (from a
     // caught diagnostic panic upstream) must not fail the volumes.
     let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| file.clear_cache()));
 
     // Dewpoint arrives in degC from wrf-core's `td`; the shared interpolator
-    // works in Kelvin like every other field. Convert in place: a separate
+    // works in Kelvin like every other field. Convert in place — a separate
     // Kelvin copy is another ~400 MB on large grids.
     let mut dewpoint_k = td.data;
     for value in &mut dewpoint_k {
@@ -757,7 +757,7 @@ fn interpolate_iso_volumes_with_allocations(
     // Columns are independent: blocks of cells interpolate at once, each
     // writing only its own slice of every level plane.
     progress(format!(
-        "interpolating 5 sounding fields to {} isobaric levels, 0%",
+        "interpolating 5 sounding fields to {} isobaric levels — 0%",
         levels.len()
     ));
     let mut blocks: Vec<Vec<[&mut [f32]; 5]>> = (0..cells.div_ceil(INTERPOLATION_BLOCK_CELLS))
@@ -1244,7 +1244,7 @@ mod tests {
     }
 
     /// The shared interpolator must stream progress (both import paths surface
-    /// it) and still produce correct planes: guard for the progress plumbing.
+    /// it) and still produce correct planes — guard for the progress plumbing.
     #[test]
     fn interpolate_streams_progress_and_interpolates() {
         // 2 columns × 3 levels, pressure decreasing with index.

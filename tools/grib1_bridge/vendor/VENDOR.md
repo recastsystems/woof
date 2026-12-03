@@ -101,7 +101,7 @@ auditable local deltas required by the native GFS bridge:
   cannot stand in for descriptor bytes. This is an original local change,
   with no new upstream import or change to the MIT declaration above.
   Patched-file SHA-256:
-  `b261ac24e406acc2c77f26134bcff43b00d29bd097c70073f565bf0ceadd1e59`.
+  `6ce9273f4c1d5530ab3ed9681b7ba87f643a062cd4ab25982364898befedf6b1`.
 - `src/grib2/mod.rs` re-exports that identification value object and
   `DECODE_TEMPLATES`, `StatisticalTimeRange`, and `MissingValueMode` / `missing_value_mode`
   beside the unpackers, (A135, 2026-09-30) `StoredRect` and
@@ -163,7 +163,7 @@ auditable local deltas required by the native GFS bridge:
   behaviour (tools/grib1_bridge/VENDOR.md, "Native WPS GRIB2 arithmetic").
   Patched-file SHA-256 values are respectively
   `22254047da83fafcc06816170b7687127cb9f64bc7e82e4de2d239861c149547`
-  and `d3f9f4481e47e507066e844e6138e5528c8f3512ad46c125149e09cf2838689e`.
+  and `b99a8e8cbe1edcaf37d5e664ed615b34867f257e0ddf72ec4549e58de0fbdc26`.
 - `src/grib2/grid.rs` fails closed on a grid-definition template it has no
   point placement for: `grid_latlon` returns `crate::Result` and refuses
   naming the template number (and that supporting it needs the template's
@@ -186,7 +186,7 @@ auditable local deltas required by the native GFS bridge:
   1e-6 rounding 0.117188 of a true 0.1171875 spacing, while the endpoints
   reproduce the spacing exactly.  Both halves are pinned by tests.
   Patched-file SHA-256:
-  `6e2f872fb9cc157572c6397d6dc801cddc67573f28ccbf82abe23815e47c1bd2`.
+  `86413551e2664f12f90c598181bca393abd49c76124f5b3ceeeec06238c12b3b`.
 - `src/grib2/tables.rs` extends the raw GRIB2 Code Table 4.2 rows with
   the 53 NCEP parameter triplets that real RRFS/REFS products carry and
   stock tables cannot name -- every severe-weather field a convective
@@ -237,7 +237,7 @@ auditable local deltas required by the native GFS bridge:
 - `src/lib.rs` carries the crate-level convergence notes C1-C4 (the four
   places the two descendants disagreed and how each was resolved
   fail-closed).  It is otherwise the upstream file.  Patched-file SHA-256:
-  `98f034828fafe97849776a67b84cd78d1c084a1b53661491cb3fb499315b2369`.
+  `9b29127abbb2c874985412f46e16d3218ec4adb8247fd0c86f5b310fb9623beb`.
 
 ## The 2026-08-17 convergence (one crate, both descendants)
 
@@ -319,9 +319,3 @@ fail-closed FP32 series protocol documented in the parent README.
 Every package retains Cargo's `.cargo-checksum.json` plus any upstream license
 files.  `.cargo/config.toml` replaces crates.io with that directory, enabling
 `cargo build --locked --offline` from a clean checkout.
-
-## WOOF 1.0.0 re-pins
-
-The patched-file SHA-256 values above were re-derived when WOOF 1.0.0's
-text stage replaced the em dashes in these files' comments and messages
-with plain punctuation. No decoding logic changed.

@@ -3,7 +3,7 @@
 Build only in the authorized CPU scratch directory:
 
 ```sh
-cd ~/work/aq-cams-wesely
+cd <scratch>/aq-cams-wesely
 nice -n 15 bash harness/build.sh source build
 ```
 

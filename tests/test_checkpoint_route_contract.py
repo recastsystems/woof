@@ -243,11 +243,22 @@ _TIMING_KEYS = (("run_seconds", "experiment"),
                 ("history_interval_s", "domain"))
 
 
-def _off_grid(raw, key, table, *, adaptive):
-    """``raw`` on the chosen clock with ``key`` 2.5 root steps long."""
+def _off_grid(raw, key, table, *, adaptive, nwp_diagnostics=0):
+    """``raw`` on the chosen clock with ``key`` 2.5 root steps long.
+
+    The wizard ships WRF's native NWP diagnostics on, whose window is the
+    history interval in whole minutes (idump, module_diag_nwp.F), and the
+    run refuses a history cadence without one before the step-grid rule
+    is reached (9ebcd8d0ac).  The step-grid rule is the subject here, so
+    they are off unless asked for; the idump refusal has its own test.
+    """
 
     mutated = _mutated(raw)
     mutated["shared"]["use_adaptive_time_step"] = adaptive
+    mutated["shared"]["nwp_diagnostics"] = nwp_diagnostics
+    if not nwp_diagnostics:
+        # The 0-1/0-2/0-3 km maxima fold inside the same NWP step.
+        mutated["shared"]["uh_layers"] = 0
     holder = (mutated["experiment"] if table == "experiment"
               else mutated["domain"][0])
     holder[key] = 2.5 * _root_dt(raw)
@@ -300,6 +311,21 @@ def test_an_adaptive_clock_admits_off_grid_history_and_refuses_the_rest(
             build_experiment(mutated, source="admission-test")
             continue
         with pytest.raises(ValueError, match=f"{key}.*whole number"):
+            build_experiment(mutated, source="admission-test")
+
+
+def test_native_nwp_diagnostics_refuse_a_history_cadence_with_no_whole_minute(
+        tmp_path):
+    """With the wizard's NWP diagnostics on, an off-grid history has no
+    whole-minute idump window, and is refused on either clock."""
+
+    raw = _single_domain_raw(tmp_path)
+    assert raw["shared"]["nwp_diagnostics"] == 1
+    for adaptive in (False, True):
+        mutated = _off_grid(raw, "history_interval_s", "domain",
+                            adaptive=adaptive, nwp_diagnostics=1)
+        with pytest.raises(ValueError,
+                           match="positive whole-minute history interval"):
             build_experiment(mutated, source="admission-test")
 
 
@@ -504,10 +530,12 @@ def test_the_tree_fingerprint_survives_all_three_permitted_changes(tmp_path):
         float(raw["experiment"]["run_seconds"]) + 3600.0)
     assert _tree_fingerprint(extended, tmp_path, "extended") == base
 
+    # Doubled rather than halved: the wizard's NWP diagnostics need a
+    # whole-minute cadence (idump), which half of a nest's need not be.
     recadenced = _mutated(raw)
     for domain in recadenced["domain"]:
         domain["history_interval_s"] = float(
-            domain["history_interval_s"]) / 2.0
+            domain["history_interval_s"]) * 2.0
     assert _tree_fingerprint(recadenced, tmp_path, "recadenced") == base
 
     rerestarted = _mutated(raw)
@@ -560,7 +588,14 @@ def test_the_permitted_keys_are_the_ones_the_help_text_publishes():
     # the run-length knobs still have to agree exactly and nothing else
     # may ride along.
     run_fields = set(RESTART_TOLERATED_RUN_FIELDS)
-    assert run_fields - CONFIG_DIAGNOSTIC_FIELDS == set(CONFIG_RUN_LENGTH_FIELDS)
+    # The single-domain list also carries the DFI startup keys (aafa2776c8):
+    # a resume never re-runs the startup filter (runtime: dfi_opt and
+    # restart is None), so they are not trajectory there.  They are named
+    # here so nothing else may ride along, and they are not help-text knobs.
+    from woof.dfi_control import DFI_KEYS
+    assert DFI_KEYS <= set(CONFIG_RUN_LENGTH_FIELDS)
+    assert run_fields - CONFIG_DIAGNOSTIC_FIELDS == (
+        set(CONFIG_RUN_LENGTH_FIELDS) - DFI_KEYS)
     # The 2.9.0 correct-mode WB1 switch joined the same way: output-only
     # (it books CLOUDNC and moves no prognostic word), tolerated by both.
     assert run_fields & CONFIG_DIAGNOSTIC_FIELDS == {
@@ -576,9 +611,13 @@ def test_the_permitted_keys_are_the_ones_the_help_text_publishes():
     # cadence stays bound after all.
     # Preparation also ignores the declared execution layout. Its existing
     # resident/streamed equivalence does not change a meteorological array.
+    # The per-domain history selection and the quick-look stream are
+    # output-only on the restart identity's own terms (woof.core.model
+    # drops all three, a38bc3f09b), so preparation does not bind them.
+    output_only = ("output", "full_history_interval_s", "quicklook_output")
     assert NON_TRAJECTORY_IDENTITY_FIELDS == frozenset(
-        f"run.{name}" for name in CONFIG_RUN_LENGTH_FIELDS
-    ) | {"history_interval_s", "tiles", *window}
+        f"run.{name}" for name in set(CONFIG_RUN_LENGTH_FIELDS) - DFI_KEYS
+    ) | {"history_interval_s", "tiles", *window, *output_only}
 
     # THE TEXT ITSELF: every tolerated domain field is named by both
     # published --restart contracts, so a key tolerated in code and

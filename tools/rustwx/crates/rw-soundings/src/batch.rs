@@ -139,10 +139,7 @@ pub fn run(req: Request) -> Res<()> {
     if req.interval_minutes == 0 {
         return Err("interval_minutes must be positive".into());
     }
-    let pool = rayon::ThreadPoolBuilder::new()
-        .num_threads(req.threads.max(1))
-        .build()
-        .map_err(|e| e.to_string())?;
+    let pool = crate::pool(req.threads)?;
     let started = std::time::Instant::now();
     let frames: Vec<Frame> = pool
         .install(|| {

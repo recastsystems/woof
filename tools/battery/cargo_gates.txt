@@ -193,6 +193,18 @@ cpu  tools/rustwx  rustwx-products  295
 # the six radar colour table tests (radar_tables.rs), 2026-10-03.
 cpu  tools/rustwx  rustwx-render  165
 
+# Data tiles written beside the PNG from the same finished request (the render
+# sink), their cube-sphere texel maps, cell-for-cell maps of a mesh, the packer
+# and the parity check against the PNG's own pixels.  3.0.7.
+cpu  tools/rustwx  rw-wxtiles  9
+
+# The column files behind cross sections and native soundings of a hex globe
+# (rw_mpas_columns: levels kept per cell, read back by byte range), and the
+# hex path a section follows across the cells.  3.0.8, written only when a run
+# asks for columns.
+cpu  tools/rustwx  rw-columns  21
+cpu  tools/rustwx  rw-hexpath  5
+
 # The library half of the project's top-level crate (the eleven command-line
 # bins and their 9.8 MB of fixtures are deliberately not vendored --
 # VENDOR.md), which is why this floor is small next to the crate's name.
@@ -629,3 +641,8 @@ cpu  tools/rustwx  rw-p3  3
 # The active surface helper must keep soil-layer state and flux conversion
 # coherent with its WRF contract; omission left all three controls unrun.
 cpu  tools/rw_wps  wrf-surface  3
+
+# ------------------------------------------------------ tools/ad/cuda-ad-gen
+# The generator of woof.ad's tangent-linear and adjoint kernels (a developer
+# and CI tool, never shipped): refusals, provenance banner, golden files.
+cpu  tools/ad/cuda-ad-gen  cuda-ad-gen  15

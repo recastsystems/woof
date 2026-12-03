@@ -404,7 +404,7 @@ def test_the_sealer_finds_its_output_step_sites_by_text_in_the_shipped_hexcore(t
 
 
 def test_the_first_output_step_moisture_slot_upload_has_a_site_and_a_rule(tmp_path, monkeypatch):
-    """The 12 km release example by the release recorder (port rowrec r2, a test host, 2026-11-16) refused at seal with
+    """The 12 km release example by the release recorder (port rowrec r2, 2026-11-16) refused at seal with
     one 'upload_needs_live_rule' word at step 15: the isobaric diagnostics' moisture slot (current_qv) is uploaded by
     cp.array, which the observer did not see, so the upload had no site. The observer now records cp.array of a host
     ndarray (never of a list, whose stacked pointer table keeps no site), and the resident-output-initial rule takes

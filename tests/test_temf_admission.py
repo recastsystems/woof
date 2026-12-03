@@ -119,4 +119,15 @@ def test_preflight_prices_every_temf_array():
         assert shapes["fields/" + name] == (24, 5, 6)
     for name in TEMF_PBL_STATE_2D + TEMF_SFCLAY_STATE_2D:
         assert shapes["fields/" + name] == (5, 6)
-    assert temf_output_transient_shapes(cfg)["temf/tendencies"] == (5, 24, 5, 6)
+    # The five rates and the column workspace are persistent DomainState
+    # scratch (physics.py _run_temf_pbl), priced per domain by the registry.
+    from woof.core.preflight import scratch_slot_registry
+    from woof.core.physics_inventory import (
+        temf_chunk_columns, temf_workspace_floats)
+    slots = scratch_slot_registry(cfg)
+    assert {s: slots[s] for s in slots if s.startswith("temf_")} == {
+        **{"temf_" + n: (24, 5, 6) for n in (
+            "rublten", "rvblten", "rthblten", "rqvblten", "rqcblten")},
+        "temf_workspace": (temf_workspace_floats(24, temf_chunk_columns(24, 30)),)}
+    assert set(temf_output_transient_shapes(cfg)) == {
+        "temf/column_inputs", "temf/input_temporary"}

@@ -17,11 +17,79 @@ from woof.core.lake_schema import (
     LAKE_FORCING_WORDS,
     LAKE_OUTPUT_LAYOUT,
     LAKE_OUTPUT_WORDS,
+    LAKE_STATE_LAYOUT,
     LAKE_STATE_WORDS,
+    LAKE_STATIC_LAYOUT,
     LAKE_STATIC_WORDS,
 )
 
 LAKE_RESTART_FIELDS = ("lake_columns", "lake_static", "lake_latitude")
+
+
+def _layout_offsets(layout):
+    offsets, at = {}, 0
+    for name, size in layout:
+        offsets[name] = (at, size)
+        at += size
+    return offsets
+
+
+#: 2-D history of the lake columns, written only when the lake model runs
+#: (a plain run's history inventory is unchanged).  The four upper-case WRF
+#: names are WRF's own 2-D lake state; the other three are reductions of
+#: WRF's 3-D T_LAKE3D and LAKE_ICEFRAC3D a map can show, with no WRF
+#: Registry counterpart.  Without them a frozen lake reads as open water in
+#: the history: lakeini hands every lake cell from SEAICE to the lake
+#: column (xice = 0), so SEAICE never shows lake ice.  Outside LAKEMASK the
+#: two temperatures are NaN (missing; 0 K stretched every map's scale from 0
+#: to 280 K) and the other fields are 0.
+LAKE_HISTORY = {
+    "LAKE_ICEFRAC": ("lake ice fraction of the top lake layer (WRF LAKE_ICEFRAC3D level 1); "
+                     "no WRF Registry counterpart", "1"),
+    "LAKE_ICE_THICKNESS": ("lake ice thickness: LAKE_ICEFRAC3D times DZ_LAKE3D summed over "
+                           "the lake layers; no WRF Registry counterpart", "m"),
+    "T_LAKE_SFC": ("lake water temperature of the top lake layer (WRF T_LAKE3D level 1); "
+                   "no WRF Registry counterpart", "K"),
+    "T_GRND2D": ("lake ground (skin) temperature (WRF T_GRND2D)", "K"),
+    "LAKEDEPTH2D": ("lake depth the lake columns run with (WRF LAKEDEPTH2D)", "m"),
+    "H2OSNO2D": ("snow water on the lake (WRF H2OSNO2D)", "kg m-2"),
+    "SNOWDP2D": ("snow depth on the lake (WRF SNOWDP2D)", "m"),
+}
+LAKE_TEMPERATURES = ("T_LAKE_SFC", "T_GRND2D")
+
+
+def lake_history_fields(fields) -> dict:
+    """The :data:`LAKE_HISTORY` fields from the persisted lake storage."""
+    import cupy as cp
+
+    state = _layout_offsets(LAKE_STATE_LAYOUT)
+    static = _layout_offsets(LAKE_STATIC_LAYOUT)
+    columns = fields["lake_columns"]
+    geometry = fields["lake_static"]
+    lake = cp.asarray(fields["lakemask"]) == 1
+    zero = cp.float32(0)
+
+    def word(store, offsets, name, level=0):
+        return store[offsets[name][0] + level]
+
+    at, size = state["lake_icefrac3d"]
+    dz_at, _ = static["dz_lake3d"]
+    thickness = cp.sum(columns[at:at + size] * geometry[dz_at:dz_at + size],
+                       axis=0, dtype=cp.float32)
+    values = {
+        "LAKE_ICEFRAC": word(columns, state, "lake_icefrac3d"),
+        "LAKE_ICE_THICKNESS": thickness,
+        "T_LAKE_SFC": word(columns, state, "t_lake3d"),
+        "T_GRND2D": word(columns, state, "t_grnd2d"),
+        "LAKEDEPTH2D": word(geometry, static, "lakedepth2d"),
+        "H2OSNO2D": word(columns, state, "h2osno2d"),
+        "SNOWDP2D": word(columns, state, "snowdp2d"),
+    }
+    # A temperature outside a lake is not 0 K: it is missing (NaN), so a map's
+    # scale is the lakes' own.  Ice, depth and snow are 0 there.
+    missing = cp.float32(cp.nan)
+    return {name: cp.where(lake, value, missing if name in LAKE_TEMPERATURES else zero).astype(cp.float32)
+            for name, value in values.items()}
 
 #: 8-byte arena slots one lake column thread holds at most; must equal
 #: ``LAKE_ARENA_SLOTS`` in kernels/lake_support.cuh (tests/test_lake_contract.py).

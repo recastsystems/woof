@@ -1,3 +1,9 @@
+#ifndef AD_WIDE
+#define AD_WIDE double
+#define AD_WIDEN(x) ((double)(x))
+#define AD_NARROW(x) ((real)(x))
+#define AD_PASSIVE_VAL(x) (x)
+#endif
 // YSU planetary-boundary-layer column scheme.
 //
 // Transcribed from WRF v4.6.1 phys/module_bl_ysu.F and the scheme body in
@@ -195,10 +201,12 @@ __device__ void ysu_diagnose(const real *u, const real *v, YsuColC thv,
 // a_e/b_e/dlg/dl_u are unused by YSU (declared, never read in bl_ysu.F90).
 // The body is one template so ysu_column (BEP = false) compiles from exactly
 // the statements it always had; every BEP change is under `if constexpr`.
+template <class _BP = const real*>
 struct YsuBep {
-    const real *a_u, *a_v, *a_t, *a_q, *b_u, *b_v, *b_t, *b_q, *sf, *vl;
-    const real *frc;
+    _BP a_u, a_v, a_t, a_q, b_u, b_v, b_t, b_q, sf, vl;
+    _BP frc;
 };
+template <class _BP> __device__ __forceinline__ YsuBep<_BP> make_ysu_bep(_BP a_u, _BP a_v, _BP a_t, _BP a_q, _BP b_u, _BP b_v, _BP b_t, _BP b_q, _BP sf, _BP vl, _BP frc) { return YsuBep<_BP>{a_u,a_v,a_t,a_q,b_u,b_v,b_t,b_q,sf,vl,frc}; }
 
 // bl_ysu.F90 tridi2n's f2 arm, exactly as WRF solves it: the v column
 // pivots on its OWN diagonal cm1 (ad1 = ad - a_v*dt2) but eliminates and
@@ -221,7 +229,7 @@ __device__ void ysu_tridi2n_v(YsuColC lower, YsuColC diag_v,
         rhs[k] -= gamma_u[k] * rhs[k + 1];
 }
 
-template <bool BEP, bool TOPO>
+template <bool BEP, bool TOPO, class _BepT = YsuBep<>, class _TopoT = YsuTopo<>>
 __device__ __forceinline__
 void ysu_column_slots(const real *__restrict__ u, const real *__restrict__ v, const real *__restrict__ theta,
                 const real *__restrict__ qv, const real *__restrict__ qc, const real *__restrict__ qi,
@@ -238,7 +246,7 @@ void ysu_column_slots(const real *__restrict__ u, const real *__restrict__ v, co
                 real dt, real *__restrict__ topdown_radsum_out,
                 real *__restrict__ wstar3_2_out, int *__restrict__ cloudflg_out,
                 int ysu_topdown_pblmix, int nz, int ny, int nx,
-                real *__restrict__ ws, int wskp, int col0, const YsuBep bep, const YsuTopo topo,
+                real *__restrict__ ws, int wskp, int col0, const _BepT bep, const _TopoT topo,
                 real *__restrict__ ws_thv, real *__restrict__ ws_thli, real *__restrict__ ws_zq, real *__restrict__ ws_za,
                 real *__restrict__ ws_dza, real *__restrict__ ws_delp, real *__restrict__ ws_xkzm, real *__restrict__ ws_xkzh,
                 real *__restrict__ ws_xkzq, real *__restrict__ ws_xkzml, real *__restrict__ ws_xkzhl, real *__restrict__ ws_zfacent,
@@ -626,15 +634,15 @@ void ysu_column_slots(const real *__restrict__ u, const real *__restrict__ v, co
                     // itself is non-finite (w/ust3 overflowing FP32, or
                     // ust3 == 0 exactly), this produces the defined
                     // algebraic value instead -- never bit-exact to a bug.
-                    double u3 = (double)us * (double)us * (double)us;
-                    double w = (double)wstar3 + (double)wstar3_2;
+                    AD_WIDE u3 = AD_WIDEN(us) * AD_WIDEN(us) * AD_WIDEN(us);
+                    AD_WIDE w = AD_WIDEN(wstar3) + AD_WIDEN(wstar3_2);
                     if (u3 > 0.0)
-                        prfac2 = (real)(15.9 * w / u3
-                                        / (1.0 + 4.0 * (double)karman
-                                           * w / u3));
+                        prfac2 = AD_NARROW(15.9 * w / u3
+                                           / (1.0 + 4.0 * AD_WIDEN(karman)
+                                              * w / u3));
                     else
                         prfac2 = w > 0.0
-                               ? (real)(15.9 / (4.0 * (double)karman))
+                               ? AD_NARROW(15.9 / (4.0 * AD_WIDEN(karman)))
                                : 0.0f;
                 }
                 real zz = ysu_max(zq[k + 1] - sfcfrac * hpbl, 0.0f);
@@ -1117,7 +1125,7 @@ void ysu_column_slots(const real *__restrict__ u, const real *__restrict__ v, co
 
 // The slot pointers are formed here, exactly where the workspace layout
 // put them before (lane-interleaved, YSUWS_LANES floats apart per level).
-template <bool BEP, bool TOPO = false>
+template <bool BEP, bool TOPO = false, class _BepT = YsuBep<>, class _TopoT = YsuTopo<>>
 __device__ __forceinline__
 void ysu_column_body(const real *__restrict__ u, const real *__restrict__ v, const real *__restrict__ theta,
                 const real *__restrict__ qv, const real *__restrict__ qc, const real *__restrict__ qi,
@@ -1134,7 +1142,7 @@ void ysu_column_body(const real *__restrict__ u, const real *__restrict__ v, con
                 real dt, real *__restrict__ topdown_radsum_out,
                 real *__restrict__ wstar3_2_out, int *__restrict__ cloudflg_out,
                 int ysu_topdown_pblmix, int nz, int ny, int nx,
-                real *__restrict__ ws, int wskp, int col0, const YsuBep bep, const YsuTopo topo = YsuTopo{}) {
+                real *__restrict__ ws, int wskp, int col0, const _BepT bep, const _TopoT topo = YsuTopo<>{}) {
     real *wsb = YSUWS_LANE_BASE(ws, wskp);
     ysu_column_slots<BEP, TOPO>(u, v, theta, qv, qc, qi, p, p_interface, exner, dz, rthraten, psfc, znt, ust, hfx, qfx, wspd, br, psim, psih, xland, u10, v10, du, dv, dtheta, dqv, dqc, dqi, hpbl_out, kpbl_out, exch_h, exch_m, wstar_out, delta_out, dt, topdown_radsum_out, wstar3_2_out, cloudflg_out, ysu_topdown_pblmix, nz, ny, nx, ws, wskp, col0, bep, topo,
         YSUWS_AT(wsb, 0, wskp).p, YSUWS_AT(wsb, 1, wskp).p, YSUWS_AT(wsb, 2, wskp).p, YSUWS_AT(wsb, 3, wskp).p,
@@ -1161,7 +1169,7 @@ void ysu_column(const real *u, const real *v, const real *theta,
                 real *wstar3_2_out, int *cloudflg_out,
                 int ysu_topdown_pblmix, int nz, int ny, int nx,
                 real *ws, int wskp, int col0) {
-    ysu_column_body<false, true>(u, v, theta, qv, qc, qi, p, p_interface, exner, dz, rthraten, psfc, znt, ust, hfx, qfx, wspd, br, psim, psih, xland, u10, v10, du, dv, dtheta, dqv, dqc, dqi, hpbl_out, kpbl_out, exch_h, exch_m, wstar_out, delta_out, dt, topdown_radsum_out, wstar3_2_out, cloudflg_out, ysu_topdown_pblmix, nz, ny, nx, ws, wskp, col0, YsuBep{}, YsuTopo{});
+    ysu_column_body<false, true>(u, v, theta, qv, qc, qi, p, p_interface, exner, dz, rthraten, psfc, znt, ust, hfx, qfx, wspd, br, psim, psih, xland, u10, v10, du, dv, dtheta, dqv, dqc, dqi, hpbl_out, kpbl_out, exch_h, exch_m, wstar_out, delta_out, dt, topdown_radsum_out, wstar3_2_out, cloudflg_out, ysu_topdown_pblmix, nz, ny, nx, ws, wskp, col0, YsuBep<>{}, YsuTopo<>{});
 }
 
 // sf_urban_physics 2/3: the same column with WRF's flag_bep = .true. arm.
@@ -1190,9 +1198,9 @@ void ysu_column_bep(const real *u, const real *v, const real *theta,
                 const real *b_t_bep, const real *b_q_bep,
                 const real *sf_bep, const real *vl_bep,
                 const real *frc_urb2d) {
-    YsuBep bep{a_u_bep, a_v_bep, a_t_bep, a_q_bep, b_u_bep, b_v_bep,
-               b_t_bep, b_q_bep, sf_bep, vl_bep, frc_urb2d};
-    ysu_column_body<true, true>(u, v, theta, qv, qc, qi, p, p_interface, exner, dz, rthraten, psfc, znt, ust, hfx, qfx, wspd, br, psim, psih, xland, u10, v10, du, dv, dtheta, dqv, dqc, dqi, hpbl_out, kpbl_out, exch_h, exch_m, wstar_out, delta_out, dt, topdown_radsum_out, wstar3_2_out, cloudflg_out, ysu_topdown_pblmix, nz, ny, nx, ws, wskp, col0, bep, YsuTopo{});
+    auto bep = make_ysu_bep(a_u_bep, a_v_bep, a_t_bep, a_q_bep, b_u_bep, b_v_bep,
+               b_t_bep, b_q_bep, sf_bep, vl_bep, frc_urb2d);
+    ysu_column_body<true, true>(u, v, theta, qv, qc, qi, p, p_interface, exner, dz, rthraten, psfc, znt, ust, hfx, qfx, wspd, br, psim, psih, xland, u10, v10, du, dv, dtheta, dqv, dqc, dqi, hpbl_out, kpbl_out, exch_h, exch_m, wstar_out, delta_out, dt, topdown_radsum_out, wstar3_2_out, cloudflg_out, ysu_topdown_pblmix, nz, ny, nx, ws, wskp, col0, bep, YsuTopo<>{});
 }
 
 // topo_wind 1/2: the same column with ctopo/ctopo2 present (bl_ysu.F90
@@ -1218,6 +1226,6 @@ void ysu_column_topo(const real *u, const real *v, const real *theta,
                 real *ws, int wskp, int col0,
                 const real *ctopo, const real *ctopo2,
                 real *u10o, real *v10o) {
-    YsuTopo topo{ctopo, ctopo2, u10o, v10o};
-    ysu_column_body<false, true>(u, v, theta, qv, qc, qi, p, p_interface, exner, dz, rthraten, psfc, znt, ust, hfx, qfx, wspd, br, psim, psih, xland, u10, v10, du, dv, dtheta, dqv, dqc, dqi, hpbl_out, kpbl_out, exch_h, exch_m, wstar_out, delta_out, dt, topdown_radsum_out, wstar3_2_out, cloudflg_out, ysu_topdown_pblmix, nz, ny, nx, ws, wskp, col0, YsuBep{}, topo);
+    auto topo = make_ysu_topo(ctopo, ctopo2, u10o, v10o);
+    ysu_column_body<false, true>(u, v, theta, qv, qc, qi, p, p_interface, exner, dz, rthraten, psfc, znt, ust, hfx, qfx, wspd, br, psim, psih, xland, u10, v10, du, dv, dtheta, dqv, dqc, dqi, hpbl_out, kpbl_out, exch_h, exch_m, wstar_out, delta_out, dt, topdown_radsum_out, wstar3_2_out, cloudflg_out, ysu_topdown_pblmix, nz, ny, nx, ws, wskp, col0, YsuBep<>{}, topo);
 }

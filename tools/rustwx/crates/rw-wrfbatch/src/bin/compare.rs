@@ -4318,6 +4318,7 @@ fn import_options(specs: &[ProductSpec]) -> WrfProcessOptions {
             RunPlane::SelectorSpeed(u, v) => vec![store_name_for_selector(u), store_name_for_selector(v)],
             RunPlane::Named { variable, .. } => vec![variable.to_string()],
         }).collect()),
+        keep_frame_planes: false,
     };
     if std::env::var_os("RW_COMPARE_FULL").is_some() {
         options.diagnostics = true;

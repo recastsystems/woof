@@ -72,10 +72,7 @@ pub fn run(req: ColumnsRequest) -> Res<Vec<Written>> {
     if !(4..=128).contains(&req.tile) {
         return Err(format!("tile must be 4..128 columns, got {}", req.tile));
     }
-    let pool = rayon::ThreadPoolBuilder::new()
-        .num_threads(req.threads.max(1))
-        .build()
-        .map_err(err)?;
+    let pool = crate::pool(req.threads)?;
     let mut written = vec![];
     // Files one at a time (a 3 km nest's time is ~1 GB of f64 fields, a 1 km zoom globe's ~30 GB); within each,
     // the grid's levels and row bands, then the tiles, on every core of the pool.
@@ -128,6 +125,13 @@ pub struct FrameWritten {
     pub stages: Vec<(&'static str, f64)>,
 }
 
+/// The 2 m dewpoint of every grid point, on the caller's pool, [`crate::CELLS_PER_TASK`] points a task: the loop the
+/// global grid's stack overflow was found in (see that constant).
+pub(crate) fn dewpoint_plane(g: &WrfGrid) -> Vec<f64> {
+    use rayon::prelude::*;
+    (0..g.nx * g.ny).into_par_iter().with_min_len(crate::CELLS_PER_TASK).map(|i| g.td2(i)).collect()
+}
+
 /// The six sounding surface planes as the main tiles store them: pressure Pa -> hPa, 2 m temperature K -> C by
 /// scale and offset, the 2 m dewpoint derived per grid point, the 10 m wind earth-relative.
 fn sounding_planes<'a>(ps: &'a [f64], terrain: &'a [f64], t2: &'a [f64], td2: &'a [f64], u10: &'a [f64], v10: &'a [f64]) -> Vec<Field2<'a>> {
@@ -166,7 +170,7 @@ pub fn write_frame(
 ) -> Res<FrameWritten> {
     use rayon::prelude::*;
     let started = std::time::Instant::now();
-    let td2: Vec<f64> = (0..g.nx * g.ny).into_par_iter().map(|i| g.td2(i)).collect();
+    let td2 = dewpoint_plane(&g);
     let encoded = cs::encode_main(&columns_write(&g, &td2, domain, member, valid, tile, exact, run))
         .map_err(|e| format!("{}: {e}", path.display()))?;
     let encode_ms = started.elapsed().as_secs_f64() * 1e3;
@@ -199,7 +203,7 @@ pub fn write_frame(
 /// written and one `SERIES-SKIP <domain> <reason>` per grid that gets none (a moving grid, a store written before
 /// the surface section).
 pub fn series(store: &Path, domains: &[String], threads: usize) -> Res<Vec<rw_store::series::SeriesWritten>> {
-    let pool = rayon::ThreadPoolBuilder::new().num_threads(threads.max(1)).build().map_err(err)?;
+    let pool = crate::pool(threads)?;
     let domains: Vec<String> = if domains.is_empty() { rw_store::series::grids(store) } else { domains.to_vec() };
     let mut out = vec![];
     for d in &domains {
@@ -285,7 +289,7 @@ pub fn columns_write<'a>(
 #[allow(clippy::too_many_arguments)]
 pub fn write_file(path: &Path, g: &WrfGrid, domain: &str, member: &str, valid: i64, tile: usize, exact: bool, run: &RunInfo) -> Res<u64> {
     use rayon::prelude::*;
-    let td2: Vec<f64> = (0..g.nx * g.ny).into_par_iter().map(|i| g.td2(i)).collect();
+    let td2 = dewpoint_plane(g);
     cs::write(path, &columns_write(g, &td2, domain, member, valid, tile, exact, run)).map_err(|e| format!("{}: {e}", path.display()))
 }
 
@@ -360,6 +364,14 @@ mod tests {
             let raw = cs::encode(&w).unwrap();
             let file = cs::ColumnFile::from_source(raw.clone()).unwrap();
             let (f3, f2) = file.read_full().unwrap();
+            // A global grid is stored with a wrap column (rw-store `wrap_x`: column nx repeats column 0), so the
+            // stored rows are one wider than the source's: source point (k, y, x) is stored at (k, y, x) of rows
+            // `snx` wide. Without this a whole-globe history read every value after the first row as differing.
+            let snx = file.header.nx;
+            let stored = |j: usize| {
+                let (k, r) = (j / n, j % n);
+                k * snx * g.ny + (r / g.nx) * snx + r % g.nx
+            };
             let mut differ = 0usize;
             for (i, fld) in w.fields3.iter().enumerate() {
                 for j in 0..g.nz * n {
@@ -370,7 +382,8 @@ mod tests {
                     let want = if exact { v as f32 } else { ((v / cs::QUANTA_3D[i]).round() * cs::QUANTA_3D[i]) as f32 };
                     // Exact: bit for bit. Quantized: the same number (a small negative rounds to code 0, which
                     // decodes to +0.0 where the formula says -0.0).
-                    let same = if exact { f3[i][j].to_bits() == want.to_bits() } else { f3[i][j] == want };
+                    let got = f3[i][stored(j)];
+                    let same = if exact { got.to_bits() == want.to_bits() } else { got == want };
                     if v.is_finite() && !same {
                         differ += 1;
                     }
@@ -382,7 +395,7 @@ mod tests {
                         Values::F64(a) => (a[j] * fld.scale + fld.offset) as f32,
                         Values::F32(a) => (a[j] as f64 * fld.scale + fld.offset) as f32,
                     };
-                    if f2[i + 2][j].to_bits() != want.to_bits() {
+                    if f2[i + 2][stored(j)].to_bits() != want.to_bits() {
                         differ += 1;
                     }
                 }
@@ -451,5 +464,46 @@ mod tests {
             rayon::current_num_threads()
         );
         assert_eq!(differ, 0);
+    }
+
+    /// Runs `test` of this test binary again in a child process (with `RW_COLUMNS_STACK_CHILD` set, so the child runs
+    /// the body) and says whether it exited 0: a worker that overflows its stack aborts the whole process, which no
+    /// test can catch inside itself.
+    fn child_passes(test: &str) -> bool {
+        let out = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", test, "--nocapture", "--test-threads", "1"])
+            .env("RW_COLUMNS_STACK_CHILD", "1")
+            .output()
+            .unwrap();
+        if !out.status.success() {
+            eprintln!("child {test}: {:?}\n{}", out.status, String::from_utf8_lossy(&out.stderr));
+        }
+        out.status.success()
+    }
+
+    /// THE DEFECT (a live hex cycle's column stores, 2026-11-23: 12 whole-globe 0.25 degree writes at once on a
+    /// 384-core box, each writer's pool 384 threads; 17 of 164 aborted "has overflowed its stack", every one the global
+    /// view). A rayon worker waiting in a join runs other stolen jobs on top of its own stack; the 2 m dewpoint loop
+    /// split the 1440 x 721 grid down to single cells, so on a big pool the stolen chains nested until the stack was
+    /// gone (a backtrace of the same abort, reproduced with a 256 KiB stack: 4,381 frames of this loop). Here: that
+    /// loop on the global grid, 384 threads, a small worker stack, 20 times. Without its minimum task length it
+    /// aborts here in the debug test build the cargo gate runs (measured 25 Nov 2026, 3 runs each): on Linux at
+    /// 64 KiB (with the fix it passes at 64 KiB); on Windows at 128 to 512 KiB, where 64 KiB overflows even with the
+    /// fix and 128 KiB is enough with it, so Windows takes 256 KiB. A release build does not discriminate on Linux.
+    #[test]
+    fn global_grid_on_many_threads_fits_a_small_worker_stack() {
+        if std::env::var_os("RW_COLUMNS_STACK_CHILD").is_none() {
+            assert!(child_passes("columns::tests::global_grid_on_many_threads_fits_a_small_worker_stack"));
+            return;
+        }
+        let stack = if cfg!(windows) { 256 << 10 } else { 64 << 10 };
+        let pool = rayon::ThreadPoolBuilder::new().num_threads(384).stack_size(stack).build().unwrap();
+        let g = grid(1440, 721, 1);
+        let first = pool.install(|| dewpoint_plane(&g));
+        for _ in 0..19 {
+            assert!(pool.install(|| dewpoint_plane(&g)) == first);
+        }
+        assert_eq!(first.len(), 1440 * 721);
+        assert!(first.iter().zip(0..).all(|(v, i)| *v == g.td2(i)));
     }
 }

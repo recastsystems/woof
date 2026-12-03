@@ -217,7 +217,7 @@ def build(grid: str | Path, out: str | Path, geog: str | Path, *, receipt: str |
         raise UgwpOroError(f"rw_hex_ugwp_oro wrote {stats['variables']}, expected {list(ORDER)}")
     if not np.all(np.isfinite(fields)):
         raise UgwpOroError("rw_hex_ugwp_oro wrote non-finite statistics")
-    provenance = {"schema": SCHEMA, "method": METHOD, "grid": grid.name,
+    provenance = {"schema": SCHEMA, "method": METHOD, "grid": grid.name, "mesh_sha256": mesh_identity(grid),
                   "terrain": topo_fingerprint(geog), "box_side": how}
     write(out, fields, provenance=provenance)
     record = {**provenance, "out": str(out), "cells": int(lat.size), "generator": stats,
@@ -255,6 +255,105 @@ def ensure(grid: str | Path, out: str | Path, geog: str | Path | None = None, *,
                               builder=lambda: build(grid, out, geog, receipt=receipt))
     say(f"ugwp_oro_data: {out.name} {got['source']} in {time.perf_counter() - started:.1f} s")
     return {**got, "out": str(out)}
+
+
+def mesh_identity(grid: str | Path) -> str:
+    """The mesh's recorded identity: the topology digest the KIM statistics are keyed by (latCell, lonCell,
+    nEdgesOnCell, cellsOnCell), the same for a mesh's grid, static and init."""
+    from .kim_gwd_static import mesh_digest
+    return mesh_digest(Path(grid))
+
+
+def _recorded(path: Path) -> tuple[int | None, dict[str, Any] | None, str | None]:
+    """(nCells, provenance, why unreadable) of one statistics file, from its own header."""
+    from woof.netcdf_bridge import open_dataset
+    try:
+        dataset = open_dataset(path)
+    except Exception as error:  # noqa: BLE001 - any unreadable file is reported by name, never chosen
+        return None, None, f"not a readable NetCDF file ({type(error).__name__})"
+    dims = getattr(dataset, "dimensions", {}) or {}
+    cells = int(len(dims["nCells"])) if "nCells" in dims else None
+    text = _attribute(dataset, "provenance")
+    try:
+        provenance = json.loads(text) if text else None
+    except (TypeError, ValueError):
+        provenance = None
+    return cells, provenance if isinstance(provenance, dict) else None, None
+
+
+def _content_digest(path: Path) -> str:
+    digest = hashlib.sha256()
+    with open(path, "rb") as stream:
+        for block in iter(lambda: stream.read(1 << 24), b""):
+            digest.update(block)
+    return digest.hexdigest()
+
+
+def statistics_for(grid: str | Path, names: Sequence[str] = ()) -> Path | None:
+    """The GSL statistics file beside ``grid`` that was made for this mesh, chosen by its recorded identity.
+
+    Every ``*.ugwp_oro_data.nc`` in the grid's folder is read for its own ``nCells`` and the ``mesh_sha256`` its
+    provenance records.  The mesh's own names are ``names`` and the global door's vertical-spec variants of them
+    (``<name>-v<12 hex digits>``, its runtime mesh name).  A file recording this mesh's identity is this mesh's.  A
+    file with no recorded identity (an RRFS-published file, or one built before identities were recorded) counts only
+    at one of the mesh's own names and only with this mesh's cell count.  Modification times never choose.
+
+    Of the files that count, the first of ``names`` present wins; otherwise one file, or several files with the same
+    bytes (the statistics depend on the grid and the terrain alone, so a door's variants of one mesh are equal), the
+    first by name.  Returns None when the folder holds no file for this mesh (the caller builds one at the mesh's
+    own name).  Raises :class:`UgwpOroError`, naming each file, when a file at one of the mesh's own names belongs to
+    another mesh, has another cell count or cannot be read, or when files that count differ from one another.
+
+    THE BREAKAGE THIS PREVENTS: the start took the newest ``hex-<mesh>-native*`` file by modification time, and the
+    column drag took the first ``*.ugwp_oro_data.nc`` in the folder by name, so the same init and mesh ran on
+    another file's statistics after only a sibling's time stamp changed, or on an unrelated grid's."""
+    import re
+    grid = Path(grid)
+    exact = [default_path(grid, name) for name in names]
+    variant = re.compile("|".join(re.escape(name) + r"-v[0-9a-f]{12}" for name in names) or r"(?!)")
+
+    def at_own_name(path: Path) -> bool:
+        return path in exact or bool(variant.fullmatch(path.name[: -len(FILE_SUFFIX)]))
+
+    found = sorted(set(grid.parent.glob(f"*{FILE_SUFFIX}")) | {p for p in exact if p.is_file()})
+    if not found:
+        return None
+    digest = mesh_identity(grid)
+    from woof.netcdf_bridge import open_dataset
+    grid_dims = getattr(open_dataset(grid), "dimensions", {}) or {}
+    grid_cells = int(len(grid_dims["nCells"])) if "nCells" in grid_dims else None
+    matched: list[Path] = []
+    refused: list[str] = []
+    for path in found:
+        cells, provenance, unreadable = _recorded(path)
+        recorded = (provenance or {}).get("mesh_sha256")
+        own = at_own_name(path)
+        if unreadable:
+            why = unreadable
+        elif cells != grid_cells:
+            why = f"nCells {cells}, the mesh has {grid_cells}"
+        elif recorded and recorded != digest:
+            why = f"records mesh {recorded[:16]}, the mesh is {digest[:16]}"
+        elif recorded or own:
+            matched.append(path)
+            continue
+        else:
+            why = "records no mesh identity and is not at one of the mesh's own names"
+        if own:
+            refused.append(f"{path} ({why})")
+    if refused:
+        raise UgwpOroError(
+            f"the GSL drag statistics for {grid.name} (mesh {digest[:16]}): " + "; ".join(refused)
+            + ". Move that file away and the mesh's own statistics are built there")
+    for path in exact:
+        if path in matched:
+            return path
+    if len({_content_digest(path) for path in matched}) > 1:
+        raise UgwpOroError(
+            f"the GSL drag statistics for {grid.name} (mesh {digest[:16]}) are ambiguous: "
+            + ", ".join(str(p) for p in matched) + " all count for this mesh, differ, and none is at "
+            + ", ".join(p.name for p in exact) + ". Keep one of them")
+    return matched[0] if matched else None
 
 
 def suite_reads_ugwp(suite: str | None, physics: Sequence[str] = ()) -> bool:

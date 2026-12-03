@@ -126,7 +126,7 @@ def test_the_12km_row_has_the_59_levels_its_plan_has_and_the_pages_say_so():
             assert int(said[0]) == int(row["levels"]), name
     assert table["rows"][ROW12]["levels"] == 59   # sensitivity.nc of the shipped 12 km example: nVertLevels 59
     guide = (TREE / "docs" / "differentiable" / "GUIDE.md").read_text(encoding="utf-8")
-    readme = (TREE / "README.md").read_text(encoding="utf-8")
+    readme = (TREE / "docs/differentiable/hrrrv5-reference.md").read_text(encoding="utf-8")
     assert "12 km cut of the storm box, 2,890 cells, 59 levels" in guide
     assert "3 km, 38,278 cells, 59 levels" in guide
     assert "(2,890 cells of 12 km around 40.6N 91.3W, 59 levels)" in readme

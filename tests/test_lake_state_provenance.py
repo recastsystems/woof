@@ -84,10 +84,63 @@ def test_no_served_day_names_every_day_and_its_answer(monkeypatch, tmp_path):
 def test_an_unreachable_server_is_not_asked_for_earlier_days(monkeypatch, tmp_path):
     row = obs.source_rows()['glsea']
     asked = []
+    monkeypatch.setattr(obs, 'FETCH_RETRY_DELAYS', (0.0, 0.0, 0.0))
     monkeypatch.setattr(obs, 'urlopen', _server((), asked, down=True))
-    with pytest.raises(obs.LakeAnalysisUnavailable, match='URLError'):
+    with pytest.raises(obs.LakeAnalysisUnavailable, match='URLError.*did not answer after 4 tries.*lake_state_path'):
         obs.acquire_field(row, _water(row), START, BOX, tmp_path)
-    assert len(asked) == 1
+    # The same (newest) day, on four fresh connections; never an earlier day.
+    assert len(asked) == 4 and all('2026-11-11T12:00:00Z' in url for url in asked)
+
+
+def _flaky(answers, asked):
+    """A server that answers each request with the next of ``answers``: 'ok', an HTTP code, or 'down'."""
+    answers = list(answers)
+
+    def urlopen(url, timeout=None):
+        asked.append(url)
+        answer = answers.pop(0)
+        if answer == 'ok':
+            return _Served(b'CDF\x01' + b'\x00' * 64)
+        if answer == 'down':
+            raise URLError('connection reset')
+        raise HTTPError(url, answer, 'error', {}, None)
+    return urlopen
+
+
+def test_a_server_error_is_tried_again_on_a_fresh_connection(monkeypatch, tmp_path):
+    row = obs.source_rows()['glsea']
+    asked, attempts = [], []
+    monkeypatch.setattr(obs, 'FETCH_RETRY_DELAYS', (0.0, 0.0, 0.0))
+    monkeypatch.setattr(obs, 'urlopen', _flaky((502, 503, 'ok'), asked))
+    path, url = obs.acquire_field(row, _water(row), START, BOX, tmp_path, attempts)
+    assert path.is_file() and len(asked) == 3 and len(set(asked)) == 1
+    assert [a['outcome'] for a in attempts] == ['HTTP 502', 'HTTP 503', 'fetched']
+
+
+def test_a_site_page_404_is_the_server_down_not_a_missing_day(monkeypatch, tmp_path):
+    row = obs.source_rows()['glsea']
+    asked = []
+    monkeypatch.setattr(obs, 'FETCH_RETRY_DELAYS', (0.0, 0.0, 0.0))
+
+    def urlopen(url, timeout=None):
+        asked.append(url)
+        raise HTTPError(url, 404, 'Not Found', {}, io.BytesIO(b'<!DOCTYPE html><html><body>gone too deep</body></html>'))
+    monkeypatch.setattr(obs, 'urlopen', urlopen)
+    with pytest.raises(obs.LakeAnalysisUnavailable, match='HTML page.*did not answer after 4 tries'):
+        obs.acquire_field(row, _water(row), START, BOX, tmp_path)
+    assert len(asked) == 4 and all('2026-11-11T12:00:00Z' in url for url in asked)
+
+
+def test_a_missing_day_is_not_retried_and_a_mirror_serves_when_the_server_is_down(monkeypatch, tmp_path):
+    row = obs.source_rows()['glsea']
+    field = dict(_water(row), mirrors=['https://mirror.invalid/{dataset}.nc?{variable}[({time})]'])
+    asked = []
+    monkeypatch.setattr(obs, 'FETCH_RETRY_DELAYS', (0.0, 0.0, 0.0))
+    # Newest day: primary 404 (no such day) once, mirror 404 once; the day before: primary down 4 times, mirror ok.
+    monkeypatch.setattr(obs, 'urlopen', _flaky((404, 404, 'down', 502, 503, 504, 'ok'), asked))
+    path, url = obs.acquire_field(row, field, START, BOX, tmp_path)
+    assert url.startswith('https://mirror.invalid/') and '2026-11-10T12:00:00Z' in url
+    assert len(asked) == 7
 
 
 def _stub_rust(monkeypatch):

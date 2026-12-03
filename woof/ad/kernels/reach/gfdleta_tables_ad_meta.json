@@ -1,0 +1,19 @@
+{
+  "source": "gpuwm/core/kernels/gfdleta_tables.cu",
+  "source_sha256": "d6bf68d8f547f0b69e9e1622cea716990ab72c4435a60befb665b20da369c7bc",
+  "scalar_type": "float",
+  "kernels": [
+    {
+      "name": "gd_table_derivatives",
+      "tl_name": "gd_table_derivatives_tl",
+      "ad_name": "gd_table_derivatives_ad",
+      "args": [
+        {"name": "tab1", "type": "float", "role": "in", "array_id": 0},
+        {"name": "source", "type": "float", "role": "in", "array_id": 1},
+        {"name": "tab2", "type": "float", "role": "out"},
+        {"name": "tab3", "type": "float", "role": "out"},
+        {"name": "dsrce", "type": "float", "role": "out"}
+      ]
+    }
+  ]
+}

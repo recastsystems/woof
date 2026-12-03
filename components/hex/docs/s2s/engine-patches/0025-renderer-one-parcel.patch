@@ -1,0 +1,1141 @@
+diff -ruN a/tools/rustwx/crates/rw-soundings/src/batch.rs b/tools/rustwx/crates/rw-soundings/src/batch.rs
+--- a/tools/rustwx/crates/rw-soundings/src/batch.rs	2026-11-29 13:46:13.040574956 +0000
++++ b/tools/rustwx/crates/rw-soundings/src/batch.rs	2026-11-29 13:46:13.041375350 +0000
+@@ -248,9 +248,11 @@
+                 valid_time: stamp(valid, "%Y-%m-%d %H:%MZ"),
+                 latitude_deg: Some(point.lat),
+                 longitude_deg: Some(point.lon),
+-                sample_method: Some(
+-                    "bilinear; common log-pressure levels for ensemble statistics".into(),
+-                ),
++                sample_method: Some(if raw.len() == 1 {
++                    "bilinear; the model's own levels".into()
++                } else {
++                    "bilinear; common log-pressure levels for ensemble statistics".into()
++                }),
+                 ..Default::default()
+             };
+             let analyze = |r: &store::RawColumn| {
+@@ -291,7 +293,7 @@
+                     }
+                 };
+                 let main = if mode == "mean" || mode == "all" {
+-                    analyze(&store::mean_columns(&common)?)?
++                    analyze(&input::mean_or_lone_column(&raw, &common)?)?
+                 } else {
+                     let i = names.iter().position(|n| n == mode).ok_or_else(|| {
+                         format!("unknown member {mode}; available: {}", names.join(", "))
+diff -ruN a/tools/rustwx/crates/rw-soundings/src/input.rs b/tools/rustwx/crates/rw-soundings/src/input.rs
+--- a/tools/rustwx/crates/rw-soundings/src/input.rs	2026-11-29 13:46:13.046912987 +0000
++++ b/tools/rustwx/crates/rw-soundings/src/input.rs	2026-11-29 13:46:13.048171069 +0000
+@@ -961,6 +961,20 @@
+         run: frame.run,
+     }])
+ }
++/// The column a "mean" (or "all") sounding is lifted on: a lone member's own column, on the model's own levels as
++/// its maps lift them, else the members' mean on the common log-pressure ladder ([`common_columns`]).
++///
++/// THE DEFECT THIS FIXES (hex 0.7.0, renderer patch 0025): a run's one column was resampled to the 25 hPa ladder of
++/// ensemble statistics before it was lifted, so its click sounding lifted other levels than its map did (60 km
++/// globe, +6 h: the mixed-layer CAPE of the same column 12 J/kg from its map's in the median, 8 J/kg on its own
++/// levels, with the map's old parcel).
++pub fn mean_or_lone_column(raw: &[RawColumn], common: &[RawColumn]) -> Res<RawColumn> {
++    if raw.len() == 1 {
++        return Ok(raw[0].clone());
++    }
++    crate::store::mean_columns(common)
++}
++
+ /// Common log-pressure ladder for ensemble statistics. Never average unrelated model levels.
+ pub fn common_columns(cols: &[RawColumn]) -> Vec<RawColumn> {
+     let levels: Vec<f64> = (2..=40).rev().map(|n| n as f64 * 25.0).collect();
+@@ -996,6 +1010,28 @@
+ mod tests {
+     use super::*;
+     #[test]
++    fn a_lone_member_is_lifted_on_its_own_levels() {
++        let one = RawColumn {
++            p: vec![1004.0, 998.5, 991.0, 960.0, 900.0, 700.0, 500.0],
++            z: vec![30.0, 77.0, 141.0, 410.0, 960.0, 3010.0, 5600.0],
++            t: vec![25.0, 24.6, 24.0, 22.0, 18.0, 8.0, -8.0],
++            td: vec![20.0, 19.8, 19.5, 18.0, 12.0, -2.0, -20.0],
++            u: vec![1.0; 7],
++            v: vec![2.0; 7],
++            omega: vec![0.0; 7],
++            sfc: Sfc { psfc_hpa: 1008.0, orog_m: 0.0, t2_c: 25.5, td2_c: 20.2, u10: 1.0, v10: 2.0 },
++        };
++        let raw = vec![one.clone()];
++        let lone = mean_or_lone_column(&raw, &common_columns(&raw)).unwrap();
++        assert_eq!(lone.p, one.p, "a lone member keeps the model's own levels");
++        assert_eq!(lone.t, one.t);
++        let mut warm = one.clone();
++        warm.t.iter_mut().for_each(|t| *t += 2.0);
++        let two = vec![one, warm];
++        let mean = mean_or_lone_column(&two, &common_columns(&two)).unwrap();
++        assert_eq!(mean.p.len(), 39, "members are averaged on the common ladder");
++    }
++    #[test]
+     fn synthetic_profile_surface_units_common_pressure_and_spread() {
+         let base = RawColumn {
+             p: vec![950., 800., 600., 400., 200., 75.],
+diff -ruN a/tools/rustwx/crates/rw-soundings/tests/one_parcel.rs b/tools/rustwx/crates/rw-soundings/tests/one_parcel.rs
+--- a/tools/rustwx/crates/rw-soundings/tests/one_parcel.rs	1970-01-01 00:00:00.000000000 +0000
++++ b/tools/rustwx/crates/rw-soundings/tests/one_parcel.rs	2026-11-29 13:46:13.246037695 +0000
+@@ -0,0 +1,96 @@
++//! One parcel (hex 0.7.0, renderer patch 0025): the maps' CAPE function (wrf-core `cape_cin_lfc_el_core`, which the
++//! point soundings and meteograms of rw_hex_points also call) gives the click sounding's numbers (rw_soundings,
++//! sharprs `parcelx`) for the same column, for the surface, mixed-layer and most unstable parcels.
++//!
++//! THE DEFECT THIS PREVENTS: three lifting routines (the maps' 10 hPa pressure steps, the points' MetPy moist
++//! adiabat, the soundings' SHARPpy trace), so one column read three CAPEs; on the 60 km globe at +6 h the point
++//! sounding's mixed-layer CAPE was a median 84 J/kg from the click sounding's, the map's 8 to 12 J/kg.
++
++use rw_soundings::analysis::{analyze, to_column, AnalysisOpts};
++use rw_soundings::store::{RawColumn, Sfc};
++use wrf_core::met::thermo::cape_cin_lfc_el_core;
++
++/// A family of model-like columns: sea level and high ground, moist and dry surface layers, an inversion, a moist
++/// layer aloft (two buoyant layers), thin levels near the ground as a model has them.
++fn columns() -> Vec<RawColumn> {
++    let mut seed = 0x9e37_79b9_u64;
++    let mut next = || {
++        seed ^= seed << 13;
++        seed ^= seed >> 7;
++        seed ^= seed << 17;
++        (seed % 10_000) as f64 / 10_000.0
++    };
++    let mut out = vec![];
++    for _ in 0..160 {
++        let psfc = 640.0 + 380.0 * next();
++        let orog = 8000.0 * (1013.0 / psfc).ln();
++        let t2 = 2.0 + 32.0 * next();
++        let td2 = t2 - 12.0 * next();
++        let lapse = 5.0 + 4.5 * next();
++        let inversion = 4.0 * next();
++        let moist_aloft = next() > 0.6;
++        let mut c = RawColumn {
++            sfc: Sfc { psfc_hpa: psfc, orog_m: orog, t2_c: t2, td2_c: td2, u10: 2.0, v10: 3.0 },
++            ..Default::default()
++        };
++        let mut agl = 12.0;
++        let mut dz = 24.0;
++        while agl < 20_000.0 {
++            let km = agl / 1000.0;
++            let bump = if km > 0.6 && km < 1.4 { inversion } else { 0.0 };
++            let temp = (t2 - lapse * km + bump).max(-62.0 + 2.0 * (km - 12.0).max(0.0));
++            let dep = if moist_aloft && km > 3.0 && km < 5.0 { 0.5 } else { 1.0 + 2.0 * next() + 3.0 * km };
++            c.p.push(psfc * (-agl / 8200.0).exp());
++            c.z.push(orog + agl);
++            c.t.push(temp);
++            c.td.push(temp - dep);
++            c.u.push(2.0 + km);
++            c.v.push(3.0);
++            c.omega.push(0.0);
++            agl += dz;
++            dz = (dz * 1.18).min(450.0);
++        }
++        out.push(c);
++    }
++    out
++}
++
++/// Equal within 0.01 (J/kg or m), or both missing.
++fn same(a: f64, b: f64) -> bool {
++    (a.is_nan() && b.is_nan()) || (a - b).abs() < 0.01
++}
++
++#[test]
++fn the_maps_cape_is_the_soundings_cape_for_every_parcel() {
++    let mut compared = 0;
++    let mut buoyant = 0;
++    for (n, c) in columns().iter().enumerate() {
++        let a = analyze(to_column(c, Default::default()).unwrap(), &AnalysisOpts::default()).unwrap();
++        let agl: Vec<f64> = c.z.iter().map(|z| z - c.sfc.orog_m).collect();
++        for (kind, pcl) in [("sb", &a.prof.sfcpcl), ("ml", &a.prof.mlpcl), ("mu", &a.prof.mupcl)] {
++            let (cape, cin, lcl, lfc, el) = cape_cin_lfc_el_core(
++                &c.p, &c.t, &c.td, &agl, c.sfc.psfc_hpa, c.sfc.t2_c, c.sfc.td2_c, kind, 100.0, 300.0, None,
++            );
++            let snd_cape = if pcl.bplus.is_finite() { pcl.bplus } else { 0.0 };
++            assert!((cape - snd_cape).abs() < 0.01, "column {n} {kind}: map CAPE {cape}, sounding {snd_cape}");
++            if snd_cape > 0.0 {
++                buoyant += 1;
++                assert!(same(cin, pcl.bminus), "column {n} {kind}: map CIN {cin}, sounding {}", pcl.bminus);
++                assert!(same(lfc, pcl.lfchght), "column {n} {kind}: map LFC {lfc}, sounding {}", pcl.lfchght);
++                assert!(same(el, pcl.elhght), "column {n} {kind}: map EL {el}, sounding {}", pcl.elhght);
++            } else {
++                assert!(lfc.is_nan() && el.is_nan(), "column {n} {kind}: no LFC on the sounding, map LFC {lfc}");
++            }
++            assert!(same(lcl, pcl.lclhght),"column {n} {kind}: map LCL {lcl}, sounding {}", pcl.lclhght);
++            // The 0-3 km CAPE (the maps' top_m 3000) is the sounding's.
++            let (cape3, ..) = cape_cin_lfc_el_core(
++                &c.p, &c.t, &c.td, &agl, c.sfc.psfc_hpa, c.sfc.t2_c, c.sfc.td2_c, kind, 100.0, 300.0, Some(3000.0),
++            );
++            let b3 = if pcl.b3km.is_finite() { pcl.b3km } else { 0.0 };
++            assert!((cape3 - b3).abs() < 0.01, "column {n} {kind}: map 0-3 km CAPE {cape3}, sounding {b3}");
++            compared += 1;
++        }
++    }
++    assert_eq!(compared, 480);
++    assert!(buoyant > 150, "the family holds buoyant parcels ({buoyant})");
++}
+diff -ruN a/tools/rustwx/crates/rw-wrfbatch/src/bin/hex_points.rs b/tools/rustwx/crates/rw-wrfbatch/src/bin/hex_points.rs
+--- a/tools/rustwx/crates/rw-wrfbatch/src/bin/hex_points.rs	2026-11-29 13:46:13.140255589 +0000
++++ b/tools/rustwx/crates/rw-wrfbatch/src/bin/hex_points.rs	2026-11-29 13:46:13.155433344 +0000
+@@ -4,7 +4,8 @@
+ //! The columns come from `rw_mpas::points` -- the same linear (barycentric)
+ //! interpolant the product remap draws maps with, so a sounding agrees with
+ //! the map under it.  Drawing uses the map renderer's own fonts, strokes and
+-//! wind barbs (`rustwx-render`); thermodynamics (parcel, CAPE/CIN) are
++//! wind barbs (`rustwx-render`); CAPE and CIN are the maps' own (wrf-core
++//! `cape_cin_core`, the soundings' parcel), the rest of the thermodynamics
+ //! `wx-math`'s, through `wx-core`.
+ 
+ use std::path::{Path, PathBuf};
+@@ -27,6 +28,11 @@
+ use rw_mpas::remap::read_mesh_topology;
+ use rw_mpas::weights::{read_mesh_cell_spacing, read_mesh_coordinates};
+ use wx_core::metfuncs as thermo;
++// CAPE and CIN of every parcel: the maps' function, which lifts the click soundings' parcel (renderer patch 0025).
++// THE DEFECT THIS FIXES: the points lifted wx-math's MetPy parcel, so a point's sounding and meteogram read another
++// CAPE than its map and its click sounding (60 km globe, +6 h: mixed-layer CAPE a median 84 J/kg from the click
++// sounding's at the same column).
++use wrf_core::met::thermo::cape_cin_core;
+ 
+ const USAGE: &str = "\
+ usage: rw_hex_points --mesh FILE --init FILE --history FILE... --out-dir DIR
+@@ -268,32 +274,19 @@
+ const SKEWT_WIDTH_PX: f64 = 820.0;
+ const SKEWT_SPAN_C: f64 = 90.0;
+ 
+-/// CAPE of the most unstable parcel: the largest CAPE of any parcel that starts in the lowest 300 hPa above the
+-/// column's own ground, the surface parcel included, so it is never below the surface-based CAPE.
++/// CAPE of the most unstable parcel: the maps' and the click soundings' (the level of the lowest 300 hPa whose parcel
++/// is warmest brought to 1000 hPa, wrf-core `cape_cin_core` "mu"), never below the surface-based CAPE (the caller also
++/// keeps it at or above the mixed layer's).
+ ///
+ /// THE BREAKAGE THIS PREVENTS (render-anywhere item 8): the parcel was picked by the largest equivalent potential
+ /// temperature alone, and on Mount Kinabalu (690 hPa ground) and over the Barents Sea that parcel had no CAPE while
+-/// the surface parcel had 52 and 30 J/kg: MUCAPE 0 under SBCAPE 52.
++/// the surface parcel had 52 and 30 J/kg: MUCAPE 0 under SBCAPE 52. (Renderer patch 0025: the floor was the largest
++/// CAPE of every level's parcel, a parcel no map or sounding lifts; it is now the surface and mixed-layer parcels,
++/// so a point's MUCAPE is its map's and its click sounding's wherever those are not below them.)
+ fn most_unstable_cape(p_hpa: &[f64], t_c: &[f64], td_c: &[f64], agl: &[f64], psfc_hpa: f64, t2_c: f64,
+                       td2_c: f64, sbcape: f64) -> f64 {
+-    let mut best = if sbcape.is_finite() { sbcape } else { 0.0 };
+-    for k in 0..p_hpa.len() {
+-        if !(p_hpa[k] >= psfc_hpa - 300.0) {
+-            break;
+-        }
+-        if k + 2 >= p_hpa.len() || !(t_c[k].is_finite() && td_c[k].is_finite() && agl[k].is_finite()) {
+-            continue;
+-        }
+-        let rest_agl: Vec<f64> = agl[k + 1..].iter().map(|z| z - agl[k]).collect();
+-        let (cape, _, _, _) = thermo::cape_cin_core(
+-            &p_hpa[k + 1..], &t_c[k + 1..], &td_c[k + 1..], &rest_agl, p_hpa[k], t_c[k], td_c[k].min(t_c[k]),
+-            "sb", 100.0, 300.0, None,
+-        );
+-        if cape.is_finite() && cape > best {
+-            best = cape;
+-        }
+-    }
+-    let (mu, _, _, _) = thermo::cape_cin_core(p_hpa, t_c, td_c, agl, psfc_hpa, t2_c, td2_c, "mu", 100.0, 300.0, None);
++    let best = if sbcape.is_finite() { sbcape } else { 0.0 };
++    let (mu, _, _, _) = cape_cin_core(p_hpa, t_c, td_c, agl, psfc_hpa, t2_c, td2_c, "mu", 100.0, 300.0, None);
+     if mu.is_finite() { best.max(mu) } else { best }
+ }
+ 
+@@ -616,7 +609,7 @@
+     let agl: Vec<f64> = c.height_m.iter().map(|z| z - c.terrain_m).collect();
+     let t2_c = c.t2_k - 273.15;
+     let td2_c = dewpoint_c(c.psfc_pa, c.q2).min(t2_c);
+-    let (cape, cin, lcl, _lfc) = thermo::cape_cin_core(
++    let (cape, cin, lcl, _lfc) = cape_cin_core(
+         &p_hpa,
+         &t_c,
+         &td_c,
+@@ -640,7 +633,7 @@
+         }
+     }
+     let parcel = |kind: &str| {
+-        thermo::cape_cin_core(
++        cape_cin_core(
+             &p_hpa,
+             &t_c,
+             &td_c,
+@@ -1781,8 +1774,8 @@
+                 height += 120.0 + 260.0 * km;
+                 pres = psfc * (-height / 8000.0).exp();
+             }
+-            let (sb, _, _, _) = thermo::cape_cin_core(&p, &t, &td, &z, psfc, t2, td2, "sb", 100.0, 300.0, None);
+-            let (ml, _, _, _) = thermo::cape_cin_core(&p, &t, &td, &z, psfc, t2, td2, "ml", 100.0, 300.0, None);
++            let (sb, _, _, _) = cape_cin_core(&p, &t, &td, &z, psfc, t2, td2, "sb", 100.0, 300.0, None);
++            let (ml, _, _, _) = cape_cin_core(&p, &t, &td, &z, psfc, t2, td2, "ml", 100.0, 300.0, None);
+             let mu = most_unstable_cape(&p, &t, &td, &z, psfc, t2, td2, sb);
+             assert!(mu + 1e-6 >= sb, "MU {mu} < SB {sb} (psfc {psfc}, t2 {t2}, td2 {td2})");
+             assert!(mu + 1e-6 >= ml || ml < 1.0, "MU {mu} < ML {ml}");
+diff -ruN a/tools/rustwx/vendor/crates-io/wrf-core/.cargo-checksum.json b/tools/rustwx/vendor/crates-io/wrf-core/.cargo-checksum.json
+--- a/tools/rustwx/vendor/crates-io/wrf-core/.cargo-checksum.json	2026-11-29 13:46:13.216471695 +0000
++++ b/tools/rustwx/vendor/crates-io/wrf-core/.cargo-checksum.json	2026-11-29 13:46:13.218767220 +0000
+@@ -1 +1 @@
+-{"files":{"Cargo.toml":"042e3d2766b81cbb3f0ec0c98f570dda241665bfe82f8c84cc3bed406a11e52b","src/classic_netcdf_reader.rs":"29def7fb54c84bf99374afde97296c3bae9ee90000a74e5905fef28d4cdc1978","src/compute.rs":"f117b4a6b7148b9c71820a22ea0be9ff37ccff1830803fd2a85ead848dd4c12a","src/diag/cape.rs":"45ff361c10e3e8044cefd46597a49df057d7da7b893c75e2b8a0d8bb8c3caf0d","src/diag/cloud.rs":"9dc420f2d219997653c1af72a2bf469ad2776e1e7a43787ef01abf2a37904b1d","src/diag/ecape.rs":"44aa4511857c7fdc77f6fbaaac139ee18b2445efaa3c23bc5e80a2731c852d3e","src/diag/extra.rs":"bf92d4c7b555deccedb05fa425e0293249327b9c5dfb9697eff68cc9a9151a57","src/diag/helicity.rs":"ed2e68659d9b1591fc3ae51f3cda07d451771eefd77e29f63a60a5a1592dfe97","src/diag/mod.rs":"f7b90100081e969727e676d9f12c556c97cdaaa839eca8c2aa701ede4c0572ea","src/diag/moisture.rs":"80f4ce819ebe50977ba368b36e7ae2e54f8472b064f297662884f4f43e1cd0b1","src/diag/pressure.rs":"47d75e9edd595faceea87ddf7aa8b647979851c8d6272b14148d49c25322e917","src/diag/radar.rs":"0f915ef9050fc93e70253fea841661acf9bf2f1f8948b167297d7193bd7fc679","src/diag/severe.rs":"98476e9aa32889fa46131eb81d1471066ff736b2a11f77de31305c4f0cedccd7","src/diag/srh.rs":"92bae6dd3bc7237e0e124c72bd0c4712531b48dedc0f6c235a0355808d9b372a","src/diag/thermo.rs":"5dc3f0fd2ea6c3e68f201c65ac325b046e7294ffbfd788e3a51f3322ac35b597","src/diag/vorticity.rs":"ce18921ed09112c916aff7429b70181246a82c17f91a18cc6a5b4e996de1b13a","src/diag/wind.rs":"5a55523ac64cf15bb5e32e4e25edd0b5d1ee5c997fd13c61eea17ffdfed11bd7","src/error.rs":"279ba772c5d0ae9b4856efac20574d6e4c89554f2bcf694477f674460f17a082","src/extract.rs":"a138a38c4affbc3e73217a4889fd6c402efb0ee5dfbe8f8ddbcea257cc9ff915","src/file.rs":"66ddde6611ddb2a22a15162e1b8052a5667df5a712137bba5e497a420f6743db","src/grid.rs":"e85509b59fd6cb01e39845f35026720aa33a71f1a5d53058328558b0b4969f8c","src/hdf5_reader.rs":"5b37dcfc595576b8be7f7b40005574553d64a614685adcefc3dbf20967183524","src/lib.rs":"a823a814554f7b5252e88a7dec22fda46bdc43a037f9c52ebd7f8085642828be","src/met/composite.rs":"a9cc17245f3b9ae85d27c62a59c2cbb997484421cba95d2a563f1ecbed6421c0","src/met/dynamics.rs":"547907524ab5fc174f8fefe3603df25320e23923b0da3d50bf35449a9f7a72d0","src/met/mod.rs":"e6c17aa00c3669dfdcec4fa1da6ffa32d088db54f31d4c37112314a086f0e626","src/met/thermo.rs":"30d55b995b4e95fc414eac1f7112aceb4ac3534c64b17c7fa4211bdb67e42ac1","src/met/wind.rs":"b16bf17c70b352a5326d5a40e392771acc97014863e18ad4b9e08276a4c1d855","src/multi.rs":"ad83f48854b433b484b86d56a8de992259776113fbf7490ae9261f32de7110b8","src/projection.rs":"fe882551ac2de74ee49ce9e5efd6c89fb749917874b9abc2268e1e00a188b603","src/pure_reader.rs":"29db5412ffdc001b3595690a754c4d7693ec9f1542e9c5376ac1f36d035ea425","src/units.rs":"0036b559904de79a802a1314d7e3f050998cf8709ab3a7897eab8f71c39b7926","src/variables.rs":"e4c3a80cd4c045ae174306b239b83b19d9e62b773b4d3a62ccc323471f8ee743"},"package":null}
+\ No newline at end of file
++{"files":{"Cargo.toml":"042e3d2766b81cbb3f0ec0c98f570dda241665bfe82f8c84cc3bed406a11e52b","src/classic_netcdf_reader.rs":"29def7fb54c84bf99374afde97296c3bae9ee90000a74e5905fef28d4cdc1978","src/compute.rs":"f117b4a6b7148b9c71820a22ea0be9ff37ccff1830803fd2a85ead848dd4c12a","src/diag/cape.rs":"45ff361c10e3e8044cefd46597a49df057d7da7b893c75e2b8a0d8bb8c3caf0d","src/diag/cloud.rs":"9dc420f2d219997653c1af72a2bf469ad2776e1e7a43787ef01abf2a37904b1d","src/diag/ecape.rs":"44aa4511857c7fdc77f6fbaaac139ee18b2445efaa3c23bc5e80a2731c852d3e","src/diag/extra.rs":"bf92d4c7b555deccedb05fa425e0293249327b9c5dfb9697eff68cc9a9151a57","src/diag/helicity.rs":"ed2e68659d9b1591fc3ae51f3cda07d451771eefd77e29f63a60a5a1592dfe97","src/diag/mod.rs":"f7b90100081e969727e676d9f12c556c97cdaaa839eca8c2aa701ede4c0572ea","src/diag/moisture.rs":"80f4ce819ebe50977ba368b36e7ae2e54f8472b064f297662884f4f43e1cd0b1","src/diag/pressure.rs":"47d75e9edd595faceea87ddf7aa8b647979851c8d6272b14148d49c25322e917","src/diag/radar.rs":"0f915ef9050fc93e70253fea841661acf9bf2f1f8948b167297d7193bd7fc679","src/diag/severe.rs":"98476e9aa32889fa46131eb81d1471066ff736b2a11f77de31305c4f0cedccd7","src/diag/srh.rs":"92bae6dd3bc7237e0e124c72bd0c4712531b48dedc0f6c235a0355808d9b372a","src/diag/thermo.rs":"5dc3f0fd2ea6c3e68f201c65ac325b046e7294ffbfd788e3a51f3322ac35b597","src/diag/vorticity.rs":"ce18921ed09112c916aff7429b70181246a82c17f91a18cc6a5b4e996de1b13a","src/diag/wind.rs":"5a55523ac64cf15bb5e32e4e25edd0b5d1ee5c997fd13c61eea17ffdfed11bd7","src/error.rs":"279ba772c5d0ae9b4856efac20574d6e4c89554f2bcf694477f674460f17a082","src/extract.rs":"a138a38c4affbc3e73217a4889fd6c402efb0ee5dfbe8f8ddbcea257cc9ff915","src/file.rs":"66ddde6611ddb2a22a15162e1b8052a5667df5a712137bba5e497a420f6743db","src/grid.rs":"e85509b59fd6cb01e39845f35026720aa33a71f1a5d53058328558b0b4969f8c","src/hdf5_reader.rs":"5b37dcfc595576b8be7f7b40005574553d64a614685adcefc3dbf20967183524","src/lib.rs":"a823a814554f7b5252e88a7dec22fda46bdc43a037f9c52ebd7f8085642828be","src/met/composite.rs":"a9cc17245f3b9ae85d27c62a59c2cbb997484421cba95d2a563f1ecbed6421c0","src/met/dynamics.rs":"547907524ab5fc174f8fefe3603df25320e23923b0da3d50bf35449a9f7a72d0","src/met/mod.rs":"e6c17aa00c3669dfdcec4fa1da6ffa32d088db54f31d4c37112314a086f0e626","src/met/thermo.rs":"4866963aa40eee88ec9e050c1817e065ffebf8f81f19f9afb3c4acaf12d18e61","src/met/wind.rs":"b16bf17c70b352a5326d5a40e392771acc97014863e18ad4b9e08276a4c1d855","src/multi.rs":"ad83f48854b433b484b86d56a8de992259776113fbf7490ae9261f32de7110b8","src/projection.rs":"fe882551ac2de74ee49ce9e5efd6c89fb749917874b9abc2268e1e00a188b603","src/pure_reader.rs":"29db5412ffdc001b3595690a754c4d7693ec9f1542e9c5376ac1f36d035ea425","src/units.rs":"0036b559904de79a802a1314d7e3f050998cf8709ab3a7897eab8f71c39b7926","src/variables.rs":"e4c3a80cd4c045ae174306b239b83b19d9e62b773b4d3a62ccc323471f8ee743"},"package":null}
+\ No newline at end of file
+diff -ruN a/tools/rustwx/vendor/crates-io/wrf-core/src/met/thermo.rs b/tools/rustwx/vendor/crates-io/wrf-core/src/met/thermo.rs
+--- a/tools/rustwx/vendor/crates-io/wrf-core/src/met/thermo.rs	2026-11-29 13:46:13.233186673 +0000
++++ b/tools/rustwx/vendor/crates-io/wrf-core/src/met/thermo.rs	2026-11-29 13:46:13.235937455 +0000
+@@ -341,8 +341,24 @@
+ }
+ 
+ /// [`cape_cin_core`] with the EL height (m AGL) as a fifth value: the EL of the same positive layer the CAPE, CIN and
+-/// LFC are taken from (the dominant layer; with `top_m`, which keeps the totals, the topmost layer's). A layer still
+-/// buoyant at the top of the profile ends there. NaN when the parcel has no LFC.
++/// LFC are taken from (the dominant layer). NaN when the parcel has no LFC.
++///
++/// The parcel is lifted the way the soundings lift it (sharprs `parcelx`, SHARPpy's parcel trace), on the column's
++/// own levels: the surface (`psfc`, `t2m`, `td2m`, height 0) and every level above it; the parcel is the surface's
++/// ("sb"), the pressure-weighted mean of the lowest `ml_depth` hPa ("ml", [`get_mixed_layer_parcel`]) or the level of
++/// the lowest `mu_depth` hPa, searched every hPa, whose parcel brought to 1000 hPa is warmest ("mu"); it rises dry to
++/// its LCL with the negative area counted every hPa, then moist (Wobus) from level to level, and each layer adds
++/// `g * (Tv_parcel - Tv_env) / Tv_env * dz` by the trapezoid rule in height. CAPE, CIN, LFC and EL are those of the
++/// dominant buoyant layer (the most positive area; CIN the negative area from the start to its LFC), with SHARPpy's
++/// 5 hPa LFC and EL searches. With `top_m` the CAPE is the positive area from the LCL to `top_m` (the soundings'
++/// 0-3 km CAPE when `top_m` is 3000) and the CIN all the negative area under it.
++///
++/// THE DEFECT THIS FIXES (hex 0.7.0, renderer patch 0025): the maps integrated `Rd * (Tv_parcel - Tv_env) * dln p` in
++/// 10 hPa steps with the parcel and the environment taken at each step's middle, the point soundings and meteograms
++/// (rw_hex_points, wx-math) lifted a MetPy moist adiabat, and the click soundings (rw_soundings) lifted SHARPpy's
++/// parcel: three routines, so one column read three CAPEs (on the 60 km globe at +6 h the point sounding's mixed-layer
++/// CAPE was a median 84 J/kg from the click sounding's at the same column, the map's 8 to 12 J/kg). Every map, point
++/// sounding, meteogram and click sounding now lifts this one parcel.
+ pub fn cape_cin_lfc_el_core(
+     p_prof: &[f64],
+     t_prof: &[f64],
+@@ -361,351 +377,521 @@
+     let temperature_in_k = t2m > 150.0;
+     let psfc_val = if pressure_in_pa { psfc / 100.0 } else { psfc };
+     let t2m_val = if temperature_in_k { t2m - ZEROCNK } else { t2m };
+-    let mut td2m_val = if temperature_in_k {
+-        td2m - ZEROCNK
+-    } else {
+-        td2m
+-    };
+-
+-    // Ensure Td2m <= T2m
++    let mut td2m_val = if temperature_in_k { td2m - ZEROCNK } else { td2m };
+     if td2m_val > t2m_val {
+         td2m_val = t2m_val;
+     }
+-
+-    // Prepend surface data to profiles
+-    let n = p_prof.len();
+-    let mut new_p = Vec::with_capacity(n + 1);
+-    let mut new_t = Vec::with_capacity(n + 1);
+-    let mut new_td = Vec::with_capacity(n + 1);
+-    let mut new_h = Vec::with_capacity(n + 1);
+-
+-    new_p.push(psfc_val);
+-    new_t.push(t2m_val);
+-    new_td.push(td2m_val);
+-    new_h.push(0.0);
+-
+-    for i in 0..n {
+-        let pressure = if pressure_in_pa {
+-            p_prof[i] / 100.0
+-        } else {
+-            p_prof[i]
+-        };
+-        let temperature = if temperature_in_k {
+-            t_prof[i] - ZEROCNK
+-        } else {
+-            t_prof[i]
+-        };
+-        let dewpoint = if temperature_in_k {
+-            td_prof[i] - ZEROCNK
+-        } else {
+-            td_prof[i]
+-        };
+-        new_p.push(pressure);
+-        new_t.push(temperature);
+-        new_td.push(if dewpoint <= temperature {
+-            dewpoint
+-        } else {
+-            temperature
+-        });
+-        new_h.push(height_agl[i]);
++    let none = (0.0, 0.0, f64::NAN, f64::NAN, f64::NAN);
++    if !(psfc_val.is_finite() && t2m_val.is_finite() && td2m_val.is_finite()) {
++        return none;
++    }
++
++    // --- 1. The column: the surface, then every level above it (as the soundings take it, rw-soundings
++    // `to_column`): a level within 0.1 hPa of the surface pressure or 1 m of its height is the surface itself (a
++    // caller that starts the column at its parcel's level gives the surface that level's height), and a level that
++    // is not above the one under it is left out.
++    let mut pres = vec![psfc_val];
++    let mut tmpc = vec![t2m_val];
++    let mut dwpc = vec![td2m_val];
++    let mut hght = vec![0.0];
++    for i in 0..p_prof.len().min(t_prof.len()).min(td_prof.len()).min(height_agl.len()) {
++        let p = if pressure_in_pa { p_prof[i] / 100.0 } else { p_prof[i] };
++        let t = if temperature_in_k { t_prof[i] - ZEROCNK } else { t_prof[i] };
++        let td = if temperature_in_k { td_prof[i] - ZEROCNK } else { td_prof[i] };
++        let h = height_agl[i];
++        if !(p.is_finite() && t.is_finite() && td.is_finite() && h.is_finite()) {
++            continue;
++        }
++        if pres.len() == 1 && (p - psfc_val).abs() <= 0.1 {
++            hght[0] = h;
++            continue;
++        }
++        if p >= psfc_val - 0.1 || h <= hght[0] + 1.0 {
++            continue;
++        }
++        if p >= pres[pres.len() - 1] || h <= hght[hght.len() - 1] {
++            continue;
++        }
++        pres.push(p);
++        tmpc.push(t);
++        dwpc.push(td.min(t));
++        hght.push(h);
+     }
++    if pres.len() < 2 {
++        return none;
++    }
++    let prof = sharppy::Column::new(pres, hght, tmpc, dwpc);
+ 
+-    let p_prof = new_p;
+-    let t_prof = new_t;
+-    let td_prof = new_td;
+-    let height_agl = new_h;
+-
+-    // --- 1. Select Parcel ---
++    // --- 2. The parcel ---
+     let (p_start, t_start, td_start) = match parcel_type {
+-        "ml" => get_mixed_layer_parcel(&p_prof, &t_prof, &td_prof, ml_depth),
+-        "mu" => get_most_unstable_parcel(&p_prof, &t_prof, &td_prof, mu_depth),
+-        _ => (psfc_val, t2m_val, td2m_val), // "sb" default
++        "ml" => get_mixed_layer_parcel(&prof.pres, &prof.tmpc, &prof.dwpc, ml_depth),
++        "mu" => {
++            let p = prof.most_unstable_level(prof.pres[0], prof.pres[0] - mu_depth);
++            (p, prof.interp(p, &prof.tmpc), prof.interp(p, &prof.dwpc))
++        }
++        _ => (prof.pres[0], prof.tmpc[0], prof.dwpc[0]),
+     };
++    if !(p_start.is_finite() && t_start.is_finite() && td_start.is_finite()) {
++        return none;
++    }
++    prof.parcelx(p_start, t_start, td_start.min(t_start), top_m)
++}
+ 
+-    // --- 2. Find LCL (Analytic) ---
+-    let (p_lcl, t_lcl) = drylift(p_start, t_start, td_start);
+-    let h_lcl = get_height_at_pres(p_lcl, &p_prof, &height_agl);
+-
+-    // Calculate Theta-M (constant for moist ascent)
+-    let theta_start_k = (t_lcl + ZEROCNK) * ((1000.0 / p_lcl).powf(ROCP));
+-    let theta_start_c = theta_start_k - ZEROCNK;
+-    let thetam = theta_start_c - wobf(theta_start_c) + wobf(t_lcl);
+-
+-    // --- PASS 1: Geometric Scan for LFC and EL ---
+-    let mut el_p = p_lcl;
+-    let mut lfc_p = p_lcl;
+-
+-    let mut found_positive_layer = false;
+-    let mut in_pos_layer = false;
+-    // Every positive layer, bottom up: (LFC pressure, EL pressure).
+-    let mut layers: Vec<(f64, f64)> = Vec::new();
+-
+-    // Find start index (first level at or above LCL)
+-    let mut start_idx = 0;
+-    for i in 0..p_prof.len() {
+-        if p_prof[i] <= p_lcl {
+-            start_idx = i;
+-            break;
++/// The sounding parcel's arithmetic (sharprs `params::cape`, SHARPpy's `parcelx`), operation for operation, so a map
++/// and the sounding of the same column give the same CAPE and CIN.
++mod sharppy {
++    use super::{G, ROCP, ZEROCNK};
++    use std::cell::Cell;
++
++    const EPSILON: f64 = 0.62197;
++
++    #[inline]
++    fn ctok(tc: f64) -> f64 {
++        tc + ZEROCNK
++    }
++
++    #[inline]
++    fn theta(p: f64, t: f64, p2: f64) -> f64 {
++        (t + ZEROCNK) * (p2 / p).powf(ROCP) - ZEROCNK
++    }
++
++    #[inline]
++    fn vappres(t: f64) -> f64 {
++        let pol = t * (1.1112018e-17 + t * (-3.0994571e-20));
++        let pol = t * (2.1874425e-13 + t * (-1.789232e-15 + pol));
++        let pol = t * (4.3884180e-09 + t * (-2.988388e-11 + pol));
++        let pol = t * (7.8736169e-05 + t * (-6.111796e-07 + pol));
++        let pol = 0.99999683 + t * (-9.082695e-03 + pol);
++        6.1078 / pol.powi(8)
++    }
++
++    #[inline]
++    pub(super) fn mixratio(p: f64, t: f64) -> f64 {
++        let x = 0.02 * (t - 12.5 + 7500.0 / p);
++        let wfw = 1.0 + 0.0000045 * p + 0.0014 * x * x;
++        let fwesw = wfw * vappres(t);
++        621.97 * (fwesw / (p - fwesw))
++    }
++
++    fn temp_at_mixrat(w: f64, p: f64) -> f64 {
++        const C1: f64 = 0.0498646455;
++        const C2: f64 = 2.4082965;
++        const C3: f64 = 7.07475;
++        const C4: f64 = 38.9114;
++        const C5: f64 = 0.0915;
++        const C6: f64 = 1.2035;
++        let x = (w * p / (622.0 + w)).log10();
++        (10.0_f64.powf(C1 * x + C2) - C3 + C4 * (10.0_f64.powf(C5 * x) - C6).powi(2)) - ZEROCNK
++    }
++
++    #[inline]
++    fn virtemp(p: f64, t: f64, td: f64) -> f64 {
++        let tk = t + ZEROCNK;
++        let w = 0.001 * mixratio(p, td);
++        if w < 0.0 || !w.is_finite() {
++            return t;
++        }
++        (tk * (1.0 + w / EPSILON) / (1.0 + w)) - ZEROCNK
++    }
++
++    fn wobf(t: f64) -> f64 {
++        let t = t - 20.0;
++        if t <= 0.0 {
++            let npol = 1.0
++                + t * (-8.841660499999999e-3
++                    + t * (1.4714143e-4
++                        + t * (-9.671989000000001e-7 + t * (-3.2607217e-8 + t * (-3.8598073e-10)))));
++            15.13 / npol.powi(4)
++        } else {
++            let ppol = t
++                * (4.9618922e-07
++                    + t * (-6.1059365e-09
++                        + t * (3.9401551e-11 + t * (-1.2588129e-13 + t * 1.6688280e-16))));
++            let ppol = 1.0 + t * (3.6182989e-03 + t * (-1.3603273e-05 + ppol));
++            29.93 / ppol.powi(4) + 0.96 * t - 14.8
+         }
+     }
+ 
+-    for i in start_idx..p_prof.len() {
+-        let p_curr = p_prof[i];
+-
+-        // Environmental Tv
+-        let tv_env = virtual_temp(t_prof[i], p_curr, td_prof[i]);
+-        // Parcel Tv
+-        let t_parc = satlift(p_curr, thetam);
+-        let tv_parc = virtual_temp(t_parc, p_curr, t_parc);
+-
+-        let buoyancy = tv_parc - tv_env;
+-
+-        if buoyancy > 0.0 {
+-            if !in_pos_layer {
+-                in_pos_layer = true;
+-
+-                // Find crossing (LFC of this layer)
+-                let curr_pos_bottom = if i > 0 {
+-                    let p_prev = p_prof[i - 1];
+-                    let tv_env_prev = virtual_temp(t_prof[i - 1], p_prev, td_prof[i - 1]);
+-                    let t_parc_prev = satlift(p_prev, thetam);
+-                    let tv_parc_prev = virtual_temp(t_parc_prev, p_prev, t_parc_prev);
+-                    let buoy_prev = tv_parc_prev - tv_env_prev;
+-
+-                    if buoyancy != buoy_prev {
+-                        let frac = (0.0 - buoy_prev) / (buoyancy - buoy_prev);
+-                        p_prev + frac * (p_curr - p_prev)
+-                    } else {
+-                        p_curr
+-                    }
+-                } else {
+-                    p_curr
+-                };
+-
+-                lfc_p = curr_pos_bottom;
+-                el_p = p_prof[p_prof.len() - 1];
+-                found_positive_layer = true;
+-                layers.push((curr_pos_bottom, el_p));
++    fn satlift(p: f64, thetam: f64, conv: f64) -> f64 {
++        if (p - 1000.0).abs() <= 0.001 {
++            return thetam;
++        }
++        let pwrp = (p / 1000.0).powf(ROCP);
++        let mut t1 = (thetam + ZEROCNK) * pwrp - ZEROCNK;
++        let mut e1 = wobf(t1) - wobf(thetam);
++        let mut rate = 1.0_f64;
++        let mut eor = 999.0_f64;
++        let mut iters = 0;
++        while eor.abs() > conv && iters < 100 {
++            let t2 = t1 - e1 * rate;
++            let e2_base = (t2 + ZEROCNK) / pwrp - ZEROCNK;
++            let e2 = e2_base + wobf(t2) - wobf(e2_base) - thetam;
++            eor = e2 * rate;
++            rate = (t2 - t1) / (e2 - e1);
++            if !rate.is_finite() {
++                break;
+             }
+-        } else {
+-            // buoyancy <= 0
+-            if in_pos_layer {
+-                in_pos_layer = false;
+-
+-                // Find crossing (EL)
+-                let p_prev = p_prof[i - 1];
+-                let tv_env_prev = virtual_temp(t_prof[i - 1], p_prev, td_prof[i - 1]);
+-                let t_parc_prev = satlift(p_prev, thetam);
+-                let tv_parc_prev = virtual_temp(t_parc_prev, p_prev, t_parc_prev);
+-                let buoy_prev = tv_parc_prev - tv_env_prev;
+-
+-                let curr_pos_top = if buoyancy != buoy_prev {
+-                    let frac = (0.0 - buoy_prev) / (buoyancy - buoy_prev);
+-                    p_prev + frac * (p_curr - p_prev)
+-                } else {
+-                    p_curr
+-                };
+-
+-                el_p = curr_pos_top;
+-                if let Some(layer) = layers.last_mut() {
+-                    layer.1 = curr_pos_top;
+-                }
++            t1 = t2;
++            e1 = e2;
++            iters += 1;
++        }
++        t1 - eor
++    }
++
++    fn wetlift(p: f64, t: f64, p2: f64) -> f64 {
++        let thta = theta(p, t, 1000.0);
++        let thetam = thta - wobf(thta) + wobf(t);
++        satlift(p2, thetam, 0.1)
++    }
++
++    fn lcltemp(t: f64, td: f64) -> f64 {
++        let s = t - td;
++        let dlt = s * (1.2185 + 0.001278 * t + s * (-0.00219 + 1.173e-5 * s - 0.0000052 * t));
++        t - dlt
++    }
++
++    fn thalvl(th: f64, t: f64) -> f64 {
++        let t_k = t + ZEROCNK;
++        let th_k = th + ZEROCNK;
++        1000.0 / (th_k / t_k).powf(1.0 / ROCP)
++    }
++
++    pub(super) fn drylift(p: f64, t: f64, td: f64) -> (f64, f64) {
++        let t2 = lcltemp(t, td);
++        let p2 = thalvl(theta(p, t, 1000.0), t2);
++        (p2, t2)
++    }
++
++    /// One positively buoyant layer (sharprs `BuoyantLayer`).
++    #[derive(Clone, Copy)]
++    struct Layer {
++        lfcpres: f64,
++        lfchght: f64,
++        elpres: f64,
++        elhght: f64,
++        cape: f64,
++        cin: f64,
++        totp0: f64,
++    }
++
++    /// The positive layers of one ascent (sharprs `BuoyantLayers`).
++    #[derive(Default)]
++    struct Layers {
++        done: Vec<Layer>,
++        open: Option<Layer>,
++    }
++
++    impl Layers {
++        fn lfc(&mut self, pres: f64, hght: f64, totp_before: f64, neg_below: f64) {
++            if self.open.is_none() {
++                self.open = Some(Layer {
++                    lfcpres: pres,
++                    lfchght: hght,
++                    elpres: f64::NAN,
++                    elhght: f64::NAN,
++                    cape: 0.0,
++                    cin: neg_below,
++                    totp0: totp_before,
++                });
+             }
+         }
+-    }
+ 
+-    if in_pos_layer {
+-        el_p = p_prof[p_prof.len() - 1];
+-        if let Some(layer) = layers.last_mut() {
+-            layer.1 = el_p;
+-        }
+-    }
+-
+-    // Return zeros if no instability found
+-    if !found_positive_layer {
+-        return (0.0, 0.0, h_lcl, f64::NAN, f64::NAN);
+-    }
+-
+-    // If LFC is below LCL, set to LCL
+-    if lfc_p.is_nan() || lfc_p > p_lcl {
+-        lfc_p = p_lcl;
+-    }
+-    let h_lfc = get_height_at_pres(lfc_p, &p_prof, &height_agl);
+-    for layer in layers.iter_mut() {
+-        if layer.0.is_nan() || layer.0 > p_lcl {
+-            layer.0 = p_lcl;
+-        }
+-    }
+-    // CAPE, CIN and LFC of the dominant positive layer (whole-column CAPE, top_m None): each layer gathers the
+-    // positive area from its LFC up to the next layer's LFC (the lowest layer also what lies under its LFC, so a
+-    // parcel with one layer keeps its CAPE to the bit), and its CIN is the negative area from the parcel's start to
+-    // its LFC (AMS glossary). The layer with the most positive area is the parcel's. A capped CAPE (top_m Some, the
+-    // 0-3 km CAPE) keeps the totals.
+-    let per_layer = top_m.is_none();
+-    let mut layer_cape = vec![0.0_f64; layers.len()];
+-    let mut layer_cin = vec![f64::NAN; layers.len()];
+-    let region = |p: f64| -> usize { layers.iter().rposition(|l| p <= l.0).unwrap_or(0) };
+-
+-    // --- PASS 2: Integration ---
+-    let mut p_top_limit = el_p;
+-    if let Some(top_m_val) = top_m {
+-        // Find the pressure at the target height AGL
+-        // Interpolate: given height_agl profile and p_prof, find p at top_m_val
+-        let mut p_at_top = p_prof[p_prof.len() - 1]; // default: model top
+-        for i in 0..height_agl.len() - 1 {
+-            if height_agl[i] <= top_m_val && top_m_val <= height_agl[i + 1] {
+-                let frac = (top_m_val - height_agl[i]) / (height_agl[i + 1] - height_agl[i]);
+-                p_at_top = p_prof[i] + frac * (p_prof[i + 1] - p_prof[i]);
+-                break;
++        fn el(&mut self, pres: f64, hght: f64, totp: f64) {
++            if let Some(mut layer) = self.open.take() {
++                layer.elpres = pres;
++                layer.elhght = hght;
++                layer.cape = totp - layer.totp0;
++                if layer.elpres < layer.lfcpres && layer.cape > 0.0 {
++                    self.done.push(layer);
++                }
+             }
+         }
+-        // For 3CAPE: stop at 3km, which is a HIGHER pressure (closer to surface)
+-        // than the EL. Use the larger pressure value (lower altitude) as the cap.
+-        if p_at_top > p_top_limit || p_top_limit <= 0.0 {
+-            p_top_limit = p_at_top;
++
++        fn dominant(mut self, top_pres: f64, top_hght: f64, totp: f64) -> Option<Layer> {
++            self.el(top_pres, top_hght, totp);
++            let mut best: Option<Layer> = None;
++            for layer in self.done {
++                if best.is_none_or(|b| layer.cape > b.cape) {
++                    best = Some(layer);
++                }
++            }
++            best
+         }
+     }
+ 
+-    let mut total_cape = 0.0_f64;
+-    let mut total_cin = 0.0_f64;
+-
+-    // --- Integrate CIN from Surface (p_start) to LCL (dry adiabat) ---
+-    let mut curr_dry_p = p_start;
+-    let mut dry_idx = start_idx;
+-    let dry_theta_start_k = (t_start + ZEROCNK) * ((1000.0 / p_start).powf(ROCP));
+-    let dry_parcel_mixratio = mixratio(p_start, td_start);
+-
+-    while curr_dry_p > p_lcl {
+-        // Find next model level
+-        let mut next_p = -1.0_f64;
+-        let mut temp_idx = dry_idx;
+-        while temp_idx < p_prof.len() {
+-            if p_prof[temp_idx] < curr_dry_p - 0.01 {
+-                next_p = p_prof[temp_idx];
+-                dry_idx = temp_idx;
+-                break;
++    /// A column, surface first (hPa, m, C, C), with its virtual temperature, interpolated linearly in ln p as
++    /// sharprs does (`interp_pres`); the bracket search starts where the last one ended, which changes no value.
++    pub(super) struct Column {
++        pub(super) pres: Vec<f64>,
++        lnp: Vec<f64>,
++        hght: Vec<f64>,
++        pub(super) tmpc: Vec<f64>,
++        pub(super) dwpc: Vec<f64>,
++        vtmp: Vec<f64>,
++        hint: Cell<usize>,
++    }
++
++    impl Column {
++        pub(super) fn new(pres: Vec<f64>, hght: Vec<f64>, tmpc: Vec<f64>, dwpc: Vec<f64>) -> Self {
++            let lnp = pres.iter().map(|p| p.ln()).collect();
++            let vtmp = (0..pres.len()).map(|i| virtemp(pres[i], tmpc[i], dwpc[i])).collect();
++            Column { pres, lnp, hght, tmpc, dwpc, vtmp, hint: Cell::new(0) }
++        }
++
++        /// The first i (as sharprs scans from the surface) with pres[i] >= p >= pres[i + 1].
++        fn bracket(&self, p: f64) -> Option<usize> {
++            let n = self.pres.len();
++            if n < 2 || p.is_nan() || p > self.pres[0] || p < self.pres[n - 1] {
++                return None;
++            }
++            let mut i = self.hint.get().saturating_sub(1).min(n - 2);
++            if self.pres[i] < p {
++                i = 0;
++            }
++            while i + 2 < n && self.pres[i + 1] > p {
++                i += 1;
+             }
+-            temp_idx += 1;
++            self.hint.set(i);
++            Some(i)
+         }
+ 
+-        let target_dry_p = if next_p == -1.0 || next_p < p_lcl {
+-            p_lcl
+-        } else {
+-            next_p
+-        };
+-
+-        // Standard sub-stepping for the dry layer
+-        let p1 = curr_dry_p;
+-        let p2 = target_dry_p;
+-        let p_mid = (p1 + p2) / 2.0;
+-
+-        // Environment at p_mid
+-        let (t_env, td_env) = get_env_at_pres(p_mid, &p_prof, &t_prof, &td_prof);
+-        let tv_env = virtual_temp(t_env, p_mid, td_env);
+-
+-        // Parcel temperature via dry adiabat
+-        let t_parc_k = dry_theta_start_k * ((p_mid / 1000.0).powf(ROCP));
+-        let t_parc = t_parc_k - ZEROCNK;
+-
+-        // Parcel mixing ratio is constant (from starting dewpoint)
+-        // Virtual Temp of Parcel with known W
+-        let tv_parc = (t_parc + ZEROCNK) * (1.0 + 0.61 * (dry_parcel_mixratio / 1000.0)) - ZEROCNK;
++        pub(super) fn interp(&self, p: f64, field: &[f64]) -> f64 {
++            match self.bracket(p) {
++                Some(i) => {
++                    let (f0, f1) = (field[i], field[i + 1]);
++                    let frac = (p.ln() - self.lnp[i]) / (self.lnp[i + 1] - self.lnp[i]);
++                    f0 + (f1 - f0) * frac
++                }
++                None => f64::NAN,
++            }
++        }
+ 
+-        let val = RD * (tv_parc - tv_env) * (p1 / p2).ln();
++        fn interp_pres_from_hght(&self, h: f64) -> f64 {
++            if h.is_nan() {
++                return f64::NAN;
++            }
++            for i in 0..self.hght.len() - 1 {
++                let (h0, h1) = (self.hght[i], self.hght[i + 1]);
++                if h >= h0 && h <= h1 {
++                    let frac = (h - h0) / (h1 - h0);
++                    return (self.lnp[i] + (self.lnp[i + 1] - self.lnp[i]) * frac).exp();
++                }
++            }
++            f64::NAN
++        }
+ 
+-        // In the dry layer, only accumulate CIN
+-        if val < 0.0 {
+-            total_cin += val;
++        /// sharprs `most_unstable_level`: every hPa from `pbot` to `ptop`, the level whose parcel, lifted to its LCL
++        /// and brought moist to 1000 hPa, is warmest.
++        pub(super) fn most_unstable_level(&self, pbot: f64, ptop: f64) -> f64 {
++            let mut best_pres = pbot;
++            let mut best_val = f64::NEG_INFINITY;
++            let mut p = pbot;
++            while p >= ptop {
++                let t = self.interp(p, &self.tmpc);
++                let td = self.interp(p, &self.dwpc);
++                if !t.is_nan() && !td.is_nan() {
++                    let (p2, t2) = drylift(p, t, td);
++                    let mt = wetlift(p2, t2, 1000.0);
++                    if mt > best_val {
++                        best_val = mt;
++                        best_pres = p;
++                    }
++                }
++                p -= 1.0;
++            }
++            best_pres
+         }
+ 
+-        curr_dry_p = target_dry_p;
+-    }
++        /// sharprs `parcelx` for the parcel (pres, tmpc, dwpc): (CAPE, CIN, LCL, LFC, EL) of its dominant layer,
++        /// heights in the column's frame (m above its surface). With `top_m`: the positive area from the LCL to
++        /// `top_m` (sharprs `b3km` for 3000 m) and all the negative area under it.
++        pub(super) fn parcelx(&self, pres: f64, tmpc: f64, dwpc: f64, top_m: Option<f64>) -> (f64, f64, f64, f64, f64) {
++            let n = self.pres.len();
++            let top = n - 1;
++            let mut pbot = self.pres[0];
++            if pbot > pres {
++                pbot = pres;
++            }
++            let mut totp = 0.0_f64;
++            let mut negall = 0.0_f64;
++            let mut layers = Layers::default();
++
++            let (lcl_pres, lcl_temp) = drylift(pres, tmpc, dwpc);
++            if !lcl_pres.is_finite() {
++                return (0.0, 0.0, f64::NAN, f64::NAN, f64::NAN);
++            }
++            let lclpres = lcl_pres.min(self.pres[0]);
++            let lclhght = self.interp(lclpres, &self.hght);
+ 
+-    let mut neg_run = total_cin;
++            let theta_parcel = theta(lcl_pres, lcl_temp, 1000.0);
++            let blmr = mixratio(pres, dwpc);
+ 
+-    // --- Integrate from LCL to EL (moist adiabat) ---
+-    let mut curr_p = p_lcl;
+-    let mut idx = 0;
+-    while idx < p_prof.len() && p_prof[idx] > p_lcl {
+-        idx += 1;
+-    }
++            // Sub-LCL CIN at 1 hPa increments.
++            {
++                let mut p = pbot;
++                let mut prev_tdef = f64::NAN;
++                let mut prev_h = f64::NAN;
++                while p >= lcl_pres - 1.0 {
++                    let h = self.interp(p, &self.hght);
++                    let env_theta = theta(p, self.interp(p, &self.tmpc), 1000.0);
++                    let env_dwpt = self.interp(p, &self.dwpc);
++                    let tv_env = if !env_dwpt.is_nan() { virtemp(p, env_theta, env_dwpt) } else { env_theta };
++                    let pcl_t = virtemp(p, theta_parcel, temp_at_mixrat(blmr, p));
++                    let tdef = (pcl_t - tv_env) / ctok(tv_env);
++                    if !prev_tdef.is_nan() && !prev_h.is_nan() && !h.is_nan() {
++                        let lyre = G * (prev_tdef + tdef) / 2.0 * (h - prev_h);
++                        if lyre < 0.0 {
++                            negall += lyre;
++                        }
++                    }
++                    prev_tdef = tdef;
++                    prev_h = h;
++                    p -= 1.0;
++                }
++            }
+ 
+-    while curr_p > p_top_limit {
+-        // Find next model level
+-        let mut next_model_p = -1.0_f64;
+-        let mut temp_idx = idx;
+-        while temp_idx < p_prof.len() {
+-            if p_prof[temp_idx] < curr_p - 0.01 {
+-                next_model_p = p_prof[temp_idx];
+-                idx = temp_idx;
+-                break;
++            if pbot > lcl_pres {
++                pbot = lcl_pres;
+             }
+-            temp_idx += 1;
+-        }
++            let capped_none = |negall: f64| (0.0, negall, lclhght, f64::NAN, f64::NAN);
++            if pbot < self.pres[top] {
++                return if top_m.is_some() { capped_none(negall) } else { (0.0, 0.0, lclhght, f64::NAN, f64::NAN) };
++            }
++            let Some(lptr) = self.pres.iter().position(|&pp| pp < pbot) else {
++                return if top_m.is_some() { capped_none(negall) } else { (0.0, 0.0, lclhght, f64::NAN, f64::NAN) };
++            };
++
++            // The capped CAPE (sharprs b3km): zero when the LCL is at or above the cap.
++            let h_cap = top_m;
++            let mut b_cap = match h_cap {
++                Some(h) if !(lclhght < h) => 0.0,
++                _ => f64::NAN,
++            };
++            let mut neg_cap = f64::NAN;
++
++            let mut pe1 = pbot;
++            let mut h1 = self.interp(pe1, &self.hght);
++            let mut te1 = self.interp(pe1, &self.vtmp);
++            let mut tp1 = wetlift(lcl_pres, lcl_temp, pe1);
++            let mut lyre: f64 = 0.0;
++            let mut lfcpres = f64::NAN;
++            let mut lfchght = f64::NAN;
++
++            for i in lptr..n {
++                let pe2 = self.pres[i];
++                let h2 = self.hght[i];
++                let te2 = self.vtmp[i];
++                let tp2 = wetlift(pe1, tp1, pe2);
++                let tdef1 = (virtemp(pe1, tp1, tp1) - te1) / ctok(te1);
++                let tdef2 = (virtemp(pe2, tp2, tp2) - te2) / ctok(te2);
++                let lyrlast = lyre;
++                lyre = G * (tdef1 + tdef2) / 2.0 * (h2 - h1);
++                if lyre > 0.0 {
++                    totp += lyre;
++                }
++                if lyre < 0.0 {
++                    negall += lyre;
++                }
++                let pelast = pe1;
++                pe1 = pe2;
++                te1 = te2;
++                tp1 = tp2;
++
++                let crosses_cap = matches!(h_cap, Some(hc) if b_cap.is_nan() && h1 <= hc && h2 >= hc);
++                if let (true, Some(hc)) = (crosses_cap, h_cap) {
++                    let pe3 = pelast;
++                    let h3 = self.interp(pe3, &self.hght);
++                    let te3 = self.interp(pe3, &self.vtmp);
++                    let tp3 = wetlift(pe1, tp1, pe3);
++                    b_cap = if lyre > 0.0 { totp - lyre } else { totp };
++                    neg_cap = if lyre < 0.0 { negall - lyre } else { negall };
++                    let pe4 = self.interp_pres_from_hght(hc);
++                    if !pe4.is_nan() {
++                        let te2f = self.interp(pe4, &self.vtmp);
++                        let tp2f = wetlift(pe3, tp3, pe4);
++                        let tdef3 = (virtemp(pe3, tp3, tp3) - te3) / ctok(te3);
++                        let tdef2f = (virtemp(pe4, tp2f, tp2f) - te2f) / ctok(te2f);
++                        let lyrf = G * (tdef3 + tdef2f) / 2.0 * (hc - h3);
++                        if lyrf > 0.0 {
++                            b_cap += lyrf;
++                        } else {
++                            neg_cap += lyrf;
++                        }
++                    }
++                }
+ 
+-        let target_p = if next_model_p == -1.0 || next_model_p < p_top_limit {
+-            p_top_limit
+-        } else {
+-            next_model_p
+-        };
++                h1 = h2;
+ 
+-        let dp_total = curr_p - target_p;
+-        let n_steps = if dp_total > 10.0 {
+-            (dp_total / 10.0) as usize + 1
+-        } else {
+-            1
+-        };
+-        let step_size = dp_total / n_steps as f64;
+-
+-        for k in 0..n_steps {
+-            let p1 = curr_p - k as f64 * step_size;
+-            let p2 = curr_p - (k + 1) as f64 * step_size;
+-            let p_mid = (p1 + p2) / 2.0;
+-
+-            let (t_env, td_env) = get_env_at_pres(p_mid, &p_prof, &t_prof, &td_prof);
+-            let tv_env = virtual_temp(t_env, p_mid, td_env);
+-
+-            let t_parc = satlift(p_mid, thetam);
+-            let tv_parc = virtual_temp(t_parc, p_mid, t_parc);
+-
+-            let val = RD * (tv_parc - tv_env) * (p1 / p2).ln();
+-
+-            if val > 0.0 {
+-                total_cape += val;
+-                if per_layer {
+-                    layer_cape[region(p_mid)] += val;
+-                }
+-            } else {
+-                total_cin += val;
+-            }
+-            if per_layer {
+-                for (j, layer) in layers.iter().enumerate() {
+-                    if layer_cin[j].is_nan() && p2 <= layer.0 {
+-                        let below = ((p1 / layer.0).ln() / (p1 / p2).ln()).clamp(0.0, 1.0);
+-                        layer_cin[j] = neg_run + val.min(0.0) * below;
++                // LFC possibility
++                if lyre >= 0.0 && lyrlast <= 0.0 {
++                    let mut lfc_now = false;
++                    let tp3 = tp1;
++                    let pe3 = pelast;
++                    let wl = wetlift(pe1, tp3, pe3);
++                    if self.interp(pe3, &self.vtmp) < virtemp(pe3, wl, wl) {
++                        lfcpres = pe3;
++                        lfchght = self.interp(pe3, &self.hght);
++                        lfc_now = true;
++                    } else {
++                        let mut pe3s = pe3;
++                        loop {
++                            if pe3s <= 0.0 {
++                                break;
++                            }
++                            let wl2 = wetlift(pe1, tp3, pe3s);
++                            if self.interp(pe3s, &self.vtmp) < virtemp(pe3s, wl2, wl2) {
++                                lfcpres = pe3s;
++                                lfchght = self.interp(pe3s, &self.hght);
++                                lfc_now = true;
++                                break;
++                            }
++                            pe3s -= 5.0;
++                        }
++                    }
++                    if !lfcpres.is_nan() && lfcpres >= lclpres {
++                        lfcpres = lclpres;
++                        lfchght = lclhght;
++                    }
++                    if lfc_now {
++                        layers.lfc(lfcpres, lfchght, totp - lyre.max(0.0), negall - lyre.min(0.0));
+                     }
+                 }
+-                neg_run += val.min(0.0);
+-            }
+-        }
+ 
+-        curr_p = target_p;
+-    }
++                // EL possibility
++                if lyre <= 0.0 && lyrlast >= 0.0 {
++                    let tp3 = tp1;
++                    let mut pe3 = pelast;
++                    loop {
++                        let wl = wetlift(pe1, tp3, pe3);
++                        if self.interp(pe3, &self.vtmp) >= virtemp(pe3, wl, wl) {
++                            break;
++                        }
++                        pe3 -= 5.0;
++                        if pe3 <= 0.0 {
++                            break;
++                        }
++                    }
++                    layers.el(pe3, self.interp(pe3, &self.hght), totp);
++                }
++            }
+ 
+-    if !per_layer || layers.is_empty() {
+-        let el_h = get_height_at_pres(el_p, &p_prof, &height_agl);
+-        return (total_cape, total_cin, h_lcl, h_lfc, el_h);
+-    }
+-    let mut best = 0;
+-    for j in 1..layers.len() {
+-        if layer_cape[j] > layer_cape[best] {
+-            best = j;
++            let dominant = layers.dominant(self.pres[top], self.hght[top], totp);
++            let (lfc_h, el_h) = match &dominant {
++                Some(layer) => (layer.lfchght, layer.elhght),
++                None => (f64::NAN, f64::NAN),
++            };
++            if h_cap.is_some() {
++                // The column ends under the cap: everything it holds.
++                let b = if b_cap.is_nan() { totp } else { b_cap };
++                let c = if neg_cap.is_nan() { negall } else { neg_cap };
++                return (b, c, lclhght, lfc_h, el_h);
++            }
++            match dominant {
++                Some(layer) => (layer.cape, layer.cin, lclhght, layer.lfchght, layer.elhght),
++                None => (0.0, 0.0, lclhght, f64::NAN, f64::NAN),
++            }
+         }
+     }
+-    let cin = if layer_cin[best].is_nan() { neg_run } else { layer_cin[best] };
+-    let lfc_h = if best == layers.len() - 1 { h_lfc } else { get_height_at_pres(layers[best].0, &p_prof, &height_agl) };
+-    let el_h = get_height_at_pres(layers[best].1, &p_prof, &height_agl);
+-    (layer_cape[best], cin, h_lcl, lfc_h, el_h)
+ }
+ 
+ // =============================================================================

@@ -395,9 +395,9 @@ def group_limit(value: Mapping[str, Any], args: argparse.Namespace) -> int:
 
 
 #: Extra columns one rank of a member split over several cards holds beyond its share of the mesh (its halo
-#: rings and the seam packets), as a fraction of that share.  Priced high on purpose until the measured rows
-#: below replace it: a rank that does not fit fails at its first step, a rank priced a little high only costs
-#: a card.
+#: rings and the seam packets), as a fraction of that share, on the ArWen route.  Priced high on purpose until
+#: measured rows replace it: a rank that does not fit fails at its first step, a rank priced a little high only
+#: costs a card.  The MPAS route reads the rank ledger's partition estimate instead (:func:`cards_per_member`).
 RANK_HALO_SHARE = 0.10
 
 
@@ -415,7 +415,8 @@ def cards_per_member(value: Mapping[str, Any], args: argparse.Namespace,
 
     The price of one rank is the member's own route price (``device_admission.route_required_free_bytes``, the
     MPAS route never below its measured whole runs) at the rank's share of the columns plus
-    :data:`RANK_HALO_SHARE`, against the card's TOTAL memory: the card count is a property of the shape and
+    :data:`RANK_HALO_SHARE` (on the MPAS route the rank ledger at the largest rank's estimated owned and local
+    columns, as the plan door prices it), against the card's TOTAL memory: the card count is a property of the shape and
     the card model, not of what another lease holds on the box at the moment (the forecast door's own
     admission still checks the free memory when it binds).  1 whenever a member fits one card.
     """
@@ -453,11 +454,23 @@ def cards_per_member(value: Mapping[str, Any], args: argparse.Namespace,
     total = int(smallest["total"])
     if route_required_free_bytes(cells, model, margin, route=route, suite=suite) <= total:
         return 1
+    from .mpasphys.rank_ledger import largest_rank, with_margin
+
     for count in range(2, len(cards) + 1):
-        share = -(-int(cells * (1.0 + RANK_HALO_SHARE)) // count)
-        # A rank alone on its card: the measured rank-per-card row on the MPAS route (both-routes RED 4).
-        rank = (mpas_rank_card_bytes(share, levels, model, margin, suite=suite) if route == "mpas"
-                else route_required_free_bytes(share, model, margin, route=route))
+        if route == "mpas":
+            # A rank alone on its card: the rank ledger the forecast door admits it with, at the largest rank's
+            # owned and local columns (woof.hex.mpasphys.rank_ledger.largest_rank, fitted on the door's real
+            # partitions, whose halos are 0.6 to 3.2 % of a rank, not RANK_HALO_SHARE).
+            shape = largest_rank(cells, count)
+            rank = mpas_rank_card_bytes(shape["local_cells"], levels, model, margin, suite=suite,
+                                        owned_cells=shape["owned_cells"])
+            # The several-card doors' margin over a rank's price (rank_ledger.margin_fraction), or the member's own
+            # --memory-margin: a member that would fill its cards to the top is not a default.
+            explicit = _forecast_flag(argv, "--memory-margin")
+            rank = with_margin(rank, None if explicit is None else float(explicit))
+        else:
+            share = -(-int(cells * (1.0 + RANK_HALO_SHARE)) // count)
+            rank = route_required_free_bytes(share, model, margin, route=route)
         if rank <= total:
             return count
     # Not even every visible card holds it: one card each, and the forecast door's own admission refuses by name.

@@ -19,9 +19,21 @@
 
 # --- pytest members ---------------------------------------------------------
 
+# A 127-level, 45 km-top globe on the tempo_edmf route (RTE+RRTMGP) keeps its top level's area-weighted global-mean
+# temperature within 3 K of its start over 12 h: 120 km L127, the 20 km run's own spec, about 20 to 22 GB on one card.
+# Needs HEX_L127_TOP_PLAN (the global door's plan); skips by name on an engine without the closed-top fix
+# (3.0.8 c6d967fb80) unless HEX_L127_TOP_FORCE=1, which runs it so it fails. The CPU members are tier 1.
+tests/test_l127_high_top_holds.py
+
 # The f000 frame of a Thompson run carries the reflectivity of the rain it starts with (mpas_thompson_radar on
 # the start state; fix/hex-gfs-hydromet-thompson-f000); the file's CPU members are tier 1.
 tests/test_gfs_hydrometeors_f000.py
+
+# The opt-in non-orographic drag on the ArWen route (woof.hex.arwen_ngw): the adapter's u, v and theta rates on the
+# UGWP replay deck's synthetic columns at 55 and 127 levels, word for word against the native Fortran oracle when
+# MPAS_UGWP_ORACLE_WORK names its build (tests/ugwp_ngw_native), else against the port; every row below the launch
+# level holds its input rates. Needs the 5 KB limb table (fetched by its pinned SHA-256). The CPU members are tier 1.
+tests/test_arwen_ngw.py
 
 # Native GPU mixed-layer ocean and thermodynamic sea ice (hexcap-ocean-ice): the device
 # members step the CUDA ocean kernels; the file's CPU members are tier 1.
@@ -123,6 +135,7 @@ tests/test_epssm_v841_cuda.py
 tests/test_rk2_v841.py
 tests/test_fct_v841.py
 tests/test_upper_damping_v841.py
+tests/test_eddy_sponge.py
 
 # MPAS v8.4.2 foundation: NVRTC compile checks (need a CUDA device)
 tests/test_mpasphys_compile_v842.py
@@ -279,3 +292,44 @@ tests/test_tc_climate.py
 # Checkpoint runs complete their initial frame like a plain run (fix/hex-ckpt-surface-fields b58ba34d): a whole
 # x1.2562 run straight vs checkpointed vs resumed on one card; inputs from WOOF_HEX_CKPT_INIT / WOOF_HEX_CKPT_GRID.
 tests/test_checkpoint_first_frame_v842.py
+# TEMPO correct mode TP7 closes every collection its depletion limiters cut (fix/063-tempo-rain-snow-closure): water and
+# heat per level within 1e-5 for v3.0.3 and v3.2.5, strict and fast; needs a card with CuPy.
+tests/test_tempo_closed_collection_gpu.py
+# The compiled reverse (experimental, opt-in): the 120 km door on the card, and the members of the CPU file that need
+# CuPy (no card); the file's other members are tier 1.
+tests/test_ad_compiled_reverse.py
+tests/test_ad_compiled_reverse_gpu.py
+# GFS v17 output capture on the card (GFS rows formed on the device), the per-column dry-air mass and the phase
+# health ledger (step-host): each needs CuPy and a device.
+tests/test_gfs_output_capture.py
+tests/test_owned_dry_mass_columns.py
+tests/test_phase_health_ledger.py
+# The live tape's gfs_v17 SA-TKE-EDMF twin: the interface TKE twin is a transpose pair (dot test on 64 columns,
+# 55 levels; any CUDA device with CuPy). The file's host members are tier 1.
+tests/test_livetape_gfsv17_tempo.py
+# gfs_v17 adjoint (experimental, opt-in): the whole-step operator refuses a partial slot set or an omitted radiation
+# or microphysics group by default, the external tendency carries all 13 gfs_v17 tracers, and the compiled Axpy rule
+# is registered. Its device arrays are faked, but it imports the compiled dycore derivative's module, which imports
+# CuPy, so it is collected only where CuPy is installed.
+tests/test_ad_gfs_v17_coupled_cpu.py
+# gfs_v17 adjoint (experimental, opt-in): the coupled window runs the host step after the microphysics (TEMPO rain
+# into the GFS pool the next step reads) chunk by chunk, forward, tangent and adjoint; the engine twin is faked, the
+# arrays are CuPy arrays.
+tests/test_ad_gfs_v17_after_microphysics.py
+# gfs_v17's TEMPO profile at the door: resolving the suite plans its scalar block from the engine's column seam, which
+# imports CuPy (no device needed).
+tests/test_gfs_v17_tempo_profile.py
+tests/test_ad_gfs_v17_phase2.py
+# gfs_v17 adjoint (experimental, opt-in): the SA-TKE-EDMF slot twin against its forward evaluated in binary128 on the
+# processor (any CUDA device with CuPy, the engine with the probe, and a C++ compiler with libquadmath; skips with
+# the reason otherwise).
+tests/test_ad_gfs_v17_twins_hp.py
+tests/test_ad_pointer_table_rows.py
+tests/test_ad_offload_frees_card.py
+tests/test_ad_pointer_table_out_rows.py
+tests/test_ad_recover_edge_rule.py
+tests/test_ad_mixing_rules.py
+tests/test_ad_mixing_switches.py
+tests/test_ad_mixing_w_pair.py
+tests/test_ad_passive_pointer_width.py
+tests/test_ad_external_tendency_rule.py

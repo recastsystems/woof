@@ -1,0 +1,61 @@
+{
+  "source": "gpuwm/core/kernels/oml.cu",
+  "source_sha256": "b9d2f8f5ef899a1b8cf1b66652db0d84eaf7ec271b4afaefecb5d02ebf423093",
+  "scalar_type": "float",
+  "kernels": [
+    {
+      "name": "oml_init",
+      "tl_name": "oml_init_tl",
+      "ad_name": "oml_init_ad",
+      "args": [
+        {"name": "tml", "type": "float", "role": "out"},
+        {"name": "t0ml", "type": "float", "role": "out"},
+        {"name": "hml", "type": "float", "role": "inout", "array_id": 0},
+        {"name": "h0ml", "type": "float", "role": "inout", "array_id": 1},
+        {"name": "huml", "type": "float", "role": "out"},
+        {"name": "hvml", "type": "float", "role": "out"},
+        {"name": "tmoml", "type": "float", "role": "inout", "array_id": 2},
+        {"name": "tsk", "type": "float", "role": "in", "array_id": 3},
+        {"name": "hml0", "type": "float", "role": "passive_scalar"},
+        {"name": "start", "type": "int", "role": "passive_scalar"},
+        {"name": "n", "type": "int", "role": "passive_scalar"}
+      ]
+    },
+    {
+      "name": "oml_step",
+      "tl_name": "oml_step_tl",
+      "ad_name": "oml_step_ad",
+      "args": [
+        {"name": "tmlp", "type": "float", "role": "inout", "array_id": 0},
+        {"name": "t0mlp", "type": "float", "role": "in", "array_id": 1},
+        {"name": "hp", "type": "float", "role": "inout", "array_id": 2},
+        {"name": "h0p", "type": "float", "role": "in", "array_id": 3},
+        {"name": "humlp", "type": "float", "role": "inout", "array_id": 4},
+        {"name": "hvmlp", "type": "float", "role": "inout", "array_id": 5},
+        {"name": "tmomlp", "type": "float", "role": "in", "array_id": 6},
+        {"name": "tskp", "type": "float", "role": "out"},
+        {"name": "hfx", "type": "float", "role": "in", "array_id": 7},
+        {"name": "lh", "type": "float", "role": "in", "array_id": 8},
+        {"name": "gsw", "type": "float", "role": "in", "array_id": 9},
+        {"name": "glw", "type": "float", "role": "in", "array_id": 10},
+        {"name": "uair", "type": "float", "role": "in", "array_id": 11},
+        {"name": "vair", "type": "float", "role": "in", "array_id": 12},
+        {"name": "ust", "type": "float", "role": "in", "array_id": 13},
+        {"name": "f", "type": "float", "role": "in", "array_id": 14},
+        {"name": "emiss", "type": "float", "role": "in", "array_id": 15},
+        {"name": "xland", "type": "float", "role": "in", "array_id": 16},
+        {"name": "ice_heat", "type": "float", "role": "in", "array_id": 17},
+        {"name": "ice_mask", "type": "float", "role": "in", "array_id": 18},
+        {"name": "coupled_ice", "type": "int", "role": "passive_scalar"},
+        {"name": "dt", "type": "float", "role": "passive_scalar"},
+        {"name": "gam", "type": "float", "role": "passive_scalar"},
+        {"name": "relaxation", "type": "float", "role": "passive_scalar"},
+        {"name": "rhowater", "type": "float", "role": "passive_scalar"},
+        {"name": "cwater", "type": "float", "role": "passive_scalar"},
+        {"name": "stbolt", "type": "float", "role": "passive_scalar"},
+        {"name": "gravity", "type": "float", "role": "passive_scalar"},
+        {"name": "n", "type": "int", "role": "passive_scalar"}
+      ]
+    }
+  ]
+}

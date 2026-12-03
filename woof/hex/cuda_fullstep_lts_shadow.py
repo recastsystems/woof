@@ -43,7 +43,49 @@ from .cuda_courant_fullstep_lts import CudaColumnTransportMonitor
 # both transport calls (the regional negative-scalar clamp runs only when no post-transport callback ran); the two
 # advance_scalar_transport_cuda_v841 calls are unchanged as text and as AST: source-old density at position 4, split
 # fluxes at 6 and 7, stage duration at 8.
-NATIVE_DRIVER_SHA256 = '6e9362bfe5c530368a27c68cbf4a723d34c5f92f5d1420e79f942ee59e6643b9'
+# Re-audited 2026-11-27 (B200 turbo overlay): cuda_driver.py gains the validation-cadence early returns, the
+# fused damping/ru gate for several ranks and the deferred validation word; both advance_scalar_transport_cuda_v841
+# calls are unchanged as text.
+# Re-audited 2026-11-29 (the l127-v3 lid fold): cuda_driver.py gains the opt-in eddy sponge (its band builder and
+# one damping call after the Rayleigh damping of u); both advance_scalar_transport_cuda_v841 calls are unchanged
+# as text.
+NATIVE_DRIVER_SHA256 = 'e52639c9692256a9b433b95833b51f854cfbc1b889b9a712100c0439dd0ff3da'
+
+
+def driver_source_refusal(source):
+    """The observer's refusal of the driver source file ``source``, or None when it is the audited one."""
+    digest = hashlib.sha256(Path(source).read_bytes()).hexdigest()
+    if digest == NATIVE_DRIVER_SHA256:
+        return None
+    return (f'native driver source {digest} changed: this observer could misidentify source-old density or '
+            'accepted split-flux arguments; re-audit the native call before monitoring')
+
+
+def installed_driver_path():
+    """This install's ``cuda_driver.py``, the file the forecast's driver class comes from, found without importing
+    it (no CuPy, no card)."""
+    import importlib.util
+    spec = importlib.util.find_spec(f'{__package__}.cuda_driver')
+    if spec is None or not spec.origin:
+        raise ValueError(f'{__package__}.cuda_driver is not in this install, so no forecast can build its driver')
+    return Path(spec.origin)
+
+
+def installed_driver_refusal():
+    """The refusal the observer would raise when the forecast starts, read before anything is prepared, or None.
+
+    THE BREAKAGE IT PREVENTS (woof hex 0.7.0 candidate, 29 Nov 2026): the pin was read only when the forecast built
+    its driver on a card, so an install whose ``cuda_driver.py`` was not the audited source (a kit carrying a pin
+    a fold had left behind) passed the whole CPU plan, built the mesh, static and initial conditions, and refused
+    only at the forecast's start.  The plan and the forecast door read it first now; the start check stays."""
+    path = installed_driver_path()
+    refusal = driver_source_refusal(path)
+    if refusal is None:
+        return None
+    return (f'--fullstep-local-timestep: the installed {path} is not the driver source the full-step shadow was '
+            f'audited against (sha256 {NATIVE_DRIVER_SHA256}), so the forecast would refuse at its start: '
+            f'{refusal}. The install is broken or edited; reinstall woof hex, or run without '
+            '--fullstep-local-timestep. Nothing was prepared')
 
 
 class FullStepShadow:
@@ -52,10 +94,9 @@ class FullStepShadow:
         cp = driver.cp
         self.cp, self.driver, self.dt, self.sink = cp, driver, dt, sink
         self.target = target
-        source = Path(inspect.getfile(type(driver)))
-        digest = hashlib.sha256(source.read_bytes()).hexdigest()
-        if digest != NATIVE_DRIVER_SHA256:
-            raise ValueError(f'native driver source {digest} changed: this observer could misidentify source-old density or accepted split-flux arguments; re-audit the native call before monitoring')
+        refusal = driver_source_refusal(Path(inspect.getfile(type(driver))))
+        if refusal is not None:
+            raise ValueError(refusal)
         mesh = driver.atmosphere.mesh
         self.monitor = CudaColumnTransportMonitor(cp, mesh, driver.atmosphere.state.rho.shape[0])
         if global_cell_ids is None:

@@ -134,7 +134,8 @@ def compare_paths(xp, monkeypatch, case, order, density, regional=False):
         kw.update(config_apply_lbcs=True,bdy_mask_cell=xp.asarray(np.arange(17,dtype=np.int32)%8),
                   bdy_mask_edge=xp.asarray(np.arange(17,dtype=np.int32)%7))
     results=[]
-    for width,reuse in [('1','0'),('3','1'),('0','1'),(None,'1')]:
+    # Species are limited independently: 1, 3 and 7 a pass, all 11 in one, and the default law give the same bytes.
+    for width,reuse in [('1','0'),('3','1'),('7','1'),('0','1'),(None,'1')]:
         if width is None:monkeypatch.delenv('WOOF_HEX_LIMITER_SPECIES_PER_PASS',raising=False)
         else:monkeypatch.setenv('WOOF_HEX_LIMITER_SPECIES_PER_PASS',width)
         monkeypatch.setenv('WOOF_HEX_TRANSPORT_ZERO_REUSE',reuse)
@@ -153,7 +154,7 @@ def compare_paths(xp, monkeypatch, case, order, density, regional=False):
             state=result.scalars
             rounds.append((xp.asnumpy(state).tobytes(),xp.asnumpy(result.density).tobytes()))
         results.append(rounds)
-    assert results[0]==results[1]==results[2]==results[3]
+    assert all(result==results[0] for result in results[1:])
 
 
 @pytest.mark.parametrize('case',['mixed','all-zero','source-reactivation','stage-reactivation','signed-zero','subnormal','nonfinite-flow'])

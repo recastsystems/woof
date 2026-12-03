@@ -1,4 +1,4 @@
-//! `rw_mrms`: ArWen's MRMS front door.
+//! `rw_mrms` — ArWen's MRMS front door.
 //!
 //! Lists, fetches and decodes archived MRMS gridded products from the
 //! anonymous `noaa-mrms-pds` bucket, and writes the observed field as a
@@ -15,8 +15,8 @@
 //! * **Two sentinels, and they mean opposite things.** Measured over the
 //!   whole 24.5 M-cell CONUS composite, `-999` covers 38.4 % of cells and
 //!   `-99` covers 52.8 %, with real data starting at -31.5 dBZ. `-999` is
-//!   *no radar coverage*: genuinely unobserved, and it belongs under the
-//!   validity mask. `-99` is *no echo*: an observation that the column was
+//!   *no radar coverage* — genuinely unobserved, and it belongs under the
+//!   validity mask. `-99` is *no echo* — an observation that the column was
 //!   below detection, which is the single most common true observation on
 //!   any day and the one that makes a fractions-skill score mean anything.
 //!   Masking it would delete half the CONUS grid, and with it every correct
@@ -96,7 +96,7 @@ const NO_ECHO_CEILING_DBZ: f64 = -90.0;
 /// staying inside the seam's [-40, 100] bound.
 const DEFAULT_NO_ECHO_DBZ: f64 = -35.0;
 /// What a masked cell is filled with. The scorer never reads under a false
-/// mask, but its contract requires the number to be finite anyway: a NaN a
+/// mask, but its contract requires the number to be finite anyway — a NaN a
 /// mask should have covered is the bug that refusal exists to catch.
 const MASKED_FILL_DBZ: f64 = -35.0;
 
@@ -583,7 +583,7 @@ impl Options {
     }
 }
 
-/// A prefix token is *data* (nothing branches on a particular product) but
+/// A prefix token is *data* — nothing branches on a particular product — but
 /// it is concatenated into an S3 prefix and, on the cache path, into a local
 /// directory name. A token carrying a separator or a parent reference would
 /// list somewhere else or write outside the cache, so it fails closed.

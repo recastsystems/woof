@@ -37,6 +37,23 @@ def load_geometry(static, capsule):
     return result
 
 
+def zero_negative_relhum(rh, xp=np):
+    """First-guess RH below zero read as zero, in place; returns how many values moved.
+
+    The device batch's copy of rw-mpas ``init::hinterp::zero_negative_relhum``, applied at the same point (after
+    the horizontal pass, before the surface pass and the vertical columns), so the identity gate against
+    ``rw_mpas_init`` holds. THE BREAKAGE IT PREVENTS (measured 30 Nov 2026, GFS 27 Nov 06Z): the profile fields'
+    sixteen-point stencil is not monotone and returns RH below zero beside air whose RH is 0, and the column chain
+    turns RH into water vapour as ``0.01 * rs * relhum``: 6,548 cell-levels of negative vapour (down to -0.16 g/kg)
+    in a 60 km global start. Values at or above zero, signed zeros and NaNs keep their exact bits.
+    """
+    negative = rh < 0
+    moved = int(negative.sum())
+    if moved:
+        rh[negative] = 0
+    return moved
+
+
 def monthly_weights(date):
     year,month,day=map(int,date[:10].split('-'))
     days=[calendar.monthrange(year,m)[1] for m in range(1,13)]
@@ -63,6 +80,7 @@ def physics_batch(kernels, fg, mesh, *, start_time, engine_root=None,
     cp=kernels.cp;started=time.monotonic()
     nb,nc,stride=fg['t'].shape;ne=fg['u'].shape[1];nz=mesh['nz'];nf=len(fg['vert_level']);ns=fg['st'].shape[-1]
     if not (2<=nf<=128 and 2<=nz<=128 and 1<=ns<=128):raise ValueError('unsupported column extent')
+    relhum_negative_zeroed=zero_negative_relhum(fg['rh'],cp)
     headers=[];hashes={}
     engine_root=engine_kernel_root() if engine_root is None else engine_root
     for name in ('glibc_flt32.cuh','glibc_trig_flt32.cuh'):
@@ -125,4 +143,5 @@ def physics_batch(kernels, fg, mesh, *, start_time, engine_root=None,
     computed.pop('rho_zz')
     cp.cuda.get_current_stream().synchronize()
     return computed,vertical,dict(seconds=time.monotonic()-started,math_headers=hashes,
+                                  relhum_negative_zeroed=relhum_negative_zeroed,
                                   soil_counts=counts.get().tolist(),hydrostatic_max=int(cp.max(iterations).get()))

@@ -119,11 +119,12 @@ class MpiHaloTransport:
             self.closed = True
 
 
-def round_sequence(config, species, *, regional=False):
+def round_sequence(config, species, *, regional=False, width=None):
     """Derive rounds from this run, including RK2 and arbitrary LES species.
 
     The dycore variant the suite table resolved (``config.dycore_variant``, dycore_variants) selects the round
-    law; a configuration without one runs MPAS-A v8.4.2's.
+    law; a configuration without one runs MPAS-A v8.4.2's.  ``width``: the limiter's species a pass the door chose
+    once for every rank (speed_words.choose_limiter_width, handed through the admission record); None: today's law.
     """
     law = _ROUND_LAWS.get(getattr(config, 'dycore_variant', None))
     if law is not None:
@@ -136,7 +137,7 @@ def round_sequence(config, species, *, regional=False):
         dynamics_splits=int(config.config_dynamics_split_steps))
     # GPUWM_HEX_LIMITER_BATCH widens this (speed_words); off: limiter_species_per_pass, as before.
     from ..speed_words import schedule_species_per_pass
-    width = schedule_species_per_pass(species)
+    width = schedule_species_per_pass(species, width)
     sequence = expected_round_sequence(
         dynamics_splits=int(config.config_dynamics_split_steps),
         acoustic_steps=tuple(stage.acoustic_steps for stage in schedule.stages),

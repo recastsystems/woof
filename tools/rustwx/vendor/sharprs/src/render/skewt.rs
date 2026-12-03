@@ -65,7 +65,7 @@ const STD_PRESSURES: &[f64] = &[
 const LABELED_PRESSURES: &[f64] = &[1000.0, 850.0, 700.0, 500.0, 300.0, 200.0, 100.0];
 
 // =========================================================================
-// Color palette (SHARPpy-inspired dark background): BRIGHTER
+// Color palette (SHARPpy-inspired dark background) — BRIGHTER
 // =========================================================================
 
 const COL_BG: [u8; 4] = [0, 0, 0, 255];
@@ -665,7 +665,7 @@ fn draw_isotherms(c: &mut Canvas, plot_w: f64, plot_h: f64) {
         let (x0, y0) = tp_to_screen(t as f64, P_BOT, plot_w, plot_h);
         let (x1, y1) = tp_to_screen(t as f64, P_TOP, plot_w, plot_h);
         if is_zero {
-            // Prominent 0C isotherm: thick and bright
+            // Prominent 0C isotherm — thick and bright
             c.draw_thick_line_aa(x0, y0, x1, y1, col, 3);
         } else {
             c.draw_line(x0 as i32, y0 as i32, x1 as i32, y1 as i32, col);
@@ -869,12 +869,12 @@ fn draw_cape_cin_fills(
         let (env_sx, _) = tp_to_screen(env_vt, pp, plot_w, plot_h);
         let yi = sy as i32;
         if pt > env_vt {
-            // CAPE, fill multiple rows for density
+            // CAPE — fill multiple rows for density
             for dy in -1..=1 {
                 c.fill_span(yi + dy, env_sx as i32, parcel_sx as i32, COL_CAPE_FILL);
             }
         } else {
-            // CIN, fill multiple rows for density
+            // CIN — fill multiple rows for density
             for dy in -1..=1 {
                 c.fill_span(yi + dy, parcel_sx as i32, env_sx as i32, COL_CIN_FILL);
             }
@@ -1098,7 +1098,7 @@ fn draw_level_labels(
     let dash_x0 = plot_right - 78.0;
     let dash_x1 = plot_right - 12.0;
 
-    // LCL, with dark background box, 2x scale
+    // LCL — with dark background box, 2x scale
     if sb_pcl.lclpres.is_finite() && sb_pcl.lclpres > P_TOP && sb_pcl.lclpres < P_BOT {
         let (_, y) = tp_to_screen(0.0, sb_pcl.lclpres, plot_w, plot_h);
         draw_text_with_bg_2x(
@@ -1114,7 +1114,7 @@ fn draw_level_labels(
         c.draw_thick_line_aa(dash_x0, y, dash_x1, y, COL_LCL_LABEL, 2);
     }
 
-    // LFC, with dark background box, 2x scale
+    // LFC — with dark background box, 2x scale
     if sb_pcl.lfcpres.is_finite() && sb_pcl.lfcpres > P_TOP && sb_pcl.lfcpres < P_BOT {
         let (_, y) = tp_to_screen(0.0, sb_pcl.lfcpres, plot_w, plot_h);
         draw_text_with_bg_2x(
@@ -1129,7 +1129,7 @@ fn draw_level_labels(
         c.draw_thick_line_aa(dash_x0, y, dash_x1, y, COL_LFC_LABEL, 2);
     }
 
-    // EL, with dark background box, 2x scale
+    // EL — with dark background box, 2x scale
     if sb_pcl.elpres.is_finite() && sb_pcl.elpres > P_TOP && sb_pcl.elpres < P_BOT {
         let (_, y) = tp_to_screen(0.0, sb_pcl.elpres, plot_w, plot_h);
         draw_text_with_bg_2x(

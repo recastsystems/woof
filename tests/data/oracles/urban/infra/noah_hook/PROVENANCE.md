@@ -4,10 +4,10 @@ WRF commit f52c197ed39d12e087d02c50f412d90d418f6186, tag v4.7.1.
 Compiler: GNU Fortran (Ubuntu 15.2.0-16ubuntu1) 15.2.0.
 Host: x86-64, CPU only. No GPU work was run.
 
-Build command, from the oracle build directory:
+Build command, from <scratch>/urban-hook:
 
 ```sh
-bash tools/urban_wrf471_oracle/build.sh /path/to/WRF /path/to/build > build.log 2>&1
+bash tools/urban_wrf471_oracle/build.sh <scratch>/urban-wrf471/WRF <scratch>/urban-hook/build > build.log 2>&1
 ```
 
 WRF sources were read only and passed build.sh's SHA-256 gate. Compilation

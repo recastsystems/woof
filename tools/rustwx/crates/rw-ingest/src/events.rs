@@ -85,7 +85,7 @@ pub enum IngestEvent {
 }
 
 /// The sink the bins use: print `Info` to stdout and `Warning` to stderr,
-/// verbatim, byte-identical to the historical inline prints. Stage events
+/// verbatim — byte-identical to the historical inline prints. Stage events
 /// are dropped (the bins print their own per-hour summary lines).
 pub fn print_event(event: IngestEvent) {
     match event {

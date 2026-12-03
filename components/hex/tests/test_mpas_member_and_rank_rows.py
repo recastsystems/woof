@@ -8,7 +8,7 @@ two-card run peaked 15.5 GB summed over both cards.
 """
 import pytest
 
-from woof.hex.device_admission import (MPAS_MEMBER_ROWS, MPAS_RANK_CARD_ROWS, CardProfile, admit_co_tenancy,
+from woof.hex.device_admission import (MPAS_MEMBER_ROWS, CardProfile, admit_co_tenancy,
                                       co_tenancy_limits, model_for_card, mpas_member_increment_bytes,
                                       mpas_rank_card_bytes, route_required_free_bytes)
 
@@ -68,21 +68,21 @@ def test_planner_and_admission_count_the_same_members():
 
 
 def test_a_rank_alone_on_its_card_is_priced_from_the_measured_row():
+    from woof.hex.mpasphys import rank_ledger
     model = model_for_card(PRO6000, "global", levels=55)
-    row = MPAS_RANK_CARD_ROWS[0]
-    fixed, per_column = row.terms_mib()
-    assert abs(fixed + per_column * row.cells - row.solo_peak_mib) < 1.0
-    assert abs(fixed + per_column * row.rank_cells - row.rank_peak_mib) < 1.0
-    member = route_required_free_bytes(21_445, model, route="mpas")
+    row = next(r for r in rank_ledger.table()["rows"] if "convection_permitting" in r["suites"])
+    (small_cells, small_peak), (big_cells, big_peak) = row["measured_points"]       # the two-card runs of 2026-11-06
+    assert (small_cells, small_peak, big_cells, big_peak) == (21_449, 7_972.0, 84_060, 14_812.0)
+    priced = rank_ledger.price_row(row, small_cells, 55)
+    assert priced["required_bytes"] == pytest.approx(small_peak * (1 << 20) * 1.10, rel=1e-9)
     new = mpas_rank_card_bytes(21_445, 55, model)
-    assert row.rank_peak_mib * (1 << 20) * 1.09 < new < 15_679_367_879 and new >= member   # the old ask: 15.68e9
-    # 60 km ranks: a rank holds more than one member of its columns, so the row raises the one-member price
-    big = MPAS_RANK_CARD_ROWS[1]
-    assert mpas_rank_card_bytes(big.rank_cells, 55, model) > big.rank_peak_mib * (1 << 20) * 1.09
-    # past every row (30 km halves) and on more levels: the one-member price raised by the measured ratio
-    for local, levels in ((330_000, 55), (21_445, 59)):
-        one = route_required_free_bytes(local, model, route="mpas")
-        assert one <= mpas_rank_card_bytes(local, levels, model) <= 1.3 * one
+    assert small_peak * (1 << 20) * 1.09 < new < 15_679_367_879         # the old ask: 15.68e9
+    # 60 km ranks: a rank holds more than one member of its columns
+    assert mpas_rank_card_bytes(big_cells, 55, model) > big_peak * (1 << 20) * 1.09
+    assert mpas_rank_card_bytes(big_cells, 55, model) > route_required_free_bytes(big_cells, model, route="mpas")
+    # past those rows (30 km halves) and on more levels the price comes from ranks measured at those sizes
+    assert mpas_rank_card_bytes(330_000, 55, model) > 1.2 * route_required_free_bytes(330_000, model, route="mpas")
+    assert mpas_rank_card_bytes(21_445, 59, model) >= new
 
 
 def test_two_card_admission_uses_the_rank_row_and_one_card_is_unchanged():
@@ -91,7 +91,7 @@ def test_two_card_admission_uses_the_rank_row_and_one_card_is_unchanged():
     basis = {}
     need = rank_requirements([21_445, 21_449], [0, 1], {0: PRO6000, 1: PRO6000}, 55, basis=basis)
     assert all(value < 24 * GB for value in need.values()) and need[0] < 15_679_367_879
-    assert basis[0]["method"].startswith("one rank per card")
+    assert basis[0]["method"] == "rank ledger" and basis[0]["ranks"] == 1
     assert rank_requirements([40_962], [0], {0: PRO6000}, 55)[0] == route_required_free_bytes(40_962, model,
                                                                                               route="mpas")
     # an oversubscribed split still asks its real number: 2 ranks of the 30 km mesh need more than 24 GB each

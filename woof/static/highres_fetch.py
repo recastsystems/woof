@@ -4,7 +4,7 @@ This module turns one model-domain footprint (plus the geogrid processing
 halo) into the concrete source artifacts :mod:`woof.static.highres`
 consumes: terrain tiles (USGS 3DEP, Copernicus DEM, SRTM), one land-cover
 raster (CGLC-MODIS-LCZ by default, or one Annual NLCD year), and SoilGrids
-v2 sand/silt/clay WCS windows.  It is deliberately footprint-parametric --
+v2 sand/silt/clay windows.  It is deliberately footprint-parametric --
 nothing in here knows about any particular case or place; every
 geographic number arrives from the caller's grid.
 
@@ -14,8 +14,10 @@ Contract:
   fetched as complete 1x1-degree GeoTIFF tiles, CGLC-MODIS-LCZ as its one
   global GeoTIFF (pinned by size, MD5 and SHA-256) and Annual NLCD as the
   complete published CONUS year bundle; none is ever range-subset from
-  the network.  SoilGrids is served by ISRIC's own WCS windowing service,
-  which is the pilot-proven route for that source.
+  the network.  SoilGrids is read from ISRIC's file server: each layer's
+  VRT (its tile index) is cached whole and only the rows of the tiles
+  the window covers are range-read; the WCS windowing service, the
+  pilot's route, stays as the second source (:data:`SOILGRIDS_SOURCES`).
 - Land-cover sources are table rows (:data:`LANDCOVER_SOURCES`): the
   fetch kind, the crosswalk into WRF's MODIS 21 categories, the water
   rule and the reference years are data, so another collection is a row,
@@ -51,6 +53,7 @@ import re
 import secrets
 import shutil
 import sys
+import threading
 import time
 import urllib.error
 import urllib.parse
@@ -145,6 +148,47 @@ SOILGRIDS_SCALE = 0.1
 #: The WCS delivers masked (water/ice/urban-core) pixels as 0 g/kg, which
 #: is not a physical soil composition; treat it as the nodata sentinel.
 SOILGRIDS_NODATA = 0.0
+#: SoilGrids v2 on ISRIC's file server: one GDAL VRT per layer over
+#: GeoTIFF tiles of at most 450 x 450 pixels on the same 250 m IGH grid
+#: (the rasters the WCS serves; CC-BY-4.0).  The VRT is the layer's tile
+#: index and is cached whole (about 5.9 MB a layer, once); the tiles are
+#: read with HTTP range requests for the window's rows only.
+SOILGRIDS_FILES_VRT_URL = ("https://files.isric.org/soilgrids/latest/data/"
+                           "{component}/{component}_{depth}_Q0.5.vrt")
+#: The file server's VRTs mark unmapped pixels -32768; the WCS wrote 0
+#: there.  Windows are written in the WCS convention, so a window from
+#: either source holds the same values (:data:`SOILGRIDS_NODATA`).
+SOILGRIDS_FILES_NODATA = -32768.0
+
+
+@dataclass(frozen=True)
+class SoilgridsSource:
+    """One place the SoilGrids windows are published, as a table row.
+
+    ``fetch`` is how it is read: ``vrt-ranges`` (a layer VRT, then HTTP
+    range reads of the tiles it names) or ``wcs-window`` (one WCS
+    GetCoverage per layer).  Both deliver the same native 250 m pixels of
+    the same rasters; the receipt names the row that answered.
+    """
+
+    source_id: str
+    fetch: str
+    url: str
+    label: str
+
+
+#: Asked in this order, per preparation.  The file server first: it is
+#: a plain static host, and since 2026-11-29 the WCS answers HTTP 400 to
+#: every request.  A row that refuses is not asked again for the other
+#: layers of the same preparation.
+SOILGRIDS_SOURCES: tuple[SoilgridsSource, ...] = (
+    SoilgridsSource("isric-files", "vrt-ranges", SOILGRIDS_FILES_VRT_URL,
+                    "ISRIC file server (layer VRT, ranged GeoTIFF tile "
+                    "reads)"),
+    SoilgridsSource("isric-wcs", "wcs-window", SOILGRIDS_WCS_URL,
+                    "ISRIC WCS (GetCoverage windows)"),
+)
+
 #: Fetch margin around the model footprint, metres on the IGH plane.
 _SOILGRIDS_MARGIN_M = 2000.0
 #: Snap WCS windows to whole kilometres so repeated preparations of the
@@ -768,9 +812,16 @@ def _staged_bytes(partial: Path) -> int:
         return 0
 
 
-def _default_urlopen(url: str, offset: int):
+def _default_urlopen(url: str, offset: int, length: int | None = None):
+    """GET ``url`` from ``offset`` to the end, or ``length`` bytes of it.
+
+    An injected opener is called the same way: ``(url, offset)`` for a
+    whole (resumable) file, ``(url, offset, length)`` for a range.
+    """
     request = urllib.request.Request(url)
-    if offset:
+    if length is not None:
+        request.add_header("Range", f"bytes={offset}-{offset + length - 1}")
+    elif offset:
         request.add_header("Range", f"bytes={offset}-")
     try:
         return urllib.request.urlopen(request, timeout=120)
@@ -779,7 +830,7 @@ def _default_urlopen(url: str, offset: int):
             # S3 buckets report absent keys as 403 without list permission;
             # both codes mean "this artifact is not published here".
             raise SourceAbsent(f"{url} -> HTTP {error.code}") from error
-        if error.code == 416 and offset:
+        if error.code == 416 and offset and length is None:
             match = re.fullmatch(r"bytes \*/(\d+)",
                                  error.headers.get("Content-Range", ""))
             if match and int(match.group(1)) == offset:
@@ -2001,25 +2052,397 @@ def _snap_window_m(x, y) -> tuple[float, float, float, float]:
     return x0, x1, y0, y1
 
 
-def fetch_soilgrids(bbox: FootprintBBox, cache_root: Path, *, urlopen=None
-                    ) -> dict[tuple[str, str], FetchedFile]:
-    """Fetch SoilGrids Q0.5 windows for every component x depth."""
-    x0, x1, y0, y1 = _soilgrids_window_m(bbox)
+class SoilgridsWindows(dict):
+    """``{(component, depth): FetchedFile}`` plus where each came from.
+
+    ``sources`` maps ``"component_depth"`` to the
+    :data:`SOILGRIDS_SOURCES` row that produced the window (``"cache"``
+    rows name the source recorded in the cached window's sidecar);
+    ``transfer`` is what moved over the network, per source;
+    ``refusals`` is what each source that did not answer said.
+    """
+
+    def __init__(self):
+        super().__init__()
+        self.sources: dict[str, str] = {}
+        self.transfer: dict[str, dict[str, int]] = {}
+        self.refusals: dict[str, str] = {}
+        self.indexes: dict[str, dict] = {}
+        self.index_files: dict[str, FetchedFile] = {}
+        self._lock = threading.Lock()
+
+    def moved(self, source_id: str, *, requests: int = 0,
+              bytes_: int = 0) -> None:
+        with self._lock:
+            row = self.transfer.setdefault(source_id,
+                                           {"requests": 0, "bytes": 0})
+            row["requests"] += int(requests)
+            row["bytes"] += int(bytes_)
+
+    @property
+    def bytes_moved(self) -> int:
+        return sum(row["bytes"] for row in self.transfer.values())
+
+    def receipt(self) -> dict[str, object]:
+        return {"sources": dict(sorted(self.sources.items())),
+                "transfer": {key: dict(value) for key, value
+                             in sorted(self.transfer.items())},
+                "refusals": dict(sorted(self.refusals.items())),
+                "layer_indexes": dict(sorted(self.indexes.items()))}
+
+
+def _soilgrids_source_of(url: str) -> str:
+    """The :data:`SOILGRIDS_SOURCES` row a recorded window URL names."""
+    host = urllib.parse.urlsplit(str(url)).netloc
+    for row in SOILGRIDS_SOURCES:
+        if urllib.parse.urlsplit(row.url).netloc == host:
+            return row.source_id
+    return host or "unknown"
+
+
+def _range_body(opener, url: str, offset: int, length: int
+                ) -> tuple[int, bytes, int]:
+    """One ranged GET: ``(offset, body, total length of the file)``.
+
+    A host that ignores ``Range`` and answers 200 delivers the whole
+    file, which is accepted as such (offset 0).  A 206 whose
+    ``Content-Range`` does not name exactly the delivered bytes is a
+    transport fault.
+    """
+    response = opener(url, offset, length)
+    status = int(getattr(response, "status", 200) or 200)
+    headers = getattr(response, "headers", {}) or {}
+    with response:
+        body = response.read()
+    if status == 200:
+        declared = _declared_length(response)
+        if declared is not None and declared != len(body):
+            raise http.client.IncompleteRead(body, declared - len(body))
+        return 0, body, len(body)
+    if status != 206:
+        raise http.client.HTTPException(
+            f"HTTP {status} to a range request for bytes {offset}+{length}")
+    match = re.fullmatch(r"bytes (\d+)-(\d+)/(\d+)",
+                         headers.get("Content-Range", "") or "")
+    if (match is None or int(match.group(1)) != offset
+            or int(match.group(2)) - offset + 1 != len(body)):
+        raise http.client.HTTPException(
+            f"invalid Content-Range {headers.get('Content-Range')!r} for "
+            f"{len(body)} bytes at offset {offset}")
+    return offset, body, int(match.group(3))
+
+
+def _range_get(opener, url: str, offset: int, length: int
+               ) -> tuple[int, bytes, int]:
+    """:func:`_range_body` under the shared transient-fault schedule
+    (the one :func:`fetch_file` keeps); a fault that outlasts it is
+    :class:`HighresFetchRefusal`, an absent file :class:`SourceAbsent`."""
+    waited_s = 0.0
+    name = urllib.parse.urlsplit(url).path.rsplit("/", 1)[-1]
+    for attempt in range(1, FETCH_ATTEMPTS + 1):
+        try:
+            return _range_body(opener, url, offset, length)
+        except SourceAbsent:
+            raise
+        except Exception as error:  # noqa: BLE001 - classified below
+            delay = fetch_endpoints.retry_delay(
+                error, attempt, wait_limit_s=FETCH_RETRY_WAIT_LIMIT_S)
+            if delay is None and not isinstance(error, _NETWORK_FAULTS):
+                raise
+            if delay is None or attempt == FETCH_ATTEMPTS:
+                host = urllib.parse.urlsplit(url).netloc or url
+                message = (f"[static.highres] could not read bytes "
+                           f"{offset}+{length} of {name} from {host}: "
+                           f"{_network_reason(error)}")
+                if attempt > 1:
+                    message += (f" (the last of {attempt} attempts, "
+                                f"{waited_s:g} s apart in total)")
+                raise HighresFetchRefusal(
+                    message, remedy=HIGHRES_FETCH_REMEDY) from error
+            print(f"[static.highres] {name} bytes {offset}+{length}: "
+                  f"{_network_reason(error)}; asking again in {delay:g} s "
+                  f"(attempt {attempt + 1} of {FETCH_ATTEMPTS})",
+                  file=sys.stderr, flush=True)
+            _sleep(delay)
+            waited_s += delay
+    raise AssertionError("unreachable")  # pragma: no cover
+
+
+#: Rounds of "what does the replica still lack" before a tile is called
+#: malformed: header, IFD, tag payloads, blocks.
+_RANGED_ROUNDS = 6
+
+
+def _ranged_replica(bridge, opener, url: str, replica: Path,
+                    src_window) -> tuple[int, int]:
+    """Make ``replica`` a partial copy of the remote GeoTIFF ``url``
+    holding every byte a read of ``src_window`` needs; return
+    ``(requests, bytes)`` moved.  The Rust reader decides which bytes
+    (``tiff-ranged-missing``); this driver only moves them."""
+    present: list[list[int]] = []
+    total: int | None = None
+    requests = moved = 0
+    replica.parent.mkdir(parents=True, exist_ok=True)
+    replica.write_bytes(b"")
+    for _ in range(_RANGED_ROUNDS):
+        ask = {"kind": "tiff-ranged-missing", "source": str(replica),
+               "present": present, "window": list(src_window)}
+        if total is not None:
+            ask["file_len"] = total
+        missing = bridge.highres_derive_window(ask)["missing"]
+        if not missing:
+            return requests, moved
+        for offset, length in missing:
+            start, body, size = _range_get(opener, url, int(offset),
+                                           int(length))
+            requests += 1
+            moved += len(body)
+            if total is None:
+                total = size
+                with replica.open("r+b") as stream:
+                    stream.truncate(total)
+            elif size != total:
+                raise http.client.HTTPException(
+                    f"{url} changed length mid-read ({total} -> {size} "
+                    "bytes)")
+            with replica.open("r+b") as stream:
+                stream.seek(start)
+                stream.write(body)
+            present.append([start, len(body)])
+    raise ValueError(f"{url}: the replica still lacked bytes after "
+                     f"{_RANGED_ROUNDS} rounds of range reads")
+
+
+def _soilgrids_index(source: SoilgridsSource, component: str, depth: str,
+                     cache: Path, *, urlopen, windows: SoilgridsWindows
+                     ) -> FetchedFile:
+    """One layer's VRT (its tile index), fetched whole and cached once."""
+    layer = f"{component}_{depth}"
+    index = windows.index_files.get(layer)
+    if index is None:
+        vrt_url = source.url.format(component=component, depth=depth)
+        index = fetch_file(vrt_url, cache / "vrt" / Path(
+            urllib.parse.urlsplit(vrt_url).path).name, urlopen=urlopen)
+        windows.index_files[layer] = index
+        if not index.cache_hit:
+            windows.moved(source.source_id, requests=1, bytes_=index.bytes)
+        windows.indexes[layer] = index.receipt()
+    return index
+
+
+def _prefetch_soilgrids_indexes(source: SoilgridsSource, layers, cache: Path,
+                                *, urlopen, windows: SoilgridsWindows) -> None:
+    """The layers' VRTs side by side (about 5.9 MB each, once per cache):
+    fetched one after another they were most of a first preparation's soil
+    time.  A layer whose VRT fails here is asked again, and refused with
+    its own words, by the layer's own fetch."""
+    def one(layer):
+        component, depth = layer
+        try:
+            _soilgrids_index(source, component, depth, cache,
+                             urlopen=urlopen, windows=windows)
+        except (HighresFetchRefusal, SourceAbsent, ValueError,
+                http.client.HTTPException):
+            pass
+
+    layers = list(layers)
+    if not layers:
+        return
+    with ThreadPoolExecutor(min(8, len(layers)),
+                            thread_name_prefix="soil-index") as pool:
+        list(pool.map(one, layers))
+
+
+def _soilgrids_files_window(source: SoilgridsSource, component: str,
+                            depth: str, window_m, path: Path,
+                            cache: Path, *, urlopen, windows: SoilgridsWindows
+                            ) -> FetchedFile:
+    """One layer's window from the file server (``vrt-ranges`` rows).
+
+    The VRT is fetched whole and cached; which tiles paint the window,
+    which bytes of each tile the window's rows need, and the painting
+    of the window itself run in the Rust static-fields library.  The
+    window is written on the WCS window's grid (origin at the window
+    corner, native 250 m pixels) with unmapped pixels as
+    :data:`SOILGRIDS_NODATA`, so it holds the values the WCS delivered.
+    Without the library the pure-Python body reads the same VRT through
+    GDAL's ``/vsicurl/`` (reported as a workaround).
+    """
+    x0, x1, y0, y1 = window_m
+    vrt_url = source.url.format(component=component, depth=depth)
+    index = _soilgrids_index(source, component, depth, cache,
+                             urlopen=urlopen, windows=windows)
+    record_url = f"{vrt_url}#window=x{x0:.0f}_{x1:.0f}_y{y0:.0f}_{y1:.0f}"
+    opener = _default_urlopen if urlopen is None else urlopen
+    bridge = _static_rust("SoilGrids file-server window")
+    with _derivation_writer(path) as partial:
+        cached = _read_sidecar(path)
+        if cached is not None:
+            return FetchedFile(
+                path=path, url=str(cached.get("url", record_url)),
+                sha256=cached["sha256"], bytes=int(cached["bytes"]),
+                fetched_utc=str(cached.get("fetched_utc", "")),
+                cache_hit=True)
+        if bridge is None:
+            _soilgrids_files_window_python(vrt_url, window_m, partial)
+            return _publish_partial(partial, path, url=record_url)
+        plan = bridge.highres_derive_window({
+            "kind": "vrt-plan", "source": str(index.path),
+            "window_m": [x0, x1, y0, y1]})
+        base = vrt_url.rsplit("/", 1)[0] + "/"
+        staging = partial.with_name(partial.name + ".tiles")
+        try:
+            def one(numbered):
+                number, read = numbered
+                url = (urllib.parse.urljoin(base, read["file"])
+                       if read.get("relative", True) else read["file"])
+                replica = staging / f"{number:04d}.tif"
+                requests, moved = _ranged_replica(
+                    bridge, opener, url, replica, read["src_window"])
+                return read["file"], replica, requests, moved
+
+            reads = list(enumerate(plan["reads"]))
+            workers = max(1, min(int(TILE_FETCH_WORKERS), len(reads)))
+            with ThreadPoolExecutor(workers,
+                                    thread_name_prefix="soil-ranges") as pool:
+                results = list(pool.map(one, reads))
+            replicas = {}
+            for name, replica, requests, moved in results:
+                replicas[name] = str(replica)
+                windows.moved(source.source_id, requests=requests,
+                              bytes_=moved)
+            bridge.highres_derive_window({
+                "kind": "vrt-window", "source": str(index.path),
+                "window_m": [x0, x1, y0, y1], "replicas": replicas,
+                "nodata_as": SOILGRIDS_NODATA, "out_path": str(partial)})
+            return _publish_partial(partial, path, url=record_url)
+        finally:
+            shutil.rmtree(staging, ignore_errors=True)
+
+
+def _soilgrids_files_window_python(vrt_url: str, window_m, out_path: Path
+                                   ) -> None:
+    """The parity reference and reported fallback: GDAL reads the same
+    VRT over ``/vsicurl/`` (its own range reads) and the window is
+    written in the WCS convention."""
+    try:
+        import rasterio
+        from rasterio.transform import from_origin
+        from rasterio.windows import Window
+    except ImportError as exc:  # pragma: no cover - exercised without extra
+        raise RuntimeError(geog_unavailable_detail()) from exc
+    x0, x1, y0, y1 = window_m
+    with rasterio.open("/vsicurl/" + vrt_url) as source:
+        transform = source.transform
+        window = Window(round((x0 - transform.c) / transform.a),
+                        round((y1 - transform.f) / transform.e),
+                        round((x1 - x0) / transform.a),
+                        round((y1 - y0) / -transform.e))
+        nodata = (source.nodata if source.nodata is not None
+                  else SOILGRIDS_FILES_NODATA)
+        values = source.read(1, window=window, boundless=True,
+                             fill_value=nodata)
+    values = np.where(values == nodata, SOILGRIDS_NODATA, values).astype(
+        np.int16)
+    with rasterio.open(
+            out_path, "w", driver="GTiff", height=values.shape[0],
+            width=values.shape[1], count=1, dtype="int16",
+            transform=from_origin(x0, y1, transform.a, -transform.e),
+            compress="deflate", predictor=2, tiled=True) as target:
+        target.write(values, 1)
+
+
+def _soilgrids_wcs_window(source: SoilgridsSource, component: str,
+                          depth: str, window_m, path: Path, cache: Path, *,
+                          urlopen, windows: SoilgridsWindows) -> FetchedFile:
+    """One layer's window from the WCS (``wcs-window`` rows)."""
+    x0, x1, y0, y1 = window_m
+    url = source.url.format(component=component, depth=depth,
+                            x0=x0, x1=x1, y0=y0, y1=y1)
+    item = fetch_file(url, path, urlopen=urlopen)
+    if not item.cache_hit:
+        windows.moved(source.source_id, requests=1, bytes_=item.bytes)
+    return item
+
+
+_SOILGRIDS_FETCHERS = {"vrt-ranges": _soilgrids_files_window,
+                       "wcs-window": _soilgrids_wcs_window}
+
+
+def fetch_soilgrids(bbox: FootprintBBox, cache_root: Path, *, urlopen=None,
+                    sources: tuple[SoilgridsSource, ...] | None = None
+                    ) -> SoilgridsWindows:
+    """Fetch SoilGrids Q0.5 windows for every component x depth.
+
+    Each window is the snapped IGH window of :func:`_soilgrids_window_m`
+    at native 250 m, cached under one name whichever source produced it
+    (a window cached from the WCS before is the same pixels).  The rows
+    of ``sources`` (:data:`SOILGRIDS_SOURCES`) are asked in order; one
+    that refuses is not asked again in this call.  When every row
+    refuses a layer, the refusal names each row and what it answered: a
+    :class:`CoverageError` when every row reported the file absent, else
+    :class:`HighresFetchRefusal`.  There is no fall-back to the
+    30-arc-second soil here.
+    """
+    rows = SOILGRIDS_SOURCES if sources is None else tuple(sources)
+    window_m = _soilgrids_window_m(bbox)
+    x0, x1, y0, y1 = window_m
     key = f"x{x0:.0f}_{x1:.0f}_y{y0:.0f}_{y1:.0f}"
     cache = Path(cache_root) / "soilgrids_v2"
-    out: dict[tuple[str, str], FetchedFile] = {}
+    out = SoilgridsWindows()
+    refused: dict[str, str] = {}
+    uncached = [(component, depth) for component in SOILGRIDS_COMPONENTS
+                for depth in SOILGRIDS_DEPTHS
+                if _cache_hit(cache / f"{component}_{depth}_Q0.5_{key}.tif",
+                              "") is None]
+    if uncached and rows and rows[0].fetch == "vrt-ranges":
+        _prefetch_soilgrids_indexes(rows[0], uncached, cache,
+                                    urlopen=urlopen, windows=out)
     for component in SOILGRIDS_COMPONENTS:
         for depth in SOILGRIDS_DEPTHS:
-            url = SOILGRIDS_WCS_URL.format(
-                component=component, depth=depth, x0=x0, x1=x1, y0=y0, y1=y1)
-            name = f"{component}_{depth}_Q0.5_{key}.tif"
-            try:
-                out[(component, depth)] = fetch_file(
-                    url, cache / name, urlopen=urlopen)
-            except SourceAbsent as error:
-                raise CoverageError(
-                    f"SoilGrids WCS refused {component} {depth} for window "
-                    f"{key}: {error}") from error
+            layer = f"{component}_{depth}"
+            path = cache / f"{component}_{depth}_Q0.5_{key}.tif"
+            hit = _cache_hit(path, "")
+            if hit is not None:
+                out[(component, depth)] = hit
+                out.sources[layer] = _soilgrids_source_of(hit.url)
+                continue
+            answers: list[tuple[SoilgridsSource, str, bool]] = []
+            for row in rows:
+                if row.source_id in refused:
+                    answers.append((row, refused[row.source_id]
+                                    + " (not asked again)", False))
+                    continue
+                fetcher = _SOILGRIDS_FETCHERS[row.fetch]
+                try:
+                    item = fetcher(row, component, depth, window_m, path,
+                                   cache, urlopen=urlopen, windows=out)
+                except SourceAbsent as error:
+                    answers.append((row, f"absent ({error})", True))
+                    continue
+                except (HighresFetchRefusal, ValueError,
+                        http.client.HTTPException) as error:
+                    text = (f"{type(error).__name__}: {error}"
+                            if not isinstance(error, HighresFetchRefusal)
+                            else str(error))
+                    refused[row.source_id] = (f"refused {layer}: {text}")
+                    out.refusals[row.source_id] = refused[row.source_id]
+                    answers.append((row, text, False))
+                    continue
+                out[(component, depth)] = item
+                out.sources[layer] = row.source_id
+                break
+            else:
+                said = "; ".join(
+                    f"{row.source_id} ({urllib.parse.urlsplit(row.url).netloc}"
+                    f"): {text}" for row, text, _ in answers)
+                message = (f"SoilGrids {component} {depth} Q0.5 for window "
+                           f"{key}: every source refused -- {said}")
+                if answers and all(absent for _, _, absent in answers):
+                    raise CoverageError(message)
+                raise HighresFetchRefusal(
+                    "[static.highres] " + message,
+                    remedy=HIGHRES_FETCH_REMEDY, folders=(cache,))
     return out
 
 
@@ -2323,7 +2746,9 @@ __all__ = [
     "CoverageError", "FETCH_ATTEMPTS", "FetchedFile", "FootprintBBox",
     "HIGHRES_FETCH_REMEDY", "HighresFetchRefusal", "LANDCOVER_SOURCES",
     "SOILGRIDS_COMPONENTS", "SOILGRIDS_CRS", "SOILGRIDS_DEPTHS",
-    "SOILGRIDS_NODATA", "SOILGRIDS_SCALE", "SRTM_GL1_LICENSE",
+    "SOILGRIDS_FILES_NODATA", "SOILGRIDS_FILES_VRT_URL", "SOILGRIDS_NODATA",
+    "SOILGRIDS_SCALE", "SOILGRIDS_SOURCES", "SoilgridsSource",
+    "SoilgridsWindows", "SRTM_GL1_LICENSE",
     "SRTM_GL1_ATTRIBUTION", "SRTM_GL1_NODATA", "SRTM_GL1_SOURCE_URL",
     "SRTM_GL1_STEP_DEG", "SRTM_GL1_TILE_URL", "SRTM_GL1_VERTICAL_DATUM",
     "SourceAbsent", "SourceCoverage",

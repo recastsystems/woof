@@ -1,0 +1,26 @@
+{
+  "source": "gpuwm/core/kernels/cu_radiation.cu",
+  "source_sha256": "0630c215160821086750fb958907e6dacbc5d9b12e492484d106befd75e0ae95",
+  "scalar_type": "float",
+  "kernels": [
+    {
+      "name": "cu_radiation_merge",
+      "tl_name": "cu_radiation_merge_tl",
+      "ad_name": "cu_radiation_merge_ad",
+      "args": [
+        {"name": "n", "type": "long", "role": "passive_scalar"},
+        {"name": "mode", "type": "int", "role": "passive_scalar"},
+        {"name": "fqc", "type": "int", "role": "passive_scalar"},
+        {"name": "fqi", "type": "int", "role": "passive_scalar"},
+        {"name": "qc_cu", "type": "float", "role": "in", "array_id": 0},
+        {"name": "qi_cu", "type": "float", "role": "in", "array_id": 1},
+        {"name": "deep", "type": "float", "role": "in", "array_id": 2},
+        {"name": "shallow", "type": "float", "role": "in", "array_id": 3},
+        {"name": "qc", "type": "float", "role": "inout", "array_id": 4},
+        {"name": "qi", "type": "float", "role": "inout", "array_id": 5},
+        {"name": "fraction", "type": "float", "role": "inout", "array_id": 6},
+        {"name": "cu_fraction", "type": "float", "role": "out"}
+      ]
+    }
+  ]
+}

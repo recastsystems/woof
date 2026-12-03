@@ -1,5 +1,5 @@
 // Seeded from the project hdf5-reader checksum implementation.
-/// Jenkins lookup3 `hashlittle2`: used by HDF5 for superblock v2/v3 checksums,
+/// Jenkins lookup3 `hashlittle2` — used by HDF5 for superblock v2/v3 checksums,
 /// object header v2 checksums, and B-tree v2 checksums.
 ///
 /// This is a direct translation of Bob Jenkins' lookup3.c `hashlittle2`.
@@ -17,7 +17,7 @@ pub fn jenkins_lookup3(data: &[u8]) -> u32 {
     // Process 12-byte chunks.
     // Note: the C code uses `while (length > 12)`, leaving the last 0–12
     // bytes for the switch/final path.  Using `<` (not `<=`) matches that
-    // behaviour, otherwise an input whose length is an exact multiple of
+    // behaviour — otherwise an input whose length is an exact multiple of
     // 12 would incorrectly run the last chunk through mix() instead of
     // the add-then-final path.
     while offset + 12 < len {

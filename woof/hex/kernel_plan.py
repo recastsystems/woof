@@ -645,6 +645,14 @@ def _workers() -> int:
         cores = len(os.sched_getaffinity(0))
     except (AttributeError, OSError):
         cores = os.cpu_count() or 1
+    # A container's CPU quota does not show in affinity (woof.hex.cpu_budget: a box listing 256 CPUs whose
+    # quota granted 61): without it the pool spawned one compiler process per LISTED core, each importing the
+    # compiler, on the few cores the quota allowed.  Compiles are independent, so the count changes nothing
+    # that is compiled.
+    from .cpu_budget import cgroup_cpus
+    quota = cgroup_cpus() if sys.platform.startswith("linux") else None
+    if quota:
+        cores = min(cores, quota)
     limit = os.environ.get(WORKERS_ENVIRONMENT, "").strip()
     if limit.isdigit() and int(limit) > 0:
         cores = min(cores, int(limit))

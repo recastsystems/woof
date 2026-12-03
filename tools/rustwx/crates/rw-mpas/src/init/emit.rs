@@ -1,14 +1,14 @@
 //! Writing the CDF-5 initial-conditions file.
 //!
 //! ## Schema by example, values by computation
-//! The container's shape: its seventeen dimensions, its 110 float, 21 int and
-//! 3 char variables and their attributes: is read from the capsule and
+//! The container's shape — its seventeen dimensions, its 110 float, 21 int and
+//! 3 char variables and their attributes — is read from the capsule and
 //! re-emitted; native Thompson package activation can add nifa/nwfa. What each variable *holds* is then one of exactly
 //! two things, and the receipt says which for every single one:
 //!
-//! * **computed**: this port produced the numbers, and they are what the
+//! * **computed** — this port produced the numbers, and they are what the
 //!   validation compares;
-//! * **carried**: the value came from the capsule untouched.  Statics,
+//! * **carried** — the value came from the capsule untouched.  Statics,
 //!   mesh geometry and the vertical metrics are carried by design this wave
 //!   (see [`crate::init::capsule`]); a delta of exactly zero on a carried
 //!   variable is therefore *not* evidence of anything and is labelled so

@@ -489,7 +489,7 @@ fn nc4_words(nc: &Nc4File, name: &str, ti: usize) -> Res<Words> {
 /// [`nc4_words`] promoted to f64 on every core (the point soundings' whole slices).
 fn nc4_time_slice(nc: &Nc4File, name: &str, ti: usize) -> Res<Vec<f64>> {
     Ok(match nc4_words(nc, name, ti)? {
-        Words::F32(w) => w.par_iter().map(|&v| f64::from(v)).collect(),
+        Words::F32(w) => w.par_iter().with_min_len(crate::CELLS_PER_TASK).map(|&v| f64::from(v)).collect(),
         Words::F64(w) => w,
     })
 }

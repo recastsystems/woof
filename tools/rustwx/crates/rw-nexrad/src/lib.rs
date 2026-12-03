@@ -3,10 +3,10 @@
 //! `rw_nexrad` began as a bin-only crate, and two of its modules turned out
 //! to be about *archives* rather than about radar:
 //!
-//! * [`s3`] is an anonymous-S3 client: `ListObjectsV2` over a hardened,
+//! * [`s3`] is an anonymous-S3 client — `ListObjectsV2` over a hardened,
 //!   schema-checked XML reader, a content-addressed download cache, SHA-256
 //!   receipts, and RFC-3339 time parsing. Nothing in it knows what a sweep is.
-//! * [`pack`] carries the `.rwg`-derived container discipline: an 8-byte
+//! * [`pack`] carries the `.rwg`-derived container discipline — an 8-byte
 //!   magic, a `u32` version, a length-prefixed JSON metadata block, and one
 //!   contiguous little-endian payload a Python reader takes with
 //!   `numpy.frombuffer`.
@@ -16,7 +16,7 @@
 //! XML reader in particular was hardened over a nine-round fix-then-attack
 //! audit; a parallel implementation would re-earn those bugs rather than
 //! inherit the fixes. So the modules become public and the binary consumes
-//! them exactly as it did when they were private: `main.rs` swapped four
+//! them exactly as it did when they were private — `main.rs` swapped four
 //! `mod` lines for one `use`, and no item moved, changed signature, or
 //! changed behavior.
 //!

@@ -1,0 +1,195 @@
+{
+  "engine_sources_sha256": {
+    "gfs_physcons.cuh": "fcdecf5a266c9f84b364599e6d6025be48f2b95f664f0b915cd1688e9ac3c461",
+    "glibc_flt32.cuh": "a8676c8fe5c52073cdb730bb615f71e728ae8e5f1497a74f543476c4aa94e4cb",
+    "glibc_flt64.cuh": "a14aff39d4acc74d9c782726d17d0bf7ef726c40235ddeb86d6a1a0bd7c4fcb8",
+    "satmedmf.cu": "6c488734db1f2d937285311f49c95fc50ee40deab771acf0a507e0b2a25ebda4",
+    "satmedmf_column.cuh": "67cbf35ff3d5f0f5f5498b98c5f38a81addcccff9afc0c28b2b2dbefd0faffbf",
+    "satmedmf_column_gfsv17.cuh": "0cffd4233af593ca6de55126a3d5505003be4edeee6f866e590c4953304eb797"
+  },
+  "engine_version_at_generation": "3.0.8",
+  "generator": "hexcore.ad.livetape.generate",
+  "notice": "Derivative kernels generated from woof's transcription of the CCPP scale-aware TKE moist EDMF\n(satmedmfvdifq, ccpp-physics, Apache-2.0) and woof's maths headers. The engine source text is\nincluded below with its own notices (Apache-2.0; Arm optimized-routines and CORE-MATH under MIT),\nunchanged except that each `double` of the column source is replaced by the derivative type.",
+  "schema": "gpuwm-hex.livetape-kernels/v1",
+  "templates_sha256": {
+    "satmedmf_column_ad_entry.cuh": "023d5610155118f0bd8607ba7bd2730a7ceb0c318523826f619cc892b174c1c6",
+    "satmedmf_column_ad_vocab.cuh": "739f020a7e5c2f68237bb3f1fdfa3bf3d08a5fb96a4abc64e31cc50b5b157334",
+    "satmedmf_column_tl_entry.cuh": "cc2fae545663b276a05b5cba8f0aa1527b0937041dbb10052d7ddc69779e55f5",
+    "satmedmf_column_tl_vocab.cuh": "0870345ec301753f79e1aea0565776a58b6aa340869c3fb19e74f1b14190ede5",
+    "satmedmf_exner.cuh": "29938841eb329089016d49bb78fee042afb30537cd1506479e9ed0f92cede28d",
+    "satmedmf_gfsv17_tempo_column_ad_entry.cuh": "e8e99f656c58b71b4ef5f17d87ffbafa9ea2aba991fb80243dda38423292c04b",
+    "satmedmf_gfsv17_tempo_column_ad_vocab.cuh": "df5dea7e9855614231ddf5ae12861be59691bbb19822814766c96dd67c5e5e03",
+    "satmedmf_gfsv17_tempo_column_tl_entry.cuh": "ab48eb35ed619183b5a6a5db1893e9fab0ffccd4dfb5cd518bbd48998eca6077"
+  },
+  "units": {
+    "satmedmf_column_ad": {
+      "engine_sources": [
+        "glibc_flt32.cuh",
+        "glibc_flt64.cuh",
+        "gfs_physcons.cuh",
+        "satmedmf_column.cuh"
+      ],
+      "file": "kernels/satmedmf_column_ad.cu",
+      "kernels": [
+        "satmedmf_column_ad"
+      ],
+      "sha256": "810c388a7e4fb11228839496677ff70741d239049968468ce1b354f47cf9b31b",
+      "templates": [
+        "satmedmf_column_ad_vocab.cuh",
+        "satmedmf_column_ad_entry.cuh"
+      ]
+    },
+    "satmedmf_column_tl": {
+      "engine_sources": [
+        "glibc_flt32.cuh",
+        "glibc_flt64.cuh",
+        "gfs_physcons.cuh",
+        "satmedmf_column.cuh"
+      ],
+      "file": "kernels/satmedmf_column_tl.cu",
+      "kernels": [
+        "satmedmf_column_tl"
+      ],
+      "sha256": "cf9d678eb2eaa78fae52d793f6adb4b2612de2605d1b535eddefd5eb5e92d9b4",
+      "templates": [
+        "satmedmf_column_tl_vocab.cuh",
+        "satmedmf_column_tl_entry.cuh"
+      ]
+    },
+    "satmedmf_exner": {
+      "engine_sources": [
+        "glibc_flt32.cuh",
+        "glibc_flt64.cuh",
+        "gfs_physcons.cuh"
+      ],
+      "file": "kernels/satmedmf_exner.cu",
+      "kernels": [
+        "satmedmf_exner_tl",
+        "satmedmf_exner_ad"
+      ],
+      "sha256": "389bdfb69c9a6380270c98ef68612bbebbfb6314c049360941a1ea0e8b575d42",
+      "templates": [
+        "satmedmf_exner.cuh"
+      ]
+    },
+    "satmedmf_gfsv17_tempo_column_ad": {
+      "column_transform": "exact_opt_ad",
+      "engine_sources": [
+        "glibc_flt32.cuh",
+        "glibc_flt64.cuh",
+        "gfs_physcons.cuh",
+        "satmedmf_column_gfsv17.cuh"
+      ],
+      "file": "kernels/satmedmf_gfsv17_tempo_column_ad.cu",
+      "forward_unit": "satmedmf_gfsv17_tempo",
+      "forward_unit_text_sha256": "eb266ec61a8d6a27be4e2e1758b2adef3ff36070ba56755587658a836dbf805a",
+      "kernels": [
+        "satmedmf_gfsv17_tempo_column_ad"
+      ],
+      "sha256": "73b3bbd87bb112464e7c44517bbca0da99930dc443300e7c66f4953dc77a5c6d",
+      "templates": [
+        "satmedmf_gfsv17_tempo_column_ad_vocab.cuh",
+        "satmedmf_gfsv17_tempo_column_ad_entry.cuh"
+      ]
+    },
+    "satmedmf_gfsv17_tempo_column_tl": {
+      "engine_sources": [
+        "glibc_flt32.cuh",
+        "glibc_flt64.cuh",
+        "gfs_physcons.cuh",
+        "satmedmf_column_gfsv17.cuh"
+      ],
+      "file": "kernels/satmedmf_gfsv17_tempo_column_tl.cu",
+      "forward_unit": "satmedmf_gfsv17_tempo",
+      "forward_unit_text_sha256": "eb266ec61a8d6a27be4e2e1758b2adef3ff36070ba56755587658a836dbf805a",
+      "kernels": [
+        "satmedmf_gfsv17_tempo_column_tl"
+      ],
+      "sha256": "3e2b28737ca76d7e58f0ae5c7d74cc6e536530f6010c7e0d7069d4fe96ac5d5e",
+      "templates": [
+        "satmedmf_column_tl_vocab.cuh",
+        "satmedmf_gfsv17_tempo_column_tl_entry.cuh"
+      ]
+    },
+    "satmedmf_gfsv17_tempo_held_massflux_column_ad": {
+      "column_transform": "held_massflux_opt_ad",
+      "engine_sources": [
+        "glibc_flt32.cuh",
+        "glibc_flt64.cuh",
+        "gfs_physcons.cuh",
+        "satmedmf_column_gfsv17.cuh"
+      ],
+      "file": "kernels/satmedmf_gfsv17_tempo_held_massflux_column_ad.cu",
+      "forward_unit": "satmedmf_gfsv17_tempo",
+      "forward_unit_text_sha256": "eb266ec61a8d6a27be4e2e1758b2adef3ff36070ba56755587658a836dbf805a",
+      "kernels": [
+        "satmedmf_gfsv17_tempo_held_massflux_column_ad"
+      ],
+      "sha256": "8fa4abe6add11166b102c577306c5d88976a91573e792c240b23c817cd1300c9",
+      "templates": [
+        "satmedmf_gfsv17_tempo_column_ad_vocab.cuh",
+        "satmedmf_gfsv17_tempo_column_ad_entry.cuh"
+      ]
+    },
+    "satmedmf_gfsv17_tempo_held_massflux_column_tl": {
+      "column_transform": "held_massflux",
+      "engine_sources": [
+        "glibc_flt32.cuh",
+        "glibc_flt64.cuh",
+        "gfs_physcons.cuh",
+        "satmedmf_column_gfsv17.cuh"
+      ],
+      "file": "kernels/satmedmf_gfsv17_tempo_held_massflux_column_tl.cu",
+      "forward_unit": "satmedmf_gfsv17_tempo",
+      "forward_unit_text_sha256": "eb266ec61a8d6a27be4e2e1758b2adef3ff36070ba56755587658a836dbf805a",
+      "kernels": [
+        "satmedmf_gfsv17_tempo_held_massflux_column_tl"
+      ],
+      "sha256": "36b6d9915a4a50eb96684b39eae21f1aab057916b33d0440c4e1191cf7a09da4",
+      "templates": [
+        "satmedmf_column_tl_vocab.cuh",
+        "satmedmf_gfsv17_tempo_column_tl_entry.cuh"
+      ]
+    },
+    "satmedmf_gfsv17_tempo_heldk_column_ad": {
+      "column_transform": "held_diffusivity_opt_ad",
+      "engine_sources": [
+        "glibc_flt32.cuh",
+        "glibc_flt64.cuh",
+        "gfs_physcons.cuh",
+        "satmedmf_column_gfsv17.cuh"
+      ],
+      "file": "kernels/satmedmf_gfsv17_tempo_heldk_column_ad.cu",
+      "forward_unit": "satmedmf_gfsv17_tempo",
+      "forward_unit_text_sha256": "eb266ec61a8d6a27be4e2e1758b2adef3ff36070ba56755587658a836dbf805a",
+      "kernels": [
+        "satmedmf_gfsv17_tempo_heldk_column_ad"
+      ],
+      "sha256": "39ba8236fa3eda3b19590678c1dc2d86930e6175baac10710b75991c943afb6f",
+      "templates": [
+        "satmedmf_gfsv17_tempo_column_ad_vocab.cuh",
+        "satmedmf_gfsv17_tempo_column_ad_entry.cuh"
+      ]
+    },
+    "satmedmf_gfsv17_tempo_heldk_column_tl": {
+      "column_transform": "held_diffusivity",
+      "engine_sources": [
+        "glibc_flt32.cuh",
+        "glibc_flt64.cuh",
+        "gfs_physcons.cuh",
+        "satmedmf_column_gfsv17.cuh"
+      ],
+      "file": "kernels/satmedmf_gfsv17_tempo_heldk_column_tl.cu",
+      "forward_unit": "satmedmf_gfsv17_tempo",
+      "forward_unit_text_sha256": "eb266ec61a8d6a27be4e2e1758b2adef3ff36070ba56755587658a836dbf805a",
+      "kernels": [
+        "satmedmf_gfsv17_tempo_heldk_column_tl"
+      ],
+      "sha256": "236364b2bbb342baf8b68d32545a05826e2e912dce84c4235337ff1e88743c5f",
+      "templates": [
+        "satmedmf_column_tl_vocab.cuh",
+        "satmedmf_gfsv17_tempo_column_tl_entry.cuh"
+      ]
+    }
+  }
+}

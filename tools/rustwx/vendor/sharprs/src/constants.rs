@@ -55,13 +55,13 @@ pub const EPSILON: f64 = 0.62197;
 // Haines Index elevation regime flags
 // ---------------------------------------------------------------------------
 
-/// Haines Index: low elevation regime.
+/// Haines Index — low elevation regime.
 pub const HAINES_LOW: u8 = 0;
 
-/// Haines Index: mid elevation regime.
+/// Haines Index — mid elevation regime.
 pub const HAINES_MID: u8 = 1;
 
-/// Haines Index: high elevation regime.
+/// Haines Index — high elevation regime.
 pub const HAINES_HIGH: u8 = 2;
 
 // ---------------------------------------------------------------------------

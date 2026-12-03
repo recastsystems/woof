@@ -38,6 +38,22 @@ def validate_settings(c):
                 "obs_sfcfact", "obs_sfcfacr", "obs_twindo", "obs_rinxy", "obs_dpsmx"):
         if not math.isfinite(getattr(c, key)) or getattr(c, key) < 0:
             raise ValueError(f"{key} must be finite and nonnegative")
+    # WRF v4.7.1 reads these only to print its observation diagnostics
+    # (obs_ipf_*, obs_npfi, obs_prt_*), or not at all (obs_rinsig reaches
+    # only a printed line; obs_coef_pstr goes with the obsolete pressure
+    # nudging), so its forecast is the same for every value and so is
+    # woof's, which prints none of them.  A value that is not one WRF
+    # could hold is refused by name rather than carried silently.
+    for key in ("obs_ipf_errob", "obs_ipf_in4dob", "obs_ipf_init", "obs_ipf_nudob"):
+        if getattr(c, key) not in (False, True):
+            raise ValueError(f"{key} must be a logical (true or false)")
+    for key in ("obs_npfi", "obs_prt_freq", "obs_prt_max"):
+        if type(getattr(c, key)) is not int or getattr(c, key) < 0:
+            raise ValueError(f"{key} must be a nonnegative integer")
+    for key in ("obs_rinsig", "obs_coef_pstr"):
+        value = getattr(c, key)
+        if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value):
+            raise ValueError(f"{key} must be a finite number")
     if c.obs_idynin and c.obs_dtramp == 0:
         raise ValueError("WRF observation dynamic initialization divides by obs_dtramp; use a nonzero ramp")
 

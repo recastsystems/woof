@@ -418,6 +418,19 @@ def cycle_grid_for(source_id: str, *, posting: bool = False) -> CycleGrid | None
                        basis=f"{grid.basis}; lead timing from the fetch route "
                              f"table's legacy_posting rows for "
                              f"{adapter.source_id!r}")
+    elif not grid.delays and adapter.source_id in fetch_routes.route_ids():
+        # A routed source whose registry row also declares a grid (HAFS-A,
+        # HAFS-B, the full GFS pressure product) keeps its route row's
+        # publication_lag for the posting schedule.  Without it the grid's
+        # delay_hours of 0 dated every lead at the cycle hour, so a run
+        # waiting on such a source asked for leads hours before they post
+        # and called them late at late_after_minutes past the cycle.
+        route_rules = fetch_routes.route_for(adapter.source_id).publication_lag
+        if route_rules:
+            grid = replace(grid, delays=tuple(route_rules),
+                           basis=f"{grid.basis}; lead timing from the fetch "
+                                 f"route table's publication_lag rows for "
+                                 f"{adapter.source_id!r}")
     return grid
 
 

@@ -62,8 +62,15 @@ def pinned_holds(pins: dict | None = None) -> list[str] | None:
 
 
 def asset_url(name: str, pins: dict) -> str:
+    """Where a pinned file is fetched from: the release its pin names (``release_tag``), else the pin set's release.
+
+    THE BREAKAGE THIS PREVENTS: the files a later build adds to a published pin set (0.7.0's compute capability 9.0
+    images and the F08 TEMPO image) go up with that build's release, not into the release the older files were
+    published in, and every pin was fetched from the pin set's one release, so a fresh install asked a release that
+    does not hold them (as woof.hex.assets and data/engine-bridges.json already do for their own files)."""
     release = pins["release_assets"]
-    base = os.environ.get(URL_ENV) or f"https://github.com/{release['repository']}/releases/download/{release['tag']}"
+    tag = (pins.get("assets", {}).get(name) or {}).get("release_tag") or release["tag"]
+    base = os.environ.get(URL_ENV) or f"https://github.com/{release['repository']}/releases/download/{tag}"
     return base.rstrip("/") + "/" + name
 
 

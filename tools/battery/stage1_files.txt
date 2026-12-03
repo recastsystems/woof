@@ -489,6 +489,9 @@ tests/test_cargo_gate_manifest.py
 tests/test_verify_release_artifacts.py
 tests/test_release_snapshot_front_door.py
 tests/test_release_snapshot_machine_paths.py
+tests/test_gfs_v17_public_sources.py
+tests/test_shipped_data_home_paths.py
+tests/test_gfs_v17_no_machine_paths.py
 tests/test_owner_identity_scan.py
 tests/test_release_snapshot_modes.py
 
@@ -895,6 +898,10 @@ tests/test_mpas_column_batch.py
 # CPU-only; the CUDA/host bitwise parity and the full-seam behaviour
 # are GPU-marked in tests/test_noahmp_glacier_gpu.py on the rented card.
 tests/test_noahmp_glacier.py
+# A sea-ice melt crossing's class change takes the classifying land
+# surface's own threshold and water category (CPU half; the real-column
+# half is tests/test_seaice_class_crossing.py on the card shard).
+tests/test_seaice_class_identity.py
 
 # Spectral verification v2 (additive lane beside the frozen v1 metric): the
 # CPU-only controls for physical wavelength bands, amplitude-vs-phase error
@@ -1333,6 +1340,34 @@ tests/test_cells_doors.py
 # nodes under the stage-1 marker expression, plus the two kernel guards that were
 # on no list (the loader inventory and the per-module source freeze).
 tests/test_kernel_loader_inert.py
+# 3.0.7: woof.ad (checkpoint schedule, gates on analytic functions, tape and launch
+# observer, generated-kernel source pins, regeneration with the generator).
+tests/test_ad_revolve.py
+tests/test_ad_gates.py
+tests/test_ad_tape_observer.py
+tests/test_ad_generated_pins.py
+tests/test_ad_regen.py
+# 3.0.7: woof.ad.reach (experimental, opt-in): the offered derivative kernels pin their forward
+# sources, every file in kernels/reach/ is accounted for, offered means every check passed, and
+# load() refuses a refused kernel by name.
+tests/test_ad_reach.py
+# 3.0.7: the regional adjoint (seams inert until attached, refusals by name, generated-kernel
+# source pins and wording, written-down kernel outputs).
+tests/test_ad_regional_seams.py
+tests/test_ad_regional_suite.py
+tests/test_ad_regional_generated.py
+tests/test_ad_regional_outputs.py
+tests/test_ad_regional_regen.py
+tests/test_ad_regional_msf.py
+# 3.0.8: the regional adjoint's real-domain door (--wrfinput DIR): parsing, refusals by name before the
+# card, the real case's name read the same in the reference process, a stand-in run through each command.
+tests/test_ad_regional_wrfinput_door.py
+# 3.0.8: the regional adjoint's kernels as proven on sm_89 and sm_120, and its refusal by name elsewhere.
+tests/test_ad_regional_proven.py
+# 3.0.8: the PyTorch front (woof.ad.torch): its engine table, that importing it loads no PyTorch, and the refusal by name of a PyTorch for another CUDA major than CuPy.
+tests/test_ad_torch_front.py
+tests/test_ad_regional_held.py
+tests/test_ad_regional_les.py
 tests/test_no_forecast_gate.py
 tests/test_ntiedtke_aliasing_audit.py
 tests/test_ntiedtke_call_order_vs_source.py
@@ -2951,6 +2986,16 @@ tests/test_oml_contract.py
 tests/test_satmedmf_admission.py
 tests/test_satmedmf_ccpp_oracle.py
 tests/test_satmedmf_transcription.py
+# 3.0.7: SA-TKE-EDMF launch width from free memory (CPU parts).
+tests/test_satmedmf_workspace_budget.py
+# 3.0.8: RRTMGP deeper than 128 layers (CPU parts).
+tests/test_rrtmgp_layer_ceiling.py
+# 3.0.8: the RTE+RRTMGP longwave closes the column above a top under 200 Pa (CPU parts),
+# and the vertical preflight's copy of the cap-layer count agrees with the solver's.
+tests/test_rrtmgp_closed_top.py
+tests/test_physics_vertical_preflight.py
+# 3.0.7: the FV3 land/sea/ice code in GRIB2 LAND (RRFS) is read as water under ice.
+tests/test_land_sea_ice_codes.py
 tests/test_wrf_options_page.py
 tests/test_wrf_unported_scheme_reasons.py
 tests/test_strict_theta_carrier.py
@@ -3038,5 +3083,336 @@ tests/test_static_highres_international.py
 tests/test_release_bump_version.py
 tests/test_build_drops_release_excluded.py
 tests/test_seal_check.py
+# The 3.0.6 shared-host and next-step fixes (fix/306-shared-host-global-hints):
+# their eight test files were in no battery list, so neither public CI nor the
+# release battery ran them (3.0.6 gate run, 23 Nov 2026).
+tests/test_bridge_dir_override.py
+tests/test_card_lock_folder_shared.py
+tests/test_fetch_geog_global_config.py
+tests/test_fetch_geog_wps_geog_env.py
+tests/test_fetch_lock_root_per_account.py
+tests/test_fetch_next_doors.py
+tests/test_fetch_posting_note.py
+tests/test_render_source_label_from_file.py
+# 3.0.8: the regional adjoint's derivative-only options (off by default; refusals by name).
+tests/test_ad_regional_options.py
+# 3.0.8: index HEAD and .idx requests are asked again on a new connection.
+tests/test_fetch_head_index_retry.py
+# 3.0.8: ICON-EU on its native grid from DWD's v1 tree (real headers, the coverage window).
+tests/test_icon_eu_native.py
+# 3.0.8: the lake model door (the flag absent leaves the file byte for byte) and the acspo-l3s lake-state row.
+tests/test_lake_model_door.py
+tests/test_lake_state_acspo.py
+# 3.0.8: lake history rows and the Thompson ice-entry blend row (their card cases are on the GPU shard).
+tests/test_lake_history.py
+tests/test_thompson_ice_entry_blend.py
+# 3.0.8: 20CRv3 fetches: one machine-wide cache, one request at a time a host, backoff after 429.
+tests/test_cf_archive_polite.py
+# 3.0.8: the HRRR suite's memory estimate on a declared card (the wide legacy RRTMG call, the PRO 6000 census, the measured pool margin).
+tests/test_hrrr_suite_declared_card_memory.py
+# 3.0.8: the wofs ensemble's arms follow the base suite (a Morrison base keeps the old recipe byte for byte).
+tests/test_wofs_arms_follow_base.py
+# 3.0.8: the observed lake start, lake by lake from an ordered list of sources (opt-in).
+tests/test_lake_state_auto.py
+# 3.0.8: DWD objects on kept-alive connections, ten at a time, 24 on a slow hour, 429/503 waited out.
+tests/test_icon_kept_alive_fetch.py
+# 3.0.8: the opt-in TEMPO re-closure pass is a third limiter value, not the default.
+tests/test_tempo_reclosure_option.py
+# 3.0.8: the opt-in mixed-precision TEMPO column (tempo_precision = "mixed"): selection, strict refusal, the checked transform.
+tests/test_tempo_mixed_precision.py
+# 3.0.8: the any-point column store written as frames land (a failed hour written again; twice, the run fails).
+tests/test_live_columns.py
+# 3.0.8: a downscaled child draws every frame as it lands and a stop stops it; on no list since 2.8, its stopped-render
+# warning went missing unseen when the priority maps became a first pass (3.0.7 assembly, "Out").
+tests/test_offline_child_live_products.py
+# 3.0.8: woof go --prepare-only then woof go into one --outdir resumes the preparation, every route names the next command (usability round).
+tests/test_go_prepare_only_resume.py
+# 3.0.8: an offline or pre-publication site stages on-demand tools (rw_soundings) from a local bundle the failure names.
+tests/test_bridge_local_bundle.py
+# 3.0.8: Morrison REFL_10CM drops WRF's melting-snow term outside exact mode (45-55 dBZ bands under light snow; MRMS 20-35).
+tests/test_refl_morrison_melting_switch.py
+# 3.0.8: a fresh install of every GPU extra starts from shipped kernel images; the PyTorch extras pin their own NVRTC
+# (13.2.86, 12.8.93), which no pack held, so their first runs compiled every kernel.
+tests/test_kernel_pack_fresh_resolve.py
+# 3.0.8: the whole first-run kernel pack of each fresh-resolve compiler is a pinned release asset fetched on first use
+# beside the bridges bundle (WOOF_BRIDGE_ASSET_URL_BASE, or a local folder); missing, the shipped images serve.
+tests/test_kernel_images.py
+# 3.0.8: four files on no list, each red or wrong in a default run unseen: the Weather Library rename gate (its
+# README edit anchored on a paragraph 2.9.2 removed), the chained-forcing check (narrowing moved to the envelope
+# alone), GFS SAS (its manifest test pinned strict options), and the plan/run door laws.
+tests/test_check_chained_forcing_slots.py
+tests/test_sas.py
+tests/test_plan_run_door_laws.py
+# 3.0.8: four more on no list, red unseen until the sweep: irrigation's calendar against WRF 4.6.1's solar
+# order, the km_opt = 5 tke_mix2_off drop, the UP_HELI_MAX reader roster (AFWA severe), and Morrison aero.
+tests/test_irrigation.py
+tests/test_km5_doors.py
+tests/test_uh_lifecycle.py
+tests/test_morrison_aero.py
+# 3.0.8 sweep of the files on no list (fix/308-unlisted-sweep): each was red or unowned at ceeb813561 and is
+# green at its cause; per-file causes in the sweep record (rel308-sweep.md).
+tests/test_acquisition_registry_completion.py
+tests/test_acquisition_review_repairs.py
+tests/test_admission_one_function.py
+tests/test_analysis_exchange.py
+tests/test_authority_agreement.py
+tests/test_benchmark_timing.py
+tests/test_cam_checkpoint.py
+tests/test_check_host_memory.py
+tests/test_checkpoint_route_contract.py
+tests/test_combo_sweep_round2_refusals.py
+tests/test_companion_domains_route_companions.py
+tests/test_companion_physics.py
+tests/test_compose_scratch_budget.py
+tests/test_coupled_surface_history.py
+tests/test_cu99_native_schedule.py
+tests/test_cuda_rounding_check.py
+tests/test_cycle_cli_refusals.py
+tests/test_cycle_pictures.py
+tests/test_cyclone_any_source.py
+tests/test_cyclone_fitting.py
+tests/test_cyclone_nest_budget.py
+tests/test_da_perturb.py
+tests/test_da_positivity_contract.py
+tests/test_davies_clock_bind.py
+tests/test_default_products.py
+tests/test_dfi_startup_contract.py
+tests/test_documented_source_spellings.py
+tests/test_domain_wizard_forcing.py
+tests/test_download_budget.py
+tests/test_downscale_cli.py
+tests/test_ensemble_family_sources.py
+tests/test_exact_written_field_inventory.py
+tests/test_expected_pace.py
+tests/test_experiment.py
+tests/test_explain_layering.py
+tests/test_fetch.py
+tests/test_fetch_passed_cycle.py
+tests/test_fetch_rust_backbone.py
+tests/test_fetch_stall.py
+tests/test_fetch_timing_rows.py
+tests/test_fetch_transient_retry.py
+tests/test_fetch_transport_table.py
+tests/test_finalization_bound.py
+tests/test_fp32_ulp.py
+tests/test_gbmpbl_door.py
+tests/test_gbmpbl_loader_identity.py
+tests/test_gf_gamma_correctly_rounded.py
+tests/test_gfs_direct.py
+tests/test_gfs_fetch_follows_model_top.py
+tests/test_go_declared_inputs.py
+tests/test_go_wrfinput_door.py
+tests/test_gwdo_kim_wrf480_parity.py
+tests/test_health_field_census.py
+tests/test_health_integer_policy.py
+tests/test_held_pbl_restart.py
+tests/test_hoststore_budget_guard.py
+tests/test_hrrr_configured_physics.py
+tests/test_hrrr_domain_cli.py
+tests/test_hrrr_ingest.py
+tests/test_ingest_prepare_ordering.py
+tests/test_io_boundary_hardening.py
+tests/test_island_soil_column.py
+tests/test_kernel_compile_intervals.py
+tests/test_kf_diagnostic_registry_admission.py
+tests/test_kf_old_health.py
+tests/test_kfcup_column_oracle.py
+tests/test_killed_run_report.py
+tests/test_ksas_contracts.py
+tests/test_lane_k_knobs.py
+tests/test_lateral_hydrometeor_boundaries.py
+tests/test_lifecycle_restart_identity.py
+tests/test_mapped_engine_parity.py
+tests/test_mapped_projected_grid.py
+tests/test_mapped_published_levels.py
+tests/test_metem_admission.py
+tests/test_metem_memory_advisory.py
+tests/test_mix_additional_parent_bytes.py
+tests/test_mix_full_fields_hrrr.py
+tests/test_mix_selection_byte_controls.py
+tests/test_model.py
+tests/test_morrison.py
+tests/test_mp28_runtime_reachability.py
+tests/test_mpas_mesh_door.py
+tests/test_mskf_go_native.py
+tests/test_mynn_wrf480_route.py
+tests/test_native_afwa.py
+tests/test_native_buckets.py
+tests/test_nest_archive_digest.py
+tests/test_nest_lifecycle_runtime.py
+tests/test_nested_as_posted_head.py
+tests/test_netcdf_rust_only.py
+tests/test_nextgen_mass_admission.py
+tests/test_noahmp_frame_provenance.py
+tests/test_noahmp_option_sources.py
+tests/test_nwpsuite_bindings.py
+tests/test_p3_streamed_inventory.py
+tests/test_perf_dycore_cpu.py
+tests/test_physics.py
+tests/test_physics_inventory_census.py
+tests/test_physics_selector_comment.py
+tests/test_posted_doors.py
+tests/test_posted_preparation.py
+tests/test_prepared_cache.py
+tests/test_prepared_document_recovery.py
+tests/test_prepared_trace_gas.py
+tests/test_preprocess_device_probe.py
+tests/test_publication_probe_unanswered.py
+tests/test_pxsfclay_integration.py
+tests/test_radar_tten_rules.py
+tests/test_rank_pool_residue.py
+tests/test_real74_d01.py
+tests/test_real_init_forcing_time_cost.py
+tests/test_real_init_horizontal_undershoot.py
+tests/test_recipe_designer_projection.py
+tests/test_recipe_disk_and_lead_in.py
+tests/test_refl.py
+tests/test_regional_background_authoring.py
+tests/test_relocation_physics_continuation.py
+tests/test_relocation_real_init.py
+tests/test_relocation_static_identity.py
+tests/test_relocation_track_runner.py
+tests/test_remote_entry_doors.py
+tests/test_route_round_trip_fields.py
+tests/test_rrtmg_mcica_overlap_boundary.py
+tests/test_run_disk_budget.py
+tests/test_runplan_estimate_readings.py
+tests/test_runplan_mapped_corridor.py
+tests/test_runplan_tiles.py
+tests/test_runtime.py
+tests/test_runtime_store_initialization.py
+tests/test_sase.py
+tests/test_sase_cadence.py
+tests/test_sfire_config_fields.py
+tests/test_slab_nest.py
+tests/test_smag2d_wrf_host.py
+tests/test_soil_smcdry_floor.py
+tests/test_source_posting_rows.py
+tests/test_spawn_route_governance.py
+tests/test_ssib_native_restart.py
+tests/test_ssib_wrf461_parity.py
+tests/test_state_digest_nest_archive.py
+tests/test_streamed_auto_tiling.py
+tests/test_streamed_boundary_host_memory.py
+tests/test_streamed_nests_prose.py
+tests/test_streamed_pricing_window.py
+tests/test_surface_fdda_contract.py
+tests/test_surface_radiation_carrier_contract.py
+tests/test_thompson_configuration_doors.py
+tests/test_thompson_source_doors.py
+tests/test_tiedtke_cu6.py
+tests/test_tolerance_parent_generic_bytes.py
+tests/test_tslist_bridge.py
+tests/test_ux_output_integrity.py
+tests/test_veg_emitted_bytes.py
+tests/test_vertical_order_source_doors.py
+tests/test_wdm5_wrf461_oracle.py
+tests/test_wheel_size_on_demand_294.py
+tests/test_wizard_sources.py
+tests/test_wrf461_compatibility.py
+tests/test_wrf_ozone.py
+tests/test_wrf_release_generations.py
+tests/test_wrf_warm_start.py
+tests/test_wrfinput_metem_resume.py
+tests/test_wrfinput_resume_generation.py
+tests/test_wrfinput_soil_units.py
+tests/test_wrfout_identity_overlap.py
+
+# WOOF_ACOUSTIC_GRAPH (opt-in, experimental): off by default and the launch
+# signature key; the three card cases run in the GPU shard.
+tests/test_acoustic_graph.py
+
+# GPUWM_SMAG_W_STRESS_CACHE (opt-in, experimental): the switch and its
+# recorder guard on the CPU; the 16 word-identity cases run in the GPU shard.
+tests/test_smag_w_stress_cache.py
+
+# 3.0.8 packet: the sdist shipped 3,304 tests/test_*.py without the conftest,
+# data and tools/battery they import; MANIFEST.in now prunes tests.
+tests/test_sdist_carries_no_tests.py
+tests/test_sdist_carries_named_docs.py
+tests/test_sdist_carries_referenced_docs.py
+tests/test_docs_read_their_sources.py
+tests/test_gfs_rrtmgp_tlev_guard.py
+# 3.0.8 packet: WOOF_BRIDGE_ASSET_URL_BASE pointed at the packet folder hid the
+# WIF and Thompson fork table fetches; it now serves a table only when it holds it.
+tests/test_table_fetch_bridge_base.py
+
+# 3.0.8: the gfs_v17 fold (experimental, opt-in suite gfs_v17) added these files and no list named them, so no
+# leg ran them.  Host members only here: the GFS group and phase order, the radiation release kit and inputs,
+# SAMF deep convection word for word, SA-TKE-EDMF's gfs_v17 options, TEMPO as GFS v17 calls it and its long-step
+# sub-cycling, the GFS interstitials after TEMPO, NSST and photochemistry hosts, the host binding fixes, the
+# column seams' names, the adjoint seam markers, Thompson sub-cycling and a lid above the WIF climatology.
+# The device members of the files that have them are on tools/battery/gpu_shard_files.txt (SHARD 1z).
+tests/test_ad_seam_markers.py
+tests/test_gfs_group.py
+tests/test_gfs_mp_post.py
+tests/test_gfs_nsst_columns.py
+tests/test_gfs_photochem.py
+tests/test_gfs_radiation.py
+tests/test_gfs_radiation_inputs.py
+tests/test_gfs_radiation_release_kit.py
+tests/test_gfs_v17_host_fixes.py
+tests/test_gfs_v17_installed_paths.py
+tests/test_gfs_v17_ocean_couple.py
+tests/test_gfs_v17_restart.py
+tests/test_mpas_column_seam_names.py
+tests/test_samf_ccpp.py
+tests/test_satmedmf_gfsv17.py
+tests/test_tempo_gfs_default.py
+tests/test_tempo_gfs_profile.py
+tests/test_tempo_substep.py
+tests/test_thompson_substep.py
+tests/test_wif_above_top.py
+
+# 3.0.8: the gfs_v17 adjoint twins (experimental, opt-in: woof adjoint-test --suite gfs_v17) added these files and
+# no list named them.  Host members only here: the whole-step coverage and refusal text, the verdict, the generated
+# bookkeeping twins, the interstitials-after-TEMPO twin, and the pins that refuse a twin whose forward moved (drag
+# and photochemistry, Noah-MP, TEMPO as GFS v17 calls it).  Device members: gpu_shard_files.txt (SHARD 1z2).
+tests/test_ad_gfs_v17_bookkeeping_generated.py
+tests/test_ad_gfs_v17_after_microphysics.py
+tests/test_gfs_v17_handover_census.py
+tests/test_gfs_v17_handover_is_the_hosts.py
+tests/test_ad_gfs_v17_step.py
+tests/test_ad_gfs_v17_verdict.py
+# The slot gate own tests (host members: the word rule, the switch-only and held-pair classes) and the host
+# members of the radiation-step and TEMPO slot twins were on no list either.
+tests/test_ad_gfs_v17_held_pairs.py
+tests/test_ad_gfs_v17_switch_only.py
+tests/test_ad_gfs_v17_word_gate.py
+tests/test_ad_gfsv17_radiation_step.py
+tests/test_ad_tempo_gfs_slot_cpu.py
+tests/test_ad_gfsv17_drag_photochem_pins.py
+tests/test_ad_gfsv17_drag_photochem_forward.py
+tests/test_ad_gfsv17_noahmp_pins.py
+tests/test_ad_gfsv17_radiation.py
+tests/test_ad_tempo_gfs_pins.py
+# gfs_v17 on several ranks: every rank forms the one-card drag coordinate
+# and resolution row from the whole mesh (CPU; the tests fail on a
+# coordinate formed from a rank's own columns).
+tests/test_gfs_v17_whole_mesh.py
+# gfs_v17 checkpoints carry no derivative-only pool entry (CPU; fails when the
+# surface twins' vegetation-type copy reaches the restart state).
+tests/test_gfs_v17_checkpoint_derivative_only.py
+# gfs_v17 on several ranks: every leaf of the host's checkpoint state has a
+# declared class for a rank (CPU; reads the host's source, the pool template
+# and the scheme metadata, and fails on a leaf or a reduction over columns
+# that nothing declares).
+tests/test_gfs_v17_rank_state.py
+# The import sweep's own tests.  The sweep exited 1 on every install
+# without PyTorch and no leg ran these; they run the whole sweep over a
+# chained refusal and over an installed layout.
+tests/test_import_sweep.py
+
+# 3.0.8: WOOF_FWD_SPEED (opt-in, experimental): the switches off by default, the strict refusal of the switch and
+# every sub-switch, and the shapes it refuses by name, on the host.
+tests/test_fwd_speed_guards.py
+
+# 3.0.8: the SA-TKE-EDMF workspace share per route (CPU parts; the card part is on the GPU shard) and the card
+# class wording of the guides.
+tests/test_satmedmf_workspace_share.py
+tests/test_docs_name_card_class.py
+
+# 3.0.8: same-host ranks installing one physics table at once (a load check that straddles another rank's replace).
+tests/test_table_load_race.py
 tests/test_hex_mpas_route_imports.py
 tests/test_wheel_packed_data.py

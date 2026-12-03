@@ -6,15 +6,15 @@
 //! georeferencing (pixel scale + tiepoint or transform matrix), the
 //! GDAL nodata tag, the CRS keys the closed [`super::Crs`] set covers,
 //! plus an explicit override slot for sources whose files carry no
-//! CRS.  Reads are windowed, only the strips/tiles a window touches
-//! are fetched and inflated, so the multi-gigabyte CONUS land-cover
+//! CRS.  Reads are windowed — only the strips/tiles a window touches
+//! are fetched and inflated — so the multi-gigabyte CONUS land-cover
 //! raster is read through the same seam as a one-degree tile.  Refuse
-//! (by name) anything outside that envelope rather than misread it.
+//! — by name — anything outside that envelope rather than misread it.
 //!
 //! Encode: the derived-window writer (`derive_terrain_window`,
 //! `derive_global_terrain_window`, `derive_landcover_window`
 //! replacements): single band, deflate, tiled 256x256, predictor 2
-//! (integers) / 3 (floats), little-endian, fixed tag order:
+//! (integers) / 3 (floats), little-endian, fixed tag order —
 //! byte-deterministic for identical inputs because the derivation
 //! cache is keyed by content digest.
 
@@ -869,6 +869,49 @@ impl TiffReader {
         self.sample
     }
 
+    /// File byte extents `(offset, length)` of every block (strip or
+    /// tile) a window `(col_off, row_off, width, height)` touches, in
+    /// block order.  What a ranged reader must hold before
+    /// [`Self::read_window_raw`] can read that window from a partial
+    /// replica of the file.
+    pub fn block_extents(
+        &self,
+        col_off: usize,
+        row_off: usize,
+        win_w: usize,
+        win_h: usize,
+    ) -> Result<Vec<(u64, u64)>> {
+        if col_off + win_w > self.width || row_off + win_h > self.height {
+            return Err(invalid(format!(
+                "{:?}: window {col_off},{row_off} {win_w}x{win_h} \
+                 leaves the {}x{} image",
+                self.path, self.width, self.height
+            )));
+        }
+        if win_w == 0 || win_h == 0 {
+            return Ok(Vec::new());
+        }
+        let blocks_across = if self.tiled {
+            self.width.div_ceil(self.block_w)
+        } else {
+            1
+        };
+        let mut out = Vec::new();
+        for block_row in row_off / self.block_h..=(row_off + win_h - 1) / self.block_h {
+            for block_col in col_off / self.block_w..=(col_off + win_w - 1) / self.block_w {
+                let index = block_row * blocks_across + block_col;
+                if index >= self.offsets.len() {
+                    return Err(invalid(format!(
+                        "{:?}: block index {index} out of range",
+                        self.path
+                    )));
+                }
+                out.push((self.offsets[index], self.byte_counts[index]));
+            }
+        }
+        Ok(out)
+    }
+
     /// Read a window `(col_off, row_off, width, height)` of an 8-bit
     /// band as its raw bytes, one per pixel.  A categorical raster read
     /// this way costs one byte per pixel instead of the eight
@@ -1164,6 +1207,170 @@ fn parse_geokeys(
     }
 }
 
+// ---------------------------------------------------------------------------
+// Ranged reads: what a partial replica of a remote GeoTIFF still lacks
+// ---------------------------------------------------------------------------
+
+/// Bytes asked for when the next thing to read is a header or an IFD
+/// whose length is not known yet.  A GDAL-written strip file keeps its
+/// whole IFD and every tag payload inside the first few kilobytes.
+pub const RANGED_HEADER_BYTES: u64 = 4 * 1024;
+
+/// Adjacent extents closer than this are asked for as one range: a gap
+/// this small costs less than another request.
+pub const RANGED_MERGE_GAP: u64 = 16 * 1024;
+
+fn covered(present: &[(u64, u64)], offset: u64, len: u64) -> bool {
+    if len == 0 {
+        return true;
+    }
+    // `present` is sorted and coalesced by `coalesce`.
+    present
+        .iter()
+        .any(|&(start, length)| start <= offset && offset + len <= start + length)
+}
+
+/// Sort and merge extents; touching or overlapping extents become one.
+pub fn coalesce(mut extents: Vec<(u64, u64)>, gap: u64) -> Vec<(u64, u64)> {
+    extents.retain(|&(_, len)| len > 0);
+    extents.sort_unstable();
+    let mut out: Vec<(u64, u64)> = Vec::with_capacity(extents.len());
+    for (start, len) in extents {
+        if let Some(last) = out.last_mut() {
+            let end = last.0 + last.1;
+            if start <= end + gap {
+                last.1 = end.max(start + len) - last.0;
+                continue;
+            }
+        }
+        out.push((start, len));
+    }
+    out
+}
+
+/// The byte ranges a partial replica of a GeoTIFF still lacks before a
+/// window of band 1 can be read from it.
+///
+/// `path` is a local file of the remote file's full length in which only
+/// the `present` extents hold the remote bytes (the rest is whatever the
+/// sparse file reads as).  The answer is, in order of need: the header,
+/// the first IFD, every out-of-line tag payload, and then the blocks the
+/// window `(col_off, row_off, width, height)` touches; an empty answer
+/// means the window can be read.  A caller fetches what is asked, adds
+/// it to `present` and asks again: at most four rounds for a classic
+/// TIFF, two for a GDAL-written strip file (header, then strips).
+pub fn ranged_missing(
+    path: &Path,
+    file_len: u64,
+    present: &[(u64, u64)],
+    window: (usize, usize, usize, usize),
+) -> Result<Vec<(u64, u64)>> {
+    let present = coalesce(present.to_vec(), 0);
+    let clamp = |offset: u64, len: u64| -> (u64, u64) {
+        let end = (offset + len).min(file_len);
+        (offset, end.saturating_sub(offset))
+    };
+    let ask = |extents: Vec<(u64, u64)>| -> Vec<(u64, u64)> {
+        coalesce(
+            extents
+                .into_iter()
+                .map(|(o, l)| clamp(o, l))
+                .filter(|&(o, l)| !covered(&present, o, l))
+                .collect(),
+            RANGED_MERGE_GAP,
+        )
+    };
+    if !covered(&present, 0, 16.min(file_len)) {
+        return Ok(ask(vec![(0, RANGED_HEADER_BYTES)]));
+    }
+    let file = File::open(path).map_err(|err| {
+        StaticError::Missing(format!("ranged replica missing: {path:?} ({err})"))
+    })?;
+    let mut bytes = ByteReader {
+        file,
+        little_endian: true,
+    };
+    let header = bytes.read_at(0, 16.min(file_len as usize))?;
+    if header.len() < 8 {
+        return Err(invalid(format!("{path:?}: {file_len} bytes is not a TIFF")));
+    }
+    bytes.little_endian = match &header[0..2] {
+        b"II" => true,
+        b"MM" => false,
+        other => {
+            return Err(invalid(format!(
+                "{path:?} is not a TIFF (byte-order mark {other:?})"
+            )));
+        }
+    };
+    let (big, first_ifd) = match bytes.u16_from(&header[2..4]) {
+        42 => (false, bytes.u32_from(&header[4..8]) as u64),
+        43 if header.len() >= 16 => (true, bytes.u64_from(&header[8..16])),
+        other => return Err(invalid(format!("{path:?} is not a TIFF (magic {other})"))),
+    };
+    let (entry_size, count_len, inline_cap) = if big { (20u64, 8u64, 8u64) } else { (12, 2, 4) };
+    if first_ifd >= file_len {
+        return Err(invalid(format!(
+            "{path:?}: first IFD at {first_ifd} lies past the {file_len}-byte file"
+        )));
+    }
+    if !covered(&present, first_ifd, count_len) {
+        return Ok(ask(vec![(first_ifd, RANGED_HEADER_BYTES)]));
+    }
+    let raw = bytes.read_at(first_ifd, count_len as usize)?;
+    let entries = if big {
+        bytes.u64_from(&raw)
+    } else {
+        bytes.u16_from(&raw) as u64
+    };
+    let table_len = entries
+        .checked_mul(entry_size)
+        .filter(|len| first_ifd + count_len + len <= file_len)
+        .ok_or_else(|| {
+            invalid(format!(
+                "{path:?}: IFD declares {entries} entries, which the \
+                 {file_len}-byte file cannot hold"
+            ))
+        })?;
+    if !covered(&present, first_ifd + count_len, table_len) {
+        return Ok(ask(vec![(first_ifd, count_len + table_len + 8)]));
+    }
+    let table = bytes.read_at(first_ifd + count_len, table_len as usize)?;
+    let mut payloads = Vec::new();
+    for index in 0..entries as usize {
+        let raw = &table[index * entry_size as usize..(index + 1) * entry_size as usize];
+        let field_type = bytes.u16_from(&raw[2..4]);
+        let count = if big {
+            bytes.u64_from(&raw[4..12])
+        } else {
+            bytes.u32_from(&raw[4..8]) as u64
+        };
+        let total = count.saturating_mul(type_size(field_type) as u64);
+        if total > inline_cap {
+            let value_raw = if big { &raw[12..20] } else { &raw[8..12] };
+            let offset = if big {
+                bytes.u64_from(value_raw)
+            } else {
+                bytes.u32_from(value_raw) as u64
+            };
+            if offset.checked_add(total).is_none_or(|end| end > file_len) {
+                return Err(invalid(format!(
+                    "{path:?}: a tag payload of {total} bytes at {offset} \
+                     leaves the {file_len}-byte file"
+                )));
+            }
+            payloads.push((offset, total));
+        }
+    }
+    let lacking = ask(payloads);
+    if !lacking.is_empty() {
+        return Ok(lacking);
+    }
+    let reader = TiffReader::open(path)?;
+    let (col, row, w, h) = window;
+    Ok(ask(reader.block_extents(col, row, w, h)?))
+}
+
 /// Read band 1 whole, with masking applied (`nodata_override` wins over
 /// the file tag; masking on RAW values before `scale_factor`).
 pub fn read_band1(
@@ -1179,7 +1386,7 @@ pub fn read_band1(
 
 /// Read band 1 whole, RAW (no masking, no scaling), returning the
 /// raster plus the effective nodata (`nodata_override` wins over the
-/// file tag): the mapped-category path reads this way, exactly as
+/// file tag) — the mapped-category path reads this way, exactly as
 /// the Python reads `dataset.read(1)` next to `dataset.nodata`.
 pub fn read_band1_raw(
     path: &Path,

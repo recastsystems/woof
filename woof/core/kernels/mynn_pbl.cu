@@ -1,3 +1,9 @@
+#ifndef AD_WIDE
+#define AD_WIDE double
+#define AD_WIDEN(x) ((double)(x))
+#define AD_NARROW(x) ((real)(x))
+#define AD_PASSIVE_VAL(x) (x)
+#endif
 // WRF v4.6.1 MYNN PBL core kernels.
 //
 // The first kernel is a direct FP32 transcription of
@@ -1009,10 +1015,10 @@ void mynn_turbulence_default_interfaces(
     const real e5c = MYNN_MUL(MYNN_MUL(6.0f, a1), a1);
 
     real dzk = 0.5f * (dz[idx] + dz[idx - ld]);
-    double elsq = (double)(el[idx] * el[idx]);
-    double q3sq = (double)(qkw[idx] * qkw[idx]);
+    AD_WIDE elsq = AD_WIDEN(el[idx] * el[idx]);
+    AD_WIDE q3sq = AD_WIDEN(qkw[idx] * qkw[idx]);
     real source = sm[idx] * gm[idx] + sh[idx] * gh[idx];
-    double q2sq = (double)b1 * elsq * (double)source;
+    AD_WIDE q2sq = AD_WIDEN(b1) * elsq * AD_WIDEN(source);
 
     // module_bl_mynn.F:2734.  sh is floored after q2sq has been formed from
     // the unfloored value, and it survives only down the Helfand-Labraga
@@ -1036,15 +1042,15 @@ void mynn_turbulence_default_interfaces(
     // rounding is pinned rather than left to the compiler because a `const`
     // built from literals is a host constant expression, and ptxas 12.x
     // mis-folds FP32 ties.
-    double a2fac_sq = (double)MYNN_MUL(a2fac, a2fac);
+    AD_WIDE a2fac_sq = AD_WIDEN(MYNN_MUL(a2fac, a2fac));
     const real three_c1 = MYNN_MUL(3.0f, c1);
     const real three_c1_e5c = MYNN_MUL(three_c1, e5c);
-    double gmel = (double)gm[idx] * elsq;
-    double ghel = (double)gh[idx] * elsq;
-    if (q3sq / elsq < -(double)gh[idx]) q3sq = -elsq * (double)gh[idx];
+    AD_WIDE gmel = AD_WIDEN(gm[idx]) * elsq;
+    AD_WIDE ghel = AD_WIDEN(gh[idx]) * elsq;
+    if (q3sq / elsq < -AD_WIDEN(gh[idx])) q3sq = -elsq * AD_WIDEN(gh[idx]);
 
-    double qdiv;
-    double e1, e2, e3, e4, eden;
+    AD_WIDE qdiv;
+    AD_WIDE e1, e2, e3, e4, eden;
 #if defined(MYNN_GSD41)
     // GSD MYNN v4.1 mym_turbulence (NOAA-EMC WRF 3.9 module_bl_mynn.F
     // :1560-1609): the Canuto/Kitamura factor is a REAL denominator,
@@ -1054,58 +1060,58 @@ void mynn_turbulence_default_interfaces(
     // landed 1-3 ULP off the fork in sh and every diffusivity downstream.
     (void)a2fac_sq;
     real a2den = MYNN_ADD(1.0f, mynn_max2(ri, 0.0f));
-    double a2den_d = (double)a2den;
-    double a2den_sq = (double)MYNN_MUL(a2den, a2den);
+    AD_WIDE a2den_d = AD_WIDEN(a2den);
+    AD_WIDE a2den_sq = AD_WIDEN(MYNN_MUL(a2den, a2den));
     if (q3sq < q2sq) {
         qdiv = sqrt(q3sq / q2sq);
-        sm[idx] = (real)((double)sm[idx] * qdiv);
-        sh[idx] = (real)((double)sh[idx] * qdiv);
-        double qdiv2 = qdiv * qdiv;
-        e1 = q3sq - (double)e1c * ghel / a2den_d * qdiv2;
-        e2 = q3sq - (double)e2c * ghel / a2den_d * qdiv2;
-        e3 = e1 + (double)e3c * ghel / a2den_sq * qdiv2;
-        e4 = e1 - (double)e4c * ghel / a2den_d * qdiv2;
-        eden = e2 * e4 + e3 * (double)e5c * gmel * qdiv2;
+        sm[idx] = AD_NARROW(AD_WIDEN(sm[idx]) * qdiv);
+        sh[idx] = AD_NARROW(AD_WIDEN(sh[idx]) * qdiv);
+        AD_WIDE qdiv2 = qdiv * qdiv;
+        e1 = q3sq - AD_WIDEN(e1c) * ghel / a2den_d * qdiv2;
+        e2 = q3sq - AD_WIDEN(e2c) * ghel / a2den_d * qdiv2;
+        e3 = e1 + AD_WIDEN(e3c) * ghel / a2den_sq * qdiv2;
+        e4 = e1 - AD_WIDEN(e4c) * ghel / a2den_d * qdiv2;
+        eden = e2 * e4 + e3 * AD_WIDEN(e5c) * gmel * qdiv2;
         if (eden < 1.0e-20) eden = 1.0e-20;
     } else {
         qdiv = 1.0;
-        e1 = q3sq - (double)e1c * ghel / a2den_d;
-        e2 = q3sq - (double)e2c * ghel / a2den_d;
-        e3 = e1 + (double)e3c * ghel / a2den_sq;
-        e4 = e1 - (double)e4c * ghel / a2den_d;
-        eden = e2 * e4 + e3 * (double)e5c * gmel;
+        e1 = q3sq - AD_WIDEN(e1c) * ghel / a2den_d;
+        e2 = q3sq - AD_WIDEN(e2c) * ghel / a2den_d;
+        e3 = e1 + AD_WIDEN(e3c) * ghel / a2den_sq;
+        e4 = e1 - AD_WIDEN(e4c) * ghel / a2den_d;
+        eden = e2 * e4 + e3 * AD_WIDEN(e5c) * gmel;
         if (eden < 1.0e-20) eden = 1.0e-20;
-        sm[idx] = (real)(q3sq * (double)a1
-            * (e3 - (double)three_c1 * e4) / eden);
+        sm[idx] = AD_NARROW(q3sq * AD_WIDEN(a1)
+            * (e3 - AD_WIDEN(three_c1) * e4) / eden);
         real a2_over_a2den = MYNN_DIV(a2, a2den);
-        sh[idx] = (real)(q3sq * (double)a2_over_a2den
-            * (e2 + (double)three_c1_e5c * gmel) / eden);
+        sh[idx] = AD_NARROW(q3sq * AD_WIDEN(a2_over_a2den)
+            * (e2 + AD_WIDEN(three_c1_e5c) * gmel) / eden);
     }
 #else
     if (q3sq < q2sq) {
         qdiv = sqrt(q3sq / q2sq);
-        sh[idx] = (real)((double)sh[idx] * qdiv);
-        sm[idx] = (real)((double)sm[idx] * qdiv);
-        double qdiv2 = qdiv * qdiv;
-        e1 = q3sq - (double)e1c * ghel * (double)a2fac * qdiv2;
-        e2 = q3sq - (double)e2c * ghel * (double)a2fac * qdiv2;
-        e3 = e1 + (double)e3c * ghel * a2fac_sq * qdiv2;
-        e4 = e1 - (double)e4c * ghel * (double)a2fac * qdiv2;
-        eden = e2 * e4 + e3 * (double)e5c * gmel * qdiv2;
+        sh[idx] = AD_NARROW(AD_WIDEN(sh[idx]) * qdiv);
+        sm[idx] = AD_NARROW(AD_WIDEN(sm[idx]) * qdiv);
+        AD_WIDE qdiv2 = qdiv * qdiv;
+        e1 = q3sq - AD_WIDEN(e1c) * ghel * AD_WIDEN(a2fac) * qdiv2;
+        e2 = q3sq - AD_WIDEN(e2c) * ghel * AD_WIDEN(a2fac) * qdiv2;
+        e3 = e1 + AD_WIDEN(e3c) * ghel * a2fac_sq * qdiv2;
+        e4 = e1 - AD_WIDEN(e4c) * ghel * AD_WIDEN(a2fac) * qdiv2;
+        eden = e2 * e4 + e3 * AD_WIDEN(e5c) * gmel * qdiv2;
         if (eden < 1.0e-20) eden = 1.0e-20;
     } else {
         qdiv = 1.0;
-        e1 = q3sq - (double)e1c * ghel * (double)a2fac;
-        e2 = q3sq - (double)e2c * ghel * (double)a2fac;
-        e3 = e1 + (double)e3c * ghel * a2fac_sq;
-        e4 = e1 - (double)e4c * ghel * (double)a2fac;
-        eden = e2 * e4 + e3 * (double)e5c * gmel;
+        e1 = q3sq - AD_WIDEN(e1c) * ghel * AD_WIDEN(a2fac);
+        e2 = q3sq - AD_WIDEN(e2c) * ghel * AD_WIDEN(a2fac);
+        e3 = e1 + AD_WIDEN(e3c) * ghel * a2fac_sq;
+        e4 = e1 - AD_WIDEN(e4c) * ghel * AD_WIDEN(a2fac);
+        eden = e2 * e4 + e3 * AD_WIDEN(e5c) * gmel;
         if (eden < 1.0e-20) eden = 1.0e-20;
-        sm[idx] = (real)(q3sq * (double)a1
-            * (e3 - (double)three_c1 * e4) / eden);
+        sm[idx] = AD_NARROW(q3sq * AD_WIDEN(a1)
+            * (e3 - AD_WIDEN(three_c1) * e4) / eden);
         real a2fac_product = a2 * a2fac;
-        sh[idx] = (real)(q3sq * (double)a2fac_product
-            * (e2 + (double)three_c1_e5c * gmel) / eden);
+        sh[idx] = AD_NARROW(q3sq * AD_WIDEN(a2fac_product)
+            * (e2 + AD_WIDEN(three_c1_e5c) * gmel) / eden);
     }
 #endif
 
@@ -1128,7 +1134,7 @@ void mynn_turbulence_default_interfaces(
     }
 
     real elq = el[idx] * qkw[idx];
-    real elh = (real)((double)elq * qdiv);
+    real elh = AD_NARROW(AD_WIDEN(elq) * qdiv);
     pdk[idx] = elq * (sm[idx] * gm[idx] + sh[idx] * gh[idx])
         + 0.5f * tkeprodtd[idx];
     pdt[idx] = elh * (sh[idx] * dtl[idx]) * dtl[idx];
@@ -1554,8 +1560,8 @@ void mynn_condensation_default_columns(
 
         // r3sq is DOUBLE PRECISION in the Fortran, so this is a double
         // square root of an FP32 value rounded back to FP32 on assignment.
-        double r3sq = (double)fmaxf(qsq[idx], 0.0f);
-        real sgm_k = (real)sqrt(r3sq);
+        AD_WIDE r3sq = AD_WIDEN(fmaxf(qsq[idx], 0.0f));
+        real sgm_k = AD_NARROW(sqrt(r3sq));
         sgm_k = fminf(sgm_k, qsat_tk * 0.666f);
         real wt = __fdiv_rn(fmaxf(500.0f - fmaxf(dz[idx] - 100.0f, 0.0f), 0.0f), 500.0f);
         sgm_k = sgm_k + sgm_k * 0.2f * (1.0f - wt);
@@ -4105,10 +4111,11 @@ void mynn_dmp_mf_columns(
     real ztop = 0.0f, maxmf = 0.0f;
 
 #if defined(MYNN_GSD41)
-    if (fltv2 > 0.002f && nup2 >= 1.0f && superadiabatic) {
+    if (fltv2 > 0.002f && nup2 >= 1.0f && superadiabatic)
 #else
-    if (fltv2 > 0.002f && maxwidth > minwidth && superadiabatic) {
+    if (fltv2 > 0.002f && maxwidth > minwidth && superadiabatic)
 #endif
+    {
         // ---- module_bl_mynn.F:6041-6066 number density ----------------
         real cn = 0.0f;
 #if defined(MYNN_GSD41)

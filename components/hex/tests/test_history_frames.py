@@ -49,6 +49,25 @@ def test_frames_native_bytes_views_and_order(tmp_path, frame):
         frames.close()
 
 
+def test_a_frame_written_by_the_child_keeps_its_clock(tmp_path, frame):
+    """The child writer wrote no xtime: a frame's hour could be read from its file name alone."""
+    from netCDF4 import Dataset
+    snapshot, static = frame
+    snapshot["receipt"] = {"step": 3}
+    snapshot["valid_time"] = "2026-11-25_15:00:00"
+    proof.write_snapshot_netcdf(tmp_path / "direct.nc", snapshot, static)
+    frames = ProcessHistoryFrames(proof.write_snapshot_netcdf, lambda *args: None)
+    try:
+        frames.submit(3, tmp_path / "child.nc", snapshot, static)
+        frames.drain()
+    finally:
+        frames.close()
+    with Dataset(tmp_path / "child.nc") as ds:
+        assert "xtime" in ds.variables
+        assert b"".join(ds["xtime"][0].compressed()).decode().strip() == "2026-11-25_15:00:00"
+    assert (tmp_path / "direct.nc").read_bytes() == (tmp_path / "child.nc").read_bytes()
+
+
 def test_refused_frame_is_never_announced_or_replaced(tmp_path, frame):
     snapshot, static = frame
     path = tmp_path / "existing.nc"

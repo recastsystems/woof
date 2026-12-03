@@ -876,9 +876,11 @@ def test_experiment_path_runs_runconfig_invariant_battery(tmp_path):
     """Review F1: the per-domain RunConfigs pass through the SAME
     invariant battery as load_config (validate_run_config) -- the three
     probe cases that previously loaded cleanly all fail loudly."""
-    with pytest.raises(ValueError, match="mp_physics"):
+    # 95 (Eta Ferrier) was the probe until its port (74abec86b8); 98
+    # (large-scale condensation) is a WRF package with no port.
+    with pytest.raises(ValueError, match="mp_physics=98"):
         load_experiment(_write(tmp_path,
-                               shared="moist = true\nmp_physics = 95"))
+                               shared="moist = true\nmp_physics = 98"))
     with pytest.raises(ValueError, match="time_step_sound must be even"):
         load_experiment(_write(tmp_path, shared="time_step_sound = 3"))
     # Constant K on these boundaries was refused while km_opt=1 was a

@@ -80,6 +80,8 @@ bitwise unchanged.
 """
 
 from __future__ import annotations
+from woof.core.ad_seams import seam as _ad_seam
+from woof.core.launch_observer import observed as _observed
 
 from dataclasses import dataclass
 import weakref
@@ -492,7 +494,8 @@ def thompson_negative_vapour_fill(qv) -> None:
     nz = int(qv.shape[0])
     ncol = int(qv.shape[1]) * int(qv.shape[2])
     threads = 128
-    _thompson_vapour_fill_kernel(
+    _observed(_thompson_vapour_fill_kernel, "woof.core.microphysics",
+              "thompson_negative_vapour_fill")(
         ((ncol + threads - 1) // threads,), (threads,),
         (qv, np.int32(nz), np.int64(ncol)))
 
@@ -577,6 +580,7 @@ def moist_physics_finish(state: DomainState, cfg: RunConfig, th_phy,
         state.h_diabatic[...] = 0.0                  # :5775-5776
 
 
+@_ad_seam('microphysics.launch_kessler')
 def launch_kessler(t, qv, qc, qr, rho, pii, z, dz8w, rainnc, rainncv,
                    dt: float) -> None:
     """Run the ``kessler_column`` kernel on device arrays (in place).
@@ -598,6 +602,7 @@ def launch_kessler(t, qv, qc, qr, rho, pii, z, dz8w, rainnc, rainncv,
           DTYPE(dt), np.int32(nz), np.int32(ny), np.int32(nx)))
 
 
+@_ad_seam('microphysics._apply_kessler')
 def _apply_kessler(state: DomainState, cfg: RunConfig, dt: float, *,
                     refl_10cm_due: bool = False) -> MicrophysicsDiagnostics:
     """Build the WRF prep fields from the state and run the column kernel."""
@@ -663,6 +668,9 @@ def _apply_thompson_default(
     from woof.thompson_generations import CLASSIC_GENERATIONS
     generation = CLASSIC_GENERATIONS[getattr(cfg,"thompson_version","wrf_461")]
     if generation.backend == "column":
+        from woof.core.thompson_smooth_entry import refuse_in_strict_mode
+        refuse_in_strict_mode("the WRF 4.4 generation runs the generated "
+                              "column kernels (thompson_column)")
         from woof.core.thompson_column import apply_generated
         return apply_generated(state,cfg,dt,refl_10cm_due=refl_10cm_due)
     table_root = _thompson_table_root()
@@ -954,6 +962,8 @@ def _apply_thompson_strict(
     ``load_classic_device_tables`` byte-validates every asset before GPU
     setup -- a wrong or missing root fails closed.
     """
+    from woof.core.thompson_smooth_entry import refuse_in_strict_mode
+    refuse_in_strict_mode()
     from woof.thompson_generations import CLASSIC_GENERATIONS
     generation = CLASSIC_GENERATIONS[getattr(cfg,"thompson_version","wrf_461")]
     if generation.backend == "column":
@@ -1639,6 +1649,7 @@ def _scheme_init(state: DomainState, cfg: RunConfig) -> dict[str, object]:
     return receipt
 
 
+@_ad_seam('microphysics.apply')
 def apply(state: DomainState, cfg: RunConfig, dt: float, *,
           refl_10cm_due: bool = False) -> MicrophysicsDiagnostics | None:
     """Apply the configured microphysics to ``state`` over ``dt`` seconds.

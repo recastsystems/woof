@@ -70,28 +70,37 @@ CONUS_BUT_CU16 = """\
 """
 
 
-def _import(tmp_path, *, physics, dt=60, radt=12, domains="", dynamics=""):
+def _import(tmp_path, *, physics, dt=60, radt=12, domains="", dynamics="",
+            **options):
     (tmp_path / "namelist.wps").write_text(WPS)
     (tmp_path / "namelist.input").write_text(INPUT.format(
         dt=dt, domains=domains, dynamics=dynamics,
         physics=physics.format(radt=radt)))
     return import_namelists(tmp_path / "namelist.wps",
                             tmp_path / "namelist.input",
-                            rrtmg_variant="rrtmg_legacy")
+                            rrtmg_variant="rrtmg_legacy", **options)
 
 
 def _defaults(report):
     return {row.key: row for row in report.namelist_defaults}
 
 
-def test_conus_suite_resolves_minus_one_the_way_wrf_does(tmp_path):
-    text, report = _import(tmp_path, physics=CONUS_BUT_CU16)
+@pytest.mark.parametrize("wrf_version, citation", [
+    # A bare 4 reads WRF 4.8.0's Registry (f0033055ec), whose
+    # setup_physics_suite sits further down module_check_a_mundo.F.
+    (None, "WRF v4.8.0 share/module_check_a_mundo.F:3167"),
+    ("4.7.1", "share/module_check_a_mundo.F:3116"),
+])
+def test_conus_suite_resolves_minus_one_the_way_wrf_does(
+        tmp_path, wrf_version, citation):
+    options = {} if wrf_version is None else {"wrf_version": wrf_version}
+    text, report = _import(tmp_path, physics=CONUS_BUT_CU16, **options)
     rows = _defaults(report)
     for key, value in (("mp_physics", 8), ("ra_lw_physics", 4),
                        ("ra_sw_physics", 4), ("bl_pbl_physics", 2),
                        ("sf_sfclay_physics", 2), ("sf_surface_physics", 2)):
         assert rows[key].value == value
-        assert "module_check_a_mundo.F:3116" in rows[key].reason
+        assert citation in rows[key].reason
     # A selector written explicitly is the user's, exactly as in WRF.
     assert "cu_physics" not in rows
     assert "cu_physics = 16" in text
@@ -111,16 +120,22 @@ def test_conus_suite_cumulus_is_wrfs_tiedtke(tmp_path):
         assert "cu_physics = 6" in text
 
 
-def test_tropical_suite_resolves_its_own_row(tmp_path):
+@pytest.mark.parametrize("wrf_version, sfclay", [
+    # WRF 4.8.0's tropical suite takes revised MM5 (1); 4.7.1's old MM5 (91).
+    (None, 1),
+    ("4.7.1", 91),
+])
+def test_tropical_suite_resolves_its_own_row(tmp_path, wrf_version, sfclay):
     physics = CONUS_BUT_CU16.replace("'conus'", "'tropical'").replace(
         "cu_physics = 16", "cu_physics = -1")
-    text, report = _import(tmp_path, physics=physics)
+    options = {} if wrf_version is None else {"wrf_version": wrf_version}
+    text, report = _import(tmp_path, physics=physics, **options)
     rows = _defaults(report)
     assert {key: rows[key].value for key in (
         "mp_physics", "cu_physics", "bl_pbl_physics",
         "sf_sfclay_physics")} == {"mp_physics": 6, "cu_physics": 16,
                                   "bl_pbl_physics": 1,
-                                  "sf_sfclay_physics": 91}
+                                  "sf_sfclay_physics": sfclay}
 
 
 def test_unknown_suite_is_refused_like_wrf(tmp_path):
@@ -331,10 +346,10 @@ def _cfg(**overrides):
     base = dict(nx=4, ny=3, nz=2, moist=True, mp_physics=8, cu_physics=16,
                 bl_pbl_physics=2, sf_sfclay_physics=2, sf_surface_physics=2,
                 sf_urban_physics=0, num_soil_layers=4, ifire=0, cycling=False,
-                moist_adv_opt=2, scalar_adv_opt=2)
+                moist_adv_opt=2, scalar_adv_opt=2, dt=60.)
     base.update(overrides)
     from woof.config import RunConfig
-    return RunConfig(dx=1000., dy=1000., ztop=10000., dt=60.,
+    return RunConfig(dx=1000., dy=1000., ztop=10000.,
                      run_seconds=0., **base)
 
 
@@ -775,8 +790,7 @@ def test_fast_moist_restart_normalizes_native_signed_species(fake_bridge, monkey
     dataset.variables["QCLOUD"] = _Variable(
         "QCLOUD", ("bottom_top", "south_north", "west_east"), qc)
     fake_bridge["ds"] = dataset
-    cfg = _cfg()
-    cfg.use_theta_m = 1
+    cfg = _cfg(use_theta_m=1)   # RunConfig is frozen
     restored = wrfrst.read_wrfrst("wrfrst", expected_dimensions=_expected(), cfg=cfg)
     assert restored.raw["QCLOUD"].min() == 0
     assert "normalize" in restored.warm_start.checks["native_signed_moisture_action"]
@@ -877,8 +891,13 @@ def test_native_standard_advection_signed_species_are_valid(fake_bridge, monkeyp
                                   cfg=_cfg(moist_adv_opt=1))
     want = qc if strict else np.maximum(qc, np.float32(0))
     assert restored.raw['QCLOUD'].tobytes() == want.tobytes()
-    key = ('native_standard_advection_signed_words_retained' if strict
-           else 'negative_moisture_set_to_zero')
+    # One native moisture policy since 6f9c461b40: its row names the
+    # action, and the strict / fast receipt keys name the arm.
+    row = restored.warm_start.checks['native_negative_moisture_policy']['QCLOUD']
+    assert row['cells'] == 1
+    assert row['action'] == ('preserved' if strict else 'set_to_zero')
+    key = ('strict_native_signed_moisture_retained' if strict
+           else 'roundoff_negative_moisture_set_to_zero')
     assert restored.warm_start.checks[key]['QCLOUD']['cells'] == 1
 
 
@@ -888,7 +907,7 @@ def _counters(cu_physics, cudt_minutes, written_stepcu, *, bl_pbl_physics=2,
                              fields={}, carriers=None, microphysics_updates=0)
     cfg = SimpleNamespace(dt=15.0, cu_physics=cu_physics, cudt_minutes=cudt_minutes,
                           bldt=0.0, bl_pbl_physics=bl_pbl_physics,
-                          sf_surface_physics=2)
+                          sf_surface_physics=2, ra_call_offset=0)
     raw = {"STEPRA": np.array([40]), "STEPCU": np.array([written_stepcu]),
            "STEPBL": np.array([1])}
     restored = SimpleNamespace(

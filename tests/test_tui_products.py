@@ -125,10 +125,10 @@ def test_the_catalog_states_every_lane_unserved_preset_product_once(
     assert set(block) == {row["id"] for row in tui_products.presets()["presets"]}
     assert all(rows == {} for rows in block.values()), block
     monkeypatch.setattr(tui_products, "presets", lambda: {"presets": [
-        {"id": "probe", "products": ["2m_temperature", "cloud_cover",
+        {"id": "probe", "products": ["2m_temperature", "dcape",
                                      "10m_wind_gusts"]}]})
     probe = tui_products.preset_availability(record)["probe"]
-    for slug in ("cloud_cover", "10m_wind_gusts"):
+    for slug in ("dcape", "10m_wind_gusts"):
         assert probe[slug] == record["unavailable"][slug]
     assert "2m_temperature" not in probe
 

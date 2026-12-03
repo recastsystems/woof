@@ -110,7 +110,7 @@ def test_no_route_says_not_measured_where_a_run_exists():
 def test_the_texts_state_the_3km_verdict_and_what_a_pass_means():
     from pathlib import Path
     root = (Path(d.__file__).resolve().parents[2] / "components" / "hex")
-    readme = (root / "README.md").read_text(encoding="utf-8")
+    readme = (root / "docs/differentiable/hrrrv5-reference.md").read_text(encoding="utf-8")
     limits = (root / "docs/differentiable/LIMITS.md").read_text(encoding="utf-8")
     guide = (root / "docs/differentiable/GUIDE.md").read_text(encoding="utf-8")
     section = readme[readme.index("## The differentiable engine"):]

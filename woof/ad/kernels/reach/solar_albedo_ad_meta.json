@@ -1,0 +1,25 @@
+{
+  "source": "gpuwm/core/kernels/solar_albedo.cu",
+  "source_sha256": "ef358038ad24967ccfab48a8ef022fab368626d65627722d43769165999f5b6f",
+  "scalar_type": "float",
+  "kernels": [
+    {
+      "name": "solar_albedo_update",
+      "tl_name": "solar_albedo_update_tl",
+      "ad_name": "solar_albedo_update_ad",
+      "args": [
+        {"name": "n", "type": "long", "role": "passive_scalar"},
+        {"name": "initialize", "type": "int", "role": "passive_scalar"},
+        {"name": "albedo", "type": "float", "role": "in", "array_id": 0},
+        {"name": "albbck", "type": "float", "role": "in", "array_id": 1},
+        {"name": "xland", "type": "float", "role": "in", "array_id": 2},
+        {"name": "snow", "type": "float", "role": "in", "array_id": 3},
+        {"name": "xice", "type": "float", "role": "in", "array_id": 4},
+        {"name": "ivgtyp", "type": "int", "role": "passive_ptr"},
+        {"name": "albsol", "type": "float", "role": "inout", "array_id": 5},
+        {"name": "albbcksol", "type": "float", "role": "out"},
+        {"name": "coszen", "type": "float", "role": "in", "array_id": 6}
+      ]
+    }
+  ]
+}

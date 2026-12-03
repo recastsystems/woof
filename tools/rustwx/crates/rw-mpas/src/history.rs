@@ -5,7 +5,8 @@ use std::path::{Path, PathBuf};
 
 use crate::error::{MpasError, MpasResult};
 use crate::fieldmap::{
-    FIELD_MAP, FieldMapping, FieldSource, field_set_allows, field_set_is_known, native_history_name,
+    FIELD_MAP, FieldMapping, FieldSource, alternate_carriers, field_set_allows, field_set_is_known,
+    native_history_name,
 };
 use crate::weights::MeshCoordinates;
 use rw_store::netcdf_classic::{NcAttr, NcAttrValue};
@@ -255,6 +256,28 @@ pub struct MpasFrame {
     /// history alone answered every field, so such a frame converts to the
     /// same bytes as before.
     pub companion_diag: Option<DiagCompanion>,
+    /// The record field set's further planes (`fieldmap::RECORD_FIELD_SET`): every other 2-D plane the history and
+    /// its diag stream carry, each in `fields` under its `MPAS_<NAME>` key. Empty for every other field set.
+    pub passthrough: Vec<PassthroughPlane>,
+    /// The record field set's refusals, one line each: a plane the history or its diag stream carries that is not
+    /// in this frame, and why. Empty for every other field set.
+    pub not_kept: Vec<String>,
+}
+
+/// One plane the record field set carries beyond the field map: where it came from and how it is remapped.
+#[derive(Debug, Clone)]
+pub struct PassthroughPlane {
+    /// The frame's variable name (`MPAS_<NAME>`, `MPAS_<NAME>_SOIL<k>` for a soil layer).
+    pub name: String,
+    /// The variable's name in the history or diag file.
+    pub mpas_name: String,
+    /// `history` or `diag`.
+    pub source: &'static str,
+    /// `cell`, `vertex (the mean of each cell's corners)` or `soil layer k of n`.
+    pub kind: String,
+    pub units: String,
+    pub description: String,
+    pub class: crate::fieldmap::RemapClass,
 }
 
 /// The `diag` stream file a history that carries its own cell centres was
@@ -338,8 +361,13 @@ fn read_cell_field(
             shape.first().copied().unwrap_or(0)
         )));
     }
-    let array = file.read_array_f64(name)?;
-    let values = array.into_values();
+    // A float variable's stored words are read as f32, the chunks inflated in parallel as the f64 read inflates
+    // them: f32 -> f64 -> f32 is exact, so the values are the same words, without a transient f64 copy of the field
+    // (half the read's peak memory at 15 km). Any other stored type is promoted through f64, as before.
+    let values: Vec<f32> = match file.read_f32_stored(name)? {
+        Some(words) => words,
+        None => file.read_array_f64(name)?.into_values().into_iter().map(|v| v as f32).collect(),
+    };
     let trailing: usize = if has_time {
         shape[1..].iter().product()
     } else {
@@ -351,22 +379,17 @@ fn read_cell_field(
             values.len()
         )));
     }
-    let slice = &values[values.len() - trailing..];
-    if slice.len() % n_cells != 0 {
+    let start = values.len() - trailing;
+    if trailing % n_cells != 0 {
         return Err(MpasError::Refusal(format!(
-            "{name} has {} value(s), not a whole number of levels over {n_cells} cells",
-            slice.len()
+            "{name} has {trailing} value(s), not a whole number of levels over {n_cells} cells"
         )));
     }
-    let levels = slice.len() / n_cells;
-    let mut out = Vec::with_capacity(slice.len());
-    for &v in slice {
-        let f = v as f32;
-        if !f.is_finite() {
-            return Err(MpasError::Refusal(format!("history {name} is not finite")));
-        }
-        out.push(f);
+    let levels = trailing / n_cells;
+    if values[start..].iter().any(|f| !f.is_finite()) {
+        return Err(MpasError::Refusal(format!("history {name} is not finite")));
     }
+    let out = if start == 0 { values } else { values[start..].to_vec() };
     Ok(Some((out, levels)))
 }
 
@@ -653,6 +676,7 @@ fn open_diag_companion(
 fn carries_mapped(file: &netcrust::File, wrf_name: &str, mpas_name: &str) -> bool {
     file.variable(mpas_name).is_some()
         || native_history_name(wrf_name).is_some_and(|name| file.variable(name).is_some())
+        || alternate_carriers(wrf_name).iter().any(|(name, _)| file.variable(name).is_some())
 }
 
 /// [`read_history_with_init`] that also reads a split-stream history: one
@@ -710,7 +734,7 @@ pub fn read_history_on_mesh_with_field_set(
     // refused before anything read is used.
     let (digest, body) = rayon::join(
         || crate::sha256_file(history_path),
-        || read_history_body(history_path, init, valid_time, mesh, field_set),
+        || read_history_body(history_path, init, valid_time, mesh, field_set, &HistoryRead::default()),
     );
     let digest = digest?;
     if let Some(want) = history_sha256 {
@@ -726,6 +750,75 @@ pub fn read_history_on_mesh_with_field_set(
     Ok(frame)
 }
 
+/// A name filter over a history read: `true` for a frame variable to read.
+pub type WantedFn<'a> = &'a (dyn Fn(&str) -> bool + Sync);
+
+/// How [`read_history_with`] reads one history.
+///
+/// THE COST THIS REMOVES (hex store keep, 27 Nov 2026): a store keeps every view of an hour from the same history,
+/// and each view's converter hashed the whole file beside its field read, so a 15 km hour of two views read 13.5 GB
+/// four times. A keep that writes no frame identifies the hour by its size, time and durable mark (`keep::hour`), so
+/// it reads the file once; the work frame route still hashes it once an hour, because the frame carries the digest.
+#[derive(Clone, Copy)]
+pub struct HistoryRead<'a> {
+    /// Hash the history beside the read (the digest the frame's `MPAS_HISTORY_SHA256` carries).
+    pub hash: bool,
+    /// Only the mapped fields (by WRF name) this accepts are read; `None` reads every field the set carries.
+    pub wanted: Option<WantedFn<'a>>,
+    /// Only the record planes whose frame name this accepts (given the plane's `MPAS_<NAME>` stem, which its soil
+    /// layers and pressure levels extend) are read; `None` reads them all.
+    pub wanted_plane: Option<WantedFn<'a>>,
+}
+
+impl Default for HistoryRead<'_> {
+    fn default() -> Self {
+        HistoryRead { hash: true, wanted: None, wanted_plane: None }
+    }
+}
+
+impl HistoryRead<'_> {
+    fn wants(&self, name: &str) -> bool {
+        self.wanted.map_or(true, |f| f(name))
+    }
+
+    fn wants_plane(&self, stem: &str) -> bool {
+        self.wanted_plane.map_or(true, |f| f(stem))
+    }
+}
+
+/// The digest an unhashed read records ([`HistoryRead::hash`] false): never a sha256, so nothing can mistake it for
+/// one.
+pub const HISTORY_NOT_HASHED: &str = "not hashed: one read an hour, identified by size, mtime and durable mark (keep)";
+
+/// [`read_history_on_mesh_with_field_set`] with the read's options: the history hashed beside the read or not, and
+/// only some fields read. Every field it reads is the same words the full read gives.
+pub fn read_history_with(
+    history_path: &Path,
+    init: Option<&InitFields>,
+    valid_time: Option<Timestamp>,
+    mesh: Option<&MeshCoordinates>,
+    field_set: &str,
+    read: &HistoryRead<'_>,
+) -> MpasResult<MpasFrame> {
+    if !field_set_is_known(field_set) {
+        return Err(MpasError::Refusal(format!(
+            "unknown history field set '{field_set}'; its requested fields cannot be determined"
+        )));
+    }
+    if read.hash {
+        let (digest, body) = rayon::join(
+            || crate::sha256_file(history_path),
+            || read_history_body(history_path, init, valid_time, mesh, field_set, read),
+        );
+        let mut frame = body?;
+        frame.history_sha256 = digest?;
+        return Ok(frame);
+    }
+    let mut frame = read_history_body(history_path, init, valid_time, mesh, field_set, read)?;
+    frame.history_sha256 = HISTORY_NOT_HASHED.to_string();
+    Ok(frame)
+}
+
 /// [`read_history_on_mesh`] less the history digest, which the caller
 /// computes beside it.
 fn read_history_body(
@@ -734,13 +827,15 @@ fn read_history_body(
     valid_time: Option<Timestamp>,
     mesh: Option<&MeshCoordinates>,
     field_set: &str,
+    read_options: &HistoryRead<'_>,
 ) -> MpasResult<MpasFrame> {
     // A WRF name with no FIELD_MAP row is kept: only the set's own rows decide.
     let requested = |wrf_name: &str| {
-        FIELD_MAP
-            .iter()
-            .find(|m| m.wrf_name == wrf_name)
-            .map_or(true, |m| field_set_allows(field_set, m))
+        read_options.wants(wrf_name)
+            && FIELD_MAP
+                .iter()
+                .find(|m| m.wrf_name == wrf_name)
+                .map_or(true, |m| field_set_allows(field_set, m))
     };
     let digest = String::new();
     let mut fields: BTreeMap<String, (Vec<f32>, usize)> = BTreeMap::new();
@@ -821,7 +916,8 @@ fn read_history_body(
         History(&'static str),
         Diag(&'static str),
     }
-    let mut planned: Vec<(&'static str, Option<Carrier>)> = Vec::new();
+    // The third word is the factor to the row's unit (1 but for an alternate carrier, fieldmap::alternate_carriers).
+    let mut planned: Vec<(&'static str, Option<Carrier>, f32)> = Vec::new();
     for mapping in FIELD_MAP.iter() {
         if mapping.source != FieldSource::History || !field_set_allows(field_set, mapping) {
             continue;
@@ -836,7 +932,7 @@ fn read_history_body(
             .filter(|name| file.variable(name).is_some())
             .unwrap_or(mpas_name);
         if file.variable(name).is_some() {
-            planned.push((mapping.wrf_name, Some(Carrier::History(name))));
+            planned.push((mapping.wrf_name, Some(Carrier::History(name)), 1.0));
             continue;
         }
         // A split-stream run writes this field to its diag stream, under the
@@ -847,17 +943,34 @@ fn read_history_body(
                 .filter(|name| diag.variable(name).is_some())
                 .unwrap_or(mpas_name);
             if diag.variable(name).is_some() {
-                planned.push((mapping.wrf_name, Some(Carrier::Diag(name))));
+                planned.push((mapping.wrf_name, Some(Carrier::Diag(name)), 1.0));
                 continue;
             }
         }
-        planned.push((mapping.wrf_name, None));
+        // Another quantity's carrier in another unit (TEMPO's hail words in mm for the m rows), brought to the
+        // row's unit after the read.
+        let alternate = alternate_carriers(mapping.wrf_name).iter().find_map(|&(name, factor)| {
+            if file.variable(name).is_some() {
+                Some((Carrier::History(name), factor))
+            } else if diag.as_ref().is_some_and(|diag| diag.variable(name).is_some()) {
+                Some((Carrier::Diag(name), factor))
+            } else {
+                None
+            }
+        });
+        match alternate {
+            Some((carrier, factor)) => planned.push((mapping.wrf_name, Some(carrier), factor)),
+            None => planned.push((mapping.wrf_name, None, 1.0)),
+        }
     }
     let read: Vec<MpasResult<Option<(Vec<f32>, usize)>>> = {
         use rayon::prelude::*;
         planned
             .par_iter()
-            .map(|(_, carrier)| match carrier {
+            .map(|(wrf_name, carrier, _)| match carrier {
+                // Not asked for: neither read nor reported absent (the plan, and so the record planes' carriers, are
+                // the full read's).
+                _ if !read_options.wants(wrf_name) => Ok(None),
                 Some(Carrier::History(name)) => read_cell_field(&file, name, n_cells),
                 Some(Carrier::Diag(name)) => read_cell_field(
                     diag.as_ref().expect("a diag carrier is planned only with a diag file"),
@@ -868,8 +981,17 @@ fn read_history_body(
             })
             .collect()
     };
-    for ((wrf_name, carrier), value) in planned.iter().zip(read) {
-        match (carrier, value?) {
+    for ((wrf_name, carrier, factor), value) in planned.iter().zip(read) {
+        if !read_options.wants(wrf_name) {
+            continue;
+        }
+        let value = value?.map(|(mut values, levels)| {
+            if *factor != 1.0 {
+                values.iter_mut().for_each(|v| *v *= *factor);
+            }
+            (values, levels)
+        });
+        match (carrier, value) {
             (Some(Carrier::Diag(_)), Some(value)) => {
                 fields.insert(wrf_name.to_string(), value);
                 if let Some(split) = split.as_mut() {
@@ -883,6 +1005,65 @@ fn read_history_body(
             }
             (_, None) => absent.push(wrf_name.to_string()),
         }
+    }
+    // The record field set: every other plane the history and its diag stream carry, kept as itself under
+    // `MPAS_<NAME>` (record_planes). THE BREAKAGE THIS PREVENTS (store-is-the-record ground, 23 Nov 2026): of the 201
+    // surface fields a 2.25 km hex run writes, 28 reached the render frame and so the kept store; the model's own
+    // CAPE and helicity, all of its pressure-level output, the hourly maxima and the soil state could never be drawn
+    // again once the raw files were gone.
+    let mut passthrough: Vec<PassthroughPlane> = Vec::new();
+    let mut not_kept: Vec<String> = Vec::new();
+    if field_set == crate::fieldmap::RECORD_FIELD_SET {
+        let mut carriers: std::collections::HashSet<String> = planned
+            .iter()
+            // A soil row's carrier stays a record plane too: the render frame's soil arrays are not stored by the
+            // renderer, so the record keeps each layer as a plane of its own.
+            .filter(|(wrf_name, _, _)| {
+                FIELD_MAP.iter().find(|m| m.wrf_name == *wrf_name).map_or(true, |m| m.rank != crate::fieldmap::Rank::Soil)
+            })
+            .filter_map(|(_, carrier, _)| match carrier {
+                Some(Carrier::History(name)) | Some(Carrier::Diag(name)) => Some(name.to_string()),
+                None => None,
+            })
+            .collect();
+        // The minima of updraft helicity are read by the frame's rows only to fold a southern storm into the
+        // cyclonic maxima (round 3); the renderer stores no plane of them, so the record keeps each as itself.
+        // THE BREAKAGE THIS PREVENTS (store-is-the-record backfill, 23 Nov 2026): four of the seven minima a diag
+        // stream writes were in no kept store.
+        for row in crate::fieldmap::FIELD_MAP.iter().filter(|row| row.wrf_name.starts_with("UP_HELI_MIN")) {
+            if let Some(mpas) = row.mpas_name {
+                carriers.remove(mpas);
+            }
+        }
+        // A file written by the diag stream is named as such (a run kept from its diag files alone passes them as
+        // its history); its vertex fields take their corners from the mesh when the file carries none.
+        let label: &'static str = if history_path
+            .file_name()
+            .and_then(|name| name.to_str())
+            .is_some_and(|name| name.starts_with("diag"))
+        {
+            "diag"
+        } else {
+            "history"
+        };
+        let geometry = if file.variable("verticesOnCell").is_none() {
+            mesh.and_then(|m| netcrust::File::open(&m.source_path).ok())
+                .filter(|grid| grid.dimension("nCells").map(|d| d.len()) == Some(n_cells))
+        } else {
+            None
+        };
+        record_planes(
+            &file,
+            label,
+            diag.as_ref(),
+            geometry.as_ref(),
+            n_cells,
+            &carriers,
+            read_options,
+            &mut fields,
+            &mut passthrough,
+            &mut not_kept,
+        )?;
     }
     drop(diag);
     drop(file);
@@ -959,6 +1140,22 @@ fn read_history_body(
         }
     }
 
+    // PHB is g * zgrid, read from the run's init. A store's or a door's `--init` is often the run's static file
+    // (the 23 Nov live cycle's `init.nc.rrfs-static.nc`), which has no zgrid; hex's history stream repeats zgrid
+    // every hour, so the frame takes it from the history itself (time-invariant: the init's own words). THE
+    // BREAKAGE THIS PREVENTS (card gate of the merged globe, 26 Nov 2026): every hour of the 18Z mesh kept with the
+    // static as its init had no PHB, so the renderer's import skipped every product that reads heights from the 3-D
+    // state -- CAPE/CIN, SRH, shear, STP, the 0 C height, IVT, simulated IR, precipitation type: a fresh F000 store
+    // drew 60 products where the same frame with zgrid draws 414 rows.
+    if requested("PHB") && !fields.contains_key("PHB") {
+        if let Ok(own) = netcrust::File::open(history_path) {
+            if let Ok(Some(value)) = read_cell_field(&own, "zgrid", n_cells) {
+                fields.insert("PHB".to_string(), value);
+                absent.retain(|name| name != "PHB");
+            }
+        }
+    }
+
     if let Some((_, levels)) = fields.get("PHB") {
         if *levels != n_levels + 1 {
             return Err(MpasError::Refusal(format!(
@@ -1004,8 +1201,378 @@ fn read_history_body(
         science_attributes,
         split,
         companion_diag: companion.filter(|c| !c.fields.is_empty()),
+        passthrough,
+        not_kept,
     })
 }
+
+/// Mesh geometry and bookkeeping a history repeats every hour: not weather, never a plane of the record.
+const RECORD_SKIP: &[&str] = &[
+    "latCell", "lonCell", "xCell", "yCell", "zCell", "indexToCellID", "nEdgesOnCell", "areaCell", "meshDensity",
+    "bdyMaskCell", "latVertex", "lonVertex", "xVertex", "yVertex", "zVertex", "indexToVertexID", "areaTriangle",
+    "bdyMaskVertex", "cellsOnCell", "verticesOnCell", "edgesOnCell", "cellsOnVertex", "edgesOnVertex",
+    "kiteAreasOnVertex", "xtime", "Time", "initial_time", "mminlu", "latEdge", "lonEdge", "xEdge", "yEdge",
+    "zEdge", "indexToEdgeID", "cellsOnEdge", "nEdgesOnEdge", "edgesOnEdge", "weightsOnEdge", "dvEdge", "dcEdge",
+    "angleEdge", "verticesOnEdge", "bdyMaskEdge", "fzm", "fzp", "rdzw", "dzu", "rdzu", "pin", "ozmixm",
+    "t_iso_levels", "z_iso_levels", "u_iso_levels", "meshScalingDel2", "meshScalingDel4",
+];
+
+/// Accumulated water among the record's planes: area-conservative, as the field map's own (`CONSERVATIVE_FIELDS`).
+const RECORD_CONSERVATIVE: &[&str] = &[
+    "rainc", "rainnc", "snownc", "graupelnc", "hailnc", "acsnow", "sfcrunoff", "udrunoff", "acrunoff",
+    "prec_acc_c", "prec_acc_nc", "snow_acc_nc", "i_rainc", "i_rainnc", "acgraup", "acfrain",
+];
+
+/// Categories among the record's planes (their numbers are codes, not amounts): the cell's own value.
+const RECORD_NEAREST: &[&str] = &[
+    "ivgtyp", "isltyp", "lu_index", "landmask", "xland", "kpbl", "isice_lu", "iswater_lu", "nsteps_accum",
+];
+
+/// How a record plane reaches the render grid: categories and integer codes at the cell's own value, interval
+/// maxima and minima too (a lone peak is not averaged away, as `PEAK_FIELDS`), accumulated water conservatively,
+/// every other quantity linearly.
+fn record_class(name: &str, dtype: &netcrust::DataType) -> crate::fieldmap::RemapClass {
+    use crate::fieldmap::RemapClass;
+    let lower = name.to_ascii_lowercase();
+    let integer = matches!(
+        dtype,
+        netcrust::DataType::I8
+            | netcrust::DataType::I16
+            | netcrust::DataType::I32
+            | netcrust::DataType::I64
+            | netcrust::DataType::U8
+            | netcrust::DataType::U16
+            | netcrust::DataType::U32
+            | netcrust::DataType::U64
+    );
+    if integer || RECORD_NEAREST.contains(&lower.as_str()) {
+        RemapClass::Nearest
+    } else if RECORD_CONSERVATIVE.contains(&lower.as_str()) {
+        RemapClass::Conservative
+    } else if lower.contains("_max") || lower.contains("max_") || lower.contains("_min") || lower.ends_with("max")
+        || lower.ends_with("min")
+    {
+        RemapClass::Nearest
+    } else {
+        RemapClass::Linear
+    }
+}
+
+/// The frame variable a record plane is written as: `MPAS_` and the history name in capitals, letters, digits and
+/// underscores only, so the renderer stores it as `wrf_mpas_<name>` and `var:wrf_mpas_<name>` draws it.
+pub fn record_plane_name(mpas_name: &str) -> String {
+    let mut out = String::from("MPAS_");
+    for ch in mpas_name.chars() {
+        out.push(if ch.is_ascii_alphanumeric() { ch.to_ascii_uppercase() } else { '_' });
+    }
+    out
+}
+
+/// The record field set's further planes: every variable of the history and then of its diag stream (`diag`) that
+/// is a plane on the cells, on the vertices or a soil layer, that no field-map row already carries (`carriers`) and
+/// is not mesh geometry, read as itself under [`record_plane_name`]. A vertex field (the diag stream's isobaric
+/// vorticity) takes the mean of each cell's corners, from the history's `verticesOnCell`. A soil field gives one
+/// plane a layer. What cannot be kept is named in `not_kept`, one line each: a plane whose values are not finite,
+/// and, in one line a kind, the model-level, edge and other fields a plane cannot hold.
+///
+/// `label` names the stream `file` was written by (`history`, or `diag` for a run kept from its diag files alone),
+/// and `geometry` is the mesh, read for the cells' corners when `file` carries no `verticesOnCell` (a diag file does
+/// not). Every model-level 3-D field is named in `not_kept`, those the frame carries for the renderer's import too:
+/// the store keeps only what that import makes of them.
+///
+/// THE BREAKAGE THIS PREVENTS (store-is-the-record proof, 24 Nov 2026): a run kept from its diag files named its
+/// diag fields "(history)", left the 8 isobaric vorticities unkept ("no verticesOnCell") though the mesh it was
+/// converted on has them, and its not-kept list omitted the diag stream's 3-D refl10cm, which the frame carried.
+#[allow(clippy::too_many_arguments)]
+fn record_planes(
+    file: &netcrust::File,
+    label: &'static str,
+    diag: Option<&netcrust::File>,
+    geometry: Option<&netcrust::File>,
+    n_cells: usize,
+    carriers: &std::collections::HashSet<String>,
+    read_options: &HistoryRead<'_>,
+    fields: &mut BTreeMap<String, (Vec<f32>, usize)>,
+    out: &mut Vec<PassthroughPlane>,
+    not_kept: &mut Vec<String>,
+) -> MpasResult<()> {
+    use rayon::prelude::*;
+    #[derive(Clone)]
+    enum Kind {
+        Cell,
+        Vertex,
+        Soil(usize),
+        /// A field on the model's own pressure levels (`t_isobaric` on `nIsoLevelsT`): one plane a level, named by
+        /// its level in hPa from the level coordinate the file carries.
+        Isobaric(Vec<f64>),
+    }
+    struct Want<'f> {
+        file: &'f netcrust::File,
+        source: &'static str,
+        mpas_name: String,
+        kind: Kind,
+        units: String,
+        description: String,
+        class: crate::fieldmap::RemapClass,
+    }
+    // The cells' corners come from the file itself, else from the mesh it was converted on.
+    let shape_file = if file.variable("verticesOnCell").is_some() { file } else { geometry.unwrap_or(file) };
+    let n_vertices = shape_file.dimension("nVertices").map(|d| d.len());
+    let corners = shape_file.variable("verticesOnCell").is_some() && shape_file.variable("nEdgesOnCell").is_some();
+    let mut wants: Vec<Want> = Vec::new();
+    let mut seen: std::collections::HashSet<String> = std::collections::HashSet::new();
+    let mut model_level: Vec<String> = Vec::new();
+    let mut model_level_carried: Vec<String> = Vec::new();
+    let mut on_edges: Vec<String> = Vec::new();
+    let mut other: Vec<String> = Vec::new();
+    let mut vertex_without_corners: Vec<String> = Vec::new();
+    let mut sources: Vec<(&netcrust::File, &'static str)> = vec![(file, label)];
+    if let Some(diag) = diag {
+        sources.push((diag, "diag"));
+    }
+    for (source, label) in sources {
+        for variable in source.variables()? {
+            let name = variable.name().to_string();
+            if carriers.contains(&name) {
+                let model_levels = variable
+                    .dimensions()
+                    .iter()
+                    .map(|d| d.name().to_string())
+                    .skip_while(|d| d == "Time")
+                    .collect::<Vec<_>>();
+                if matches!(model_levels.as_slice(), [cells, level] if cells == "nCells" && level.starts_with("nVertLevels"))
+                    && seen.insert(name.clone())
+                {
+                    model_level_carried.push(format!("{name} ({label})"));
+                }
+                continue;
+            }
+            if RECORD_SKIP.contains(&name.as_str()) || !seen.insert(name.clone()) {
+                continue;
+            }
+            let dtype = variable.dtype().clone();
+            if matches!(
+                dtype,
+                netcrust::DataType::Char
+                    | netcrust::DataType::String
+                    | netcrust::DataType::Compound
+                    | netcrust::DataType::Opaque
+                    | netcrust::DataType::Array
+                    | netcrust::DataType::VLen
+            ) {
+                continue;
+            }
+            let dims: Vec<String> = variable.dimensions().iter().map(|d| d.name().to_string()).collect();
+            let body: Vec<&str> = dims.iter().map(String::as_str).skip_while(|d| *d == "Time").collect();
+            let kind = match body.as_slice() {
+                ["nCells"] => Kind::Cell,
+                ["nCells", "nSoilLevels"] => {
+                    Kind::Soil(source.dimension("nSoilLevels").map(|d| d.len()).unwrap_or(0))
+                }
+                ["nCells", level] if level.starts_with("nIsoLevels") => {
+                    // The level coordinate is the 1-D variable on that dimension (t_iso_levels, in Pa).
+                    let levels = source.variables()?.into_iter().find(|v| {
+                        v.dimensions().len() == 1 && v.dimensions()[0].name() == *level
+                    });
+                    match levels.and_then(|v| source.read_f64(v.name()).ok()) {
+                        Some(values) if !values.is_empty() => Kind::Isobaric(values),
+                        _ => {
+                            other.push(format!("{name} ({label}, on {level} with no level coordinate)"));
+                            continue;
+                        }
+                    }
+                }
+                ["nVertices"] if corners && source.dimension("nVertices").map(|d| d.len()) == n_vertices => {
+                    Kind::Vertex
+                }
+                ["nVertices"] => {
+                    vertex_without_corners.push(format!("{name} ({label})"));
+                    continue;
+                }
+                ["nCells", level] if level.starts_with("nVertLevels") => {
+                    model_level.push(format!("{name} ({label})"));
+                    continue;
+                }
+                [first, ..] if first.starts_with("nEdges") || *first == "nVertices" => {
+                    on_edges.push(format!("{name} ({label}, {})", body.join(" x ")));
+                    continue;
+                }
+                [] => continue,
+                _ => {
+                    other.push(format!("{name} ({label}, {})", body.join(" x ")));
+                    continue;
+                }
+            };
+            let text = |key: &str| -> String {
+                variable.attribute(key).and_then(|a| a.as_string()).map(str::to_string).unwrap_or_default()
+            };
+            let units = Some(text("units")).filter(|u| !u.trim().is_empty()).unwrap_or_else(|| "1".to_string());
+            let description = Some(text("long_name"))
+                .filter(|d| !d.trim().is_empty())
+                .unwrap_or_else(|| format!("{name} from the MPAS {label} stream"));
+            let class = record_class(&name, &dtype);
+            // A plane not asked for is not read; it is not a refusal either, so `not_kept` is unchanged.
+            if !read_options.wants_plane(&record_plane_name(&name)) {
+                continue;
+            }
+            wants.push(Want { file: source, source: label, mpas_name: name, kind, units, description, class });
+        }
+    }
+    // The cells' corners, read once for every vertex plane: corner indices from 0, slots per cell, corners per cell.
+    let corner_table: Option<(Vec<usize>, usize, Vec<usize>)> =
+        if wants.iter().any(|w| matches!(w.kind, Kind::Vertex)) {
+            let max_edges = shape_file.dimension("maxEdges").map(|d| d.len()).unwrap_or(0);
+            let vertices = shape_file.read_f64("verticesOnCell")?;
+            let counts = shape_file.read_f64("nEdgesOnCell")?;
+            if max_edges == 0 || vertices.len() != n_cells * max_edges || counts.len() != n_cells {
+                None
+            } else {
+                Some((
+                    vertices.iter().map(|v| if *v >= 1.0 { *v as usize - 1 } else { usize::MAX }).collect(),
+                    max_edges,
+                    counts.iter().map(|c| (*c as usize).min(max_edges)).collect(),
+                ))
+            }
+        } else {
+            None
+        };
+    type Planes = Vec<(String, Vec<f32>, String)>;
+    let read: Vec<Result<Planes, String>> = wants
+        .par_iter()
+        .map(|want: &Want| -> Result<Planes, String> {
+            match &want.kind {
+                Kind::Isobaric(levels) => {
+                    let (values, count) = read_cell_field(want.file, &want.mpas_name, n_cells)
+                        .map_err(|e| e.to_string())?
+                        .ok_or_else(|| "not readable".to_string())?;
+                    if count != levels.len() {
+                        return Err(format!("{count} values a cell for {} pressure levels", levels.len()));
+                    }
+                    Ok(levels
+                        .iter()
+                        .enumerate()
+                        .map(|(k, pa)| {
+                            let hpa = if *pa > 2000.0 { pa / 100.0 } else { *pa };
+                            let plane: Vec<f32> = (0..n_cells).map(|c| values[c * count + k]).collect();
+                            (
+                                format!("{}_{}HPA", record_plane_name(&want.mpas_name), hpa.round() as i64),
+                                plane,
+                                format!("the model's own {} hPa level", hpa.round() as i64),
+                            )
+                        })
+                        .collect())
+                }
+                Kind::Cell => {
+                    let (values, levels) = read_cell_field(want.file, &want.mpas_name, n_cells)
+                        .map_err(|e| e.to_string())?
+                        .ok_or_else(|| "not readable".to_string())?;
+                    if levels != 1 {
+                        return Err(format!("{levels} values a cell, not one"));
+                    }
+                    Ok(vec![(record_plane_name(&want.mpas_name), values, "cell".to_string())])
+                }
+                Kind::Soil(layers) => {
+                    let layers = *layers;
+                    let (values, levels) = read_cell_field(want.file, &want.mpas_name, n_cells)
+                        .map_err(|e| e.to_string())?
+                        .ok_or_else(|| "not readable".to_string())?;
+                    if layers == 0 || levels != layers {
+                        return Err(format!("{levels} values a cell for {layers} soil layers"));
+                    }
+                    Ok((0..layers)
+                        .map(|k| {
+                            let plane: Vec<f32> = (0..n_cells).map(|c| values[c * layers + k]).collect();
+                            (
+                                format!("{}_SOIL{}", record_plane_name(&want.mpas_name), k + 1),
+                                plane,
+                                format!("soil layer {} of {layers}", k + 1),
+                            )
+                        })
+                        .collect())
+                }
+                Kind::Vertex => {
+                    let (corners, max_edges, counts) = corner_table
+                        .as_ref()
+                        .ok_or_else(|| "the history's verticesOnCell does not fit its cells".to_string())?;
+                    let values = want.file.read_f64(&want.mpas_name).map_err(|e| e.to_string())?;
+                    let n_vertices = values.len();
+                    let mut plane = Vec::with_capacity(n_cells);
+                    for cell in 0..n_cells {
+                        let mut sum = 0.0f64;
+                        let mut used = 0usize;
+                        for slot in 0..counts[cell] {
+                            let v = corners[cell * max_edges + slot];
+                            if v < n_vertices && values[v].is_finite() {
+                                sum += values[v];
+                                used += 1;
+                            }
+                        }
+                        if used == 0 {
+                            return Err(format!("cell {cell} has no finite corner value"));
+                        }
+                        plane.push((sum / used as f64) as f32);
+                    }
+                    Ok(vec![(
+                        record_plane_name(&want.mpas_name),
+                        plane,
+                        "vertex (the mean of each cell's corners)".to_string(),
+                    )])
+                }
+            }
+        })
+        .collect();
+    for (want, result) in wants.iter().zip(read) {
+        match result {
+            Ok(planes) => {
+                for (name, values, kind) in planes {
+                    if fields.contains_key(&name) {
+                        not_kept.push(format!(
+                            "{} ({}): the frame already has a field named {name}",
+                            want.mpas_name, want.source
+                        ));
+                        continue;
+                    }
+                    fields.insert(name.clone(), (values, 1));
+                    out.push(PassthroughPlane {
+                        name,
+                        mpas_name: want.mpas_name.clone(),
+                        source: want.source,
+                        kind,
+                        units: want.units.clone(),
+                        description: want.description.clone(),
+                        class: want.class,
+                    });
+                }
+            }
+            Err(why) => not_kept.push(format!("{} ({}): {why}", want.mpas_name, want.source)),
+        }
+    }
+    let mut summary = |list: Vec<String>, what: &str| {
+        if !list.is_empty() {
+            not_kept.push(format!("{} {what}: {}", list.len(), list.join(", ")));
+        }
+    };
+    summary(
+        model_level_carried,
+        "model-level 3-D fields the render frame carries, not kept as themselves (the store has only what the \
+         renderer's import makes of them: its 2-D products, and temperature, dewpoint, winds and heights on pressure \
+         levels)",
+    );
+    summary(
+        model_level,
+        "model-level 3-D fields, not planes (the renderer keeps temperature, dewpoint, winds and heights on \
+         pressure levels from them)",
+    );
+    summary(
+        on_edges,
+        "model-level fields on cell edges or vertices, not planes (the normal wind and the vertex vorticity; the \
+         frame carries the winds at the cells, from which the renderer computes vorticity)",
+    );
+    summary(vertex_without_corners, "fields on vertices whose file has no verticesOnCell to place them on the cells");
+    summary(other, "fields of another shape, not planes");
+    Ok(())
+}
+
 
 /// One cell-indexed variable at the listed cells only, as `(values, levels)`
 /// with `values` laid out `(cells.len(), levels)` row-major -- the layout
@@ -1357,6 +1924,8 @@ pub fn read_history_cells_on_mesh(
             }
             _ => None,
         },
+        passthrough: Vec::new(),
+        not_kept: Vec::new(),
     })
 }
 
@@ -1484,6 +2053,68 @@ mod tests {
                 .unwrap_err()
                 .to_string();
         assert!(unknown.contains("unknown history field set"), "{unknown}");
+    }
+
+    /// THE BREAKAGE THIS FIXES: TEMPO's hail words (mm) were read as the m rows HAIL_MAXK1 / HAIL_MAX2D, so a
+    /// 25.4 mm stone drew as 25.4 m.  An MPAS run that carries only TEMPO's words reads them in m; a hex run that
+    /// writes HAIL_MAXK1 itself (m) reads its own words; HAILCAST stays mm.
+    #[test]
+    fn hail_words_read_in_the_rows_units() {
+        use rw_store::netcdf_classic::{NcClassicWriter, NcData, NcDim, NcFormat, NcType, NcVarDef};
+        use std::sync::atomic::{AtomicU64, Ordering};
+
+        struct CreatedFixture(PathBuf);
+        impl Drop for CreatedFixture {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_file(&self.0);
+            }
+        }
+        static NEXT: AtomicU64 = AtomicU64::new(0);
+        let write = |names: &[(&str, [f32; 2])]| {
+            let fixture = CreatedFixture(std::env::temp_dir().join(format!(
+                "rw-mpas-hail-units-{}-{}.nc",
+                std::process::id(),
+                NEXT.fetch_add(1, Ordering::Relaxed)
+            )));
+            let mut vars = vec![
+                NcVarDef::new("latCell", NcType::Double, vec![0]),
+                NcVarDef::new("lonCell", NcType::Double, vec![0]),
+            ];
+            vars.extend(names.iter().map(|(name, _)| NcVarDef::new(*name, NcType::Float, vec![0])));
+            let mut writer = NcClassicWriter::create(
+                &fixture.0,
+                NcFormat::Offset64,
+                vec![NcDim::fixed("nCells", 2), NcDim::fixed("nVertLevels", 2)],
+                vec![],
+                vars,
+                0,
+            )
+            .unwrap();
+            writer.put("latCell", NcData::Doubles(&[0.0, 0.01])).unwrap();
+            writer.put("lonCell", NcData::Doubles(&[0.0, 0.01])).unwrap();
+            for (name, values) in names {
+                writer.put(name, NcData::Floats(values)).unwrap();
+            }
+            writer.finish().unwrap();
+            fixture
+        };
+        let time = Some(Timestamp::parse("2025-03-15_18:00:00").unwrap());
+        let tempo = write(&[
+            ("max_hail_diameter_sfc_acc", [25.4, 0.0]),
+            ("max_hail_diameter_column_acc", [50.8, 10.0]),
+            ("HAILCAST_DIAM_MAX", [31.0, 0.0]),
+        ]);
+        for set in ["surface", "full", "mpassit"] {
+            let frame = read_history_on_mesh_with_field_set(&tempo.0, None, time, None, None, set).unwrap();
+            let near = |got: &[f32], want: [f32; 2]| got.iter().zip(want).all(|(a, b)| (a - b).abs() < 1.0e-7);
+            assert!(near(&frame.fields["HAIL_MAXK1"].0, [0.0254, 0.0]), "{set}: TEMPO's 25.4 mm is 0.0254 m");
+            assert!(near(&frame.fields["HAIL_MAX2D"].0, [0.0508, 0.01]), "{set}");
+            assert_eq!(frame.fields["HAILCAST_DIAM_MAX"].0, [31.0, 0.0], "{set}: HAILCAST stays mm");
+        }
+        let hex = write(&[("HAIL_MAXK1", [0.019, 0.0]), ("max_hail_diameter_sfc_acc", [25.4, 0.0])]);
+        let frame = read_history_on_mesh_with_field_set(&hex.0, None, time, None, None, "surface").unwrap();
+        assert_eq!(frame.fields["HAIL_MAXK1"].0, [0.019, 0.0], "hex's own words (m) come first");
+        assert!(frame.absent.iter().any(|name| name == "HAIL_MAX2D"));
     }
 
     #[test]

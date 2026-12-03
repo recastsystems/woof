@@ -43,8 +43,11 @@ threshold the upstream fit can return a negative speed and make its fractional
 power undefined. A captured real forecast trajectory reproduces that upstream
 failure; the corrected independent Fortran integration retains a 23.935 mm stone.
 Other nonfinite numerical
-results remain nonfinite and verification refuses them. Columns currently
-support up to 256 mass levels; larger columns are refused before allocation.
+results remain nonfinite and verification refuses them. The stone model's
+seven level arrays live in a device workspace of at most 7 x nz x 32,768
+floats (43.75 MiB at 50 levels) rather than in each CUDA thread's local frame,
+so the card reserves no per-thread backing store for them, and any level
+count the model runs is supported.
 
 History windows retain each embryo's largest stone, with maximum, mean and
 sample standard deviation across the five embryos. History submission resets

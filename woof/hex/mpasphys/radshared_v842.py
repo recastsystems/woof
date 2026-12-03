@@ -819,9 +819,20 @@ def ozone_month_pair_form(environ=None) -> bool:
     2026-11-11); the door records with the twelve-month form (ad-doors.v1.json record_env)."""
     import os
     value = (os.environ if environ is None else environ).get(OZONE_MONTHS_KNOB, "pair").strip().lower()
-    if value not in ("pair", "all"):
-        raise ValueError(f"{OZONE_MONTHS_KNOB} must be pair or all, got {value!r}")
-    return value == "pair"
+    if value not in ("pair", "all", "pair-always"):
+        raise ValueError(f"{OZONE_MONTHS_KNOB} must be pair, all or pair-always, got {value!r}")
+    return value in ("pair", "pair-always")
+
+
+def ozone_month_pair_always(environ=None) -> bool:
+    """``WOOF_HEX_OZONE_MONTHS=pair-always``: the two-month form under every member-memory policy, not only the
+    compact one (``pair``). The adjoint door's hrrrv5-rules recording route keeps the single policy (the compact one
+    hands pv_apvm_v841_f32 null gradient pointers) and still needs ozone_time_pair launched. THE BREAKAGE THIS
+    PREVENTS: no recording that runs the single policy could launch ozone_time_pair, so its window rule was never
+    reached in a whole window (3 km storm box, 2026-11-26). Same words as both other forms."""
+    import os
+    value = (os.environ if environ is None else environ).get(OZONE_MONTHS_KNOB, "pair").strip().lower()
+    return value == "pair-always"
 
 
 def bind_native_ozone_pools(provider, call):
@@ -834,7 +845,7 @@ def bind_native_ozone_pools(provider, call):
     pools={'nCellsSolve':nc,'diag_physics':provider['diag_physics'],
            'julian':calendar['julian'],'current_date':calendar['current_date'],'radshared':shared}
     from ..device_memory_release import shared_card_memory
-    if provider.resident and shared_card_memory() and ozone_month_pair_form():
+    if provider.resident and (shared_card_memory() or ozone_month_pair_always()) and ozone_month_pair_form():
         # Initialization published all months into native host storage. They
         # never change during integration. Upload only the adjacent months
         # consumed by this calendar interval, once per pair and provider.

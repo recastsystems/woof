@@ -63,4 +63,4 @@ claim. See `cam5-suite.md` for that ruling and the suite interface.
 Exact commands, raw samples, profiles, replay results and the whole fast
 forecast are recorded in `spd-cam5-mg.md` and `evidence/spd-cam5-mg/` under
 the private WRF port reports. The native replay packets and manifest are
-retained in `~/weather/data/datasets/paper/wrf-ports/spd-cam5-mg/`.
+retained in `datasets/paper/wrf-ports/spd-cam5-mg/`.

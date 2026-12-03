@@ -1885,8 +1885,9 @@ def _single_domain_prepared(tmp_path, monkeypatch, profile, *, stock_wrf_export)
     return exp, arguments["output_root"], proof, exported
 
 
+#: Kessler (mp_physics = 1) left this list when b8ca61904f packaged its
+#: stock-WRF export contract; these two still have none.
 @pytest.mark.parametrize("profile", [
-    "kessler-mp1-ysu-mm5-noah-dudhia-v1",
     "milbrandt2mom-mp9-ysu-mm5-noah-ntiedtke-rrtmg-legacy-v1",
     "wdm6-mp16-ysu-mm5-noah-grell-freitas-rte-rrtmgp-v1",
 ])

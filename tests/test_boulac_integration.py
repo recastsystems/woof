@@ -177,10 +177,18 @@ def test_the_preflight_prices_the_scheme():
     shapes = preflight.physics_array_shapes(cfg)
     for name in BOULAC_STATE_3D:
         assert shapes[f"fields/{name}"] == (cfg.nz, cfg.ny, cfg.nx)
+    # The driver's work planes are persistent DomainState scratch, priced
+    # per domain by the scratch registry; only KPBL's plane is transient.
+    m = (cfg.nz, cfg.ny, cfg.nx)
+    slots = preflight.scratch_slot_registry(cfg)
+    assert {s: slots[s] for s in slots if s.startswith("boulac_")} == {
+        "boulac_" + name: m for name in (
+            "rho", "moist", "rublten", "rvblten", "rthblten", "rqvblten",
+            "rqcblten")}
     transient = preflight.boulac_output_transient_shapes(cfg)
-    assert transient["boulac_output/rthblten"] == (cfg.nz, cfg.ny, cfg.nx)
-    for name in ("wu", "wv", "wt", "wq"):
-        assert f"boulac_output/{name}" not in transient
+    assert transient == {"boulac_output/kpbl": (cfg.ny, cfg.nx)}
+    assert "boulac_rho" not in preflight.scratch_slot_registry(
+        _cfg(bl_pbl_physics=1))
     assert preflight.boulac_output_transient_shapes(
         _cfg(bl_pbl_physics=1)) == {}
     assert "boulac" in preflight._PBL_KERNEL_MODULES[BOULAC_PBL_SCHEME]

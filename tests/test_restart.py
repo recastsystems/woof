@@ -74,6 +74,9 @@ class _NumpyCupyShim:
 
     ndarray = np.ndarray
     float32 = np.float32
+    # PhysicsDriver._couple_pbl_slot asks the runtime whether it is HIP
+    # (c896f599e1, the AMD backend); this stand-in is the CUDA one.
+    cuda = SimpleNamespace(runtime=SimpleNamespace(is_hip=False))
 
     @staticmethod
     def zeros(shape, dtype=np.float32):
@@ -459,10 +462,17 @@ def test_physicsdriver_attribute_classification_matches_source():
     # The ocean door (8cd59d74c15) attaches driver.ocean from
     # woof/ocean/door.py:attach_atmosphere, which initialize_physics calls.
     ocean_door = Path(physics.__file__).parent.parent / "ocean" / "door.py"
+    # The sea-ice step (woof/ocean/seaice/__init__.py) holds its class
+    # crossing's pre-step XICE and spare plane on the driver it is given.
+    seaice_step = Path(physics.__file__).parent.parent / "ocean" / "seaice" / "__init__.py"
     for owner in (initialize, *ast.parse(Path(physics.__file__).with_name(
             "shallow_runtime.py").read_text()).body,
             *ast.parse(Path(physics.__file__).with_name("deng.py").read_text()).body,
-            *ast.parse(ocean_door.read_text()).body):
+            # GFS v17 SAMF shallow in the shcu_physics=6 slot (woof/core/samf_shallow.py) holds its
+            # launcher and fired count on the driver it is given.
+            *ast.parse(Path(physics.__file__).with_name("samf_shallow.py").read_text()).body,
+            *ast.parse(ocean_door.read_text()).body,
+            *ast.parse(seaice_step.read_text()).body):
         assigned |= {node.attr for node in ast.walk(owner)
                      if isinstance(node, ast.Attribute)
                      and isinstance(node.value, ast.Name)

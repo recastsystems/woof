@@ -27,6 +27,9 @@ woof/libexec/
 # are force-added; this negation is what makes the NEXT fresh add keep
 # them, and tests/test_package_data_coverage.py gates it.
 !recast-woof-data/woof_data/data/**/*.nc
+# Noah-MP as GFS runs it: the 64 real c55 columns test_noahmp_gfs reads (and their Fortran reference) were dropped
+# by *.nc, so the test could not run from a clean checkout.
+!tests/fixtures/noahmp_gfs/*.nc
 # Third spring of the same rule: rw-store's classic-netCDF writer pins its
 # byte layout against three tiny fixtures written by the netCDF-C library,
 # and `include_bytes!` them.  They were authored on lane/mpas-render-bridge
@@ -57,6 +60,13 @@ tools/region_global_dealias/target/
 tools/rustwx/target/
 tools/rw_wps/target/
 tools/arwen-tui/target/
+# CI's build-native workspace list and tools/battery/provision_stage1.sh build it in place too.
+tools/wind-table/target/
+# The same list builds the station time-series bridge in place (since 3b43f49e44).
+tools/tslist_bridge/target/
+# The derivative generator builds in place when no CARGO_TARGET_DIR is set (its
+# regen route and the battery's generator step); a stage-1 run left it in the tree.
+tools/ad/cuda-ad-gen/target/
 !tools/rw_wps/vendor/**
 # Build output only where a vendored crate carries its own manifest and
 # can therefore be built on its own.  NOT `vendor/**/target/`: that also

@@ -159,8 +159,8 @@
     "distribution_version": "0.2.35",
     "import_name": "wrf",
     "installed_editable": true,
-    "installed_from": "file:///~/wrf-rust-diamomd",
-    "module_file": "~/wrf-rust-diamomd/python/wrf/__init__.py",
+    "installed_from": "file:///<wrf-rust checkout>",
+    "module_file": "<wrf-rust checkout>/python/wrf/__init__.py",
     "module_version_attribute": "0.2.34"
   },
   "scope": "reader-qualification",

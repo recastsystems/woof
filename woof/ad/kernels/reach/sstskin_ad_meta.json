@@ -1,0 +1,30 @@
+{
+  "source": "gpuwm/core/kernels/sstskin.cu",
+  "source_sha256": "30b712ff76e08fa912b500af10d7f02646a60e43078ec19de89607b1185f07e5",
+  "scalar_type": "float",
+  "kernels": [
+    {
+      "name": "sstskin_column",
+      "tl_name": "sstskin_column_tl",
+      "ad_name": "sstskin_column_ad",
+      "args": [
+        {"name": "xland", "type": "float", "role": "in", "array_id": 0},
+        {"name": "glw", "type": "float", "role": "in", "array_id": 1},
+        {"name": "gsw", "type": "float", "role": "in", "array_id": 2},
+        {"name": "hfx", "type": "float", "role": "in", "array_id": 3},
+        {"name": "qfx", "type": "float", "role": "in", "array_id": 4},
+        {"name": "tsk", "type": "float", "role": "inout", "array_id": 5},
+        {"name": "ust", "type": "float", "role": "in", "array_id": 6},
+        {"name": "emiss", "type": "float", "role": "in", "array_id": 7},
+        {"name": "sst", "type": "float", "role": "in", "array_id": 8},
+        {"name": "dtw1", "type": "float", "role": "inout", "array_id": 9},
+        {"name": "sstsk", "type": "float", "role": "inout", "array_id": 10},
+        {"name": "tslb", "type": "float", "role": "out"},
+        {"name": "dt", "type": "float", "role": "passive_scalar"},
+        {"name": "stbolt", "type": "float", "role": "passive_scalar"},
+        {"name": "sst_update", "type": "int", "role": "passive_scalar"},
+        {"name": "n", "type": "int", "role": "passive_scalar"}
+      ]
+    }
+  ]
+}

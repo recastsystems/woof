@@ -612,6 +612,12 @@ def test_the_resident_door_refuses_what_the_tables_push_over_the_card(
     carrying = pf.admission_estimate(exp, source="hrrr")
 
     def need(estimate):
+        # The history frame's device snapshot takes only the room the card
+        # leaves (pf.fit_history_snapshot, aea811fa8f), so it never refuses
+        # and a door shrinks it to nothing on a card the forecast fills:
+        # the two envelopes the card sits between are priced without it.
+        from dataclasses import replace
+        estimate = replace(estimate, history_snapshot_bytes=0)
         return sum(int(value) for value in
                    dict(resident_forecast_terms(estimate)).values())
 

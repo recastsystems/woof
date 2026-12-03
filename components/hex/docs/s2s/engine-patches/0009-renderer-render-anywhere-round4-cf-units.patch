@@ -1,0 +1,180 @@
+diff --git a/tools/rustwx/crates/rustwx-products/src/direct.rs b/tools/rustwx/crates/rustwx-products/src/direct.rs
+index 5b6a496a..979edede 100644
+--- a/tools/rustwx/crates/rustwx-products/src/direct.rs
++++ b/tools/rustwx/crates/rustwx-products/src/direct.rs
+@@ -40,6 +40,69 @@ mod rendering;
+ mod titles;
+ mod types;
+ pub use titles::{local_accumulation_window, local_accumulation_window_from_cycle};
++
++/// The unit system a caller that hands the renderer its own values (the CF door) has them in, for a production
++/// recipe's ladder: metric when the recipe's metric map is drawn in other units than its US map and `display_units`
++/// names those metric units (degrees C, mm, cm), else US.
++///
++/// THE BREAKAGE THIS PREVENTS (render-anywhere item 62, 22 Nov 2026): the CF door coloured every recipe row on the
++/// US ladder whatever units its values were in, so a caller with values in degrees C (the map kit, outside the United
++/// States) could not reach the metric 2 m temperature ladder, and its tropical maps stayed the maroon wash the
++/// engine's own maps of the same run no longer show. A row in US units draws exactly as before.
++pub fn unit_system_of_fill_units(
++    recipe: &rustwx_models::PlotRecipe,
++    selector: rustwx_core::FieldSelector,
++    display_units: &str,
++) -> crate::plot_design::UnitSystem {
++    use crate::plot_design::{enter_unit_system, UnitSystem};
++    let in_units = |units: UnitSystem| {
++        let _units = enter_unit_system(units);
++        rendering::direct_fill_unit_conversion(recipe, selector).1
++    };
++    let (metric, us) = (in_units(UnitSystem::Metric), in_units(UnitSystem::Us));
++    match metric {
++        Some(m) if metric != us && same_units(m, display_units) => UnitSystem::Metric,
++        _ => UnitSystem::Us,
++    }
++}
++
++/// Whether two unit labels name one unit: "degC", "C" with or without a degree sign, and "deg C" are one; case and
++/// spaces are ignored.
++fn same_units(a: &str, b: &str) -> bool {
++    let norm = |text: &str| {
++        let t = text.trim().to_ascii_lowercase().replace('\u{b0}', "").replace(' ', "");
++        match t.as_str() {
++            "degc" | "c" | "celsius" | "degreesc" => "c".to_string(),
++            "degf" | "f" | "fahrenheit" | "degreesf" => "f".to_string(),
++            _ => t,
++        }
++    };
++    norm(a) == norm(b)
++}
++
++#[cfg(test)]
++mod cf_units_tests {
++    use super::*;
++    use crate::plot_design::UnitSystem;
++
++    /// render-anywhere item 62: a CF row's values in degrees C or mm take the metric ladder; in degrees F or inches,
++    /// or for a recipe whose metric map is in its US units (wind in knots), the US one.
++    #[test]
++    fn a_cf_row_takes_the_ladder_of_its_own_units() {
++        let at = |slug: &str, units: &str| {
++            let recipe = rustwx_models::plot_recipe(slug).unwrap();
++            unit_system_of_fill_units(recipe, recipe.filled.selector.unwrap(), units)
++        };
++        assert_eq!(at("2m_temperature", "\u{b0}C"), UnitSystem::Metric);
++        assert_eq!(at("2m_temperature", "degC"), UnitSystem::Metric);
++        assert_eq!(at("2m_temperature", "\u{b0}F"), UnitSystem::Us);
++        assert_eq!(at("2m_dewpoint", "\u{b0}C"), UnitSystem::Metric);
++        assert_eq!(at("precipitable_water", "mm"), UnitSystem::Metric);
++        assert_eq!(at("precipitable_water", "in"), UnitSystem::Us);
++        assert_eq!(at("10m_wind_speed_and_direction", "kt"), UnitSystem::Us);
++        assert_eq!(at("composite_reflectivity", "dBZ"), UnitSystem::Us);
++    }
++}
+ pub use types::AccumulationWindow;
+ pub(crate) use batch::{
+     prepare_direct_batch_from_loaded, run_direct_batch_from_loaded, run_direct_batch_from_prepared,
+diff --git a/tools/rustwx/crates/rw-wrfbatch/src/cf_grid.rs b/tools/rustwx/crates/rw-wrfbatch/src/cf_grid.rs
+index eb1d2aa9..83946629 100644
+--- a/tools/rustwx/crates/rw-wrfbatch/src/cf_grid.rs
++++ b/tools/rustwx/crates/rw-wrfbatch/src/cf_grid.rs
+@@ -27,6 +27,12 @@ pub struct ProductRow {
+ pub struct CfScale {
+     pub levels: Vec<f64>,
+     pub colors: Vec<[u8; 3]>,
++    /// Values under this (display units) are left blank instead of clamped into the first colour. Without it a
++    /// dry precipitation window (a field of zeros) painted the whole domain in the first band, which reads as
++    /// rain (WOOF-NAM qpf_1h dry hours on gpuwm 2.9.11/2.9.12, 2026-11-05: the key was silently dropped; the map
++    /// kit's rain and IVT rows carry it, render-anywhere item 62). Absent = no mask, as before.
++    #[serde(default)]
++    pub mask_below: Option<f64>,
+ }
+ impl CfScale {
+     fn color_scale(&self) -> Result<ColorScale, String> {
+@@ -35,11 +41,14 @@ impl CfScale {
+             || self.levels.windows(2).any(|v| v[0] >= v[1]) {
+             return Err("CF scale needs increasing finite levels and one RGB color per interval".into());
+         }
++        if self.mask_below.is_some_and(|v| !v.is_finite()) {
++            return Err("CF scale mask_below must be a finite value in display units".into());
++        }
+         Ok(ColorScale::Discrete(DiscreteColorScale {
+             levels: self.levels.clone(),
+             colors: self.colors.iter().map(|[r,g,b]| Color::rgba(*r,*g,*b,255)).collect(),
+             extend: ExtendMode::Both,
+-            mask_below: None,
++            mask_below: self.mask_below,
+         }))
+     }
+ }
+@@ -76,6 +85,14 @@ impl ProductRow {
+                     .filled
+                     .selector
+                     .ok_or("recipe has no fill selector")?;
++                // The ladder of the units the row's values are in: metric values (degrees C, mm) take the
++                // renderer's metric ladder, as the engine's own maps of the same place do (render-anywhere item 62).
++                let units = rustwx_products::direct::unit_system_of_fill_units(
++                    recipe,
++                    selector,
++                    &self.display_units,
++                );
++                let _units = rustwx_products::plot_design::enter_unit_system(units);
+                 Ok(
+                     rustwx_products::plot_design::operational_fill_scale_for_recipe(
+                         recipe, selector,
+@@ -560,6 +577,44 @@ mod tests {
+             std::fs::remove_file(path).unwrap();
+         }
+     }
++    /// render-anywhere item 62 (Fiji, Sabah, Riau and the Cape, 22 Nov 2026): the map kit hands the CF door 2 m
++    /// temperatures in degrees C under the renderer's own 2m_temperature recipe. The door coloured them on the US
++    /// ladder (-60 to 120, read as F), so 25-30 C, the tropics' whole range, came out the pale blues of 25-30 F and
++    /// the kit could not draw the engine's warm metric ladder. Now a row in degrees C takes the metric ladder (-50 to
++    /// 50 C, red-orange at 27 C), a row in F keeps the US one, and a kit scale's mask_below leaves dry cells blank.
++    #[test]
++    fn a_recipe_row_in_degrees_c_takes_the_metric_ladder_and_a_scale_keeps_its_mask() {
++        let row = |units: &str| ProductRow {
++            levels: vec![],
++            names: vec!["f".into()],
++            standard_names: vec![],
++            product: "t2m".into(),
++            title: "2 m temperature".into(),
++            recipe: Some("2m_temperature".into()),
++            default_units: units.into(),
++            display_units: units.into(),
++            unit_factors: [(units.to_string(), 1.0)].into_iter().collect(),
++            contour_level: None,
++            observation_product: None,
++            scale: None,
++        };
++        let colour_at = |scale: &ColorScale, v: f64| {
++            let d = scale.resolved_discrete();
++            let i = d.levels.windows(2).position(|w| w[0] <= v && v < w[1]).expect("inside the ladder");
++            (d.levels[0], *d.levels.last().unwrap(), d.colors[i])
++        };
++        let (lo, hi, c) = colour_at(&row("\u{b0}C").scale().unwrap(), 27.25);
++        assert!(lo >= -50.5 && hi <= 50.5, "a degrees C row: ladder {lo}..{hi} (want the metric -50..50 C)");
++        assert!(c.r > 180 && c.g < 110 && c.b < 90, "27 C on the metric ladder is red-orange: {c:?}");
++        let (lo, hi, _) = colour_at(&row("\u{b0}F").scale().unwrap(), 80.5);
++        assert!(lo <= -59.5 && hi >= 119.5, "a degrees F row keeps the US ladder: {lo}..{hi}");
++        let masked: CfScale = serde_json::from_str(r#"{"levels":[0,1,2],"colors":[[1,2,3],[4,5,6]],"mask_below":0.01}"#).unwrap();
++        match masked.color_scale().unwrap() {
++            ColorScale::Discrete(d) => assert_eq!(d.mask_below, Some(0.01), "a CF scale's mask_below is kept"),
++            other => panic!("{other:?}"),
++        }
++    }
++
+     #[test]
+     fn cf_table_resolves_names_and_arbitrary_standard_name() {
+         let rows = product_rows(None).unwrap();
+@@ -588,10 +643,10 @@ mod cf_physical_scale_tests {
+     use super::*;
+     #[test]
+     fn signed_physical_ladder_validates_before_render() {
+-        let scale = CfScale { levels: vec![-1., 0., 1.], colors: vec![[0,0,255],[255,0,0]] };
++        let scale = CfScale { levels: vec![-1., 0., 1.], colors: vec![[0,0,255],[255,0,0]], mask_below: None };
+         assert!(scale.color_scale().is_ok());
+         for levels in [vec![0., 0., 1.], vec![0., f64::NAN, 1.], vec![0., 1.]] {
+-            assert!(CfScale { levels, colors: scale.colors.clone() }.color_scale().is_err());
++            assert!(CfScale { levels, colors: scale.colors.clone(), mask_below: None }.color_scale().is_err());
+         }
+     }
+ }

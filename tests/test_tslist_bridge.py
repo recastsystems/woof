@@ -1,7 +1,9 @@
 """Exercise the actual Rust ABI, including failed resume before mutation."""
 import os
 from pathlib import Path
+import shutil
 import struct
+import tempfile
 import time
 import unittest
 
@@ -21,7 +23,15 @@ def placement():
 
 class RustAbiTest(unittest.TestCase):
     def directory(self, name):
-        path = Path(os.environ["TSLIST_TEST_SCRATCH"]) / f"{name}-{time.time_ns()}"
+        # TSLIST_TEST_SCRATCH still chooses where the files go (an oracle
+        # build points it at its own scratch); without it each test gets a
+        # directory of its own under the system temporary folder, removed
+        # afterwards, so a plain pytest run exercises the ABI too.
+        root = os.environ.get("TSLIST_TEST_SCRATCH")
+        if root is None:
+            root = tempfile.mkdtemp(prefix="tslist-abi-")
+            self.addCleanup(shutil.rmtree, root, True)
+        path = Path(root) / f"{name}-{time.time_ns()}"
         path.mkdir(parents=True)
         return path
 
@@ -102,8 +112,12 @@ class NativeGoAdmissionTest(unittest.TestCase):
                       ("--hydro", "on"), ("--history-interval", "900")):
             with self.subTest(flags=flags):
                 args = parser.parse_args(["--wrfinput", "/absent/native-input", *flags])
-                # Admission must fail before trying to read that directory.
-                with self.assertRaisesRegex(GoRefusal, "namelist.input"):
+                # Admission must fail before trying to read that directory,
+                # and the refusal names the option it would have dropped
+                # (woof.wrfinput_go.validate_controls).
+                with self.assertRaisesRegex(
+                        GoRefusal, "WRF inputs do not consume " + flags[0] + "; "
+                        "launching would ignore the requested setting"):
                     _go_wrfinput(args)
 
 

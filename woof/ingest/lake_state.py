@@ -7,17 +7,20 @@ from __future__ import annotations
 from concurrent.futures import ThreadPoolExecutor
 import contextvars
 import ctypes
+import errno
 import functools
 from datetime import datetime, timedelta, timezone
 import hashlib
 import json
 import os
 from pathlib import Path
+import socket
 import sys
+import threading
 import time
 import tomllib
 from urllib.error import HTTPError
-from urllib.request import urlopen
+from urllib.request import Request, urlopen
 import numpy as np
 
 TABLE = Path(__file__).resolve().parents[1] / 'data/surface_obs/lake-state-sources.v1.toml'
@@ -33,6 +36,24 @@ def source_rows(path=TABLE):
     if len(rows) != len(doc['source']):
         raise ValueError('duplicate lake-state source ids')
     return rows
+
+
+def combined_rows(row, rows):
+    """The rows a combining row (one with ``sources``) asks, in its order; None for an ordinary row.
+
+    A combining row is the ordered list of sources by region, as table
+    data: each listed row keeps its own extent, address and decoding, and
+    each lake takes the first of them that covers it (:func:`combine_lake_values`).
+    """
+    if 'sources' not in row:
+        return None
+    unknown = [s for s in row['sources'] if s not in rows or 'sources' in rows[s]]
+    if unknown or not row['sources']:
+        # Breakage it prevents: a misspelt or nested id would leave the
+        # lakes it names silently on the forcing.
+        raise ValueError(f'lake-state row {row["id"]} lists {unknown or "no sources"}; '
+                         'it must name ordinary rows of the source table')
+    return [rows[s] for s in row['sources']]
 
 
 def lake_state_choices(path=TABLE):
@@ -109,6 +130,18 @@ def select_lake_state(toml_text, source=None, path=None):
         return text, ('lake state: auto (--lake-state); where an automatic source covers '
                       'the domain\'s lakes its analysis is requested at the start')
     row = rows[source]
+    parts = combined_rows(row, rows)
+    if parts is not None:
+        if path is not None:
+            # Breakage it prevents: one file would be decoded as every listed row's product.
+            raise ValueError(f'--lake-state {source} reads each of its sources at its own address; '
+                             'remove --lake-state-path')
+        missing = [r['id'] for r in parts if any('url' not in f for f in r['field'])]
+        if missing:
+            raise ValueError(f'--lake-state {source} lists {", ".join(missing)}, which has no download '
+                             'address; a combined start cannot read a file for one of its sources')
+        return text, (f'lake state: {source} (--lake-state); each lake from the first of '
+                      f'{", ".join(r["id"] for r in parts)} that covers it, downloaded at the start')
     if path is None and any('url' not in field for field in row['field']):
         # Breakage it prevents: the run would take a card and then refuse at
         # surface initialization, where load_state finds no file to read.
@@ -185,8 +218,26 @@ def decode_field(path, row, field, valid_time, lat, lon):
             raise ValueError(f'{path}: {variable.name} axes {variable.dimensions} != {expected}')
         if variable.units not in (field['units'], *field.get('unit_aliases', ())):
             raise ValueError(f'{path}: {variable.name} units {variable.units!r} != {field["units"]!r}')
-        result = sample_field(ds.variables[axes[0]][:], ds.variables[axes[1]][:],
-            variable[index], lat, lon, scale=field.get('scale', 1.), offset=field.get('offset', 0.),
+        latitude, longitude = ds.variables[axes[0]][:], ds.variables[axes[1]][:]
+        data = variable[index]
+        if field.get('quality_variable'):
+            # A product whose quality flag is its own variable (NOAA STAR's
+            # raw ACSPO L3S): only the listed levels are values; the rest are
+            # missing, as the quality-5-only copies serve them.
+            quality = np.asarray(ds.variables[field['quality_variable']][index], np.float64)
+            data = np.where(np.isin(quality, np.asarray(field['quality_values'], np.float64)),
+                            np.asarray(data, np.float64), np.nan)
+        digits = row.get('coordinate_decimals')
+        if digits is not None:
+            # A row whose file stores a regular grid's axes in float32 (ACSPO
+            # L3S: 46.29000092, 46.27000046, ...) names the decimals its grid
+            # centres are exact to.  The native sampler refuses an axis that is
+            # not exactly regular (status 2), and a row without the key keeps
+            # its axes word for word.
+            latitude = np.round(np.asarray(latitude, np.float64), int(digits))
+            longitude = np.round(np.asarray(longitude, np.float64), int(digits))
+        result = sample_field(latitude, longitude,
+            data, lat, lon, scale=field.get('scale', 1.), offset=field.get('offset', 0.),
             zero_roundoff_tolerance=field.get('zero_roundoff_tolerance', 0.))
     return result, dict(field=field['name'], variable=field['variable'], file=str(path), sha256=sha256(path),
                         valid_time=selected.isoformat(), age_hours=age, zero_roundoff_tolerance=field.get('zero_roundoff_tolerance', 0.), covered_targets=int(verification_scores(result, result)['count']))
@@ -216,56 +267,226 @@ def analysis_stamps(row, valid_time):
     return stamps
 
 
+def _partial_path(path):
+    # The thread too: an ensemble starts its members' lake states on threads of
+    # one process, and with the process id alone two members downloading the
+    # same day wrote one partial file, so the second found it renamed away
+    # (FileNotFoundError) and started from an older day than its siblings.
+    return path.with_suffix(f'.{os.getpid()}.{threading.get_ident()}.part')
+
+
 def _fetch(url, path):
-    partial = path.with_suffix(f'.{os.getpid()}.part')
+    """Download ``url`` to ``path``.  A read that stops part way (a timeout, a
+    dropped connection) leaves its partial file for the next try, which asks for
+    the rest with an HTTP range and appends when the server answers 206.
+    Breakage it prevents: NOAA STAR's ACSPO lake file is about 420 MB; three
+    reads timed out and each retry began again from byte 0, and one lake start
+    took 1,110 s against 167 s while its run held a card (28 Nov 2026)."""
+    partial = _partial_path(path)
+    have = partial.stat().st_size if partial.exists() else 0
+    keep = False
     try:
-        with urlopen(url, timeout=30) as response, partial.open('wb') as out:
-            for block in iter(lambda: response.read(1024*1024), b''):
-                out.write(block)
+        request = url if not have or not url.startswith(('http://', 'https://')) else             Request(url, headers={'Range': f'bytes={have}-'})
+        with urlopen(request, timeout=30) as response:
+            resumed = have and getattr(response, 'status', None) == 206
+            with partial.open('ab' if resumed else 'wb') as out:
+                try:
+                    for block in iter(lambda: response.read(1024*1024), b''):
+                        out.write(block)
+                except OSError:
+                    keep = True
+                    raise
         with partial.open('rb') as f:
             if f.read(3) not in (b'CDF', b'\x89HD'):
                 raise ValueError('response is not NetCDF')
         partial.replace(path)
     finally:
-        partial.unlink(missing_ok=True)
+        if not keep:
+            partial.unlink(missing_ok=True)
+
+
+#: Seconds to wait before each further try of a request the server did not
+#: answer (a timeout, a dropped connection, or HTTP 429/5xx; an address this
+#: machine cannot reach at all is not asked again, :func:`_no_route`).  Each try opens a fresh
+#: connection.  Breakage it prevents: CoastWatch's ERDDAP answered 502 and 503
+#: for minutes at a time on 25 Nov 2026 and came back between; one try per
+#: day failed a run that a minute's patience would have started.
+FETCH_RETRY_DELAYS = (5.0, 20.0, 60.0)
+_TRANSIENT_HTTP = frozenset((429, 500, 502, 503, 504))
+_NO_ROUTE_ERRNOS = frozenset((errno.ECONNREFUSED, errno.ENETUNREACH, errno.EHOSTUNREACH))
+
+
+def _no_route(error) -> bool:
+    """True when this machine could not open a connection to the address at all.
+
+    A refused connection, a name that does not resolve, or no route to the
+    network or host is not a server that is slow to answer: no wait changes
+    it, so the address is not asked again.  Timeouts, dropped reads and
+    HTTP 429/5xx keep :data:`FETCH_RETRY_DELAYS`.  Breakage it prevents: on
+    a machine with no network (or a proxy that refuses), every cold start
+    of a domain with Great Lakes cells slept 5 + 20 + 60 s before taking
+    the forcing's lakes; ``woof go`` on a 424 x 316 domain took 131 s
+    against 46 s with the analysis at hand (29 Nov 2026).
+    """
+    reason = getattr(error, 'reason', error)
+    if isinstance(reason, socket.gaierror):
+        return True
+    return isinstance(reason, OSError) and reason.errno in _NO_ROUTE_ERRNOS
+
+
+def _is_html(error) -> bool:
+    """True when an HTTP error's body is a web page, not a data server's answer.
+
+    ERDDAP says a day is missing with a plain-text ``Error {...}``; when the
+    whole CoastWatch site is down it answers 404 with its HTML front page
+    (26 Nov 2026, 00:02Z and 02:09Z), which is no statement about the day.
+    """
+    try:
+        head = error.read(512)
+    except Exception:
+        return False
+    return b'<html' in (head or b'').lower() or b'<!doctype html' in (head or b'').lower()
+
+
+def _fetch_with_retries(url, path, when, attempts, *, html_404_is_missing=False, tries=None):
+    """``'fetched'``, ``'missing'`` (the server answered: no such day), ``'down'``
+    or ``'unreachable'`` (no connection could be opened, :func:`_no_route`; asked once).
+
+    One attempts entry per try, so the receipt shows every answer.  A
+    ``file://`` address (a folder copy of a daily product) whose day is not
+    there is a missing day, answered at once.  ``html_404_is_missing`` is
+    for an address whose 404 for a day not yet posted is a web page (NOAA
+    STAR's file server), where the CoastWatch rule would wait out the retries.
+    ``tries`` caps the tries at this address (a last-resort mirror is asked
+    once, so a server that is down does not hold every start for 85 s).
+    """
+    for delay in (0.0, *FETCH_RETRY_DELAYS)[:tries]:
+        if delay:
+            time.sleep(delay)
+        try:
+            _fetch(url, path)
+        except HTTPError as e:
+            site_page = e.code == 404 and not html_404_is_missing and _is_html(e)
+            attempts.append(dict(time=when, outcome=f'HTTP {e.code}' + (' (an HTML page, not the data server)' if site_page else '')))
+            if e.code in _TRANSIENT_HTTP or site_page:
+                continue
+            return 'missing'
+        except ValueError as e:
+            attempts.append(dict(time=when, outcome=str(e)))
+            return 'missing'
+        except OSError as e:
+            attempts.append(dict(time=when, outcome=f'{type(e).__name__}: {getattr(e, "reason", e)}'))
+            if isinstance(getattr(e, 'reason', None), FileNotFoundError) or isinstance(e, FileNotFoundError):
+                return 'missing'
+            if _no_route(e):
+                _partial_path(path).unlink(missing_ok=True)
+                return 'unreachable'
+            continue
+        attempts.append(dict(time=when, outcome='fetched'))
+        return 'fetched'
+    _partial_path(path).unlink(missing_ok=True)
+    return 'down'
+
+
+#: What a mirror given as a table may restate for the file it serves: the
+#: row's axis names and decimals, and the field's variable, units and
+#: packing, and a quality variable whose listed values are kept.  A mirror
+#: given as a plain URL serves the primary's own form.
+ADDRESS_ROW_KEYS = ('latitude', 'longitude', 'time', 'coordinate_decimals')
+ADDRESS_FIELD_KEYS = ('variable', 'units', 'unit_aliases', 'scale', 'offset',
+                      'quality_variable', 'quality_values')
+
+
+#: The folder (a ``file://`` or ``https://`` prefix) of a site's own daily copy of a product.  A table address that
+#: starts with ``{copy_root}`` is asked only when this is set; without it the row goes straight to its public
+#: addresses.  Breakage it prevents: a row naming one machine's folder would ship in the package as its first address.
+COPY_ROOT_ENV = 'WOOF_LAKE_STATE_COPY_ROOT'
+
+
+def _copy_root():
+    return os.environ.get(COPY_ROOT_ENV, '').rstrip('/')
+
+
+def addresses(field):
+    """The field's addresses in the order they are asked: its ``url``, then each mirror, as dicts.
+
+    An address on ``{copy_root}`` is left out while :data:`COPY_ROOT_ENV` is unset.
+    """
+    out = [dict(url=field['url'])] + [dict(url=m) if isinstance(m, str) else dict(m)
+                                      for m in field.get('mirrors', ())]
+    if not _copy_root():
+        out = [a for a in out if '{copy_root}' not in a['url']]
+    return out
+
+
+def format_address(template, field, stamp, bounds):
+    """An address for one analysis stamp: ``{time}`` ISO, ``{ymd}``, ``{year}`` and ``{doy}``, the row's extent,
+    ``{copy_root}`` (:data:`COPY_ROOT_ENV`)."""
+    return template.format(**field, time=stamp.strftime('%Y-%m-%dT%H:%M:%SZ'), ymd=stamp.strftime('%Y%m%d'),
+                           year=stamp.strftime('%Y'), doy=stamp.strftime('%j'), copy_root=_copy_root(), **bounds)
+
+
+def address_form(row, field, url, valid_time, bounds):
+    """``(row, field)`` as the file fetched from ``url`` must be decoded: a table mirror's restatements applied."""
+    if url is None:
+        return row, field
+    stamps = analysis_stamps(row, valid_time)
+    for address in addresses(field):
+        if any(format_address(address['url'], field, s, bounds) == url for s in stamps):
+            return ({**row, **{k: address[k] for k in ADDRESS_ROW_KEYS if k in address}},
+                    {**field, **{k: address[k] for k in ADDRESS_FIELD_KEYS if k in address}})
+    return row, field
 
 
 def acquire_field(row, field, valid_time, bounds, cache, attempts=None):
     """Fetch the newest served analysis day inside the row's age limit.
 
-    ``attempts`` (a list) receives one entry per day asked, so the receipt
+    ``attempts`` (a list) receives one entry per request, so the receipt
     and the run's lake line can say which days were missing and why.  A
-    day the server answers for (an HTTP status, or a body that is not
-    NetCDF) moves to the day before; a request that never reached the
-    server (no network, timeout) stops at once, since an earlier day
-    would meet the same wall.
+    day the server answers for with "no such day" (an HTTP status that is
+    not a server failure, or a body that is not NetCDF) moves to the day
+    before.  A request the server does not answer (a timeout, a dropped
+    connection, HTTP 429/5xx) is tried again on a fresh connection after each
+    of :data:`FETCH_RETRY_DELAYS`, then at the field's ``mirrors`` (URL
+    templates of the same product, tried in order); an address this machine
+    cannot open a connection to is asked once.  If no address answers,
+    the fetch stops at once, since an earlier day would meet the same wall,
+    and the refusal says so and names the way round it.
     """
     attempts = [] if attempts is None else attempts
     label = field.get('dataset', field['name'])
+    templates = [address['url'] for address in addresses(field)]
+    html_missing = [bool(address.get('html_404_is_missing')) for address in addresses(field)]
+    tries = [address.get('tries') for address in addresses(field)]
+    down = unreachable = False
     for stamp in analysis_stamps(row, valid_time):
         when = stamp.strftime('%Y-%m-%dT%H:%M:%SZ')
-        url = field['url'].format(**field, time=when, **bounds)
-        path = cache / (hashlib.sha256(url.encode()).hexdigest()+'.nc')
-        if path.exists():
+        urls = [format_address(t, field, stamp, bounds) for t in templates]
+        paths = [cache / (hashlib.sha256(u.encode()).hexdigest()+'.nc') for u in urls]
+        cached = next(((p, u) for p, u in zip(paths, urls) if p.exists()), None)
+        if cached is not None:
             attempts.append(dict(time=when, outcome='cached'))
-            return path, url
-        try:
-            _fetch(url, path)
-        except HTTPError as e:
-            attempts.append(dict(time=when, outcome=f'HTTP {e.code}'))
-            continue
-        except ValueError as e:
-            attempts.append(dict(time=when, outcome=str(e)))
-            continue
-        except OSError as e:
-            attempts.append(dict(time=when, outcome=f'{type(e).__name__}: {getattr(e, "reason", e)}'))
+            return cached
+        outcomes = []
+        for url, path, html, limit in zip(urls, paths, html_missing, tries):
+            outcome = _fetch_with_retries(url, path, when, attempts, html_404_is_missing=html, tries=limit)
+            if outcome == 'fetched':
+                return path, url
+            outcomes.append(outcome)
+        if 'missing' not in outcomes:
+            down = True
+            unreachable = all(o == 'unreachable' for o in outcomes)
             break
-        attempts.append(dict(time=when, outcome='fetched'))
-        return path, url
     asked = ', '.join(f'{a["time"]} {a["outcome"]}' for a in attempts)
-    raise LakeAnalysisUnavailable(
-        f'{label} served no analysis within {row["max_age_hours"]:g} h before '
-        f'{utc(valid_time).strftime("%Y-%m-%dT%H:%MZ")} ({asked})')
+    message = (f'{label} served no analysis within {row["max_age_hours"]:g} h before '
+               f'{utc(valid_time).strftime("%Y-%m-%dT%H:%MZ")} ({asked})')
+    if down:
+        reach = (f'no connection could be opened to any of its {len(templates)} address(es) from this machine'
+                 if unreachable else f'the server did not answer after {1 + len(FETCH_RETRY_DELAYS)} tries on '
+                 f'fresh connections at each of its {len(templates)} address(es)')
+        message += (f'; {reach}. Pass the day\'s file with '
+                    'lake_state_path, or start the lakes from the forcing (lake_state_source = "forcing")')
+    raise LakeAnalysisUnavailable(message)
 
 
 
@@ -316,14 +537,48 @@ def automatic_coverage(latitude, longitude, path=TABLE):
             for row in source_rows(path).values() if row.get('automatic', False)]
 
 
-def load_state(source, valid_time, lat, lon, *, path='', accept_licence='', cache=None):
-    """Sample canonical fields and return provenance, ages, coverage and errors."""
+def _combines(rows_asked):
+    """True when a start must combine its rows lake by lake, rather than take one row as before.
+
+    More than one row holds lake cells, or the one row fills a lake from its
+    own covered cells.  A start of one plain row (GLSEA alone, today's
+    ``auto``) is read exactly as it always was.
+    """
+    return len(rows_asked) > 1 or any(r.get('lake_fill') for r in rows_asked)
+
+
+def asks_by_lake(source, latitude=None, longitude=None):
+    """Whether a start from ``source`` needs each lake cell's lake (connected water body).
+
+    The driver labels the lakes only then (:func:`initialize_surface`), so a
+    start that takes one plain row computes nothing new.  Without cell
+    coordinates ``auto`` is judged on the table alone.
+    """
+    if source in ('forcing',):
+        return False
+    rows = source_rows()
+    if source != 'auto':
+        row = rows.get(source)
+        return row is not None and (combined_rows(row, rows) is not None or bool(row.get('lake_fill')))
+    if latitude is None:
+        return _combines([r for r in rows.values() if r.get('automatic', False)])
+    return _combines([r for r, inside in automatic_coverage(latitude, longitude) if inside > 0])
+
+
+def load_state(source, valid_time, lat, lon, *, path='', accept_licence='', cache=None, lakes=None):
+    """Sample canonical fields and return provenance, ages, coverage and errors.
+
+    ``lakes`` gives each target cell's lake (any integer label, one per
+    connected water body).  A start that combines rows (:func:`_combines`)
+    uses it to take each lake from one source; without it every cell is a
+    lake of its own.
+    """
     started = time.monotonic()
     rows = source_rows()
     if source == 'auto':
         checked = automatic_coverage(lat, lon)
-        row = next((r for r, inside in checked if inside > 0), None)
-        if row is None:
+        asked = [r for r, inside in checked if inside > 0]
+        if not asked:
             # Which rows were asked, and how many lake cells each holds, so
             # the run record says which source it would have used, and why
             # none was.
@@ -331,10 +586,39 @@ def load_state(source, valid_time, lat, lon, *, path='', accept_licence='', cach
                             source='forcing', target_cells=int(np.size(lat)), analysis_fetch='none',
                             checked=[dict(source=r['id'], extent=_extent(r), lake_cells_inside=inside)
                                      for r, inside in checked])
+        if _combines(asked):
+            return combine_sources(source, asked, valid_time, lat, lon, lakes=lakes,
+                                   accept_licence=accept_licence, cache=cache, started=started)
+        row = asked[0]
     else:
         if source not in rows:
             raise ValueError(f'unknown lake-state source {source!r}; choices: auto, forcing, {", ".join(rows)}')
         row = rows[source]
+        parts = combined_rows(row, rows)
+        if parts is not None:
+            if path:
+                raise ValueError(f'lake source {source} reads each of its sources at its own address; '
+                                 'lake_state_path names one file')
+            asked = [r for r in parts if int(coordinate_coverage(lat, lon, r)['covered']) > 0]
+            return combine_sources(source, asked, valid_time, lat, lon, lakes=lakes,
+                                   accept_licence=accept_licence, cache=cache, started=started,
+                                   listed=[r['id'] for r in parts])
+        if row.get('lake_fill'):
+            return combine_sources(source, [row], valid_time, lat, lon, lakes=lakes, path=path,
+                                   accept_licence=accept_licence, cache=cache, started=started)
+    return _load_row(row, source, valid_time, lat, lon, path=path, accept_licence=accept_licence,
+                     cache=cache, started=started)
+
+
+def _load_row(row, source, valid_time, lat, lon, *, path='', accept_licence='', cache=None, started=None,
+              strict=None):
+    """One row's fields at the target cells: what :func:`load_state` did for its one row, unchanged.
+
+    ``strict`` (default: an explicit, non-``auto`` request) refuses an
+    incomplete row; a row read as one part of a combined start reports its
+    errors in its receipt instead, and its lakes go to the next source.
+    """
+    started = time.monotonic() if started is None else started
     if row['research_only'] and accept_licence != row['licence']:
         raise ValueError(f'lake source {row["id"]} requires lake_state_accept_licence={row["licence"]!r}; its data cannot be a default')
     if not path and any('url' not in f for f in row['field']):
@@ -362,7 +646,8 @@ def load_state(source, valid_time, lat, lon, *, path='', accept_licence='', cach
     def read(field):
         attempts = asked.setdefault(field['name'], [])
         p, url = (Path(path), None) if path else acquire_field(row, field, valid_time, bounds, cache, attempts)
-        data, evidence = decode_field(p, row, field, valid_time, lat, lon)
+        form_row, form_field = address_form(row, field, url, valid_time, bounds)
+        data, evidence = decode_field(p, form_row, form_field, valid_time, lat, lon)
         evidence['url'] = url
         evidence['attempts'] = attempts
         return field['name'], data, evidence
@@ -386,8 +671,133 @@ def load_state(source, valid_time, lat, lon, *, path='', accept_licence='', cach
         target_cells=int(lat.size), interpolation='Rust local bilinear, finite donors only, no extrapolation',
         profile_rule='CLM lakeini surface-constrained profile; supplied bottom/mixed-layer/shape fields use an integral-shape power profile',
         ice_rule='thickness times horizontal concentration distributed top-down as equivalent ice volume; concentration alone retains the lakeini thickness prior, reported as unobserved')
-    if errors and source != 'auto':
+    if errors and (source != 'auto' if strict is None else strict):
         raise ValueError('explicit lake-state source incomplete: '+'; '.join(errors))
+    return values, receipt
+
+
+#: How a combined start takes its lakes, in words, for the receipt and the run's line.
+LAKE_RULE = ('each lake (a 4-connected set of lake cells) takes the first listed source that covers it; '
+             'a source with lake_fill = "median" covers a lake when at least lake_fill_min_coverage of its '
+             'cells have a value, and then sets every cell of it, an uncovered cell to the median of the '
+             'covered ones; a source without lake_fill sets the cells it covers, as a single source does; '
+             'a lake no source covers keeps the forcing')
+
+
+def _array_module(values):
+    try:
+        import cupy
+        return cupy.get_array_module(values)
+    except ImportError:
+        return np
+
+
+def lake_medians(values, inverse, count, xp=np):
+    """Median of each lake's finite values (NaN for a lake with none): one sort, no loop over lakes."""
+    finite = xp.isfinite(values)
+    label, value = inverse[finite], values[finite]
+    medians = xp.full(count, np.nan, np.float64)
+    if int(label.size) == 0:
+        return medians
+    order = xp.lexsort(xp.stack([value, label.astype(np.float64)]))
+    label, value = label[order], value[order]
+    size = xp.bincount(label, minlength=count)
+    start = xp.cumsum(size) - size
+    has = size > 0
+    low, high = (start + (size - 1) // 2)[has], (start + size // 2)[has]
+    medians[has] = 0.5 * (value[low] + value[high])
+    return medians
+
+
+def combine_lake_values(parts, lakes, xp=None):
+    """Take each lake from the first of ``parts`` that covers it (:data:`LAKE_RULE`).
+
+    ``parts`` is ``[(row, values), ...]`` in the order asked, ``values`` a
+    dict of field name to one value per target cell (NaN where the row has
+    none).  ``lakes`` labels each target cell's lake.  Runs on the arrays'
+    own device (CuPy in the driver).  Returns ``(values, counts)``: the
+    combined fields (NaN where the forcing is kept) and, per part, the cells
+    it set, the lakes it took, the cells it filled with a lake median, and
+    the lakes it saw but covered too little.
+    """
+    xp = _array_module(lakes) if xp is None else xp
+    lakes = xp.asarray(lakes)
+    _, inverse = xp.unique(lakes, return_inverse=True)
+    inverse = inverse.reshape(-1)
+    count = int(inverse.max()) + 1 if inverse.size else 0
+    size = xp.bincount(inverse, minlength=count).astype(np.float64)
+    claimed = xp.zeros(count, bool)
+    combined, counts = {}, []
+    for row, values in parts:
+        entry = dict(source=row['id'], set_cells=0, lakes=0, filled_cells=0, lakes_below_minimum=0)
+        counts.append(entry)
+        if not values:
+            continue
+        key = 'water_temperature' if 'water_temperature' in values else next(iter(values))
+        covered_cell = xp.isfinite(xp.asarray(values[key], np.float64))
+        covered = xp.bincount(inverse, weights=covered_cell.astype(np.float64), minlength=count)
+        fill = row.get('lake_fill')
+        if fill not in (None, 'median'):
+            raise ValueError(f'lake-state row {row["id"]}: lake_fill = {fill!r}; the one fill is "median"')
+        minimum = float(row.get('lake_fill_min_coverage', 0.0)) if fill else 0.0
+        takes = (~claimed) & (covered > 0) & (covered >= minimum * size)
+        entry['lakes_below_minimum'] = int(((~claimed) & (covered > 0) & ~takes).sum())
+        cell_takes = takes[inverse]
+        for name, data in values.items():
+            data = xp.asarray(data, np.float64)
+            target = combined.setdefault(name, xp.full(lakes.shape, np.nan, np.float64))
+            if fill:
+                data = xp.where(xp.isfinite(data), data, lake_medians(data, inverse, count, xp)[inverse])
+            target[cell_takes] = data[cell_takes]
+            if name == key:
+                entry['set_cells'] = int((cell_takes & xp.isfinite(data)).sum())
+                entry['filled_cells'] = int((cell_takes & xp.isfinite(data) & ~covered_cell).sum())
+        entry['lakes'] = int(takes.sum())
+        claimed |= takes
+    return combined, counts
+
+
+def combine_sources(requested, rows_asked, valid_time, lat, lon, *, lakes=None, path='', accept_licence='',
+                    cache=None, started=None, listed=None):
+    """A start from several rows, lake by lake, with one receipt that says what each source set.
+
+    Each row is read as it would be alone, but a row that fails (a server
+    down, a day not served, a licence not accepted) does not stop the run:
+    its error is in the receipt and the run's line, and its lakes go to the
+    next row, then to the forcing.  ``listed`` is a combining row's own list,
+    for the receipt, when some of its rows hold none of the lake cells.
+    """
+    started = time.monotonic() if started is None else started
+    lakes = np.arange(np.size(lat)) if lakes is None else lakes
+    parts, components = [], []
+    for row in rows_asked:
+        try:
+            values, receipt = _load_row(row, requested, valid_time, lat, lon, path=path,
+                                        accept_licence=accept_licence, cache=cache, strict=False)
+        except (OSError, ValueError, RuntimeError, KeyError) as error:
+            values, receipt = {}, dict(source=row['id'], status='refused', records=[],
+                                       errors=[f'{type(error).__name__}: {error}'])
+        parts.append((row, values))
+        components.append(receipt)
+    values, counts = combine_lake_values(parts, lakes)
+    xp = _array_module(lakes)
+    cells = int(np.size(lat))
+    key = 'water_temperature'
+    kept = cells - (int(xp.isfinite(values[key]).sum()) if key in values else 0)
+    errors = [f'{c["source"]}: {e}' for c in components for e in c.get('errors', ())]
+    sources = []
+    for receipt, entry in zip(components, counts):
+        sources.append(dict(entry, status=receipt.get('status'), records=receipt.get('records', []),
+                            errors=receipt.get('errors', []), fetch_attempts=receipt.get('fetch_attempts', {}),
+                            licence=receipt.get('licence'), citation=receipt.get('citation')))
+    receipt = dict(schema='gpuwm.lake-init.v1', status='combined' if values else 'forcing_fallback',
+                   requested=requested, source='+'.join(r['id'] for r in rows_asked),
+                   listed=listed or [r['id'] for r in rows_asked], lake_rule=LAKE_RULE,
+                   lakes=int(xp.unique(xp.asarray(lakes)).size), sources=sources, forcing_cells=kept,
+                   records=[r for s in sources for r in s['records']], errors=errors,
+                   uncovered_targets={name: cells - int(xp.isfinite(v).sum()) for name, v in values.items()},
+                   wall_seconds=time.monotonic() - started, target_cells=cells,
+                   interpolation='Rust local bilinear, finite donors only, no extrapolation; per-lake median on the device')
     return values, receipt
 
 
@@ -434,6 +844,8 @@ def describe(receipt):
     if status == 'missing_time_or_coordinates':
         return ('WARNING lake state: forcing, because this route gave the lake binding no start time '
                 'or surface coordinates' + tail)
+    if 'sources' in receipt:
+        return _describe_combined(receipt, requested, tail)
     source = receipt.get('source', '?')
     bound = {}
     for record in receipt.get('records', ()):
@@ -462,6 +874,34 @@ def describe(receipt):
     return '; '.join(parts) + tail
 
 
+def _describe_combined(receipt, requested, tail):
+    """A combined start's line: per source, the lake cells it set, from which analysis, then the forcing's."""
+    cells = receipt.get('target_cells')
+    parts = []
+    for part in receipt['sources']:
+        days = sorted({(r.get('valid_time'), r.get('age_hours')) for r in part.get('records', ())
+                       if r.get('valid_time')}, key=lambda d: d[0])
+        when = ', '.join(f'{_hour(t)} ({a:g} h before the start)' for t, a in days)
+        text = f'{part["source"]} set {part["set_cells"]:,} in {part["lakes"]:,} lakes'
+        if part.get('filled_cells'):
+            text += f' ({part["filled_cells"]:,} of them by their lake\'s median)'
+        if when:
+            text += f' from the analysis of {when}'
+        if part.get('lakes_below_minimum'):
+            text += f'; {part["lakes_below_minimum"]:,} lakes it saw too little of kept the next source'
+        if part.get('errors'):
+            text += ' (WARNING: ' + '; '.join(part['errors']) + ')'
+        elif part.get('status') == 'forcing_fallback' or not part.get('records'):
+            text += ' (it served nothing)'
+        parts.append(text)
+    kept = receipt.get('forcing_cells')
+    if kept is not None:
+        parts.append(f'forcing kept {kept:,}')
+    head = 'WARNING lake state' if receipt.get('errors') else 'lake state'
+    return (f'{head}: {requested}, each lake from the first source that covers it, '
+            f'of {cells:,} lake cells in {receipt.get("lakes", 0):,} lakes: ' + '; '.join(parts) + tail)
+
+
 def _area_bounds(area):
     """``south,west,north,east`` from a fetch area string, or None when it is not one."""
     try:
@@ -476,6 +916,17 @@ def _overlaps(row, box):
         return None
     return (box['south'] <= row['north'] and box['north'] >= row['south']
             and box['west'] <= row['east'] and box['east'] >= row['west'])
+
+
+def _offer_combined(row, held=None):
+    """One source of a combined start, for the plan: what it is, where, its age limit and its fill rule."""
+    extent = _extent(row)
+    where = f'inside {extent}' if extent else 'anywhere'
+    fill = (f', a lake it covers at least {float(row.get("lake_fill_min_coverage", 0)):.0%} of filled by '
+            'its median' if row.get('lake_fill') else '')
+    holds = f', holding {held}' if held else ''
+    return (f'{row["id"]} ({row["citation"]}; {where}{holds}; the newest analysis up to '
+            f'{row["max_age_hours"]:g} h old{fill})')
 
 
 def plan_sentence(cfg, *, start_time=None, area=None, domain=None, lakes=None):
@@ -510,7 +961,18 @@ def plan_sentence(cfg, *, start_time=None, area=None, domain=None, lakes=None):
         row = rows.get(source)
         if row is None:
             return f'lake state: {source!r} is not a lake-state source; choices: auto, forcing, {", ".join(rows)}'
-        where = getattr(cfg, 'lake_state_path', '') or 'its acquired file (lake_state_path)'
+        parts = combined_rows(row, rows)
+        if parts is not None:
+            return (f'lake state: {row["id"]} ({row["citation"]}) -- at the start the run asks, in this order, '
+                    + '; '.join(_offer_combined(r) for r in parts)
+                    + f'; {LAKE_RULE}; a source that is not served is said with a WARNING and its lakes go to '
+                    'the next')
+        where = getattr(cfg, 'lake_state_path', '')
+        if not where:
+            # A row whose fields all carry a download address is fetched at
+            # the start (acspo-l3s); only a row without one reads a file.
+            where = (f'the newest analysis it serves within {row["max_age_hours"]:g} h, downloaded at the start'
+                     if all('url' in f for f in row['field']) else 'its acquired file (lake_state_path)')
         return (f'lake state: {row["id"]} ({row["citation"]}) from {where}; a missing or incomplete '
                 'field stops the run')
     when = '' if start_time is None else f' before {_hour(start_time.isoformat() if hasattr(start_time, "isoformat") else start_time)}'
@@ -520,6 +982,12 @@ def plan_sentence(cfg, *, start_time=None, area=None, domain=None, lakes=None):
         if count == 0:
             return 'lake state: no lake cells in this domain; no lake analysis is requested'
         checked = automatic_coverage(latitude, longitude)
+        holding = [(row, inside) for row, inside in checked if inside > 0]
+        if _combines([row for row, _ in holding]):
+            return ('lake state: auto -- at the start the run asks, in this order, '
+                    + '; '.join(_offer_combined(row, f'{inside} of the domain\'s {count} lake cells')
+                                for row, inside in holding)
+                    + f'; {LAKE_RULE}; lake_state_source = "forcing" skips the requests')
         # load_state takes the first row that holds a lake cell, in table order.
         asked = next(((row, inside) for row, inside in checked if inside > 0), None)
         if asked is None:
@@ -560,6 +1028,10 @@ def plan_sentence(cfg, *, start_time=None, area=None, domain=None, lakes=None):
                      f'if any of the domain\'s lake cells is inside {extent}{held}')
         return (f'{row["id"]} ({row["citation"]}; the newest analysis posted up to '
                 f'{row["max_age_hours"]:g} h{when}) {condition}')
+    if _combines([row for row, _ in candidates]):
+        return ('lake state: auto -- at the start the run asks, in this order, each that holds a lake cell: '
+                + '; '.join(_offer_combined(row) for row, _ in candidates)
+                + f'; {LAKE_RULE}; lake_state_source = "forcing" skips the requests')
     offers = [offer(row, held) for row, held in candidates]
     # load_state takes the first row that holds a lake cell, in table order.
     asks = offers[0] if len(offers) == 1 else ('the first of these that applies: '
@@ -893,8 +1365,18 @@ def initialize_surface(fields, cfg, *, valid_time, latitude, longitude, cold_sta
     la, lo = cp.broadcast_arrays(cp.asarray(latitude), cp.asarray(longitude))
     if la.shape != shape:
         raise ValueError('lake initialization coordinates must match the surface grid')
-    values, receipt = load_state(source, valid_time, cp.asnumpy(la[mask]), cp.asnumpy(lo[mask]),
-        path=getattr(cfg, 'lake_state_path', ''), accept_licence=getattr(cfg, 'lake_state_accept_licence', ''))
+    cell_lat, cell_lon = cp.asnumpy(la[mask]), cp.asnumpy(lo[mask])
+    lakes = None
+    if asks_by_lake(source, cell_lat, cell_lon):
+        # Each lake cell's lake: the 4-connected components of the lake
+        # mask, labelled on the device.  Only a start that combines its
+        # sources lake by lake asks for it; a one-row start is unchanged.
+        from cupyx.scipy import ndimage
+        labelled, _ = ndimage.label(mask)
+        lakes = labelled[mask]
+    values, receipt = load_state(source, valid_time, cell_lat, cell_lon,
+        path=getattr(cfg, 'lake_state_path', ''), accept_licence=getattr(cfg, 'lake_state_accept_licence', ''),
+        lakes=lakes)
     mapped = {}
     ranges = {'water_temperature': (270., 330.), 'bottom_temperature': (270., 330.),
               'mixed_layer_depth': (0., 2000.), 'temperature_shape_factor': (0.001, .999),

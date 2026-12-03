@@ -369,23 +369,84 @@ def init_soil_refusal(init: Any, config: Any, suite: str | None) -> None:
     land = scheme[3:] if scheme.startswith('sf_') else scheme
     ways = ([f'run it with --physics-suite {" or ".join(fitting)} (land surface '
              f'{" or ".join(made_for)}, {found} levels)'] if fitting else [])
-    if land == 'ruc':
-        # (Recast WOOF 1.1.7) THE BREAKAGE: the remedy named `woof hex init --land-surface ruc`; that init's nine
-        # levels then stopped the hrrrv5 forecast in its registry layout (KeyError 'nscat'). The init hrrrv5 runs
-        # from is its own producer's, built with the geography its static needs, beside the static it writes.
-        ways.append('rebuild the init for this suite with woof hex init --physics-suite hrrrv5 --geog '
-                    '~/.local/share/woof/WPS_GEOG (a WPS geography root with MODIS 15 s land use, BNU soils and '
-                    'MODIS LAI: woof fetch-geog --datasets lai_modis_30s,modis_landuse_20class_15s,bnu_soiltype_top), '
-                    f'which writes {wanted} levels and its static beside the init (INIT.rrfs-static.nc), and run '
-                    'this forecast with that init and --static INIT.rrfs-static.nc')
-    else:
-        ways.append(f'rebuild the init for this suite with woof hex init --land-surface {land} ({wanted} levels)')
+    ways.append(_producer_init_remedy(suite) if _producer_start_suite(suite, scheme, suites) else
+                f'rebuild the init for this suite with woof hex init --land-surface {land} ({wanted} levels)')
     raise ValueError(
         f'{path} carries {found} soil levels'
         + (f' (the soil column of {" or ".join(made_for)})' if made_for else '')
         + f', but this forecast runs suite {suite!r}, whose land surface {scheme} integrates {wanted}. '
         "The forecast door does not map one land model's soil column onto another's, so the run would stop "
         'at physics start or read soil at the wrong depths. ' + ways[0][:1].upper() + ', or '.join(ways)[1:])
+
+
+def _producer_start_suite(suite: str | None, scheme: str, suites: Mapping[str, Any]) -> bool:
+    """Whether ``suite`` starts from its own init producer's state on its own land surface ``scheme``."""
+    if not suite or (suites.get(suite) or {}).get('config_lsm_scheme') != scheme:
+        return False
+    from ..physics_default import init_producer
+    return init_producer(suite)
+
+
+def _producer_init_remedy(suite: str) -> str:
+    return (f'rebuild the init for this suite with woof hex init --physics-suite {suite} --geog <WPS geography '
+            "directory> (the suite's own producer writes its start: soil column, land categories and vertical grid)")
+
+
+def init_dimension_refusal(arguments: Any, config: Any, text: str | None, suite: str | None) -> None:
+    """Refuse a start whose files lack a Registry dimension the suite's producer start carries, by name.
+
+    THE BREAKAGE THIS PREVENTS (woof hex 0.7.0 candidate, 2026-11-30, x1.40962 GFS 2026-11-25 12Z, a 2-rank
+    hrrrv5 recording): init_soil_refusal told a four-level start under hrrrv5 to "rebuild the init for this suite
+    with woof hex init --land-surface ruc"; that start (hex's own init, nine RUC levels) carries no nlcat or
+    nscat, which the RRFS Registry's sfc_input.landusef and sfc_input.soilf (package lsm_ruc_in, invariant
+    stream) read.  The forecast took card admission and the 999 MB RRFS table fetch, then stopped in
+    pool_v842.RegistryLayout on a bare ``KeyError: 'nscat'``.  Now the route's own layout is built from the
+    dimensions of the files the run names (grid, static, init, orographic statistics), before any card or asset,
+    and a dimension that an input stream the start files supply (input, invariant) reads and none of them carries
+    is refused with the producer's init as the way on.  Only suites whose start comes from their own init producer
+    (init-producers.v1.json) on their own land surface are judged: their remedy is known.  Dimensions read only by a
+    table stream (the NGW climatology's lat and days) and files that cannot be read are not judged here.
+    """
+
+    init = getattr(arguments, 'init', None)
+    if init is None or config is None:
+        return
+    scheme = str(getattr(config, 'selectors', {}).get('land_surface', '') or '').strip()
+    if not _producer_start_suite(suite, scheme, load_table().get('mpas_suites', {}).get('suites', {})):
+        return
+    from .route_table import framework_entry
+    from .pool_v842 import MissingInputDimensions, RegistryLayout
+    try:
+        source = Path(framework_entry(config, 'registry_source')())
+    except Exception:
+        return
+    named = [Path(value) for key in ('grid', 'static', 'init', 'orographic_statistics')
+             if (value := getattr(arguments, key, None)) is not None]
+    dimensions = {}
+    try:
+        from ..lbc import _open_lbc
+        for path in named:
+            dimensions.update({name: len(dim) for name, dim in _open_lbc(path).dimensions.items()})
+    except Exception:
+        return
+    try:
+        RegistryLayout(source, config, text or '', dimensions)
+    except MissingInputDimensions as gap:
+        start_streams = {'input', 'invariant'}
+        judged = {d: fields for d, fields in gap.missing.items()
+                  if any(start_streams & set(gap.read_by.get(field, ())) for field in fields)}
+        if not judged:
+            return
+        lacking = '; '.join(f"{d} (read by {', '.join(f'{p}.{n}' for p, n in fields)})"
+                            for d, fields in sorted(judged.items()))
+        files = ', '.join(str(path) for path in named)
+        raise ValueError(
+            f'this forecast runs suite {suite!r}, whose start files must carry the Registry dimensions {lacking}; '
+            f'none of {files} carries them, so the run would stop when its pools are laid out, after the card and '
+            f'the physics tables were taken. The start was not made by the suite\'s producer: '
+            + _producer_init_remedy(suite)) from None
+    except Exception:
+        return
 
 
 def native_route(arguments: Any, *, default_mode: str = 'exact'):
@@ -515,6 +576,10 @@ def _native_route(arguments: Any, *, default_mode: str = 'exact'):
     gwdo_explicit = {}
     from .rrfs import closures as _closures
     closures_explicit = {}
+    from .rrfs import mynn_math as _mynn_math
+    mynn_math_explicit = {}
+    from .rrfs import tempo_math as _tempo_math
+    tempo_math_explicit = {}
     if config is not None and overrides:
         # Reconstruct one native physics group so parse_fortran_namelist never
         # discards a repeated group. WOOF-only selectors have no Registry row.
@@ -536,6 +601,12 @@ def _native_route(arguments: Any, *, default_mode: str = 'exact'):
             if option in _mmm.KEYS:
                 # Engine extension (mmm_version.py): selects the MMM-physics generation, never a Registry key.
                 mmm_explicit[option] = value.strip()
+                continue
+            if option in _mynn_math.KEYS:
+                mynn_math_explicit[option] = value.strip()
+                continue
+            if option in _tempo_math.KEYS:
+                tempo_math_explicit[option] = value.strip()
                 continue
             if option in _closures.KEYS:
                 # Engine extension (rrfs/closures): the learned and symbolic surface and boundary-layer closures,
@@ -569,8 +640,11 @@ def _native_route(arguments: Any, *, default_mode: str = 'exact'):
         config = _mmm.configure(config, mmm_explicit)
         config = _gwdo.configure(config, gwdo_explicit, text)
         init_soil_refusal(getattr(arguments, 'init', None), config, selected or getattr(config, 'suite', None))
+        init_dimension_refusal(arguments, config, text, selected or getattr(config, 'suite', None))
     # The closures (off unless a --physics key or a GPUWM_HEX_* word names one; refused by name otherwise).
     config = _closures.configure(config, closures_explicit)
+    config = _mynn_math.configure(config, mynn_math_explicit)
+    config = _tempo_math.configure(config, tempo_math_explicit)
     return config, text
 
 
@@ -1034,7 +1108,10 @@ def write_default_streams(layout: Any, path: Path, *, history_minutes: float | N
             from woof.hex.cycle.land_state import DEFAULT_HISTORY_FIELDS, LAND_FIELDS
             active = {f['name'] for f in layout.fields}
             land = tuple(f.name for f in LAND_FIELDS) if native_state_publication else DEFAULT_HISTORY_FIELDS
-            for field in [*land, *add_output]:
+            # A run kept as a store: the fields its globe products read (woof.hex.store_history rows; cldfrac and
+            # cldfrac_bl are in no MPAS-A default output). A row the Registry does not allocate here is left out.
+            from woof.hex.store_history import mpas_fields
+            for field in [*land, *add_output, *mpas_fields()]:
                 if field not in active:
                     continue
                 if separate:

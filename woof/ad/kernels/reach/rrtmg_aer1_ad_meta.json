@@ -1,0 +1,61 @@
+{
+  "source": "gpuwm/core/kernels/rrtmg_aer1.cu",
+  "source_sha256": "18f42fd10ed48444fb16ad48675340b2a922431e49565dcdff1b66ac7e0f559f",
+  "scalar_type": "float",
+  "kernels": [
+    {
+      "name": "rrtmg_aer1_time",
+      "tl_name": "rrtmg_aer1_time_tl",
+      "ad_name": "rrtmg_aer1_time_ad",
+      "args": [
+        {"name": "nc", "type": "int", "role": "passive_scalar"},
+        {"name": "julian", "type": "float", "role": "passive_scalar"},
+        {"name": "monthly", "type": "float", "role": "in", "array_id": 0},
+        {"name": "dates", "type": "int", "role": "passive_ptr"},
+        {"name": "timed", "type": "float", "role": "out"}
+      ]
+    },
+    {
+      "name": "rrtmg_aer1_pressure",
+      "tl_name": "rrtmg_aer1_pressure_tl",
+      "ad_name": "rrtmg_aer1_pressure_ad",
+      "args": [
+        {"name": "nc", "type": "int", "role": "passive_scalar"},
+        {"name": "nz", "type": "int", "role": "passive_scalar"},
+        {"name": "p", "type": "float", "role": "in", "array_id": 0},
+        {"name": "pf", "type": "float", "role": "in", "array_id": 1},
+        {"name": "pin", "type": "float", "role": "in", "array_id": 2},
+        {"name": "timed", "type": "float", "role": "in", "array_id": 3},
+        {"name": "aerod", "type": "float", "role": "out"}
+      ]
+    },
+    {
+      "name": "rrtmg_aer1_total",
+      "tl_name": "rrtmg_aer1_total_tl",
+      "ad_name": "rrtmg_aer1_total_ad",
+      "args": [
+        {"name": "nc", "type": "int", "role": "passive_scalar"},
+        {"name": "nz", "type": "int", "role": "passive_scalar"},
+        {"name": "aerod", "type": "float", "role": "in", "array_id": 0},
+        {"name": "aodtot", "type": "float", "role": "out"}
+      ]
+    },
+    {
+      "name": "rrtmg_aer1_optics",
+      "tl_name": "rrtmg_aer1_optics_tl",
+      "ad_name": "rrtmg_aer1_optics_ad",
+      "args": [
+        {"name": "nc", "type": "int", "role": "passive_scalar"},
+        {"name": "nz", "type": "int", "role": "passive_scalar"},
+        {"name": "nlayers", "type": "int", "role": "passive_scalar"},
+        {"name": "aerod", "type": "float", "role": "in", "array_id": 0},
+        {"name": "tau", "type": "float", "role": "in", "array_id": 1},
+        {"name": "ssa", "type": "float", "role": "in", "array_id": 2},
+        {"name": "asy", "type": "float", "role": "in", "array_id": 3},
+        {"name": "ztaua", "type": "float", "role": "out"},
+        {"name": "zasya", "type": "float", "role": "out"},
+        {"name": "zomga", "type": "float", "role": "out"}
+      ]
+    }
+  ]
+}

@@ -104,6 +104,24 @@ def _component_route_receipt(route):
     return json.loads(json.dumps(route, default=scalar))
 
 
+def _member_card_free_bytes(card):
+    """The free bytes a member's legacy RRTMG call can widen into: the card's.
+
+    Each live member is charged its whole one-member envelope
+    (``pack_members``), and a member's legacy RRTMG call takes two or four
+    waves where the card has the room (``rrtmg_legacy.legacy_wide_chunk_width``)
+    and its pool keeps the blocks.  Priced at one wave, the HRRR suite at
+    316 x 306 x 49 read 15.85 GiB a member on a 96 GB card where one member
+    alone held 19.2-22.4 GiB (gpuwm 2.9.13, RTX PRO 6000, 26 Nov 2026), so five
+    were packed where four fit.  Priced at the card's free bytes, a member is
+    charged the width it can take; ``None`` (no reading) keeps one wave.
+    """
+    free = getattr(card, "available_bytes", None)
+    if isinstance(free, bool) or not isinstance(free, int) or free <= 0:
+        return None
+    return int(free)
+
+
 def _prepared_component_route_plan(member_inputs, *, card, collector, array_module,
                                    device_profile=None, stochastic_provider=None):
     """Price a genuine parent/nest component wave before any runner starts."""
@@ -129,7 +147,8 @@ def _prepared_component_route_plan(member_inputs, *, card, collector, array_modu
             for member, prepared in member_inputs.items():
                 estimate = estimate_experiment(prepared.experiment,
                     forcing_interval_seconds=prepared.boundary_interval_seconds,
-                    profile=device_profile, vram_gib=int(total) / (1024 ** 3))
+                    profile=device_profile, vram_gib=int(total) / (1024 ** 3),
+                    card_free_bytes=_member_card_free_bytes(card))
                 estimates.append((estimate, prepared.experiment))
                 forecast_bytes[member] = ordinary_memory_model_from_estimate(estimate,
                     inventory_id="original-forecast-before-component-runners").required_bytes(1)
@@ -528,7 +547,8 @@ class PreparedEnsembleSession:
                                 with member_settings_scope(prepared, inherited_settings=hydro_settings[member]):
                                     estimates.append((estimate_experiment(prepared.experiment,
                                         forcing_interval_seconds=prepared.boundary_interval_seconds,
-                                        profile=profile, vram_gib=card.total_bytes / (1024 ** 3)), prepared.experiment))
+                                        profile=profile, vram_gib=card.total_bytes / (1024 ** 3),
+                                        card_free_bytes=_member_card_free_bytes(card)), prepared.experiment))
                         estimate, forecast_exp = estimates[0]
                         priced, external, margin = ordinary_ensemble_memory_model(estimate, forecast_exp, self.collector,
                             inventory_id=f"ordinary-ensemble-device-{card.device_id}",

@@ -5,7 +5,7 @@ Written 2026-11-09 by `tools/gwdo_kim_wrf480_oracle` (`make_inputs.py` and
 
 - **Reference words.** The words are the native WRF v4.8.0 strict referee's own
   object files, linked into `run_gwdo_kim480.F90`. The source build is
-  `~/wrf480-port/build/WRF-4.8.0-serial-pristine`, commit `06d4240ae989`,
+  `<scratch>/wrf480-port/build/WRF-4.8.0-serial-pristine`, commit `06d4240ae989`,
   MMM-physics `550b5b49`.
   - Recipe: GNU Fortran 13.3.0, glibc 2.39, FCOPTIM `-O2 -fno-fast-math
     -ffp-contract=off -fno-tree-vectorize`, container `localhost/wrfref2404:1`.

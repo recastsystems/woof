@@ -1,0 +1,28 @@
+CCPP SAMF convection (samfdeepcnv, samfshalcnv, progsigma_calc) and the GFS convection interstitials
+=================================================================================================
+
+Pinned source: https://github.com/ufs-community/ccpp-physics
+Commit: 8b1a00854f8355ce8860c5081c7e1e3bd5370834 (the ccpp/physics pin of NOAA-EMC/ufsatm 88bf5f91, which
+ufs-community/ufs-weather-model f268a330 pins; 20 Nov 2026)
+Files: physics/CONV/SAMF/samfdeepcnv.f, physics/CONV/SAMF/samfshalcnv.f, physics/CONV/progsigma_calc.f90,
+physics/Interstitials/UFS_SCM_NEPTUNE/GFS_DCNV_generic_post.F90, GFS_SCNV_generic_post.F90, cnvc90.f,
+physics/tools/funcphys.f90 (fpvs).  Their sha256 values are written at the head of each generated kernel.
+
+The CUDA in woof/core/kernels/samf_*_ccpp.cuh is a mechanical transcription of those files
+(tools/samf_translate.py); woof/core/kernels/samf_post.cu transcribes the interstitials by hand.
+No repository NOTICE file and no additional licence grant in the selected file headers were found at this commit.
+The root LICENSE reads:
+
+Copyright 2017, NOAA, UCAR/NCAR CU/CIRES
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.

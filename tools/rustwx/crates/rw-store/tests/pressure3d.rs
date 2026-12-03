@@ -1,4 +1,4 @@
-//! Task 6 integration tests: 3D pressure volumes, column-chunked writes,
+//! Task 6 integration tests: 3D pressure volumes — column-chunked writes,
 //! single-column reads, and bilinear profile reads.
 //!
 //! Synthetic analytic volume on a 100 x 80 grid: 7 x-chunks (last 4 cols
@@ -503,7 +503,7 @@ fn empty_and_constant_3d_chunks() {
 
 /// Build a file with:
 ///   - "temperature" (pressure3d, 3 levels [500, 300, 200])
-///   - "temp_2m" (surface2d), for the wrong-kind error test
+///   - "temp_2m" (surface2d) — for the wrong-kind error test
 ///   - chunk (0,0) is EMPTY (all NaN at every level)
 ///   - chunk (1,1) is CONSTANT 5.0 at every level
 ///   - all other cells use the analytic formula (index k over the 3 levels)

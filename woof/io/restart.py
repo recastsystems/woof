@@ -503,6 +503,8 @@ STATE_REBUILT_ATTRS = frozenset({
     # post-scheme theta and its step stamp, captured by every microphysics
     # call before the lightning block reads them.
     "light_ne0", "light_pe0", "light_neu0",
+    # GFS v17 prognostic ozone: its RK time-t copy (oz_phys_2015).
+    "o3mr0",
     "dyn_lightning_theta", "_dyn_lightning_theta_at",
     # WOOF_WRF_EXACT_DIAGNOSTICS' stored perturbation pressure: written by
     # update_diagnostics with p/al/alt at every step entry, before the
@@ -726,6 +728,11 @@ STATE_INFRA_ATTRS = frozenset({
     # The resident rank's admitted MYNN workspace width. It affects only
     # column batching and allocation, never forecast or checkpoint bits.
     "_mynn_rank_column_chunk",
+    # woof.core.transient_block: the bytes MYNN's write-before-read
+    # workspace and the legacy RRTMG engines' per-call workspace borrow in
+    # turn.  INFRA: every borrower writes what it reads inside one call, so
+    # nothing in it outlives a call and a restore starts it empty.
+    "_transient_block",
     # woof.da.radar_tten.STATE_ATTRIBUTE: a radar latent heating forcing
     # attached for a forced period (woof.da.forecast_heating, the DA leg
     # driver).  INFRA, like boundary tables: external data rebuilt from its
@@ -1022,6 +1029,8 @@ REBUILT_SCRATCH_SLOTS = frozenset({
     "clwrf_zero",
     "hail_zero", "hail_temperature", "hail_height", "hail_density",
     "hail_new_mask", "hail_new_duration",
+    # HAILCAST's column workspace: every integrated column fills it first.
+    "hail_column_workspace",
     # Lin overwrites geometry and thermodynamics before each column call.
     "lin_theta", "lin_rho", "lin_pii", "lin_z", "lin_dz", "lin_z8w",
     # Column preparation and the reflectivity partition are fully rewritten
@@ -1045,6 +1054,10 @@ REBUILT_SCRATCH_SLOTS = frozenset({
     "udm_re_cloud", "udm_re_ice", "udm_re_snow", "udm_refl_10cm",
     "mp_column_vt",  # GCE fall_flux rewrites its velocities on every scan.
     "mp_tempo_temperature", "mp_tempo_w", "mp_tempo_qb",
+    # tempo_profile gfs_v17 (woof.core.tempo): zeroed slots for the TEMPO arguments GFS does not pass, filled
+    # before every call, and the radiation radii's theta/Exner work, filled before every radiation call.
+    "mp_tempo_absent_nc", "mp_tempo_absent_nwfa", "mp_tempo_absent_nifa", "mp_tempo_absent_ng",
+    "mp_tempo_absent_volg", "gfs_rad_theta", "gfs_rad_exner", "gfs_rad_zero",
     "mp_thompson_temperature",
     "mp_thompson_frozen_reference_density",
     "mp_thompson_frozen_reference_temperature",
@@ -1210,6 +1223,12 @@ REBUILT_SCRATCH_SLOTS |= _registered_column_rebuilt_slots()
 
 REBUILT_SCRATCH_PREFIXES = (
     "irrigation_",
+    # tempo_profile gfs_v17 (woof.core.tempo): the zero planes TEMPO reads for the aerosol and hail
+    # species the GFS v17 scalar set does not carry, refilled before every call.
+    "mp_tempo_absent_",
+    # tempo_profile gfs_v17 radiation radii (woof.core.tempo, the GFS_rrtmg_pre sequence): work planes
+    # rewritten on every radiation step before they are read.
+    "gfs_rad_",
     # BouLac rewrites every work plane each call; its prognostic TKE
     # is explicitly serialized outside this workspace prefix.
     "boulac_",
@@ -1416,6 +1435,10 @@ DRIVER_REBUILT_ATTRS = frozenset({
     # Rebuilt from the setup-bound manifest and absolute model clock.
     # Bulk SST and ice arrays themselves use the serialized fields map.
     "surface_analysis",
+    # woof.ocean.seaice.step's XICE as ice_step finds it, overwritten at the
+    # start of every ice step before it is read, and the write-only plane for
+    # a class carrier a field dictionary does not hold.
+    "_seaice_xice_before", "_seaice_crossing_spare",
 
     "_cumulus_momentum_cfg",
     "column_surface_params",  # Rebuilt SSiB tables and record views.
@@ -1604,6 +1627,12 @@ DRIVER_REBUILT_ATTRS = frozenset({
     # Evolving rain and cloud-level diagnostics are carried in fields.
     "_deng_tables",  # Immutable source-bound saturation lookup.
     "_grims_shallow", "_nscv_output",
+    # GFS v17 order (woof.core.gfs_physics_order): this step's PBL+drag rates and deep
+    # momentum, held by reference inside one compute() and reset at its start; no state.
+    "_gfs_pbl_rates", "_gfs_deep_momentum",
+    # SAMF shallow (shcu_physics=6): the launcher (rebuilt from km and the
+    # numerics mode) and the last step's fired-column count (a diagnostic).
+    "_samf_shallow", "samf_shallow_fired",
     "cu_rates", "_sr_roundoff_upper", "_sr_roundoff_max_ulps",
     "_wsm6_minor_loops",
     # The one-step flag a mid-run driver rebuild (a spawn or a move) sets so
@@ -3323,6 +3352,34 @@ def _drop_default_off_run_keys(values: dict) -> None:
         values.pop("tempo_hailhyperaware", None)
     if values.get("tempo_hailhyperaware", True) is True:
         values.pop("tempo_hailhyperaware", None)
+    # The TEMPO limiter echoes only when a run named one (absent = "auto").
+    if values.get("tempo_rain_snow_limiter", "auto") == "auto":
+        values.pop("tempo_rain_snow_limiter", None)
+    # The SA-TKE-EDMF and GFS SAS column arithmetic echo only when named.
+    for key in ("satmedmf_precision", "gfs_sas_precision", "gfs_photochem_precision"):
+        if values.get(key, "double") == "double":
+            values.pop(key, None)
+    for key in ("oz_phys_2015", "h2o_phys"):
+        if values.get(key, False) is False:
+            values.pop(key, None)
+    if values.get("satmedmf_options", "hr4") == "hr4":
+        values.pop("satmedmf_options", None)
+    # TEMPO's arithmetic echoes only when named (absent = "auto").
+    if values.get("tempo_precision", "auto") == "auto":
+        values.pop("tempo_precision", None)
+    # The phase-one physics order echoes only when not "wrf".
+    if values.get("physics_order", "wrf") == "wrf":
+        values.pop("physics_order", None)
+    # TEMPO's inner step echoes only when set (absent = 0, off: one call a step).
+    if not values.get("tempo_inner_seconds", 0.0):
+        values.pop("tempo_inner_seconds", None)
+    # TEMPO's sedimentation words echo only when set (absent = -1 explicit, 0 = TEMPO's decfl 10).
+    if values.get("tempo_sedi_semi", -1) == -1:
+        values.pop("tempo_sedi_semi", None)
+    if not values.get("tempo_decfl", 0):
+        values.pop("tempo_decfl", None)
+    if not values.get("tempo_profile", ""):
+        values.pop("tempo_profile", None)
     if values.get("thompson_table_dir") is None:
         values.pop("thompson_table_dir", None)
     for key, default in (("force_read_thompson", False),
@@ -4282,6 +4339,17 @@ def _stock_cumulus_rebuild_arrays(scheme) -> frozenset:
     from importlib import import_module
     from woof.physics_registry import component_options
     cls = type(scheme)
+    # The generic MPAS column seam re-classes its cumulus callable as a
+    # same-named subclass that only records the A-grid momentum pair
+    # (woof.core.mpas_column_suite._capture_cumulus_momentum: no slots, no
+    # state), so the stock class is its base.  THE BREAKAGE: KIAPS SAS's
+    # held PBL height ``_hold``, declared rebuildable on its registry row,
+    # was refused as unclassified at the first history snapshot or
+    # checkpoint of a column-seam run (jacobbieker/woof#381).
+    while (cls.__bases__ and cls.__dict__.get("__slots__") == ()
+           and cls.__qualname__ == cls.__bases__[0].__qualname__
+           and cls.__module__ == cls.__bases__[0].__module__):
+        cls = cls.__bases__[0]
     dotted = f"{cls.__module__}.{cls.__qualname__}"
     for option in component_options("cumulus").values():
         if (option.get("consumers") or {}).get("stock_callable_class") != dotted:
@@ -4710,7 +4778,13 @@ def _tracer_pbl_manifest(driver):
     """Snapshot the rate bank; step entry clears it before the PBL gate."""
     from woof.core.passive_tracer_contract import mixed_tracers
     cfg = getattr(driver, "refl_config", None)
-    names = mixed_tracers(cfg)
+    names = tuple(mixed_tracers(cfg))
+    if cfg is not None:
+        # CCPP TKE-EDMF's held rates at a positive bldt (empty otherwise,
+        # so every other configuration writes the inventory it wrote).
+        from woof.core.physics import satmedmf_held_scalar_names
+        names += tuple(name for name in satmedmf_held_scalar_names(cfg, driver.state)
+                       if name not in names)
     extra = getattr(driver.pbl_tendencies, "extra_scalars", None) or {}
     missing = set(names) - set(extra)
     if missing:
@@ -5640,6 +5714,36 @@ def _require_config_match(stored_config: dict, cfg, path) -> None:
         if key == "solar_generation":
             stored = "wrf_461" if stored is absent else stored
             live = "wrf_480" if live is absent else live
+        if key == "tempo_rain_snow_limiter":
+            stored = "auto" if stored is absent else stored
+            live = "auto" if live is absent else live
+        if key in ("satmedmf_precision", "gfs_sas_precision", "gfs_photochem_precision"):
+            stored = "double" if stored is absent else stored
+            live = "double" if live is absent else live
+        if key in ("oz_phys_2015", "h2o_phys"):
+            stored = False if stored is absent else stored
+            live = False if live is absent else live
+        if key == "satmedmf_options":
+            stored = "hr4" if stored is absent else stored
+            live = "hr4" if live is absent else live
+        if key == "tempo_precision":
+            stored = "auto" if stored is absent else stored
+            live = "auto" if live is absent else live
+        if key == "physics_order":
+            stored = "wrf" if stored is absent else stored
+            live = "wrf" if live is absent else live
+        if key == "tempo_inner_seconds":
+            stored = 0.0 if stored is absent else stored
+            live = 0.0 if live is absent else live
+        if key == "tempo_sedi_semi":
+            stored = -1 if stored is absent else stored
+            live = -1 if live is absent else live
+        if key == "tempo_decfl":
+            stored = 0 if stored is absent else stored
+            live = 0 if live is absent else live
+        if key == "tempo_profile":
+            stored = "" if stored is absent else stored
+            live = "" if live is absent else live
         if key in ("tempo_version", "tempo_hailhyperaware"):
             # Read by TEMPO alone; a header without the generation ran v3.0.3,
             # whose hail switch does not exist (absent = the default True).
@@ -5885,6 +5989,19 @@ ECHO_ABSENT_RUN_VALUES = {"nest_accumulation_archive": False,
                           "cu_gf_version": "wrf_461",
                           "tempo_version": "v3.0.3",
                           "tempo_hailhyperaware": True,
+                          "tempo_rain_snow_limiter": "auto",
+                          "satmedmf_precision": "double",
+                          "satmedmf_options": "hr4",
+                          "gfs_sas_precision": "double",
+                          "gfs_photochem_precision": "double",
+                          "oz_phys_2015": False,
+                          "h2o_phys": False,
+                          "tempo_precision": "auto",
+                          "physics_order": "wrf",
+                          "tempo_inner_seconds": 0.0,
+                          "tempo_sedi_semi": -1,
+                          "tempo_decfl": 0,
+                          "tempo_profile": "",
                           "noahmp_snow_age": "wrf_461",
                           "noahmp_snow_tinit": 1,
                           "urban_water_balance": "wrf_471",
@@ -6325,6 +6442,8 @@ def _validate_member_namespaces(stored, state, driver, path, format_version, *, 
     # requires exactly the active configuration's held tracer inventory.
     allowed_driver.update(f"driver/pbl_tendencies/extra_scalars/{name}"
                           for name in TRACER_NAMES)
+    if driver is not None:
+        allowed_driver.update(_tracer_pbl_manifest(driver))
     if format_version == 2:
         allowed_driver.update(f"driver/microphysics/{name}"
                               for name in MICROPHYSICS_COMPONENTS)

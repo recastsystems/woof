@@ -728,7 +728,7 @@ paths reduced to basenames, the rule
 
 **The mask was half the story (2026-08-20).**  Carried to a second BOX
 rather than a second worktree, the masked digest went red again: the
-golden recorded on the Windows desktop failed on a development machine.  Two
+golden recorded on the Windows desktop failed on test host A.  Two
 findings, both measured on the same bytes:
 
 * the netCDF case: 35 of 38 arrays bit-identical, and the three produced

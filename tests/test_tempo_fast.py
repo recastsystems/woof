@@ -64,10 +64,15 @@ def test_fast_source_is_binary32_tiled_and_carries_no_glibc_words():
 
 def test_fast_and_runtime_kernels_define_the_same_entry_points():
     tr = _runtime()
-    for name in tf.ENTRY_POINTS:
+    for name in tf.ENTRY_POINTS + tf.DIRECT_ENTRY_POINTS:
         assert f'extern "C" __global__ void {name}(' in tf.KERNEL, name
         assert f'extern "C" __global__ void {name}(' in tr._KERNEL, name
-    assert set(re.findall(r'extern "C" __global__ void (\w+)\(', tr._KERNEL)) == set(tf.ENTRY_POINTS)
+    # tempo_gfs_radii (GFS v17's radiation radii) is the runtime's alone by design: a binary32 runtime builds a
+    # binary64 copy of the runtime kernel for it (TempoRuntime._radii_parts), so the fast kernel never needs it.
+    runtime_only = {"tempo_gfs_radii"}
+    assert set(re.findall(r'extern "C" __global__ void (\w+)\(', tr._KERNEL)) - runtime_only == set(
+        tf.ENTRY_POINTS + tf.DIRECT_ENTRY_POINTS)
+    assert not runtime_only & set(re.findall(r'extern "C" __global__ void (\w+)\(', tf.KERNEL))
 
 
 @pytest.mark.parametrize("name,anchor,drifted", [

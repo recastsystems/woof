@@ -179,7 +179,7 @@ fn build_segments(segs: &[(&[&str], usize)]) -> Vec<Rgba> {
 }
 
 // -----------------------------------------------------------------------
-// Public palette constructors: return Vec<Rgba>
+// Public palette constructors — return Vec<Rgba>
 // -----------------------------------------------------------------------
 
 /// 27-colour discrete reflectivity palette (ListedColormap).

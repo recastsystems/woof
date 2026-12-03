@@ -87,14 +87,35 @@ def test_namelist_import_full_mp40_pair(tmp_path):
     assert all(item.key!="mp_physics" for item in report.substitutions)
 
 
+#: Recast WOOF: the engine's bytes of the three pinned files at the pinned commits, measured from the engine's own
+#: objects (git show REF:gpuwm/...).  WOOF's repository carries none of the engine's commits, so there the check reads
+#: these; morrison.py is read back in the engine's spelling first (the rename moves only its gpuwm -> woof names).
+_ENGINE_BLOBS_SHA256 = {
+    "woof/core/kernels/morrison.cu": "3fd84d25ccae3b3616be2f99e5f4ddc594256c2ecbb457aa0381f724db481054",
+    "woof/core/morrison.py": "eae0afa75f2a153fc31ebf6f215c7e3a44c753ddc0221fa797cee85fce8dfa19",
+    "woof/core/kernels/refl.cu": "1e2c45699a721b4b042769f9f868d85d8a6eb4960fc547ce9affb59b69f43f66",
+}
+
+
 def test_mp10_sources_remain_unchanged():
+    import hashlib
+    import re
     import subprocess
     for path in ("woof/core/kernels/morrison.cu", "woof/core/morrison.py", "woof/core/kernels/refl.cu"):
         # The merged settings source adds the conditional theta_m preparation.
         # MP40 must preserve that exact qualified source and both old kernels.
-        ref = ("35232daceb2e55d7ae302e960469c2eca93bc71c"
+        # morrison.py is pinned at the 3.0.8 reflectivity rule (REFL_10CM leaves
+        # out the melting-snow term outside exact mode; no prognostic change),
+        # which is its only change since 35232daceb.
+        ref = ("502e26f2c4e3309d8c682469bc9fd53b55e4bf64"
                if path == "woof/core/morrison.py" else
                "4123f1916e3c95984862cd9b21f2fc1e8dd5f850")
+        if subprocess.run(["git","cat-file","-e",ref+"^{commit}"],cwd=ROOT,capture_output=True).returncode != 0:
+            data=(ROOT/path).read_bytes()
+            if path.endswith(".py"):
+                data=re.sub(rb"(?<![\w-])woof\b",b"gpuwm",data)
+            assert hashlib.sha256(data).hexdigest()==_ENGINE_BLOBS_SHA256[path], path
+            continue
         base=subprocess.check_output(["git","show",ref+":"+path],cwd=ROOT)
         assert (ROOT/path).read_bytes()==base
 

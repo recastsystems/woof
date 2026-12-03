@@ -82,6 +82,42 @@ def test_device_matches_host_reference():
     assert touched > 50
 
 
+def test_host_cold_start_arm_applies_the_profile_on_the_host(monkeypatch):
+    """WOOF_NOAHMP_HOST_COLD_START=1 keeps the whole cold start on the host:
+    the profile is written into the host slab, column for column the host
+    reference, and the CUDA kernel is never built."""
+    import woof.core.noahmp_snow_tinit as tinit
+    monkeypatch.setattr(tinit, "_kernel", lambda: pytest.fail("host arm built the CUDA kernel"))
+    rng = np.random.default_rng(11)
+    ny, nx = 5, 6
+    isnow = rng.integers(-3, 1, size=(ny, nx)).astype(np.int32)
+    zsnso = np.zeros((7, ny, nx), np.float32)
+    for j in range(ny):
+        for i in range(nx):
+            z = np.float32(0.0)
+            for k in range(3 + int(isnow[j, i]), 3):
+                z = np.float32(z - rng.uniform(0.02, 0.3)); zsnso[k, j, i] = z
+            for k in range(3):
+                zsnso[3 + k, j, i] = np.float32(z - 0.1 * (k + 1))
+    slab = {"isnowxy": isnow, "zsnsoxy": zsnso,
+            "tgxy": rng.uniform(235.0, 275.0, (ny, nx)).astype(np.float32),
+            "tslb": rng.uniform(255.0, 285.0, (4, ny, nx)).astype(np.float32),
+            "xice": np.where(rng.random((ny, nx)) < 0.2, 1.0, 0.0).astype(np.float32),
+            "tsnoxy": np.full((3, ny, nx), 123.0, np.float32)}
+    tinit.apply_conduction_profile_on_host(slab, xice_threshold=0.5)
+    touched = 0
+    for j in range(ny):
+        for i in range(nx):
+            ref = conduction_profile_host(isnow=isnow[j, i], zsnso=zsnso[:, j, i], tg=slab["tgxy"][j, i],
+                                          tslb1=slab["tslb"][0, j, i], xice=slab["xice"][j, i],
+                                          xice_threshold=0.5)
+            for k in range(3):
+                want = 123.0 if ref is None or ref[k] is None else ref[k]
+                assert slab["tsnoxy"][k, j, i].tobytes() == np.float32(want).tobytes(), (j, i, k)
+                touched += ref is not None and ref[k] is not None
+    assert touched > 10
+
+
 def test_strict_wrf_process_defaults_to_the_wrf_pin():
     """GPUWM_WRF_EXACT=1 is the 0 ULP proof of WRF: its default must be
     WRF SNOW_INIT (1), or a strict Noah-MP cold start over snow stops

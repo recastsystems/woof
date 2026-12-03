@@ -288,7 +288,9 @@ def route_floor(observations: Sequence[Mapping[str, Any]], columns: int, *, card
               for rows in (finished, points) if rows]
     curve = max(curves, key=lambda value: value["curve_mib"])
     curve["capacities_mib"] = capacities
-    curve["regime"] = f"same-host ranks, {columns:,} columns per card" if multi else "one card"
+    # The columns per card the runs behind the curve were measured at (outside them the curve is derived).
+    curve["columns_range"] = [min(int(row["cells"]) for row in points), max(int(row["cells"]) for row in points)]
+    curve["regime"] =f"same-host ranks, {columns:,} columns per card" if multi else "one card"
     curve["physics"] = {"route": route, "suite": suite, **({"profile": profile} if profile is not None else {})}
     curve["out_of_memory_floors"] = [row.get("id") for row in points if row["status"] == "out_of_memory"]
     if notes:
@@ -475,15 +477,431 @@ def runtime_estimate(rows: Sequence[Mapping[str, Any]], *, cells: float, levels:
             "stepping_seconds": round(stepping, 3)}
 
 
+def _ledger_predict(count: int, *, card: Mapping[str, Any], card_profile: Any, levels: int, dt_seconds: float,
+                    hours: float, budget: float, table: Mapping[str, Any] | None,
+                    observations: Sequence[Mapping[str, Any]], suite: str, profile: str | None,
+                    cards: int) -> dict[str, Any]:
+    """:func:`predict` for a member split one rank per card on the MPAS route: the largest rank priced by the rank
+    ledger the forecast door admits it with (:mod:`woof.hex.mpasphys.rank_ledger`), at the largest rank's owned and
+    local columns estimated from the cell count (:func:`~woof.hex.mpasphys.rank_ledger.largest_rank`; the plan has no
+    partition).  ``required_free_mib`` is at least the ledger's required bytes (what the door asks to be free) and
+    ``predicted_peak_mib`` at least its comfortable bytes (what the card shows with room to spare).
+
+    THE BREAKAGE IT PREVENTS (8 x RTX PRO 6000, woof hex 0.6.2, 2026-11-25): this function priced a rank from its
+    own whole-run rows, extrapolated past the largest measured rank and through a one-card curve times a rank ratio,
+    while the forecast door priced it from the ledger, so the plan said the 24, 15 and 13 km globes need 3, 6 and 7
+    cards and they ran on 2, 4 and 6.  The ledger is the price; the numbers live in data/mpas-rank-ledger.v1.json.
+
+    This suite's (and profile's) own several-card whole runs still hold the price up where they were measured: the
+    plan never says less than a card of this physics was measured holding at that rank size (zoom globes of 0.4.9
+    and 0.4.10 on 2, 4 and 8 cards), plus WHOLE_RUN_MARGIN.  Inside their measured rank sizes the curve between
+    them; past the largest, the largest's price (a larger rank holds no less), never their slope; below the
+    smallest, the ledger alone.  No one-card curve times a rank ratio and no other suite's runs: that was the drift.
+
+    A profile (an experiment profile over the suite) has no ledger row: with no several-card run of its own, the
+    suite's price times the profile's largest measured excess over its plain suite (:func:`profile_excess`)."""
+    from . import device_admission as admission
+    from .global_door import load_table
+    from .mpasphys.rank_ledger import MIB, largest_rank, margin_fraction, rank_ledger, with_margin
+
+    columns = math.ceil(count / cards)
+    shape = largest_rank(count, cards)
+    ledger = rank_ledger(shape["local_cells"], levels, suite=suite, owned_cells=shape["owned_cells"])
+    # The door asks the ledger's price plus its margin (rank_ledger.margin_fraction, the one-card door's 10 %); a run
+    # that would fill its cards to the top is not a default.  Measured whole runs below keep their own margin.
+    required = with_margin(int(ledger["required_bytes"])) / MIB
+    comfortable = ledger["comfortable_bytes"] / MIB
+    basis = (f"the rank ledger at the largest rank's columns ({shape['basis']}), asked with the door's "
+             f"{margin_fraction():.0%} margin")
+    model = admission.samehost_rank_model(admission.model_for_card(card_profile, configuration="global",
+                                                                   levels=int(levels)), ranks=cards)
+    margin = (model.required_bytes(columns) - model.predict_bytes(columns)) / admission.MIB
+    where = dict(card=str(card["admission_card"]), levels=int(levels), route="mpas", suite=suite, cards=cards,
+                 base_mib=lambda cells: model.predict_bytes(cells) / admission.MIB, capacity_mib=budget)
+
+    def measured(chosen_profile: str | None) -> dict[str, Any] | None:
+        found = route_floor(observations, columns, profile=chosen_profile, **where)
+        if found is None or columns < found["columns_range"][0]:
+            return None
+        largest = found["columns_range"][1]
+        if columns > largest:
+            found = dict(route_floor(observations, largest, profile=chosen_profile, **where))
+            found["basis"] += (f"; past the largest measured rank ({largest:,} columns) held at its price, "
+                               "never extrapolated")
+        return found
+
+    curve = measured(None)
+    excess = None
+    if profile is not None:
+        own = measured(profile)
+        if own is None:
+            excess = profile_excess(observations, route="mpas", suite=suite, profile=profile)
+            ratio = 1.0 if excess is None else max(1.0, float(excess["ratio"]))
+            required, comfortable = required * ratio, comfortable * ratio
+            basis += (f"; profile {profile} has no several-card run here: the suite's price times its largest "
+                      f"measured excess ({ratio:.3f})" if excess is not None else
+                      f"; profile {profile} has no measured run: the suite's price")
+            if curve is not None:
+                scaled = curve["curve_mib"] * ratio
+                note = (f"; no run of profile {profile} in this regime: the plain suite's curve times its largest "
+                        f"measured excess ({ratio:.3f})" if excess is not None else
+                        f"; profile {profile} has no whole run: the plain suite's runs")
+                curve = dict(curve, curve_mib=round(scaled, 3), floor_mib=round(scaled * (1.0 + WHOLE_RUN_MARGIN), 3),
+                             physics={**curve["physics"], "profile": profile}, basis=curve["basis"] + note,
+                             **({"profile_excess": excess} if excess is not None else {}))
+        elif curve is None or own["floor_mib"] >= curve["floor_mib"]:
+            curve = own
+        else:
+            curve = dict(curve, physics={**curve["physics"], "profile": profile},
+                         basis=curve["basis"] + f"; the plain suite's runs, above profile {profile}'s own here")
+    if curve is not None:
+        if curve["floor_mib"] > comfortable:
+            basis += "; held up to this physics' measured several-card runs (whole_run_floor)"
+        comfortable = max(comfortable, float(curve["floor_mib"]))
+        required = max(required, float(curve["floor_mib"]) + margin)
+    table = load_table() if table is None else table
+    runtime = runtime_estimate(
+        runtime_rows(observations, table, card=str(card["admission_card"]), card_name=card_profile.name),
+        cells=count, levels=int(levels), dt_seconds=dt_seconds, hours=hours, route="mpas", suite=suite,
+        profile=profile, card=str(card["admission_card"]), cards=cards)
+    return {
+        "schema": "gpuwm-hex.card-fit/v1", "cells": count, "levels": levels,
+        "dt_seconds": dt_seconds, "hours": hours, "cards": cards, "columns_per_card": columns,
+        "largest_rank": {key: shape[key] for key in ("owned_cells", "local_cells", "estimated")},
+        "physics": {"route": "mpas", "suite": suite, **({"profile": profile} if profile is not None else {})},
+        "predicted_peak_mib": round(comfortable, 3),
+        "base_predicted_peak_mib": round(ledger["comfortable_bytes"] / MIB, 3),
+        "whole_run_floor": curve, "rank_ledger": ledger, "profile_excess": excess,
+        "required_free_mib": round(required, 3), "rank_need_mib": round(ledger["required_bytes"] / MIB, 3),
+        "margin": margin_fraction(), "budget_mib": budget,
+        "fits": required <= budget, "model": {"method": "rank ledger", "row": ledger["row"], "basis": basis},
+        "runtime": runtime,
+        "scope": ("per card, the largest rank of the split, priced by the rank ledger the forecast door admits it "
+                  "with (never under this physics' measured several-card runs), at columns estimated from the cell "
+                  "count; launch prices the real partition against actual free memory"),
+    }
+
+
+#: Whole runs of ``--fullstep-local-timestep`` (the shadow: the fixed step with the LTS transport observer) on graded
+#: globes, one card, through ``mesh-plan --global-mesh ... --run``: the forecast stage's process peak read from the
+#: run's own receipt (global-vr-receipt.json, ``stages[forecast].peak_process_vram_mib``).
+#:
+#: THE BREAKAGE THEY PREVENT (woof hex 0.7.0 candidate, 29 Nov 2026): the plan priced the shadow as the fixed step,
+#: and below its smallest run the fixed-step curve of the GFS cold-start recipe (convection_permitting +
+#: hrrr-like-aerosol) is one 96 GB run's ratio to the plain suite carried down to every size, so a 32 GB card was
+#: asked 23,720 MiB for the 14,088-cell 240 -> 60 km globe that peaked at 3,416 MiB.  A smaller card refused or
+#: queued that run for no measured reason.
+_LTS_CASE = ("GFS 2026-11-25 12Z, 1 h, history every 60 min, fast numerics, the rehearsal's centre 41.5N 93.0W; "
+             "mesh-plan --global-mesh --point --generate --run --forecast-arg=--fullstep-local-timestep, "
+             "woof hex 0.7.0 candidate on woof 3.0.8 (engine ceeb813561 unless named)")
+_LTS_AEROSOL = dict(route="mpas", suite="convection_permitting", profile="hrrr-like-aerosol", levels=55,
+                    status="complete", numerics="fast")
+_LTS_ARWEN = dict(route="arwen", suite="arwen_mpas_column", levels=55, status="complete", numerics="fast")
+FULLSTEP_LTS_RUNS: tuple[dict[str, Any], ...] = (
+    dict(_LTS_AEROSOL, id="lts-shadow-vr240-60-r800-14090-55l-170sm-mpas-aerosol-1card-1h-f1817459b", cells=14090,
+         card="32gib-170sm", peak_process_vram_mib=3416.0,
+         evidence=f"240 km background, 60 km over 800 km (spec 954217b3c359); a start proof from an install of the "
+                  f"f1817459b wheel (engine d01a817552); {_LTS_CASE}"),
+    dict(_LTS_AEROSOL, id="lts-shadow-vr240-60-r800-14090-55l-170sm-mpas-aerosol-1card-1h", cells=14090,
+         card="32gib-170sm", peak_process_vram_mib=4264.0,
+         evidence=f"240 km background, 60 km over 800 km (spec 954217b3c359); {_LTS_CASE}"),
+    dict(_LTS_AEROSOL, id="lts-shadow-vr120-30-r1500-56610-55l-170sm-mpas-aerosol-1card-1h", cells=56610,
+         card="32gib-170sm", peak_process_vram_mib=9846.0,
+         evidence=f"120 km background, 30 km over 1500 km (spec 1eb133f3f879); {_LTS_CASE}"),
+    dict(_LTS_ARWEN, id="lts-shadow-vr240-60-r800-14090-55l-170sm-arwen-1card-1h", cells=14090,
+         card="32gib-170sm", peak_process_vram_mib=10656.0,
+         evidence=f"240 km background, 60 km over 800 km (spec 954217b3c359), --physics-suite arwen_mpas_column; "
+                  f"{_LTS_CASE}"),
+    dict(_LTS_ARWEN, id="lts-shadow-vr120-30-r1500-56610-55l-170sm-arwen-1card-1h", cells=56610,
+         card="32gib-170sm", peak_process_vram_mib=12366.0,
+         evidence=f"120 km background, 30 km over 1500 km (spec 1eb133f3f879), --physics-suite arwen_mpas_column; "
+                  f"{_LTS_CASE}"),
+    dict(_LTS_AEROSOL, id="lts-shadow-vr240-60-r800-14090-55l-170sm-mpas-aerosol-1card-1h-branch", cells=14090,
+         card="32gib-170sm", peak_process_vram_mib=4266.0,
+         evidence=f"240 km background, 60 km over 800 km (spec 954217b3c359), the same leg from an install with this "
+                  f"price and the plan-time pin (its frames equal the one above in every variable); {_LTS_CASE}"),
+    dict(_LTS_AEROSOL, id="lts-shadow-vr60-15-r800-180994-55l-170sm-mpas-aerosol-1card-1h", cells=180994,
+         card="32gib-170sm", peak_process_vram_mib=20434.0,
+         evidence=f"60 km background, 15 km over 800 km (spec c71f8fbd3230); the fixed-step price (52,251 MiB) "
+                  f"refused one card, so the plan ran with --vram-gib 96; {_LTS_CASE}"),
+    dict(_LTS_AEROSOL, id="lts-shadow-vr60-15-r1800-227074-55l-170sm-mpas-aerosol-1card-1h", cells=227074,
+         card="32gib-170sm", peak_process_vram_mib=23992.0,
+         evidence=f"60 km background, 15 km over 1800 km (spec 1914a36323f2, the global-vr doc's mesh); the "
+                  f"fixed-step price (65,113 MiB) refused one card, so the plan ran with --vram-gib 96; {_LTS_CASE}"),
+    dict(_LTS_ARWEN, id="lts-shadow-vr60-15-r800-180994-55l-170sm-arwen-1card-1h", cells=180994,
+         card="32gib-170sm", peak_process_vram_mib=21518.0,
+         evidence=f"60 km background, 15 km over 800 km (spec c71f8fbd3230), --physics-suite arwen_mpas_column; "
+                  f"{_LTS_CASE}"),
+    dict(_LTS_ARWEN, id="lts-shadow-vr60-15-r1800-227074-55l-170sm-arwen-1card-1h", cells=227074,
+         card="32gib-170sm", peak_process_vram_mib=22016.0,
+         evidence=f"60 km background, 15 km over 1800 km (spec 1914a36323f2), --physics-suite arwen_mpas_column; "
+                  f"{_LTS_CASE}"),
+    dict(_LTS_AEROSOL, id="lts-shadow-vr240-60-r800-14090-55l-70sm-mpas-aerosol-1card-1h", cells=14090,
+         card="16gib-70sm", peak_process_vram_mib=3252.0,
+         evidence=f"240 km background, 60 km over 800 km (spec 954217b3c359); {_LTS_CASE}"),
+    dict(_LTS_AEROSOL, id="lts-shadow-vr120-30-r1500-56610-55l-70sm-mpas-aerosol-1card-1h", cells=56610,
+         card="16gib-70sm", peak_process_vram_mib=6906.0,
+         evidence=f"120 km background, 30 km over 1500 km (spec 1eb133f3f879); {_LTS_CASE}"),
+    dict(_LTS_ARWEN, id="lts-shadow-vr240-60-r800-14090-55l-70sm-arwen-1card-1h", cells=14090,
+         card="16gib-70sm", peak_process_vram_mib=4424.0,
+         evidence=f"240 km background, 60 km over 800 km (spec 954217b3c359), --physics-suite arwen_mpas_column; "
+                  f"{_LTS_CASE}"),
+    dict(_LTS_ARWEN, id="lts-shadow-vr120-30-r1500-56610-55l-70sm-arwen-1card-1h", cells=56610,
+         card="16gib-70sm", peak_process_vram_mib=7218.0,
+         evidence=f"120 km background, 30 km over 1500 km (spec 1eb133f3f879), --physics-suite arwen_mpas_column; "
+                  f"{_LTS_CASE}"),
+)
+
+
+#: Whole runs of the FIXED step (no LTS flag) on the same graded globes, one card, through ``mesh-plan --global-mesh
+#: ... --run``: the forecast stage's process peak read from the run's own receipt (global-vr-receipt.json,
+#: ``stages[forecast].peak_process_vram_mib``).  Priced by :func:`fixed_step_floor` (the plan) and
+#: :func:`door_run_floor_mib` (the forecast door's ask on the ArWen route).
+_FIXED_CASE = ("GFS 2026-11-25 12Z, 1 h, history every 60 min, fast numerics, the rehearsal's centre 41.5N 93.0W; "
+               "mesh-plan --global-mesh --point --generate --run (the fixed step), woof hex 0.7.0 candidate "
+               "bdd8db1b0's forecast and pricing files on woof 3.0.8 (engine 7c749ed3cf)")
+_FIXED_AEROSOL = dict(_LTS_AEROSOL)
+_FIXED_ARWEN = dict(_LTS_ARWEN)
+FIXED_STEP_RUNS: tuple[dict[str, Any], ...] = (
+    dict(_FIXED_ARWEN, id="fixed-vr240-60-r800-14090-55l-170sm-arwen-1card-1h", cells=14090, card="32gib-170sm",
+         peak_process_vram_mib=10656.0,
+         evidence=f"240 km background, 60 km over 800 km (spec 954217b3c359), --physics-suite arwen_mpas_column; the "
+                  f"door asked 5,183 MiB; {_FIXED_CASE}"),
+    dict(_FIXED_ARWEN, id="fixed-vr120-30-r1500-56610-55l-170sm-arwen-1card-1h", cells=56610, card="32gib-170sm",
+         peak_process_vram_mib=12364.0,
+         evidence=f"120 km background, 30 km over 1500 km (spec 1eb133f3f879), --physics-suite arwen_mpas_column; the "
+                  f"door asked 8,418 MiB; {_FIXED_CASE}"),
+    dict(_FIXED_ARWEN, id="fixed-vr60-15-r800-180994-55l-170sm-arwen-1card-1h", cells=180994, card="32gib-170sm",
+         peak_process_vram_mib=22116.0,
+         evidence=f"60 km background, 15 km over 800 km (spec c71f8fbd3230), --physics-suite arwen_mpas_column; the "
+                  f"door asked 14,875 MiB; {_FIXED_CASE}"),
+    dict(_FIXED_ARWEN, id="fixed-vr60-15-r1800-227074-55l-170sm-arwen-1card-1h", cells=227074, card="32gib-170sm",
+         peak_process_vram_mib=25554.0,
+         evidence=f"60 km background, 15 km over 1800 km (spec 1914a36323f2), --physics-suite arwen_mpas_column; the "
+                  f"door asked 17,224 MiB; {_FIXED_CASE}"),
+    dict(_FIXED_AEROSOL, id="fixed-vr240-60-r800-14090-55l-170sm-mpas-aerosol-1card-1h", cells=14090,
+         card="32gib-170sm", peak_process_vram_mib=4266.0,
+         evidence=f"240 km background, 60 km over 800 km (spec 954217b3c359); the plan asked 23,720 MiB; {_FIXED_CASE}"),
+    dict(_FIXED_AEROSOL, id="fixed-vr120-30-r1500-56610-55l-170sm-mpas-aerosol-1card-1h", cells=56610,
+         card="32gib-170sm", peak_process_vram_mib=9856.0,
+         evidence=f"120 km background, 30 km over 1500 km (spec 1eb133f3f879); the plan asked 29,350 MiB; "
+                  f"{_FIXED_CASE}"),
+    dict(_FIXED_AEROSOL, id="fixed-vr60-15-r800-180994-55l-170sm-mpas-aerosol-1card-1h", cells=180994,
+         card="32gib-170sm", peak_process_vram_mib=20408.0,
+         evidence=f"60 km background, 15 km over 800 km (spec c71f8fbd3230); the plan asked 52,251 MiB and refused one "
+                  f"card, so it ran with --vram-gib 96 (the plan's budget only); {_FIXED_CASE}"),
+    dict(_FIXED_AEROSOL, id="fixed-vr60-15-r1800-227074-55l-170sm-mpas-aerosol-1card-1h", cells=227074,
+         card="32gib-170sm", peak_process_vram_mib=23966.0,
+         evidence=f"60 km background, 15 km over 1800 km (spec 1914a36323f2, the global-vr doc's mesh); the plan asked "
+                  f"65,113 MiB and refused one card, so it ran with --vram-gib 96 (the plan's budget only); "
+                  f"{_FIXED_CASE}"),
+    dict(_FIXED_ARWEN, id="fixed-vr240-60-r800-14090-55l-70sm-arwen-1card-1h", cells=14090, card="16gib-70sm",
+         peak_process_vram_mib=5394.0,
+         evidence=f"240 km background, 60 km over 800 km (spec 954217b3c359), --physics-suite arwen_mpas_column; the "
+                  f"door asked 2,380 MiB; {_FIXED_CASE}"),
+    dict(_FIXED_ARWEN, id="fixed-vr120-30-r1500-56610-55l-70sm-arwen-1card-1h", cells=56610, card="16gib-70sm",
+         peak_process_vram_mib=7218.0,
+         evidence=f"120 km background, 30 km over 1500 km (spec 1eb133f3f879), --physics-suite arwen_mpas_column; the "
+                  f"door asked 7,314 MiB; {_FIXED_CASE}"),
+    dict(_FIXED_AEROSOL, id="fixed-vr240-60-r800-14090-55l-70sm-mpas-aerosol-1card-1h", cells=14090,
+         card="16gib-70sm", peak_process_vram_mib=3254.0,
+         evidence=f"240 km background, 60 km over 800 km (spec 954217b3c359); {_FIXED_CASE}"),
+    dict(_FIXED_AEROSOL, id="fixed-vr120-30-r1500-56610-55l-70sm-mpas-aerosol-1card-1h", cells=56610,
+         card="16gib-70sm", peak_process_vram_mib=6894.0,
+         evidence=f"120 km background, 30 km over 1500 km (spec 1eb133f3f879); {_FIXED_CASE}"),
+)
+
+
+#: How far over its largest measured run a plan's predicted cell count still counts as that run's size: the generator's
+#: dry-run count and the built mesh differ by a few cells (14,088 / 14,090, 180,986 / 180,994, 227,090 / 227,074).
+LTS_SIZE_TOLERANCE = 0.01
+
+
+def fullstep_lts_floor(cells: int, *, route: str, suite: str | None, profile: str | None, levels: int,
+                       capacity_mib: float) -> dict[str, Any] | None:
+    """The full-step shadow's one-card floor from its own measured runs (:data:`FULLSTEP_LTS_RUNS`), or None.
+
+    The rows are this route's at this level count, of this suite with this profile (a plain suite takes its
+    profiles' runs too: a profile only adds fields), measured with card memory at or above ``capacity_mib`` (a hex
+    process holds more where there is room, so a run on a larger card bounds a smaller one, never the reverse), at
+    each size those measured with the card memory nearest it from above, and completed runs at two sizes or more
+    among them.  The curve is straight between neighbouring measured sizes (each size at its largest run, peaks made
+    non-decreasing in cells, an out-of-memory run at what it was short of), so it is every measured run at its own
+    size; below the smallest run it is that run's peak (fewer cells never cost more there), past the largest the last
+    segment's slope (derived, and labelled so).  The floor is the curve plus :data:`WHOLE_RUN_MARGIN`.  None (the
+    fixed-step price stands) for another route, suite, profile, level count or numerics mode, or a card larger than
+    every run's."""
+    return _measured_floor(FULLSTEP_LTS_RUNS, cells, route=route, suite=suite, profile=profile, levels=levels,
+                           capacity_mib=capacity_mib, plain_takes_profiles=True, label="the full-step shadow's own runs")
+
+
+def fixed_step_runs(observations: Sequence[Mapping[str, Any]] | None = None) -> list[dict[str, Any]]:
+    """The fixed step's measured one-card whole runs: :data:`FIXED_STEP_RUNS`, the one-card rows of the shipped
+    whole-run observations (``observations``, else card-fit-observations.v1.json), completed or out of memory, and
+    the whole-run peaks of the one-card compact rows (data/compact-memory.v1.json, global meshes), each on the card it
+    was measured on.  The compact rows are the door's own measurements on that card: without them a 16 GB card was
+    priced past its own 56,610-cell run from runs on 32 and 96 GB cards, which hold more where there is room."""
+    from .compact_memory import measured_rows
+    from .device_admission import KNOWN_CARDS
+
+    shipped = shipped_observations() if observations is None else observations
+    compact = []
+    for profile in measured_rows():
+        if profile.get("configuration") != "global":
+            continue
+        keys = [key for key, card in KNOWN_CARDS.items()
+                if card.multiprocessors == profile["card_sm"] and profile["card_name_contains"] in card.name]
+        if len(keys) != 1:
+            continue
+        for sample in profile["samples"]:
+            compact.append({"id": f"compact {profile['route']}/{profile['suite']} {keys[0]} {sample['cells']}",
+                            "route": profile["route"], "suite": profile["suite"], "profile": None,
+                            "levels": int(profile["levels"]), "numerics": profile.get("numerics", "fast"),
+                            "status": "complete", "card": keys[0], "cells": int(sample["cells"]),
+                            "peak_process_vram_mib": float(sample["peak_bytes"]) / 2**20})
+    return [*(dict(row) for row in FIXED_STEP_RUNS),
+            *(dict(row, route=str(row.get("route", "arwen"))) for row in shipped
+              if int(row.get("cards", 1)) == 1 and row.get("status") in CURVE_STATUSES),
+            *compact]
+
+
+def fixed_step_floor(cells: int, *, route: str, suite: str | None, profile: str | None, levels: int,
+                     capacity_mib: float, observations: Sequence[Mapping[str, Any]] | None = None
+                     ) -> dict[str, Any] | None:
+    """The fixed step's one-card floor from its own measured runs (:func:`fixed_step_runs`), or None.
+
+    The rule of :func:`fullstep_lts_floor` (straight between neighbouring measured sizes, at each size the runs
+    measured with the card memory nearest the plan's from above, a run held below its card never pricing a larger
+    one, plus :data:`WHOLE_RUN_MARGIN`), on this suite's runs with exactly this profile (the plain suite takes only
+    its own runs here).  It applies only where :data:`FIXED_STEP_RUNS` holds two sizes or more of this physics at
+    this card memory; the shipped observations then join as further measured sizes.  None, and the curve price
+    stands, elsewhere: another route, suite, profile, level count or numerics mode, or a card larger than every
+    run's."""
+    where = dict(route=route, suite=suite, profile=profile, levels=levels, capacity_mib=capacity_mib,
+                 plain_takes_profiles=False, label="the fixed step's own runs", own_class_first=True)
+    if _measured_floor(FIXED_STEP_RUNS, cells, **where) is None:
+        return None
+    return _measured_floor(fixed_step_runs(observations), cells, **where)
+
+
+def door_run_floor_mib(cells: int, *, route: str, suite: str | None, levels: int, capacity_mib: float,
+                       fullstep_lts: str | None) -> dict[str, Any] | None:
+    """What the forecast door's one-card ask is never under on the WOOF-ArWen route: the measured one-card runs of this
+    mode (``fullstep_lts`` ``shadow``: the larger of :data:`FULLSTEP_LTS_RUNS` and the fixed step's; ``fixed``:
+    :func:`fixed_step_runs`) at the card's own memory (``capacity_mib``), as :func:`fullstep_lts_floor` and
+    :func:`fixed_step_floor` read them, else the runs on the largest card below it; None for another mode or where
+    fewer than two sizes were run.
+
+    THE BREAKAGE IT PREVENTS (woof hex 0.7.0 candidate, 29 Nov 2026): on the WOOF-ArWen route (``arwen_mpas_column``) the
+    door asked a 32 GB card for 5,183 / 8,418 / 14,875 / 17,224 MiB at 14,090 / 56,610 / 180,994 / 227,074 cells,
+    where the fixed step's runs held 10,656 / 12,364 / 22,116 / 25,554 MiB (the shadow's 10,656 / 12,366 / 21,518 /
+    22,016), and a 16 GB card for 2,380 MiB at 14,090 cells where the run held 5,394: a card with room between the
+    ask and the peak was admitted for a run that could run out of memory."""
+    if fullstep_lts == "shadow":
+        # The shadow adds an observer to the fixed step: never under either one's runs.
+        own: Sequence[Mapping[str, Any]] = (*FULLSTEP_LTS_RUNS, *FIXED_STEP_RUNS)
+
+        def floor(capacity: float) -> dict[str, Any] | None:
+            found = [value for value in (
+                fullstep_lts_floor(cells, route=route, suite=suite, profile=None, levels=levels, capacity_mib=capacity),
+                fixed_step_floor(cells, route=route, suite=suite, profile=None, levels=levels, capacity_mib=capacity))
+                if value is not None]
+            return max(found, key=lambda value: float(value["curve_mib"])) if found else None
+    elif fullstep_lts == "fixed":
+        own = FIXED_STEP_RUNS
+
+        def floor(capacity: float) -> dict[str, Any] | None:
+            return fixed_step_floor(cells, route=route, suite=suite, profile=None, levels=levels,
+                                    capacity_mib=capacity)
+    else:
+        return None
+    found = floor(float(capacity_mib))
+    if found is None:
+        # A card larger than every run's: the runs on the largest card below it (a floor, never a ceiling).
+        below = [row_capacity_mib(row) for row in own if row_capacity_mib(row) < float(capacity_mib)]
+        if below:
+            found = floor(max(below))
+    return found
+
+
+def _measured_floor(runs: Sequence[Mapping[str, Any]], cells: int, *, route: str, suite: str | None,
+                    profile: str | None, levels: int, capacity_mib: float, plain_takes_profiles: bool,
+                    label: str, own_class_first: bool = False) -> dict[str, Any] | None:
+    from . import numerics
+
+    rows = [row for row in runs
+            if row["route"] == route and int(row["levels"]) == int(levels) and row.get("suite") == suite
+            and row.get("numerics", "fast") == numerics.mode()
+            and ((profile is None and plain_takes_profiles) or row.get("profile") == profile)
+            and row_capacity_mib(row) >= float(capacity_mib) * (1.0 - HELD_CAPACITY_TOLERANCE)]
+    if own_class_first:
+        # The smallest card memory whose own runs reach this size prices it from its runs alone (and those of
+        # smaller memories still at or above the plan's); larger cards' runs only past every such reach.  THE
+        # BREAKAGE IT PREVENTS (29 Nov 2026): taken size by size, a 16 GB card's 180,994-cell ArWen globe was priced
+        # from a 32 GB card's run there (22,116 MiB) between its own runs at 163,842 and 192,256 cells (12,610 and
+        # 12,960 MiB on that card), so a run its own card holds was refused.
+        for reach in sorted({row_capacity_mib(row) for row in rows if row["status"] == "complete"}):
+            sizes = sorted({int(row["cells"]) for row in rows
+                            if row["status"] == "complete" and row_capacity_mib(row) == reach})
+            if len(sizes) >= 2 and float(cells) <= sizes[-1] * (1.0 + LTS_SIZE_TOLERANCE):
+                rows = [row for row in rows if row["status"] != "complete" or row_capacity_mib(row) <= reach]
+                break
+    # At each size, the completed runs measured with the card memory nearest the plan's from above (a 32 GB card's
+    # run held 10,656 MiB on the ArWen route where a 16 GB card's held 4,424 at the same mesh).
+    nearest: dict[int, float] = {}
+    for row in rows:
+        if row["status"] == "complete":
+            size = int(row["cells"])
+            nearest[size] = min(nearest.get(size, math.inf), row_capacity_mib(row))
+    rows = [row for row in rows if row["status"] != "complete" or row_capacity_mib(row) == nearest[int(row["cells"])]]
+    # The runs as points: the largest peak at each size (an out-of-memory run at what it was short of), made
+    # non-decreasing in cells.
+    peaks: dict[int, float] = {}
+    for row in rows:
+        size = int(row["cells"])
+        peak = float(row["peak_process_vram_mib"] if row["status"] == "complete" else row["at_least_mib"])
+        peaks[size] = max(peaks.get(size, 0.0), peak)
+    completed = sorted({int(row["cells"]) for row in rows if row["status"] == "complete"})
+    if len(completed) < 2:
+        return None
+    xs = sorted(peaks)
+    ys: list[float] = []
+    for size in xs:
+        ys.append(max([peaks[size], *ys[-1:]]))
+    x = float(cells)
+    if x <= xs[0]:
+        curve = ys[0]
+    elif x >= xs[-1]:
+        curve = ys[-1] + (ys[-1] - ys[-2]) / (xs[-1] - xs[-2]) * (x - xs[-1])
+    else:
+        i = next(i for i in range(1, len(xs)) if x <= xs[i])
+        curve = ys[i - 1] + (ys[i] - ys[i - 1]) * (x - xs[i - 1]) / (xs[i] - xs[i - 1])
+    smallest, largest = completed[0], completed[-1]
+    count = sum(row["status"] == "complete" for row in rows)
+    return {"curve_mib": round(curve, 3), "floor_mib": round(curve * (1.0 + WHOLE_RUN_MARGIN), 3),
+            "margin_fraction": WHOLE_RUN_MARGIN, "points_mib": [[size, round(y, 1)] for size, y in zip(xs, ys)],
+            "observations": [row["id"] for row in rows], "columns_range": [smallest, largest],
+            "regime": "one card", "physics": {"route": route, "suite": suite,
+                                              **({"profile": profile} if profile is not None else {})},
+            "basis": (f"{label} ({count} completed, {smallest:,} to {largest:,} cells, "
+                      f"{levels} levels, card memory "
+                      f"{', '.join(sorted({f'{row_capacity_mib(row):,.0f}' for row in rows}))} MiB): straight "
+                      f"between neighbouring measured sizes, plus {WHOLE_RUN_MARGIN:.0%}"
+                      + (f"; past the largest run ({largest:,} cells) the last segment's slope, derived"
+                         if x > largest else ""))}
+
+
 def predict(cells: float, *, card: Mapping[str, Any], levels: int,
             dt_seconds: float, hours: float, budget_mib: float | None = None,
             table: Mapping[str, Any] | None = None,
             observations: Sequence[Mapping[str, Any]] | None = None,
             suite: str | None = None, route: str | None = None, cards: int = 1,
-            profile: str | None = None, context: Mapping[str, Any] | None = None) -> dict[str, Any]:
+            profile: str | None = None, context: Mapping[str, Any] | None = None,
+            fullstep_lts: str | None = None) -> dict[str, Any]:
     """One card's peak and verdict for a globe of ``cells`` run on ``cards`` same-host cards of this kind, on the
     physics named (``suite``/``route``/``profile``; none named is the hex default, MPAS physics, with the
-    recipe_rules row a door's ``context`` matches)."""
+    recipe_rules row a door's ``context`` matches).  ``fullstep_lts``: the full-step LTS mode the forecast runs
+    (``shadow`` is priced from its own measured runs where they apply, :func:`fullstep_lts_floor`)."""
     from . import device_admission as admission
     from .global_door import load_table
 
@@ -500,6 +918,12 @@ def predict(cells: float, *, card: Mapping[str, Any], levels: int,
     count = math.ceil(cells)
     columns = math.ceil(count / cards)
     card_profile = admission.KNOWN_CARDS[str(card["admission_card"])]
+    if observations is None:
+        observations = shipped_observations()
+    if cards > 1 and route == "mpas":
+        return _ledger_predict(count, card=card, card_profile=card_profile, levels=int(levels), dt_seconds=dt_seconds,
+                               hours=hours, budget=budget, table=table, observations=observations, suite=suite,
+                               profile=profile, cards=cards)
     model = admission.model_for_run(card_profile, configuration="global", levels=int(levels),
                                     route=route, suite=suite, cells=columns) if cards == 1 and profile is None else admission.model_for_card(
                                         card_profile, configuration="global", levels=int(levels))
@@ -508,8 +932,6 @@ def predict(cells: float, *, card: Mapping[str, Any], levels: int,
     base_peak = model.predict_bytes(columns) / admission.MIB
     required = model.required_bytes(columns) / admission.MIB
     margin = required - base_peak
-    if observations is None:
-        observations = shipped_observations()
     calibration = None
     predicted_peak = base_peak
     base_mib = lambda cells: model.predict_bytes(cells) / admission.MIB  # noqa: E731
@@ -564,6 +986,69 @@ def predict(cells: float, *, card: Mapping[str, Any], levels: int,
         predicted_peak = curve["floor_mib"]
         calibration = curve
     required = predicted_peak + margin
+    admitted = admission_required_mib(card_profile, columns, int(levels), suite) \
+        if route == "mpas" and cards == 1 and profile is None else None
+    if calibration is not None and admitted is not None:
+        # THE BREAKAGE THIS PREVENTS (render-anywhere items 5 and 12, five hrrrv5 globes on the RTX 5090, 22 Nov
+        # 2026): the plan added the footprint model's whole margin on top of a whole-run curve that already carries
+        # its own 10 per cent, and quoted 18 to 21 per cent over what the forecast's admission then asked (29,699
+        # against 24,773 MiB at Singapore-Sabah), so a run could be put on a bigger machine than it needs. The plan
+        # now asks what the forecast will ask: the admission's own price for this card, suite and size
+        # (memory_admission.rank_requirements, the forecast door's), never below the measured runs' curve and its
+        # 10 per cent.
+        required = max(admitted, float(calibration["floor_mib"]))
+    door = None
+
+    def held_to(floor: Mapping[str, Any], mode: str, also: float = 0.0) -> dict[str, Any]:
+        # A mode's own measured runs price it here, never under device admission's own ask, never under what the
+        # forecast door will ask at its start (the MPAS route's rank_requirements; on the ArWen route the door's ask,
+        # which is itself never under these runs, door_run_floor_mib, nor under the suite's own runs), never under a
+        # measured run (``also``: the fixed step's measured floor under the shadow, which adds an observer to it).
+        nonlocal predicted_peak, required, calibration, door
+        if route == "mpas":
+            door = admission_required_mib(card_profile, columns, int(levels), suite,
+                                          qualified=profile is None and mode == "fixed")
+        else:
+            from .device_admission import ROUTE_RUN_MARGIN, arwen_suite_floor_bytes
+            suite_floor = arwen_suite_floor_bytes(columns, int(levels), suite)
+            runs_floor = door_run_floor_mib(columns, route=route, suite=suite, levels=int(levels), capacity_mib=budget,
+                                            fullstep_lts=mode)
+            # The door prices the shadow with the card's own row (forecast_door.resolve_admission_model).
+            door_model = model if mode == "fixed" else admission.model_for_card(card_profile, configuration="global",
+                                                                                levels=int(levels))
+            door = max(door_model.required_bytes(columns) / admission.MIB,
+                       0.0 if suite_floor is None else suite_floor / admission.MIB,
+                       0.0 if runs_floor is None else float(runs_floor["curve_mib"]) * (1.0 + ROUTE_RUN_MARGIN))
+        before = {"predicted_peak_mib": round(predicted_peak, 3), "required_free_mib": round(required, 3),
+                  "whole_run_floor": calibration}
+        new_peak = max(base_peak, float(floor["floor_mib"]), also)
+        new_required = max(float(floor["floor_mib"]), also, model.required_bytes(columns) / admission.MIB,
+                           0.0 if door is None else door)
+        if count > int(floor["columns_range"][1]) * (1.0 + LTS_SIZE_TOLERANCE):
+            # Past the largest run its line is derived: it may raise the price before it, never lower it.
+            new_peak, new_required = max(new_peak, predicted_peak), max(new_required, required)
+            floor = dict(floor, basis=floor["basis"] + "; never under the price before it there")
+        predicted_peak, required, calibration = new_peak, new_required, floor
+        return before
+
+    step_floor = curve_price = lts_floor = fixed_step = None
+    if fullstep_lts in (None, "shadow") and cards == 1:
+        # THE BREAKAGE IT PREVENTS (woof hex 0.7.0 candidate, 29 Nov 2026), both ways on one card: the ArWen route
+        # (arwen_mpas_column) was priced under what its fixed-step runs held on graded globes below the one 32 GB run
+        # its curve had (8,353 MiB asked at 14,090 cells), so a run it admitted could run out of memory; and the GFS
+        # cold-start recipe on 32 GB cards carried one 96 GB run's ratio to the plain suite down to every smaller
+        # size (23,720 MiB asked at 14,090 cells), so small cards refused or queued runs for no measured reason.
+        # FIXED_STEP_RUNS are those runs; the rule is the shadow's (fullstep_lts_floor).
+        step_floor = fixed_step_floor(count, route=route, suite=suite, profile=profile, levels=int(levels),
+                                      capacity_mib=budget, observations=observations)
+        if step_floor is not None:
+            curve_price = held_to(step_floor, "fixed")
+    if fullstep_lts == "shadow" and cards == 1:
+        lts_floor = fullstep_lts_floor(count, route=route, suite=suite, profile=profile, levels=int(levels),
+                                       capacity_mib=budget)
+        if lts_floor is not None:
+            fixed_step = held_to(lts_floor, "shadow",
+                                 0.0 if step_floor is None else float(step_floor["floor_mib"]))
     table = load_table() if table is None else table
     runtime = runtime_estimate(
         runtime_rows(observations, table, card=str(card["admission_card"]), card_name=card_profile.name),
@@ -577,10 +1062,40 @@ def predict(cells: float, *, card: Mapping[str, Any], levels: int,
         "base_predicted_peak_mib": round(base_peak, 3),
         "whole_run_floor": calibration,
         "required_free_mib": round(required, 3), "budget_mib": budget,
+        "forecast_admission_mib": None if admitted is None else round(admitted, 3),
         "fits": required <= budget, "model": model.as_dict(), "runtime": runtime,
         "scope": ("per card, at the card count given, from the whole runs of the physics named; memory terms "
                   "outside the measured levels and sizes are derived; launch rechecks actual free memory"),
+        **({} if curve_price is None and fixed_step is None else {
+            "forecast_admission_mib": None if door is None else round(door, 3)}),
+        **({} if curve_price is None else {
+            "fixed_step_runs": {"priced_from": "its own measured runs (fixed_step_floor)", "floor": step_floor,
+                                "curve_price": curve_price}}),
+        **({} if fixed_step is None else {
+            "fullstep_lts": {"mode": fullstep_lts, "priced_from": "its own measured runs (fullstep_lts_floor)",
+                             "fixed_step_price": fixed_step}}),
     }
+
+
+def admission_required_mib(card_profile: Any, columns: int, levels: int, suite: str | None,
+                           qualified: bool = True) -> float | None:
+    """What the forecast door's MPAS device admission asks of one card for one member of ``columns`` cells, in MiB
+    (the same function the door prices the run with), or None when it cannot be priced here.  ``qualified``: False
+    for a run the door prices with the card's legacy row, not a compact row (memory_admission.qualified_defaults: an
+    experiment profile such as the GFS recipe's hrrr-like-aerosol, or a full-step LTS mode).
+
+    THE BREAKAGE ``qualified`` PREVENTS (woof hex 0.7.0 candidate, 29 Nov 2026): the plan read the compact row for
+    the GFS recipe and the shadow at 56,610 cells (10,162 MiB on a 32 GB card, 7,314 on a 16 GB card) where the door
+    asked 11,335 MiB with the legacy row, so the plan put runs on cards the door then refused."""
+    try:
+        from . import device_admission as admission
+        from .mpasphys.memory_admission import rank_requirements
+
+        need = rank_requirements([int(columns)], [0], {0: card_profile}, int(levels), single_context=True,
+                                 configuration="global", suite=suite, qualified=bool(qualified))
+        return float(need[0]) / admission.MIB
+    except Exception:  # noqa: BLE001 - the plan then keeps its curve and margin
+        return None
 
 
 #: The card counts a plan tries when one card does not hold the run (one host's same-host ranks).

@@ -1,7 +1,10 @@
 // Generated from public-domain WRF v4.6.1 HAILCAST.
 // Notice: tools/hail_wrf461/upstream/LICENSE.txt
 // SHA256: 8fe1d76319ddcb63473752165485ca3cd2e30e62545620d16a2ee0c9f2721f14
-template<int NZ> struct HailColumn {
+struct HailColumn {
+float* column_workspace_base=nullptr; int column_workspace_stride=0; int column_workspace_levels=0;
+__device__ HailArray<float> column_workspace(int slot) const { return HailArray<float>{column_workspace_base+slot*column_workspace_levels*column_workspace_stride,column_workspace_stride}; }
+static constexpr int COLUMN_WORKSPACE_ARRAYS=7;
 __device__ void hailstone_driver(const HailArray<float>& tca,const HailArray<float>& h1d,float ht,const HailArray<float>& pa,const HailArray<float>& rho1d,const HailArray<float>& ra,const HailArray<float>& qi1d,const HailArray<float>& qc1d,const HailArray<float>& qr1d,const HailArray<float>& qs1d,const HailArray<float>& qg1d,const HailArray<float>& vuu,float wdur,int nz,float& dhail1,float& dhail2,float& dhail3,float& dhail4,float& dhail5) {
 float zbas = 0;
 float tbas = 0;
@@ -39,13 +42,13 @@ float water = 0;
 float crit = 0;
 float dense = 0;
 int itype = 0;
-HailStorage<float,NZ> ria;
-HailStorage<float,NZ> rwa;
-HailStorage<float,NZ> vuu_pert;
-HailStorage<float,NZ> rwa_adiabat;
-HailStorage<float,NZ> rwa_new;
-HailStorage<float,NZ> esva;
-HailStorage<float,NZ> rsa;
+HailArray<float> ria=column_workspace(0);
+HailArray<float> rwa=column_workspace(1);
+HailArray<float> vuu_pert=column_workspace(2);
+HailArray<float> rwa_adiabat=column_workspace(3);
+HailArray<float> rwa_new=column_workspace(4);
+HailArray<float> esva=column_workspace(5);
+HailArray<float> rsa=column_workspace(6);
 float p = 0;
 float rs = 0;
 float ri = 0;

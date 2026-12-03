@@ -1965,9 +1965,9 @@ fn inspect_grib2(path: &Path, records: &mut Vec<InventoryRecord>) -> Result<(), 
                 level_type: message.product.level_type,
                 level_value: message.product.level_value,
                 // grib-core adaptation (lane 2, routed through the superset's
-                // own accessor at integration).  gpuwm's crate (the one
+                // own accessor at integration).  gpuwm's crate — the one
                 // superset, and the crate the shipped bridges decode
-                // through) spells "no second fixed surface" as the WMO
+                // through — spells "no second fixed surface" as the WMO
                 // missing code 255 with a zero value, where the donor
                 // snapshot spelled it `None`.  The sentinel is translated
                 // HERE rather than widened into `Some(255)`, because

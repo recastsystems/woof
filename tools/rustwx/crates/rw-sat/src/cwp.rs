@@ -2,7 +2,7 @@
 //! optical depth (COD), cloud particle size (CPS, effective radius in µm)
 //! and cloud-top phase (ACTP). This is the WoFS-style satellite cloud
 //! observable: CWP columns (plus clear-sky zeros) assimilated against a
-//! model's integrated liquid/ice water paths: the forward-operator
+//! model's integrated liquid/ice water paths — the forward-operator
 //! lineage of Jones et al. (2013) and the GOES CWP assimilation line in
 //! the Warn-on-Forecast System.
 //!
@@ -30,7 +30,7 @@
 //!   verified. Applied to the `ice` phase.
 //! * **Mixed phase**: **PROVISIONAL.** Treated with the ice branch (a
 //!   mixed-phase cloud *top* at these wavelengths is ice-dominated).
-//! * **Clear sky**: CWP = 0 by definition, a genuine zero observation
+//! * **Clear sky**: CWP = 0 by definition — a genuine zero observation
 //!   (the clear-sky-zero half of WoFS-style CWP assimilation), emitted
 //!   even where COD/CPS are fill, because the phase product observed
 //!   clear sky.
@@ -45,7 +45,7 @@ use crate::boxed_error;
 pub const LIQUID_WATER_DENSITY_G_CM3: f32 = 1.0;
 
 /// Bulk density of ice, g cm⁻³ (0.917). Its use inside the CWP relation
-/// is PROVISIONAL: see the module docs.
+/// is PROVISIONAL — see the module docs.
 pub const BULK_ICE_DENSITY_G_CM3: f32 = 0.917;
 
 /// ABI ACTP cloud-top phase codes, as encoded in the `Phase` variable
@@ -126,7 +126,7 @@ impl CwpCounts {
 }
 
 /// Derive a CWP plane from equally shaped, already DQF-gated COD, CPS and
-/// Phase planes (same fixed grid: the caller asserts that; the ABI L2
+/// Phase planes (same fixed grid — the caller asserts that; the ABI L2
 /// CONUS cloud suite shares one 2 km grid, verified on real granules).
 pub fn cloud_water_path_plane(
     cod: &[f32],

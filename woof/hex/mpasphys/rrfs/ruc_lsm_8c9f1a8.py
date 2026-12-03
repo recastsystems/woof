@@ -5767,10 +5767,22 @@ def _launch_boundary(entry, arguments, tables, *, workspace=None, errors=None, s
         return {'workspace':workspace,'pointers':cp.asarray(pointers,dtype=cp.uint64),
                 'presence':presence,'tile_stop':None,'errors':errors,
                 'arguments':arguments,'tables':tables}
+    from ...turbo_controls import defer_ruc_sync_enabled as _defer_ruc_sync
+    _skip_preflight = False
     tile_stop = None
     if entry == 'land_ruc_land':
         # Native L501 exits the whole tile; L505-582 mutates preceding cells.
-        tile_stop = cp.empty(2, dtype=cp.int32)
+        if _defer_ruc_sync():
+            _pf_cache = globals().setdefault('_RUC_PREFLIGHT_TILE_STOP', {})
+            _pf_key = (int(cp.cuda.Device().id), int(n))
+            tile_stop = _pf_cache.get(_pf_key)
+            if tile_stop is not None:
+                _skip_preflight = True
+            else:
+                tile_stop = cp.empty(2, dtype=cp.int32)
+                _pf_cache[_pf_key] = tile_stop
+        else:
+            tile_stop = cp.empty(2, dtype=cp.int32)
         pointers.append(tile_stop.data.ptr)
     native_entry = None
     entry_calls = None
@@ -5787,7 +5799,7 @@ def _launch_boundary(entry, arguments, tables, *, workspace=None, errors=None, s
         pointers.append(entry_calls.data.ptr if entry_calls is not None else 0)
     ptrs = cp.asarray(pointers,dtype=cp.uint64)
     module = _module(cp.cuda.Device().id, entry == 'ice_ruc_ice' and (native_entry is not None or trace_entry_calls))
-    if tile_stop is not None:
+    if tile_stop is not None and not _skip_preflight:
         module.get_function('ruc_land_tile_preflight')((1,), (1,),
             (ptrs,tile_stop,np.int32(n)), stream=stream)
     from woof.hip_backend import active
@@ -6098,6 +6110,20 @@ class ResidentRucProvider:
             from ..deferred_checks_v842 import defer
             for _,storage in self.retained:
                 defer(storage['errors'][:1], 'RUC reached a pinned native fatal-error branch')
+            self.retained.clear()
+            self.work.clear()
+            return
+        from ...turbo_controls import defer_ruc_sync_enabled as _defer_ruc_sync
+        _sync_calls = getattr(self, '_turbo_sync_calls', 0)
+        self._turbo_sync_calls = _sync_calls + 1
+        if _defer_ruc_sync() and _sync_calls >= 1:
+            # Step > 1: preserve GPU stream ordering without stalling CPU host.
+            cp.cuda.get_current_stream().wait_event(self.stream.record())
+            from ..deferred_checks_v842 import active as _dc_active, defer
+            if _dc_active() is not None:
+                with self.stream:
+                    for _, storage in self.retained:
+                        defer(storage['errors'][:1], 'RUC reached a pinned native fatal-error branch')
             self.retained.clear()
             self.work.clear()
             return

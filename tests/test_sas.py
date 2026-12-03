@@ -129,6 +129,110 @@ def test_stage3_shallow_switch_matches_wrf():
     assert all(r["mismatch"] == 0 for r in rows.values()), rows
 
 
+# ---- the output-only convective cloud (radiation_convective_cloud = "samf") ----------
+@requires_gpu
+@pytest.mark.parametrize("shalconv", [1, 0])
+def test_stage3_zero_ulp_with_the_convective_cloud_asked_for(shalconv):
+    """Asking for the convective cloud moves no word of any WRF output."""
+    rows = so.grade_stage3(shalconv=shalconv, convective_cloud=True)
+    assert all(r["mismatch"] == 0 for r in rows.values()), rows
+
+
+def _fixture_columns():
+    cases = so.load_cases()
+    nzmax = max(c["nz"] for c in cases)
+    lev = {k: so._pad([c[k] for c in cases], nzmax + 1 if k in ("w", "p8w") else nzmax, np.float32)
+           for k in so.CASE_ORDER}
+    return dict(xland=np.array([c["xland"] for c in cases], dtype=np.float32),
+                dt=0.0, stepcu=1, pgcon=0.0,
+                kmcol=np.array([c["nz"] for c in cases], dtype=np.int32),
+                dtcol=np.array([c["dt"] for c in cases], dtype=np.float32),
+                stepcucol=np.array([c["stepcu"] for c in cases], dtype=np.int32),
+                pgconcol=np.array([c["pgcon"] for c in cases], dtype=np.float32), **lev)
+
+
+def _assert_cloud_bounded(cnvc, cnvw, pratec, km):
+    assert np.isfinite(cnvc).all() and np.isfinite(cnvw).all()
+    assert cnvc.min() >= 0.0 and cnvc.max() <= np.float32(0.6)
+    assert cnvw.min() >= 0.0
+    assert not np.any(cnvw[cnvc == 0.0])
+    for j, top in enumerate(km):
+        assert not np.any(cnvc[top:, j]) and not np.any(cnvw[top:, j])
+    clouded = np.flatnonzero(cnvc.max(axis=0) > 0)
+    assert clouded.size >= 4, clouded
+    assert cnvw[:, clouded].max() > 0
+    assert set(clouded) <= set(np.flatnonzero(pratec > 0))
+
+
+@requires_gpu
+def test_convective_cloud_is_bounded_and_only_where_the_updraft_is():
+    """Cover in [0, 0.6] (samfdeepcnv.f), water >= 0 and only where there is
+    cover, both zero above each column's top, and present in the columns that
+    convect deep (a fixture where nothing is set would prove nothing)."""
+    import cupy as cp
+    from woof.core import sas
+    common = _fixture_columns()
+    out, _ = sas.run_columns(**common, convective_cloud=True)
+    _assert_cloud_bounded(cp.asnumpy(out["cnvc"]), cp.asnumpy(out["cnvw"]),
+                          cp.asnumpy(out["pratec"]), common["kmcol"])
+
+
+@requires_gpu
+def test_convective_cloud_of_the_binary32_column_is_bounded(tmp_path):
+    """The same checks on gfs_sas_precision = "single", a fast-numerics option:
+    run in its own fast-numerics process (this suite's processes are strict)."""
+    import os
+    import subprocess
+    import sys
+    out = tmp_path / "single.npz"
+    # The fixture is built here, not by importing this module: tests/conftest.py
+    # sets strict numerics on import.
+    script = f"""import numpy as np, cupy as cp
+from woof.verify import sas_oracle as so
+from woof.core import sas
+cases = so.load_cases()
+nzmax = max(c["nz"] for c in cases)
+lev = {{k: so._pad([c[k] for c in cases], nzmax + 1 if k in ("w", "p8w") else nzmax, np.float32)
+       for k in so.CASE_ORDER}}
+km = np.array([c["nz"] for c in cases], dtype=np.int32)
+o, _ = sas.run_columns(xland=np.array([c["xland"] for c in cases], dtype=np.float32),
+    dt=0.0, stepcu=1, pgcon=0.0, kmcol=km,
+    dtcol=np.array([c["dt"] for c in cases], dtype=np.float32),
+    stepcucol=np.array([c["stepcu"] for c in cases], dtype=np.int32),
+    pgconcol=np.array([c["pgcon"] for c in cases], dtype=np.float32),
+    convective_cloud=True, precision="single", **lev)
+assert sas.use_single_precision("single")
+np.savez({str(out)!r}, cnvc=cp.asnumpy(o["cnvc"]), cnvw=cp.asnumpy(o["cnvw"]),
+         pratec=cp.asnumpy(o["pratec"]), km=km)
+"""
+    env = {**os.environ, "GPUWM_NUMERICS": "fast", "GPUWM_WRF_EXACT": "0"}
+    subprocess.run([sys.executable, "-c", script], env=env, check=True)
+    d = np.load(out)
+    _assert_cloud_bounded(d["cnvc"], d["cnvw"], d["pratec"], d["km"])
+
+
+@requires_gpu
+def test_the_convective_cloud_does_not_move_a_word_and_is_tile_invariant():
+    """Off and on give the same WRF outputs word for word, and the cloud
+    itself does not change at a tile edge."""
+    import cupy as cp
+    from woof.core import sas
+    common = _fixture_columns()
+    off, _ = sas.run_columns(**common)
+    on, _ = sas.run_columns(**common, convective_cloud=True)
+    old = sas.SAS_TILE_COLUMNS
+    try:
+        sas.SAS_TILE_COLUMNS = 3
+        tiled, _ = sas.run_columns(**common, convective_cloud=True)
+    finally:
+        sas.SAS_TILE_COLUMNS = old
+    assert set(on) - set(off) == {"cnvw", "cnvc"}
+    for k in off:
+        assert cp.array_equal(off[k].view(cp.uint32), on[k].view(cp.uint32)), k
+    for k in on:
+        assert cp.array_equal(on[k].view(cp.uint32), tiled[k].view(cp.uint32)), k
+
+
 @pytest.mark.parametrize("shallow", [0, 1])
 def test_bare_namelist_selects_sas_and_its_controls(tmp_path, shallow):
     from test_namelist_import import _pair, INPUT_TEXT
@@ -161,17 +265,40 @@ def test_sas_adaptive_step_refused_and_hwrf_only_control_ignored(tmp_path):
 
 
 @requires_gpu
-def test_runtime_module_is_in_the_kernel_manifest():
-    from woof.core import sas
-    from woof.certify.kernel_manifest import kernel_manifest
-    from woof.core.kernels import module_source
-    import hashlib
-    sas.module()
-    row = kernel_manifest()["woof.core.kernels:gfs_sas"]
-    assert row["source_sha256"] == hashlib.sha256(module_source("gfs_sas").encode()).hexdigest()
-    from woof.core.kernels import module_options
-    from woof.wrf_exact import effective_options
-    assert row["options"] == list(effective_options(module_options("gfs_sas")))
+@pytest.mark.parametrize("numerics,exact", [("fast", "0"), ("strict", "0"), ("strict", "1")])
+def test_runtime_module_is_in_the_kernel_manifest(numerics, exact):
+    """The manifest row is the image the run compiled, in each numerics mode.
+
+    This pinned strict options (``GPUWM_WRF_EXACT=1``) and so failed in every
+    default process, where fast numerics compile the module's own options.
+    Each mode runs in its own process: both switches are read at import."""
+    import json
+    import os
+    import subprocess
+    import sys
+    script = """import hashlib, json
+from woof.core import sas
+from woof.certify.kernel_manifest import kernel_manifest
+from woof.core.kernels import module_options, module_source
+from woof.wrf_exact import effective_options
+sas.module()
+row = kernel_manifest()["woof.core.kernels:gfs_sas"]
+source = module_source("gfs_sas")
+print(json.dumps({"digest": row["source_sha256"] == hashlib.sha256(source.encode()).hexdigest(),
+                  "strict_source": "#define SAS_STRICT 1\\n" in source, "options": row["options"],
+                  "own": list(module_options("gfs_sas")),
+                  "exact": list(effective_options(module_options("gfs_sas")))}))
+"""
+    env = {**os.environ, "GPUWM_NUMERICS": numerics, "GPUWM_WRF_EXACT": exact}
+    row = json.loads(subprocess.check_output([sys.executable, "-c", script], env=env).splitlines()[-1])
+    assert row["digest"]
+    assert row["strict_source"] == (numerics == "strict")
+    if exact == "1":
+        assert row["options"] == row["exact"]
+        assert {"--fmad=false", "--ftz=false", "-DGPUWM_WRF_EXACT=1"} <= set(row["options"])
+    else:
+        assert row["options"] == row["own"]
+        assert "-DGPUWM_WRF_EXACT=1" not in row["options"]
 
 @pytest.mark.parametrize("value", ["2", "0.5", ".true."])
 def test_invalid_shallow_switch_is_refused(tmp_path, value):

@@ -153,9 +153,22 @@ def test_the_kf_phase_contract_admits_28_as_separate_ice_snow():
     assert kf_phase_mode_for_microphysics(1) == KFPhaseMode.WARM_RAIN
     assert kf_phase_mode_for_microphysics(0) == \
         KFPhaseMode.NO_SEPARATE_SNOW
-    # mp 95 (old Eta Ferrier) is not ported; 7 joined with its port.
-    with pytest.raises(ValueError):
-        kf_phase_mode_for_microphysics(95)
+    # mp 95 (old Eta Ferrier) joined with its port (7193c21977): etampnew
+    # declares qs and no qi (Registry.EM_COMMON:3050), so F_QS alone.
+    assert kf_phase_mode_for_microphysics(95) == KFPhaseMode.SEPARATE_SNOW
+    # An unported selector (12, Milbrandt-Yau three-moment) has none.
+    with pytest.raises(ValueError, match="no verified phase-output contract"):
+        kf_phase_mode_for_microphysics(12)
+    # Every accepted scheme has one, so an accepted mp_physics under KF-eta
+    # is not refused at physics construction.  NTU (56, moist
+    # qv,qc,qr,qi,qs,qg,qh) joined; MAD-WRF (96) stays out: its package
+    # has no qr (Registry.EM_COMMON:3052), so KF-eta's F_QR=false rain fold
+    # (module_cu_kfeta.F:492-505) would be needed, and its rqr component
+    # list does not carry that yet.
+    from woof.config import MP_PHYSICS_ACCEPTED
+    assert kf_phase_mode_for_microphysics(56) == KFPhaseMode.SEPARATE_ICE_SNOW
+    for mp in set(MP_PHYSICS_ACCEPTED) - {96}:
+        kf_phase_mode_for_microphysics(mp)
 
     cfg = _mp_only_cfg(mp_physics=28, cu_physics=1)
     assert _cumulus_optional_tendency_components(cfg) == ("rqr", "rqi", "rqs")

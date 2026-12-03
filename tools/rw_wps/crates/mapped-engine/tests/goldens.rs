@@ -5,7 +5,7 @@
 //! `gpuwm.mapped_source.inspect_mapped_source` (see `extract.py`), so a
 //! green run here means the two engines agree on the sha256 of every
 //! field's array bytes, on the shapes and axes, on the missing counts, on
-//! the grid fingerprint, and (where the frames materialize) on the
+//! the grid fingerprint, and — where the frames materialize — on the
 //! canonical frame header digest.
 //!
 //! These tests read bytes that are not part of the repository (staged
@@ -215,7 +215,7 @@ fn run_case(name: &str, directory: PathBuf, prefix: &str, suffix: &str, limit: O
         // produced through a TRANSCENDENTAL quotes an array digest whose
         // last bits are the box's libm.  Both showed up as red here, in
         // that order -- first between two worktrees of the same commit
-        // (paths), then between the Windows desktop and a development machine:
+        // (paths), then between the Windows desktop and test host A:
         // three of 38 netCDF arrays at most 3 ULP apart from the two
         // `exp`-based humidity derivations, and all four Lambert wind
         // components from the `sin`/`cos` rotation.  So the digest

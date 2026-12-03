@@ -19,7 +19,7 @@ use std::fmt;
 /// Refusal messages are compared between the two engines byte for byte,
 /// so a message that interpolates a list has to render it the way the
 /// Python engine's f-string does.  Rust's `{:?}` writes `["a", "b"]`,
-/// which is a different sentence: three real sources' inspection
+/// which is a different sentence — three real sources' inspection
 /// reports differed on nothing else.  The quoting rule is Python's own:
 /// single quotes unless the value contains one and no double quote.
 pub fn python_list_repr<S: AsRef<str>>(values: &[S]) -> String {

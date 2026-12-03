@@ -8,7 +8,7 @@
 //! Product tokens, primary variable names and sector availability were
 //! verified against live `noaa-goes19` bucket listings and downloaded
 //! granules on 2026-08-05 (day 216/2026): `HT` (ACHA, m), `BCM` (ACM),
-//! `Phase` (ACTP), `COD` (COD), `CPS` (CPS, µm: the older `PSD` name does
+//! `Phase` (ACTP), `COD` (COD), `CPS` (CPS, µm — the older `PSD` name does
 //! not appear in current files), `PRES` (CTP, hPa). COD and CTP publish no
 //! mesoscale sector under any prefix variant; the other four publish
 //! CONUS, full-disk and both mesoscale views.
@@ -19,21 +19,21 @@
 //! product-aware ([`DqfRule`]):
 //!
 //! * **Enumerated** (ACHA, ACM, ACTP, CTP): small enum, `0` =
-//!   good-quality. Good is exactly `DQF == 0`; everything else, including
-//!   an unreadable or fill DQF: gates the pixel. This is the literal
+//!   good-quality. Good is exactly `DQF == 0`; everything else — including
+//!   an unreadable or fill DQF — gates the pixel. This is the literal
 //!   fail-closed rule.
 //! * **Bitfield** (COD and CPS, the DCOMP pair): a `u16` of paired
 //!   provenance and degradation bits. Measured on
 //!   `OR_ABI-L2-CODC-M6_G19_s20262161801170...` (and its CPS twin, whose
 //!   DQF plane is bit-identical): every daytime pixel carries bit 2
 //!   (`not_night_algorithm_pixel_qf`), and **every cloudy retrieval in the
-//!   granule (1,481,473 of them) carries bits 4 and 32**
+//!   granule — 1,481,473 of them — carries bits 4 and 32**
 //!   (`degraded_quality_qf`, `nonconvergence`). A `DQF != 0` gate, or even
 //!   an any-quality-bit gate, therefore condemns 100% of actual cloud
 //!   retrievals and keeps only clear sky: fail-closed to the letter and
 //!   useless in fact. The default [`DqfRule::Bitfield`] mask instead
-//!   condemns the three degradation causes that mark a compromised scene:
-//!   snow/sea-ice surface (8), twilight (16) and sun glint (64), plus any
+//!   condemns the three degradation causes that mark a compromised scene —
+//!   snow/sea-ice surface (8), twilight (16) and sun glint (64) — plus any
 //!   missing/fill DQF, and keeps the wholesale bits. That retains
 //!   1,361,938 of the 1,481,473 retrievals in the measured granule while
 //!   still gating the pixels the algorithm itself distrusts for a stated
@@ -74,7 +74,7 @@ pub const DCOMP_CONDEMN_DEFAULT: u16 = 8 | 16 | 64;
 
 /// The literal fail-closed mask for the DCOMP bitfield: every bit except
 /// the two day/night provenance bits condemns. Measured to keep zero
-/// cloudy retrievals on real GOES-19 granules: provided for consumers who
+/// cloudy retrievals on real GOES-19 granules — provided for consumers who
 /// want clear-sky-only reads, not as a usable cloud gate.
 pub const DCOMP_CONDEMN_STRICT: u16 = !0b11;
 

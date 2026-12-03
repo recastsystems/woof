@@ -234,7 +234,13 @@ def test_staged_chain_verifies_and_consumes_the_selected_member_tree(tmp_path, m
     # This member-selection fixture declares a stationary experiment; the
     # chain checks its relocation contract before invoking preparation.
     from woof.experiment import RelocationConfig
-    exp = SimpleNamespace(relocation=RelocationConfig(), domains=())
+    from woof.config import RunConfig
+    # Its one domain is a default run: no chem sets for the chain's
+    # data-store chem fetch (d6be2233c9) and no WIF dataset to stage.
+    exp = SimpleNamespace(relocation=RelocationConfig(),
+                          domains=(SimpleNamespace(run=RunConfig(
+                              nx=10, ny=10, nz=10, dx=3000.0, dy=3000.0,
+                              ztop=20000.0, dt=18.0, run_seconds=3600.0)),))
     with pytest.raises(Prepared):
         runplan._staged_chain(plan, config_path=config, exp=exp, observer=observer, run_dir=tmp_path / "run")
     assert calls == ["select", "verify"]

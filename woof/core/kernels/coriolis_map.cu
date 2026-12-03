@@ -18,8 +18,8 @@
 //     and w tendencies remain active at those boundaries.
 //
 // The sina/cosa rotation terms are transcribed IN FULL: WRF applies them
-// unconditionally (module_em.F:761-769 passes grid sina/cosa (geo_em
-// SINALPHA/COSALPHA, Registry.EM_COMMON:1405-1406) for every projection),
+// unconditionally (module_em.F:761-769 passes grid sina/cosa — geo_em
+// SINALPHA/COSALPHA, Registry.EM_COMMON:1405-1406 — for every projection),
 // and on a Lambert grid away from stand_lon they are NOT identity:
 // |e*sina| reaches ~28% of mean f on the real74 d01 domain.  The three
 // rotation-aware coriolis terms (coriolis, module_big_step_utilities_em.F):
@@ -31,7 +31,7 @@
 // algebra exactly.
 //
 // Inputs: ru/rv are the RK stage's coupled momenta from dycore.stage_fluxes
-// ((c1h*<mu>_face + c2h)*u/msfu etc. WRF couple_momentum); u/v/w the
+// ((c1h*<mu>_face + c2h)*u/msfu etc. — WRF couple_momentum); u/v/w the
 // uncoupled stage winds; rw = (c1f*mut + c2f)*w/msft (WRF couple_momentum's
 // 'w' coupling) is formed inline from mut = mub2d + mup.  f/e/sina/cosa at
 // mass points; fzm/fzp are WRF's half->full interpolation weights
@@ -113,7 +113,7 @@ void coriolis_curvature(const real* __restrict__ ru,   // (nz, ny, nx+1)
 #endif
         size_t cA = (size_t)j * nx + ic, cB = (size_t)j * nx + imc;
         // 4-point averages of rv (rows j, j+1 of the two flanking columns)
-        // and of rw (full levels k, k+1), WRF coriolis/curvature stencils.
+        // and of rw (full levels k, k+1) — WRF coriolis/curvature stencils.
 #if GPUWM_WRF_EXACT_C_BIGSTEP
         real rv4 = 0.25f * (rv[I3S(k, j + 1, imc, nyf, nx)]
                           + rv[I3S(k, j + 1, ic,  nyf, nx)]
@@ -135,7 +135,7 @@ void coriolis_curvature(const real* __restrict__ ru,   // (nz, ny, nx+1)
 #endif
         // coriolis: +(msfux/msfuy == 1)*<f>_x*<rv> - <e>_x*<cosa>_x*<rw>
         // (WRF :3726-3729; the cosa average is grouped so cosa == 1
-        // multiplies by exactly 1.0f, rotation-free grids bitwise.)
+        // multiplies by exactly 1.0f — rotation-free grids bitwise.)
         real t = 0.5f * (f[cA] + f[cB]) * rv4
                - 0.5f * (e[cA] + e[cB])
                  * (0.5f * (cosa[cA] + cosa[cB])) * rw4;
@@ -201,8 +201,8 @@ void coriolis_curvature(const real* __restrict__ ru,   // (nz, ny, nx+1)
         // coriolis rotation: +(msfvy/msfvx == 1)*<e>_y*<sina>_y*<rw>
         // (WRF :3800-3803).  Kept as a trailing accumulation so a zero
         // sina average adds an exact zero and the f/curvature FMA
-        // contraction above is byte-identical to the pre-rotation kernel:
-        // rotation-free grids stay bitwise.
+        // contraction above is byte-identical to the pre-rotation kernel
+        // — rotation-free grids stay bitwise.
         t += 0.5f * (e[cA] + e[cB])
              * (0.5f * (sina[cA] + sina[cB])) * rw4;
         rv_t[I3S(k, j, i, nyf, nx)] += t;

@@ -1,0 +1,435 @@
+{
+  "schema": "gpuwm-gfs-v17-radiation-fix-v1",
+  "source_bucket": "https://noaa-nws-global-pds.s3.amazonaws.com",
+  "gfs_fix_version": "20220805",
+  "cache_subpath": "gfs_v17",
+  "note": "All GFS v17 NOAA fix files (17 RRTMGP/CO2/solar/GOCART-optics files, 2 photochemistry forcing .f77 files, and 12 monthly MERRA-2 aerosol climatology files) live in the fetched tier so gpuwm and gpuwm-data wheels stay under PyPI's 100 MB cap and redistribute no NOAA fix files. Staged on demand into <GPUWM_CACHE_DIR or ~/.cache/gpuwm>/gfs_v17/.",
+  "env_vars": {
+    "data_dir": "GPUWM_GFS_RADIATION_DATA",
+    "photochem_dir": "GPUWM_GFS_PHOTOCHEM_DIR",
+    "fix_dir_compat": "GPUWM_GFS_FIX_DIR",
+    "merra2_dir": "GPUWM_GFS_MERRA2_DIR",
+    "url_base": "GPUWM_GFS_RADIATION_URL_BASE",
+    "auto_fetch": "GPUWM_GFS_RADIATION_AUTO_FETCH",
+    "offline": "GPUWM_OFFLINE",
+    "skip_verify": "GPUWM_GFS_RADIATION_SKIP_VERIFY",
+    "cache_root": "GPUWM_CACHE_DIR"
+  },
+  "totals": {
+    "wheel_files": 0,
+    "wheel_bytes": 0,
+    "radiation_files": 17,
+    "radiation_bytes": 25584686,
+    "photochem_files": 2,
+    "photochem_bytes": 1893100,
+    "small_fetched_files": 19,
+    "small_fetched_bytes": 27477786,
+    "merra2_files": 12,
+    "merra2_bytes_all_months": 12226816224,
+    "merra2_pinned_months": [
+      1,
+      2,
+      3,
+      4,
+      5,
+      6,
+      7,
+      8,
+      9,
+      10,
+      11,
+      12
+    ]
+  },
+  "wheel_files": [],
+  "radiation_files": [
+    {
+      "runtime_name": "rrtmgp-data-lw-g128-210809.nc",
+      "aliases": [],
+      "tier": "fetched",
+      "bytes": 16333600,
+      "sha256": "77c39fc74e5cddf3aef4c1cf1ccc73aba5008cdb32b22a56ad068fb517ecbebd",
+      "noaa_key": "fix/am/20220805/rrtmgp-data-lw-g128-210809.nc",
+      "url": "https://noaa-nws-global-pds.s3.amazonaws.com/fix/am/20220805/rrtmgp-data-lw-g128-210809.nc",
+      "license": "RRTMGP k-distribution (AER), BSD-3-Clause"
+    },
+    {
+      "runtime_name": "rrtmgp-data-sw-g112-210809.nc",
+      "aliases": [],
+      "tier": "fetched",
+      "bytes": 7537668,
+      "sha256": "74f699d147cd5074eb495793a1fafd2924442d0350c06295f8e6a00b738cf932",
+      "noaa_key": "fix/am/20220805/rrtmgp-data-sw-g112-210809.nc",
+      "url": "https://noaa-nws-global-pds.s3.amazonaws.com/fix/am/20220805/rrtmgp-data-sw-g112-210809.nc",
+      "license": "RRTMGP k-distribution (AER), BSD-3-Clause"
+    },
+    {
+      "runtime_name": "rrtmgp-cloud-optics-coeffs-lw.nc",
+      "aliases": [],
+      "tier": "fetched",
+      "bytes": 32212,
+      "sha256": "443eae499e46e871163eb379ea975cea01f65b8b45d5524bd79ee50ea5eb3773",
+      "noaa_key": "fix/am/20220805/rrtmgp-cloud-optics-coeffs-lw.nc",
+      "url": "https://noaa-nws-global-pds.s3.amazonaws.com/fix/am/20220805/rrtmgp-cloud-optics-coeffs-lw.nc",
+      "license": "RRTMGP cloud optics (AER), BSD-3-Clause"
+    },
+    {
+      "runtime_name": "rrtmgp-cloud-optics-coeffs-sw.nc",
+      "aliases": [],
+      "tier": "fetched",
+      "bytes": 28888,
+      "sha256": "8b81cbf0795dd339daaa0ab72c869f1546e867867220fa8a4bd637b146238b5d",
+      "noaa_key": "fix/am/20220805/rrtmgp-cloud-optics-coeffs-sw.nc",
+      "url": "https://noaa-nws-global-pds.s3.amazonaws.com/fix/am/20220805/rrtmgp-cloud-optics-coeffs-sw.nc",
+      "license": "RRTMGP cloud optics (AER), BSD-3-Clause"
+    },
+    {
+      "runtime_name": "solarconstant_noaa_an.txt",
+      "aliases": [
+        "global_solarconstant_noaa_an.txt"
+      ],
+      "tier": "fetched",
+      "bytes": 7973,
+      "sha256": "d2177cf38b60ac4fca23524aa1d187bed58dfcd412e96a6a3c50c9cef9b71cb8",
+      "noaa_key": "fix/am/20220805/global_solarconstant_noaa_an.txt",
+      "url": "https://noaa-nws-global-pds.s3.amazonaws.com/fix/am/20220805/global_solarconstant_noaa_an.txt",
+      "license": "NOAA/NCEP fix file, US government work"
+    },
+    {
+      "runtime_name": "co2monthlycyc.txt",
+      "aliases": [
+        "global_co2monthlycyc1976_2009.txt"
+      ],
+      "tier": "fetched",
+      "bytes": 27302,
+      "sha256": "3b767fd31f0a1fc3d484c25915c45204d669f32b971225c6577538aad9bf8842",
+      "noaa_key": "fix/am/20220805/co2dat_4a/global_co2monthlycyc1976_2009.txt",
+      "url": "https://noaa-nws-global-pds.s3.amazonaws.com/fix/am/20220805/co2dat_4a/global_co2monthlycyc1976_2009.txt",
+      "license": "NOAA/NCEP fix file, US government work"
+    },
+    {
+      "runtime_name": "co2historicaldata_2020.txt",
+      "aliases": [
+        "global_co2historicaldata_2020.txt"
+      ],
+      "tier": "fetched",
+      "bytes": 24484,
+      "sha256": "2942cc424778f337dc334c3542d252e6e546b8b0cc4a36509b7ee07d5d22b381",
+      "noaa_key": "fix/am/20220805/co2dat_4a/global_co2historicaldata_2020.txt",
+      "url": "https://noaa-nws-global-pds.s3.amazonaws.com/fix/am/20220805/co2dat_4a/global_co2historicaldata_2020.txt",
+      "license": "NOAA/NCEP fix file, US government work"
+    },
+    {
+      "runtime_name": "co2historicaldata_2021.txt",
+      "aliases": [
+        "global_co2historicaldata_2021.txt"
+      ],
+      "tier": "fetched",
+      "bytes": 24484,
+      "sha256": "2cf2a15749734426013342bcb7193e0af928b81e6b409d25bd87b50322d930e3",
+      "noaa_key": "fix/am/20220805/co2dat_4a/global_co2historicaldata_2021.txt",
+      "url": "https://noaa-nws-global-pds.s3.amazonaws.com/fix/am/20220805/co2dat_4a/global_co2historicaldata_2021.txt",
+      "license": "NOAA/NCEP fix file, US government work"
+    },
+    {
+      "runtime_name": "co2historicaldata_2022.txt",
+      "aliases": [
+        "global_co2historicaldata_2022.txt"
+      ],
+      "tier": "fetched",
+      "bytes": 24484,
+      "sha256": "9a11cb216d5701036d3d3e1f3f3ac3511de82c3bbba7619c1c4b7c8df6d68f8a",
+      "noaa_key": "fix/am/20220805/co2dat_4a/global_co2historicaldata_2022.txt",
+      "url": "https://noaa-nws-global-pds.s3.amazonaws.com/fix/am/20220805/co2dat_4a/global_co2historicaldata_2022.txt",
+      "license": "NOAA/NCEP fix file, US government work"
+    },
+    {
+      "runtime_name": "co2historicaldata_2023.txt",
+      "aliases": [
+        "global_co2historicaldata_2023.txt"
+      ],
+      "tier": "fetched",
+      "bytes": 24484,
+      "sha256": "6f4e724048a1c0002c7081607550a8dd0c00675aa7b4657bd502edee5af2bf95",
+      "noaa_key": "fix/am/20220805/co2dat_4a/global_co2historicaldata_2023.txt",
+      "url": "https://noaa-nws-global-pds.s3.amazonaws.com/fix/am/20220805/co2dat_4a/global_co2historicaldata_2023.txt",
+      "license": "NOAA/NCEP fix file, US government work"
+    },
+    {
+      "runtime_name": "co2historicaldata_2024.txt",
+      "aliases": [
+        "global_co2historicaldata_2024.txt"
+      ],
+      "tier": "fetched",
+      "bytes": 24484,
+      "sha256": "9510667166403256072d82170869f2f1c4a6eb7fa4bb00428e8752e50fbbe3e7",
+      "noaa_key": "fix/am/20220805/co2dat_4a/global_co2historicaldata_2024.txt",
+      "url": "https://noaa-nws-global-pds.s3.amazonaws.com/fix/am/20220805/co2dat_4a/global_co2historicaldata_2024.txt",
+      "license": "NOAA/NCEP fix file, US government work"
+    },
+    {
+      "runtime_name": "co2historicaldata_2025.txt",
+      "aliases": [
+        "global_co2historicaldata_2025.txt"
+      ],
+      "tier": "fetched",
+      "bytes": 24484,
+      "sha256": "e162a59b28eb152e1738903c8bb86abe6a667f2fc4d8109674f152d5ff6158d8",
+      "noaa_key": "fix/am/20220805/co2dat_4a/global_co2historicaldata_2025.txt",
+      "url": "https://noaa-nws-global-pds.s3.amazonaws.com/fix/am/20220805/co2dat_4a/global_co2historicaldata_2025.txt",
+      "license": "NOAA/NCEP fix file, US government work"
+    },
+    {
+      "runtime_name": "optics_BC.dat",
+      "aliases": [
+        "optics_BC.v1_3.dat"
+      ],
+      "tier": "fetched",
+      "bytes": 202000,
+      "sha256": "54c3050d0db8ce8fa238d235cb414cfd662258c5e04f9db4f0e24d0db5e575a9",
+      "noaa_key": "fix/lut/20220805/optics_BC.v1_3.dat",
+      "url": "https://noaa-nws-global-pds.s3.amazonaws.com/fix/lut/20220805/optics_BC.v1_3.dat",
+      "license": "NOAA/NCEP GOCART optics LUT, US government work"
+    },
+    {
+      "runtime_name": "optics_DU.dat",
+      "aliases": [
+        "optics_DU.v15_3.dat"
+      ],
+      "tier": "fetched",
+      "bytes": 461637,
+      "sha256": "49cb1d7d92147711a8d9a19f49700aaf8890a0bdf5ccb31032af119b2e9a7450",
+      "noaa_key": "fix/lut/20220805/optics_DU.v15_3.dat",
+      "url": "https://noaa-nws-global-pds.s3.amazonaws.com/fix/lut/20220805/optics_DU.v15_3.dat",
+      "license": "NOAA/NCEP GOCART optics LUT, US government work"
+    },
+    {
+      "runtime_name": "optics_OC.dat",
+      "aliases": [
+        "optics_OC.v1_3.dat"
+      ],
+      "tier": "fetched",
+      "bytes": 202000,
+      "sha256": "e1b465500cfb52a8a126d1369d547e57dc777c89c8cc6a5b029cc074b2d3e850",
+      "noaa_key": "fix/lut/20220805/optics_OC.v1_3.dat",
+      "url": "https://noaa-nws-global-pds.s3.amazonaws.com/fix/lut/20220805/optics_OC.v1_3.dat",
+      "license": "NOAA/NCEP GOCART optics LUT, US government work"
+    },
+    {
+      "runtime_name": "optics_SS.dat",
+      "aliases": [
+        "optics_SS.v3_3.dat"
+      ],
+      "tier": "fetched",
+      "bytes": 502753,
+      "sha256": "32b1d728db069ed9157f6d6a1b425a2370d6ddd67136787cb402369ee52fb33a",
+      "noaa_key": "fix/lut/20220805/optics_SS.v3_3.dat",
+      "url": "https://noaa-nws-global-pds.s3.amazonaws.com/fix/lut/20220805/optics_SS.v3_3.dat",
+      "license": "NOAA/NCEP GOCART optics LUT, US government work"
+    },
+    {
+      "runtime_name": "optics_SU.dat",
+      "aliases": [
+        "optics_SU.v1_3.dat"
+      ],
+      "tier": "fetched",
+      "bytes": 101749,
+      "sha256": "e116cae06300b957529514a0415cfc8f56dee319c041fdc52295c0b257a67ac9",
+      "noaa_key": "fix/lut/20220805/optics_SU.v1_3.dat",
+      "url": "https://noaa-nws-global-pds.s3.amazonaws.com/fix/lut/20220805/optics_SU.v1_3.dat",
+      "license": "NOAA/NCEP GOCART optics LUT, US government work"
+    }
+  ],
+  "photochem_files": [
+    {
+      "runtime_name": "ozprdlos_2015_new_sbuvO3_tclm15_nuchem.f77",
+      "aliases": [],
+      "tier": "fetched",
+      "bytes": 1114844,
+      "sha256": "41315c2c3ae49311a6e2ca36b0e08ace6242e1d15cf3ae08f2f90644094a5cc5",
+      "noaa_key": "fix/am/20220805/ozprdlos_2015_new_sbuvO3_tclm15_nuchem.f77",
+      "url": "https://noaa-nws-global-pds.s3.amazonaws.com/fix/am/20220805/ozprdlos_2015_new_sbuvO3_tclm15_nuchem.f77",
+      "license": "NOAA/NCEP GFS ozone photochemistry forcing (NODD public fix set), US government work"
+    },
+    {
+      "runtime_name": "global_h2o_pltc.f77",
+      "aliases": [],
+      "tier": "fetched",
+      "bytes": 778256,
+      "sha256": "2d710cc6a58e077bcd4f0b8440dbe23397636d677aa442b311b6fec67a3e6f61",
+      "noaa_key": "fix/am/20220805/global_h2o_pltc.f77",
+      "url": "https://noaa-nws-global-pds.s3.amazonaws.com/fix/am/20220805/global_h2o_pltc.f77",
+      "license": "NOAA/NCEP GFS stratospheric H2O photochemistry forcing (NODD public fix set), US government work"
+    }
+  ],
+  "merra2_files": [
+    {
+      "month": 1,
+      "runtime_name": "merra2.aerclim.2003-2014.m01.nc",
+      "aliases": [
+        "aeroclim.m01.nc"
+      ],
+      "tier": "fetched",
+      "bytes": 1018901352,
+      "sha256": "0168059069f2db57b745dcc89b2ddca4e007129ea6271d59ed07a6aaee34eb5b",
+      "s3_etag": "4653c9de813db1876cae3da5c528485b-122",
+      "noaa_key": "fix/aer/20220805/merra2.aerclim.2003-2014.m01.nc",
+      "url": "https://noaa-nws-global-pds.s3.amazonaws.com/fix/aer/20220805/merra2.aerclim.2003-2014.m01.nc",
+      "license": "NASA/GMAO MERRA-2 climatology redistributed in NOAA GFS public fix set, US government work"
+    },
+    {
+      "month": 2,
+      "runtime_name": "merra2.aerclim.2003-2014.m02.nc",
+      "aliases": [
+        "aeroclim.m02.nc"
+      ],
+      "tier": "fetched",
+      "bytes": 1018901352,
+      "sha256": "dcda632405e2a56608f9309aeacd51f1a06677dd80755ddbf42f754d1f76041e",
+      "s3_etag": "eac3c71757fffbf716f816d4f21ad751-122",
+      "noaa_key": "fix/aer/20220805/merra2.aerclim.2003-2014.m02.nc",
+      "url": "https://noaa-nws-global-pds.s3.amazonaws.com/fix/aer/20220805/merra2.aerclim.2003-2014.m02.nc",
+      "license": "NASA/GMAO MERRA-2 climatology redistributed in NOAA GFS public fix set, US government work"
+    },
+    {
+      "month": 3,
+      "runtime_name": "merra2.aerclim.2003-2014.m03.nc",
+      "aliases": [
+        "aeroclim.m03.nc"
+      ],
+      "tier": "fetched",
+      "bytes": 1018901352,
+      "sha256": "7e578665ff74a8833a7965a184418081827f176c012a38b724df124350375af0",
+      "s3_etag": "7c5cc73012ce0e357559f3e58bc7f449-122",
+      "noaa_key": "fix/aer/20220805/merra2.aerclim.2003-2014.m03.nc",
+      "url": "https://noaa-nws-global-pds.s3.amazonaws.com/fix/aer/20220805/merra2.aerclim.2003-2014.m03.nc",
+      "license": "NASA/GMAO MERRA-2 climatology redistributed in NOAA GFS public fix set, US government work"
+    },
+    {
+      "month": 4,
+      "runtime_name": "merra2.aerclim.2003-2014.m04.nc",
+      "aliases": [
+        "aeroclim.m04.nc"
+      ],
+      "tier": "fetched",
+      "bytes": 1018901352,
+      "sha256": "fb8d7001ecffa5f02d425c251d69f287813af99fe7690423476b77514ee80074",
+      "s3_etag": "817632779797e808203c076f38201020-122",
+      "noaa_key": "fix/aer/20220805/merra2.aerclim.2003-2014.m04.nc",
+      "url": "https://noaa-nws-global-pds.s3.amazonaws.com/fix/aer/20220805/merra2.aerclim.2003-2014.m04.nc",
+      "license": "NASA/GMAO MERRA-2 climatology redistributed in NOAA GFS public fix set, US government work"
+    },
+    {
+      "month": 5,
+      "runtime_name": "merra2.aerclim.2003-2014.m05.nc",
+      "aliases": [
+        "aeroclim.m05.nc"
+      ],
+      "tier": "fetched",
+      "bytes": 1018901352,
+      "sha256": "78a4a9a6b334a1a7ad6b8f7370e8e3e8328cac54b5dd805298c945ed9e3ff458",
+      "s3_etag": "0c163be214d5dcff0684e033ddfbe3bd-122",
+      "noaa_key": "fix/aer/20220805/merra2.aerclim.2003-2014.m05.nc",
+      "url": "https://noaa-nws-global-pds.s3.amazonaws.com/fix/aer/20220805/merra2.aerclim.2003-2014.m05.nc",
+      "license": "NASA/GMAO MERRA-2 climatology redistributed in NOAA GFS public fix set, US government work"
+    },
+    {
+      "month": 6,
+      "runtime_name": "merra2.aerclim.2003-2014.m06.nc",
+      "aliases": [
+        "aeroclim.m06.nc"
+      ],
+      "tier": "fetched",
+      "bytes": 1018901352,
+      "sha256": "2097aad6eab77c4605b1ccfec52fc4457f4373bb3272bf803e75c5dbef1a6ef7",
+      "s3_etag": "27b22934fa2f3e8e7571014861e28670-122",
+      "noaa_key": "fix/aer/20220805/merra2.aerclim.2003-2014.m06.nc",
+      "url": "https://noaa-nws-global-pds.s3.amazonaws.com/fix/aer/20220805/merra2.aerclim.2003-2014.m06.nc",
+      "license": "NASA/GMAO MERRA-2 climatology redistributed in NOAA GFS public fix set, US government work"
+    },
+    {
+      "month": 7,
+      "runtime_name": "merra2.aerclim.2003-2014.m07.nc",
+      "aliases": [
+        "aeroclim.m07.nc"
+      ],
+      "tier": "fetched",
+      "bytes": 1018901352,
+      "sha256": "b4aafb2c8f8950ae78bca282f2117b6dde9b33f2d167a54efd869c09f1fc1e2b",
+      "s3_etag": "2cae480aa13d184f416a48cb0caa8710-122",
+      "noaa_key": "fix/aer/20220805/merra2.aerclim.2003-2014.m07.nc",
+      "url": "https://noaa-nws-global-pds.s3.amazonaws.com/fix/aer/20220805/merra2.aerclim.2003-2014.m07.nc",
+      "license": "NASA/GMAO MERRA-2 climatology redistributed in NOAA GFS public fix set, US government work"
+    },
+    {
+      "month": 8,
+      "runtime_name": "merra2.aerclim.2003-2014.m08.nc",
+      "aliases": [
+        "aeroclim.m08.nc"
+      ],
+      "tier": "fetched",
+      "bytes": 1018901352,
+      "sha256": "85b52275a253c5f246c531755ed836da33731580ca82deee5467575346f3c862",
+      "s3_etag": "d9c1fe7b0c5bca80c75a7a04131ccdde-122",
+      "noaa_key": "fix/aer/20220805/merra2.aerclim.2003-2014.m08.nc",
+      "url": "https://noaa-nws-global-pds.s3.amazonaws.com/fix/aer/20220805/merra2.aerclim.2003-2014.m08.nc",
+      "license": "NASA/GMAO MERRA-2 climatology redistributed in NOAA GFS public fix set, US government work"
+    },
+    {
+      "month": 9,
+      "runtime_name": "merra2.aerclim.2003-2014.m09.nc",
+      "aliases": [
+        "aeroclim.m09.nc"
+      ],
+      "tier": "fetched",
+      "bytes": 1018901352,
+      "sha256": "c82a3dbd784db553a63e0a35cc5ee7b2a45568681346231a3643e38be6c8882a",
+      "s3_etag": "484999fc7cc446a7f723463d2f1368ba-122",
+      "noaa_key": "fix/aer/20220805/merra2.aerclim.2003-2014.m09.nc",
+      "url": "https://noaa-nws-global-pds.s3.amazonaws.com/fix/aer/20220805/merra2.aerclim.2003-2014.m09.nc",
+      "license": "NASA/GMAO MERRA-2 climatology redistributed in NOAA GFS public fix set, US government work"
+    },
+    {
+      "month": 10,
+      "runtime_name": "merra2.aerclim.2003-2014.m10.nc",
+      "aliases": [
+        "aeroclim.m10.nc"
+      ],
+      "tier": "fetched",
+      "bytes": 1018901352,
+      "sha256": "bc509f06f0a7c7a363a26e360f3e05e59750747cc8d6d4b9b7f8e1270da3e955",
+      "s3_etag": "97c10ae034b2efbddb737708ca1dd09e-122",
+      "noaa_key": "fix/aer/20220805/merra2.aerclim.2003-2014.m10.nc",
+      "url": "https://noaa-nws-global-pds.s3.amazonaws.com/fix/aer/20220805/merra2.aerclim.2003-2014.m10.nc",
+      "license": "NASA/GMAO MERRA-2 climatology redistributed in NOAA GFS public fix set, US government work"
+    },
+    {
+      "month": 11,
+      "runtime_name": "merra2.aerclim.2003-2014.m11.nc",
+      "aliases": [
+        "aeroclim.m11.nc"
+      ],
+      "tier": "fetched",
+      "bytes": 1018901352,
+      "sha256": "425865985417c849ab3210064cbec45204fcc0d1f523a05b714dcbda55277683",
+      "s3_etag": "e9d9517c5d23182d48f11b3838fb6f4c-122",
+      "noaa_key": "fix/aer/20220805/merra2.aerclim.2003-2014.m11.nc",
+      "url": "https://noaa-nws-global-pds.s3.amazonaws.com/fix/aer/20220805/merra2.aerclim.2003-2014.m11.nc",
+      "license": "NASA/GMAO MERRA-2 climatology redistributed in NOAA GFS public fix set, US government work"
+    },
+    {
+      "month": 12,
+      "runtime_name": "merra2.aerclim.2003-2014.m12.nc",
+      "aliases": [
+        "aeroclim.m12.nc"
+      ],
+      "tier": "fetched",
+      "bytes": 1018901352,
+      "sha256": "7cc3ff9ff73927feb03d9919e279013d3bde728d59840649e30748a0d0d9ab4d",
+      "s3_etag": "f2d6ea2c82157dc773c3fea8216e557d-122",
+      "noaa_key": "fix/aer/20220805/merra2.aerclim.2003-2014.m12.nc",
+      "url": "https://noaa-nws-global-pds.s3.amazonaws.com/fix/aer/20220805/merra2.aerclim.2003-2014.m12.nc",
+      "license": "NASA/GMAO MERRA-2 climatology redistributed in NOAA GFS public fix set, US government work"
+    }
+  ]
+}

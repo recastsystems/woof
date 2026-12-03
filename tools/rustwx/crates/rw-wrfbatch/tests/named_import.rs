@@ -114,8 +114,12 @@ fn named_import_avoids_unused_diagnostics_and_preserves_every_named_picture() {
         .filter_map(|line| line.strip_prefix("PRODUCT\t"))
         .filter_map(|line| {
             let fields: Vec<_> = line.split('\t').collect();
-            (fields.len() >= 3 && fields[1] != "generic" && fields[2] == "renderable")
-                .then(|| fields[0].to_string())
+            // A row drawn only when named (its code starts "opt-in") is renderable but not in `all`.
+            (fields.len() >= 3
+                && fields[1] != "generic"
+                && fields[2] == "renderable"
+                && !fields.get(4).is_some_and(|code| code.starts_with("opt-in")))
+            .then(|| fields[0].to_string())
         })
         .collect();
     assert!(

@@ -133,13 +133,17 @@ def validate_production_physics_group(drivers, configs):
 
 
 def _rebind_function(function, replacements):
-    """Retain the exact ordinary code object without changing module globals."""
-    globals_ = dict(function.__globals__)
-    globals_.update(replacements)
-    result = FunctionType(function.__code__, globals_, function.__name__,
-                          function.__defaults__, function.__closure__)
-    result.__kwdefaults__ = function.__kwdefaults__
-    return result
+    """Retain the exact ordinary code object without changing module globals.
+
+    The stock body behind an engine seam marker is the one rebound (a
+    rebinding of the marker alone would leave the ordinary launch in place),
+    and each replaced name must be a global that body reads.
+    """
+    from woof.ensemble.batch_physics import rebind_stock_globals
+    return rebind_stock_globals(
+        function, replacements,
+        audit=f"ordinary method {function.__name__} no longer reads {sorted(replacements)}; "
+              "its member rendezvous needs a new binding audit")
 
 
 class _MemberDriver:

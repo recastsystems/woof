@@ -4,7 +4,7 @@
 //! The Netherlands and Romania publish one `PVOL` file per volume, and
 //! [`read_volume`](crate::read_volume) is the whole story for them. Germany
 //! does not: one Boostedt volume arrives as a **file per (elevation,
-//! quantity) pair**: a `SCAN` object holding a single `/dataset1`. Measured
+//! quantity) pair** — a `SCAN` object holding a single `/dataset1`. Measured
 //! on the live feed 2026-08-14, that is **30 files** for one ten-elevation
 //! volume, because it serves `TH` beside `DBZH` and `VRADH`, and they mean
 //! nothing apart. Assembling them is not a convenience; without it the German
@@ -27,8 +27,8 @@
 //! intervals, and split-cut strategies (a long-PRT reflectivity pass and a
 //! short-PRT Doppler pass at the same angle) are ordinary radar practice.
 //! Two files therefore merge into one [`Sweep`] only when they agree on the
-//! **whole** cut identity: elevation, ray and bin counts, range scale, range
-//! start, and the sweep's own start and end times, *and* their per-ray
+//! **whole** cut identity — elevation, ray and bin counts, range scale, range
+//! start, and the sweep's own start and end times — *and* their per-ray
 //! azimuths match ray for ray. Anything less becomes two sweeps, which is the
 //! accurate reading: they are two passes.
 //!
@@ -98,8 +98,8 @@ pub struct VolumeGroup {
     /// Elevations present, sorted, one entry per distinct cut angle.
     pub elevations_deg: Vec<f64>,
     /// Set when members of one stamp disagree about which radar they are.
-    /// The group is still reported (refusing to *describe* a directory would
-    /// leave a user with no way to see the problem) but [`assemble`] will
+    /// The group is still reported — refusing to *describe* a directory would
+    /// leave a user with no way to see the problem — but [`assemble`] will
     /// refuse it.
     pub site_disagreement: Option<String>,
 }
@@ -123,8 +123,8 @@ pub struct AssembleReport {
 /// The digest an assembled volume carries in place of a file digest.
 ///
 /// An assembled volume has no bytes of its own, so it cannot accurately quote a
-/// file `sha256`. This is the SHA-256 of the manifest text (one
-/// `"<sha256>  <name>\n"` line per member, sorted by name) which identifies
+/// file `sha256`. This is the SHA-256 of the manifest text — one
+/// `"<sha256>  <name>\n"` line per member, sorted by name — which identifies
 /// exactly the set of files that went in and changes if any of them changes.
 /// It is a different claim from a file digest and is named differently for
 /// that reason.
@@ -281,7 +281,7 @@ pub fn survey_dir(dir: &Path) -> Result<Vec<VolumeGroup>> {
 /// Do two decoded sweeps describe the same antenna pass?
 ///
 /// Every field of the cut identity, then the azimuths ray by ray. Elevation
-/// alone is deliberately not enough: see the module docs.
+/// alone is deliberately not enough — see the module docs.
 fn same_cut(left: &Sweep, right: &Sweep) -> bool {
     if left.nrays != right.nrays
         || left.nbins != right.nbins
@@ -309,8 +309,8 @@ fn refuse(message: String) -> OdimError {
 /// Assemble `paths` into one polar volume.
 ///
 /// Every file is decoded with `options` and its sweeps folded into the
-/// result. The caller is expected to have chosen a coherent set (normally
-/// one [`VolumeGroup`] from [`survey_dir`]) and every disagreement that
+/// result. The caller is expected to have chosen a coherent set — normally
+/// one [`VolumeGroup`] from [`survey_dir`] — and every disagreement that
 /// would make the result a lie is refused here rather than smoothed over:
 /// a different radar, a different nominal time, or two files claiming the
 /// same quantity on the same cut.

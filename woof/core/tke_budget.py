@@ -51,6 +51,8 @@ from __future__ import annotations
 
 import numpy as np
 
+from woof.core.ad_seams import seam as _ad_seam
+
 #: Terms written as full 3-D fields during the step, in packed-buffer order.
 TERM_FIELDS = (
     "shear", "buoyancy", "dissipation", "limiter",
@@ -85,6 +87,7 @@ def term_buffer(state, cfg):
     return state.scratch((len(TERM_FIELDS), nz, ny, nx), "tke_budget_terms")
 
 
+@_ad_seam('tke_budget.term')
 def term(state, cfg, name: str):
     """One term's 3-D view, or None when the budget is off.
 

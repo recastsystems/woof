@@ -75,6 +75,44 @@ def test_compile_boundary_hook(monkeypatch):
     numerics._mode = None
 
 
+def test_an_engine_process_sends_its_first_cupy_compile_through_the_image_bridge(monkeypatch):
+    """CuPy's own kernels that building a domain's state compiles (fill, not_equal, CUB any) ran before the engine's
+    first kernel installed the prebuilt-image bridge, so they compiled at every first run although the images held
+    them (3.0.8, row 1).  The first CuPy compile of an engine process installs it and goes through it."""
+    from woof.core import device_cache
+    numerics = _fresh(monkeypatch)
+    monkeypatch.setattr(numerics, "_STATE", {})
+    seen = []
+
+    class Program:
+        def compile(self, options=(), log_stream=None):
+            pass
+
+    compiler = types.SimpleNamespace(
+        _compile_with_cache_cuda=lambda source, options, *a, **k: seen.append(("compiled", source)),
+        _NVRTCProgram=Program)
+
+    def install_bridge():
+        below = compiler._compile_with_cache_cuda
+
+        def bridge(source, options, *a, **k):
+            if source == "held":
+                return seen.append(("served", source))
+            return below(source, options, *a, **k)
+        compiler._compile_with_cache_cuda = bridge
+    monkeypatch.setattr(device_cache, "_install_prebuilt_images", install_bridge)
+    numerics.install(compiler)
+    monkeypatch.delitem(sys.modules, "woof.core.state", raising=False)
+    compiler._compile_with_cache_cuda("before an engine state", ())  # not an engine process (yet): no bridge
+    monkeypatch.setitem(sys.modules, "woof.core.state", types.ModuleType("woof.core.state"))
+    compiler._compile_with_cache_cuda("held", ())
+    compiler._compile_with_cache_cuda("held", ())
+    compiler._compile_with_cache_cuda("missing", ())
+    assert seen == [("compiled", "before an engine state"), ("served", "held"), ("served", "held"),
+                    ("compiled", "missing")]
+    numerics._mode = None
+
+
 def test_import_gpuwm_does_not_import_cupy():
     code = "import sys, woof; print('cupy' in sys.modules)"
     result = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True,

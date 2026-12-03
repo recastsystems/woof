@@ -436,7 +436,7 @@ fn named_hydrograph(station: &str, series: [&Timeline; 3], labels: [&str; 3]) ->
         .fold(0., f64::max);
     let qmax = if observed_max > 0. { observed_max } else { 1. };
     let mut svg = format!(
-        r##"<svg xmlns="http://www.w3.org/2000/svg" width="1000" height="420"><rect width="1000" height="420" fill="white"/><g font-family="sans-serif" font-size="14"><text x="65" y="25">Station {}, discharge (m³/s); UTC; exact matching</text><text x="65" y="405">{}, {}</text>"##,
+        r##"<svg xmlns="http://www.w3.org/2000/svg" width="1000" height="420"><rect width="1000" height="420" fill="white"/><g font-family="sans-serif" font-size="14"><text x="65" y="25">Station {} — discharge (m³/s); UTC; exact matching</text><text x="65" y="405">{} — {}</text>"##,
         xml(station),
         utc(lo),
         utc(hi)

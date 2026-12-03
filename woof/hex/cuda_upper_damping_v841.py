@@ -47,3 +47,99 @@ def apply_rayleigh_u_cuda(tendency,rho,velocity,*,levels=6,days=5.0,solved=None,
     if not np.isfinite(days) or days<=0:raise ValueError("Rayleigh damping requires a finite positive timescale")
     _launch("upper_rayleigh_f32",tendency,cache,levels,(np.float32(days),),solved,(rho,velocity))
     return tendency
+
+
+#: Width of the latitude bands the eddy sponge takes its zonal means over (degrees).
+EDDY_BAND_DEGREES = 2.0
+#: The band sums' integer units: weights in hectares, winds in 1/4096 m/s, winds clipped to +-2,000 m/s.  A band of a
+#: 240 km mesh (dcEdge*dvEdge about 3.4e6 ha) and a 3 km mesh (500 ha, 3e5 edges a band) both stay below 1e16,
+#: three orders under the int64 limit.
+EDDY_WEIGHT_UNIT_M2 = 1.0e4
+EDDY_WIND_SCALE = 4096.0
+EDDY_WIND_LIMIT = 2000.0
+
+
+class EddyZonalBands:
+    """Latitude bands of a global mesh's owned edges, fixed for the run, and deterministic band means.
+
+    The eddy sponge relaxes the wind of the top levels toward its own zonal mean, so it removes the waves near the
+    lid (tides, planetary and gravity waves that a rigid lid reflects) and leaves the zonal-mean flow alone: a
+    Rayleigh layer toward zero also brakes the mean jet, which is a spurious angular-momentum sink (Shepherd,
+    Semeniuk and Koshyk 1996, JGR 101; Shepherd and Shaw 2004, JAS 61).  The band of an edge is its latitude in
+    ``EDDY_BAND_DEGREES`` rows; a band mean is the dcEdge*dvEdge-weighted mean of the edges' eastward and northward
+    wind (normal and tangential velocity rotated by angleEdge).  The sums are exact: each edge's weight is
+    dcEdge*dvEdge in whole hectares and its wind is held in 1/4096 m/s, both as 64-bit integers, so a band sum does
+    not depend on the order its edges are added in, and a split mesh's ranks get the one-card means word for word.
+    ``reducer`` (one host call per stage: a rank's per-band integer sums in, the sums over every rank out) is
+    required on a split mesh.
+    """
+
+    def __init__(self, mesh, *, cp, owned_edges=None, reducer=None, band_degrees=EDDY_BAND_DEGREES):
+        lat = cp.asarray(mesh.lat_edge, dtype=cp.float64)
+        n_edges = int(lat.size)
+        owned = n_edges if owned_edges is None else int(owned_edges)
+        if not 0 < owned <= n_edges:
+            raise ValueError("eddy sponge owned-edge count must lie in 1..nEdges")
+        bands = int(round(180.0 / float(band_degrees)))
+        band = cp.clip(cp.floor((cp.degrees(lat) + 90.0) / float(band_degrees)).astype(cp.int64), 0, bands - 1)
+        owned_band = band[:owned]
+        self.cp, self.bands, self.owned, self.reducer = cp, bands, owned, reducer
+        self.band = band
+        self.order = cp.argsort(owned_band)
+        counts = cp.bincount(owned_band, minlength=bands)
+        self.ends = cp.cumsum(counts)
+        self.starts = self.ends - counts
+        weight = cp.asarray(mesh.dc_edge, dtype=cp.float64) * cp.asarray(mesh.dv_edge, dtype=cp.float64)
+        self.weight = cp.maximum(cp.rint(weight / EDDY_WEIGHT_UNIT_M2), 1).astype(cp.int64)[:owned][self.order]
+        angle = cp.asarray(mesh.angle_edge, dtype=cp.float64)
+        self.cos = cp.cos(angle).astype(cp.float32)
+        self.sin = cp.sin(angle).astype(cp.float32)
+        self.weight_sum = self._reduce(self._band_sums(self.weight[None, :])).astype(cp.float64) * EDDY_WIND_SCALE
+        if not bool(cp.all(self.weight_sum > 0)):
+            raise ValueError("the eddy sponge needs every latitude band to hold edges: a global mesh")
+
+    def _band_sums(self, values):
+        cp = self.cp
+        prefix = cp.concatenate((cp.zeros((values.shape[0], 1), dtype=cp.int64), cp.cumsum(values, axis=1)), axis=1)
+        return prefix[:, self.ends] - prefix[:, self.starts]
+
+    def _reduce(self, sums):
+        if self.reducer is None:
+            return sums
+        return self.cp.asarray(self.reducer(self.cp.asnumpy(sums)), dtype=self.cp.int64)
+
+    def zonal_means(self, east, north):
+        """(levels, nEdges) eastward and northward wind -> two (levels, bands) float64 band means."""
+        cp = self.cp
+        levels = east.shape[0]
+        stacked = cp.concatenate((east[:, :self.owned], north[:, :self.owned]), axis=0).astype(cp.float64)
+        wind = cp.rint(cp.clip(stacked, -EDDY_WIND_LIMIT, EDDY_WIND_LIMIT) * EDDY_WIND_SCALE).astype(cp.int64)
+        sums = self._reduce(self._band_sums(wind[:, self.order] * self.weight[None, :]))
+        means = sums.astype(cp.float64) / self.weight_sum
+        return means[:levels], means[levels:]
+
+
+def apply_rayleigh_eddy_cuda(tendency, rho, normal, tangential, *, bands, levels, days, solved=None):
+    """tend_ru -= rho_edge * (u - u_zonal_mean) * c(k) on the top ``levels`` levels, c rising linearly to 1/days.
+
+    ``u_zonal_mean`` is the edge-normal component of the band's mean wind vector.  The ramp is MPAS-A v8.4's own
+    Rayleigh ramp (config_number_rayleigh_damp_u_levels), applied to the departure from the zonal mean instead of
+    to the whole wind.
+    """
+    cp = bands.cp
+    if not np.isfinite(days) or days <= 0:
+        raise ValueError("the eddy sponge requires a finite positive timescale")
+    nl, ne = tendency.shape
+    if type(levels) is not int or not 1 <= levels <= nl:
+        raise ValueError("eddy sponge level count must lie in 1..nVertLevels")
+    count = ne if solved is None else int(solved)
+    k0 = nl - levels
+    un = normal[k0:]
+    vt = tangential[k0:]
+    east = un * bands.cos - vt * bands.sin
+    north = un * bands.sin + vt * bands.cos
+    mean_east, mean_north = bands.zonal_means(east, north)
+    reference = (mean_east[:, bands.band] * bands.cos + mean_north[:, bands.band] * bands.sin).astype(cp.float32)
+    coefficient = ((cp.arange(levels, dtype=cp.float64) + 1.0) / (levels * float(days) * 86400.0)).astype(cp.float32)
+    tendency[k0:, :count] -= rho[k0:, :count] * (un[:, :count] - reference[:, :count]) * coefficient[:, None]
+    return tendency

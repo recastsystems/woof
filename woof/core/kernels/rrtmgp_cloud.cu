@@ -1,3 +1,14 @@
+#ifdef GPUWM_AD_MODE
+#define RRTMGP_VOLATILE
+#else
+#define RRTMGP_VOLATILE volatile
+#endif
+#ifndef AD_WIDE
+#define AD_WIDE double
+#define AD_WIDEN(x) ((double)(x))
+#define AD_NARROW(x) (x)
+#define AD_PASSIVE_VAL(x) (x)
+#endif
 // RRTMGP band cloud optics, one thread per cell and spectral band.
 //
 // Transcribed from earth-system-radiation/rte-rrtmgp fa107a1:
@@ -106,20 +117,20 @@ extern "C" __global__ void rrtmgp_finalize_cloud_sw(
   const float gc = g_cloud[band_idx];
   const float floor = 3.0f * 1.17549435e-38f;
 
-  volatile float total_tau_round = tau_gas[idx] + tc;
-  volatile float gas_scatter_round = tau_gas[idx] * ssa_gas[idx];
-  volatile float cloud_scatter_round = tc * wc;
-  volatile float scatter_round = gas_scatter_round + cloud_scatter_round;
+  RRTMGP_VOLATILE float total_tau_round = tau_gas[idx] + tc;
+  RRTMGP_VOLATILE float gas_scatter_round = tau_gas[idx] * ssa_gas[idx];
+  RRTMGP_VOLATILE float cloud_scatter_round = tc * wc;
+  RRTMGP_VOLATILE float scatter_round = gas_scatter_round + cloud_scatter_round;
   const float total_tau = total_tau_round;
   const float scatter = scatter_round;
-  volatile float total_ssa_round = scatter / fmaxf(floor, total_tau);
+  RRTMGP_VOLATILE float total_ssa_round = scatter / fmaxf(floor, total_tau);
   // Gas Rayleigh asymmetry is identically zero.  Use the literal-zero
   // specialization while retaining the old multiply/add seams (including
   // IEEE propagation for any unexpected non-finite gas optical property).
-  volatile float gas_gscatter_round = gas_scatter_round * 0.0f;
-  volatile float cloud_gscatter_round = cloud_scatter_round * gc;
-  volatile float gscatter_round = gas_gscatter_round + cloud_gscatter_round;
-  volatile float total_g_round = gscatter_round / fmaxf(floor, scatter);
+  RRTMGP_VOLATILE float gas_gscatter_round = gas_scatter_round * 0.0f;
+  RRTMGP_VOLATILE float cloud_gscatter_round = cloud_scatter_round * gc;
+  RRTMGP_VOLATILE float gscatter_round = gas_gscatter_round + cloud_gscatter_round;
+  RRTMGP_VOLATILE float total_g_round = gscatter_round / fmaxf(floor, scatter);
   const float total_ssa = total_ssa_round;
   const float total_g = total_g_round;
 
@@ -216,9 +227,9 @@ __device__ __forceinline__ void rrtmgp_append_profile_impl(
     const int j = lev - model_nlay - 1;
     out_plev[index] = up_plev[col * sec + j * sel];
     if constexpr (DERIVE_TEMPERATURE) {
-      const double top = (double)tlev[col * (model_nlay + 1) + model_nlay];
-      const double offset = __dsub_rn(top, up_tlay[col * stc]);
-      out_tlev[index] = __dadd_rn(up_tlev[col * sic + j * sil], offset);
+      const AD_WIDE top = AD_WIDEN(tlev[col * (model_nlay + 1) + model_nlay]);
+      const AD_WIDE offset = __dsub_rn(top, up_tlay[col * stc]);
+      out_tlev[index] = AD_NARROW(__dadd_rn(up_tlev[col * sic + j * sil], offset));
     } else {
       out_tlev[index] = up_tlev[col * sic + j * sil];
     }
@@ -233,12 +244,12 @@ __device__ __forceinline__ void rrtmgp_append_profile_impl(
       const int j = lev - model_nlay;
       out_play[target] = up_play[col * spc + j * spl];
       if constexpr (DERIVE_TEMPERATURE) {
-        const double top = (double)tlev[col * (model_nlay + 1) + model_nlay];
-        const double offset = __dsub_rn(top, up_tlay[col * stc]);
-        const double next = __dadd_rn(up_tlev[col * sic + j * sil], offset);
-        const double previous = j == 0 ? top :
+        const AD_WIDE top = AD_WIDEN(tlev[col * (model_nlay + 1) + model_nlay]);
+        const AD_WIDE offset = __dsub_rn(top, up_tlay[col * stc]);
+        const AD_WIDE next = __dadd_rn(up_tlev[col * sic + j * sil], offset);
+        const AD_WIDE previous = j == 0 ? top :
             __dadd_rn(up_tlev[col * sic + (j - 1) * sil], offset);
-        out_tlay[target] = __dmul_rn(0.5, __dadd_rn(previous, next));
+        out_tlay[target] = AD_NARROW(__dmul_rn(0.5, __dadd_rn(previous, next)));
       } else {
         out_tlay[target] = up_tlay[col * stc + j * stl];
       }

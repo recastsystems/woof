@@ -305,9 +305,9 @@ def _omega_column_kernel(has_msf: bool):
         "}",
         "ww[nz * ncol + col] = T(0);",
     ]
-    return cp.ElementwiseKernel(", ".join(params), "raw T ww",
+    return _observed_elementwise(cp.ElementwiseKernel(", ".join(params), "raw T ww",
                                 "\n".join(body), "gpuwm_omega_column_scan",
-                                options=("-fmad=false",))
+                                options=("-fmad=false",)))
 
 
 @lru_cache(maxsize=None)
@@ -336,9 +336,87 @@ def _couple_momentum_kernel(has_msf: bool, reciprocal: bool = False):
             body.append("v = __fdiv_rn(v, msf[col]);")
     params.append("int32 ncol")
     body.append("flux = v;")
-    return cp.ElementwiseKernel(", ".join(params), "T flux", "\n".join(body),
+    return _observed_elementwise(cp.ElementwiseKernel(", ".join(params), "T flux", "\n".join(body),
                                 "gpuwm_couple_momentum",
-                                options=("-fmad=false",))
+                                options=("-fmad=false",)))
+
+
+#: Experimental, off by default: ``WOOF_STAGE_FACE_FLUX=1`` gathers the RK
+#: stage face column mass inside the couple-momentum kernel instead of
+#: building the two face arrays first (one face-mass launch per axis and the
+#: boundary-face copies go).  Same words as the default path.
+STAGE_FACE_FLUX_ENV = "WOOF_STAGE_FACE_FLUX"
+
+
+@lru_cache(maxsize=None)
+def _couple_momentum_faces_kernel(has_msf: bool, stagger: str, boundary: bool):
+    """:func:`_couple_momentum_kernel` reading the cell masses ``mu``.
+
+    Each thread forms its own face mass with the words of
+    ``face_mass.cu``'s ``average_mass_faces`` (``0.5*(mu[f] + mu[f-1])``,
+    periodic alias at the last face) and, on a non-periodic axis, takes the
+    boundary cell's mass on the two outer faces, as
+    :func:`woof.core.ieva.stage_face_masses` writes them.  Fast-numerics
+    path only: the WRF-exact face rule and the stored inverse map factor are
+    not formed here.
+    """
+    if stagger == "x":
+        index = ["const int face = col % (nx + 1);",
+                 "const int first = (col / (nx + 1)) * nx;",
+                 "const int stride = 1, length = nx;"]
+    elif stagger == "y":
+        index = ["const int face = col / nx, first = col % nx;",
+                 "const int stride = nx, length = ny;"]
+    else:
+        raise ValueError(f"stagger must be 'x' or 'y', not {stagger!r}")
+    params = ["T wind", "raw T c1h", "raw T c2h", "raw T mu"]
+    body = ["const int lev = static_cast<int>(i) / ncol;",
+            "const int col = static_cast<int>(i) % ncol;"] + index + [
+            "const int hi = face == length ? 0 : face;",
+            "const int lo = face == 0 ? length - 1 : face - 1;",
+            "const T right = mu[first + hi * stride];",
+            "const T left = mu[first + lo * stride];"]
+    mass = "__fmul_rn(0.5f, __fadd_rn(right, left))"
+    if boundary:
+        mass = f"(face == 0 ? right : face == length ? left : {mass})"
+    body += [f"const T mass = {mass};",
+             "T v = __fmul_rn(__fadd_rn(__fmul_rn(c1h[lev], mass), "
+             "c2h[lev]), wind);"]
+    if has_msf:
+        params.append("raw T msf")
+        body.append("v = __fdiv_rn(v, msf[col]);")
+    params += ["int32 ncol", "int32 nx", "int32 ny"]
+    body.append("flux = v;")
+    return _observed_elementwise(cp.ElementwiseKernel(
+        ", ".join(params), "T flux", "\n".join(body),
+        "gpuwm_couple_momentum_faces", options=("-fmad=false",)))
+
+
+def _stage_face_flux_direct(state: DomainState, mu, ru, rv) -> bool:
+    """Whether :func:`stage_fluxes` may take the fused face-mass path.
+
+    Needs the switch, fast numerics, contiguous FP32 device arrays of the
+    staggered shapes, and no launch observer attached: the regional adjoint
+    records ``gpuwm_couple_momentum`` launches and has no rule for the fused
+    kernel, so a recorded step keeps the default path (same words).
+    """
+    if WRF_EXACT or not _env_flag(STAGE_FACE_FLUX_ENV):
+        return False
+    from woof.core import launch_observer
+    if launch_observer.OBSERVER is not None or cp is None or cp is np:
+        return False
+    nz, ny, nx = state.p.shape
+    arrays = [mu, state.c1h, state.c2h, state.u, state.v, ru, rv]
+    if state.has_msf:
+        arrays += [state.msfu, state.msfv]
+    return (mu.shape == (ny, nx)
+            and state.c1h.shape == state.c2h.shape == (nz,)
+            and state.u.shape == ru.shape and state.v.shape == rv.shape
+            and (not state.has_msf
+                 or (state.msfu.shape == ru.shape[1:]
+                     and state.msfv.shape == rv.shape[1:]))
+            and all(isinstance(a, cp.ndarray) and a.dtype == np.float32
+                    and a.flags.c_contiguous for a in arrays))
 
 
 def stage_fluxes(state: DomainState, cfg: RunConfig, *, first_stage: bool = False
@@ -365,13 +443,24 @@ def stage_fluxes(state: DomainState, cfg: RunConfig, *, first_stage: bool = Fals
     """
     nz, ny, nx = state.p.shape
     mu = state.total_mu()                              # (ny, nx) t* mass
+    ru = state.scratch((nz, ny, nx + 1), "rk_ru")
+    rv = state.scratch((nz, ny + 1, nx), "rk_rv")
+    if _stage_face_flux_direct(state, mu, ru, rv):     # experimental, opt-in
+        for wind, msf, flux, stagger, edge in (
+                (state.u, state.msfu, ru, "x", _boundary_x(cfg)),
+                (state.v, state.msfv, rv, "y", _boundary_y(cfg))):
+            args = [wind, state.c1h, state.c2h, mu]
+            if state.has_msf:
+                args.append(msf)
+            _couple_momentum_faces_kernel(state.has_msf, stagger, edge)(
+                *args, np.int32(flux.shape[1] * flux.shape[2]),
+                np.int32(nx), np.int32(ny), flux)
+        return ru, rv, _omega_ref(state, cfg, ru, rv)
     # Open boundaries: the boundary-face column mass is the boundary CELL's
     # (WRF's muu/muv under the zero-gradient mu ghost copy), not the
     # periodic wrap average.  One rule, shared with the IEVA column mass
     # (woof.core.ieva.column_mass_new), which must read these same faces.
     mux, muy = stage_face_masses(state, cfg, mu)
-    ru = state.scratch((nz, ny, nx + 1), "rk_ru")
-    rv = state.scratch((nz, ny + 1, nx), "rk_rv")
     for wind, muface, msf, flux in ((state.u, mux, state.msfu, ru),
                                     (state.v, muy, state.msfv, rv)):
         kernel = _couple_momentum_kernel(
@@ -1655,6 +1744,25 @@ def _wrf_smag_scalar_kernel(name: str, nz: int, ny: int, nx: int):
     return get_kernel("smag2d", name)
 
 
+from woof.core.ad_seams import seam as _ad_seam  # noqa: E402
+from woof.core.launch_observer import observed_elementwise as _observed_elementwise  # noqa: E402
+from woof.core import ad_seams as _ad_seams, launch_observer as _launch_observer  # noqa: E402
+
+
+def _smag_w_stress_cache_selected() -> bool:
+    """``GPUWM_SMAG_W_STRESS_CACHE=1``: experimental, off by default.
+
+    Reads the switch at each launch.  While a launch stream is recorded (an
+    attached ad_seams handler or launch observer: woof.ad's observer and
+    the regional adjoint's reference and session), the reference
+    ``wrf_smag_hd_w`` launch is kept, because their handlers know that
+    kernel and not the two face kernels.  Not word for word the reference
+    under default numerics on real data (smag2d_wfaces.cu header).
+    """
+    return (_env_flag("GPUWM_SMAG_W_STRESS_CACHE")
+            and _ad_seams.HANDLER is None and _launch_observer.OBSERVER is None)
+
+@_ad_seam('dycore.launch_wrf_smag2d_hd')
 def launch_wrf_smag2d_hd(state: DomainState, cfg: RunConfig, f, xk, tend,
                           *, stagger: str, time_t: bool,
                           full_theta: bool = False,
@@ -1677,6 +1785,20 @@ def launch_wrf_smag2d_hd(state: DomainState, cfg: RunConfig, f, xk, tend,
             np.int32(_boundary_x(cfg)), np.int32(_boundary_y(cfg))]
     nlev, nys, nxs = f.shape
     grid = ((nxs + _TPB - 1) // _TPB, nys, nlev)
+    if stagger == "z" and _smag_w_stress_cache_selected():
+        # Experimental, opt-in: each face's shear deformation once, then the
+        # unchanged stress arithmetic (smag2d_wfaces.cu).  The
+        # two face workspaces are dead here: every caller launches W after
+        # the u/v stresses have consumed (and, on the default path, copied
+        # out of) diff6_x/diff6_y, and each later user writes them first.
+        d13 = state.scratch((nz, ny, nx + 1), "diff6_x")
+        d23 = state.scratch((nz, ny + 1, nx), "diff6_y")
+        face_grid = ((nx + 1 + _TPB - 1) // _TPB, ny + 1, nz)
+        get_kernel("smag2d_wfaces", "wrf_smag_w_deformation")(
+            face_grid, (_TPB, 1, 1), tuple(common + [d13, d23] + tail))
+        get_kernel("smag2d_wfaces", "wrf_smag_hd_w_faces")(
+            grid, (_TPB, 1, 1), tuple(common + [xk, d13, d23, tend] + tail))
+        return
     if stagger == "":
         flux_x = state.scratch((nz, ny, nx + 1), "diff6_x")
         flux_y = state.scratch((nz, ny + 1, nx), "diff6_y")
@@ -2067,6 +2189,7 @@ def _diff6_dt(cfg: RunConfig, slot: str) -> float:
     return cfg.dt / cfg.rk_ord
 
 
+@_ad_seam('dycore._couple_dry_mixing_map_factor')
 def _couple_dry_mixing_map_factor(state: DomainState, specs) -> None:
     """Apply ``rk_addtend_dry``'s ``1/msf`` to the held dry tendencies.
 
@@ -2618,6 +2741,7 @@ def _compute_wrf_constant_k_tendencies(state: DomainState, cfg: RunConfig,
             time_t=time_t)
 
 
+@_ad_seam('dycore.prepare_fixed_tendencies')
 def prepare_fixed_tendencies(state: DomainState, cfg: RunConfig,
                              physics_tendencies=None) -> None:
     """Build WRF's time-t ``*_tendf``/``scalar_tends`` once per step.
@@ -3171,6 +3295,7 @@ def _advance_stage(state: DomainState, dt_eff: float) -> None:
                      + dt_eff * rwt) / (c1f * mu[None] + c2f))
 
 
+@_ad_seam('dycore.add_diff6_row')
 def add_diff6_row(cfg: RunConfig, slot: str, f0, target, mut, c1, c2,
                   stagger: str, *, phb, msfu, msfv, msft,
                   edge: dict | None = None) -> None:
@@ -3623,6 +3748,7 @@ def apply_diff6(state: DomainState, cfg: RunConfig) -> None:
         f += DTYPE(cfg.dt) * tendf / chmf
 
 
+@_ad_seam('dycore._prepare_emdiv_filter_launch')
 def _prepare_emdiv_filter_launch(state: DomainState, cfg: RunConfig,
                                   mudf: cp.ndarray,
                                   mu_prev: cp.ndarray | None = None):
@@ -3654,6 +3780,7 @@ def _prepare_emdiv_filter_launch(state: DomainState, cfg: RunConfig,
         kernel(grid, block, args)
 
     launch.args = args          # what a joined u/v substep binds by name
+    launch.graph_operands = (kernel, grid, block, *args)
     return launch
 
 
@@ -3725,7 +3852,93 @@ def _prepare_sumflux_launch(name: str, targets: tuple, sources: tuple = (),
     def launch() -> None:
         kernel(grid, block, args)
 
+    launch.graph_operands = (kernel, grid, block, *args)
     return launch
+
+
+# Imported beside its one user, so the dycore.py lines the physics registry
+# cites (tools/check_registry_citations.py) do not move.
+from weakref import WeakKeyDictionary  # noqa: E402
+
+#: WOOF_ACOUSTIC_GRAPH=1 (opt-in, experimental): per DomainState and RK
+#: stage, the captured CUDA graph of that stage's acoustic substeps.  Weak
+#: keys, so a released state takes its graphs with it.
+_ACOUSTIC_GRAPHS = WeakKeyDictionary()
+
+
+def _graph_key(value):
+    """What a captured kernel launch depends on, for one launch operand.
+
+    Device arrays by address, shape, strides and dtype (the graph holds
+    the address); scalars by type and exact bytes (-0.0 is not 0.0);
+    kernels by their loaded function's handle; anything else by identity,
+    kept alive in the cache entry so the identity cannot be reused.
+    """
+    if isinstance(value, np.generic):
+        return (value.dtype.str, value.tobytes())
+    if isinstance(value, int):
+        return (type(value).__name__, value)
+    if isinstance(value, float):
+        return ("float", value.hex())
+    if isinstance(value, tuple):
+        return ("tuple",) + tuple(_graph_key(item) for item in value)
+    pointer = getattr(getattr(value, "data", None), "ptr", None)
+    if isinstance(pointer, int) and hasattr(value, "strides"):
+        return ("array", pointer, value.shape, value.strides, value.dtype.str)
+    if cp is not None and isinstance(value, cp.RawKernel):
+        # RawModule.get_function hands out a new RawKernel per call (the
+        # joined launches fetch theirs per stage); the loaded function is
+        # what the graph holds.
+        return ("function", value.kernel.ptr)
+    handle = getattr(value, "ptr", None)
+    if isinstance(handle, int):
+        return ("function", handle)
+    return ("object", id(value))
+
+
+def _replay_acoustic_graph(state, stage, nsub, acoustic, emdiv, sumflux):
+    """Run one stage's ``nsub`` acoustic substeps as a CUDA graph.
+
+    Returns False (the caller then launches them one by one, as without the
+    switch) when the caller's stream is itself being captured, a launch
+    observer is attached (a graph would hide the launches from it), a
+    launch does not list its operands, or this stage's operands are new:
+    a new signature runs the eager launches once and is captured the next
+    time it is seen, so every kernel is loaded before any capture.
+    """
+    from woof.core import launch_observer
+    if launch_observer.OBSERVER is not None:
+        return False
+    stream = cp.cuda.get_current_stream()
+    if stream.ptr and stream.is_capturing():
+        return False
+    launches = tuple(launch for launch in (acoustic, emdiv, sumflux) if launch)
+    if any(getattr(launch, "graph_operands", None) is None for launch in launches):
+        return False
+    operands = tuple(value for launch in launches for value in launch.graph_operands)
+    signature = (nsub, emdiv is not None, sumflux is not None,
+                 tuple(_graph_key(value) for value in operands))
+    cache = _ACOUSTIC_GRAPHS.setdefault(state, {})
+    entry = cache.get(stage)
+    if entry is None or entry[0] != signature:
+        cache[stage] = (signature, None, operands)    # seen once: eager
+        return False
+    if entry[1] is None:
+        capture = cp.cuda.Stream(non_blocking=True)
+        with capture:
+            capture.begin_capture()
+            try:
+                for i in range(nsub):
+                    if emdiv:
+                        emdiv()
+                    acoustic(first=(i == 0))
+                    if sumflux:
+                        sumflux()
+            finally:
+                graph = capture.end_capture()
+        entry = cache[stage] = (signature, graph, operands)
+    entry[1].launch(stream)
+    return True
 
 
 def _sumflux_launch(name: str, targets: tuple, sources: tuple = (),
@@ -3734,6 +3947,7 @@ def _sumflux_launch(name: str, targets: tuple, sources: tuple = (),
     _prepare_sumflux_launch(name, targets, sources, nsub)()
 
 
+@_ad_seam('dycore._zero_open_strips')
 def _zero_open_strips(buf: cp.ndarray, cfg: RunConfig, width: int,
                       stag_high_extra: int = 0) -> None:
     """Zero a coupled mixing tendency over the strip WRF's loop bounds skip
@@ -4506,6 +4720,7 @@ def apply_open_zero_gradient(state: DomainState, cfg: RunConfig) -> None:
 
 
 
+@_ad_seam('dycore.close_periodic_alias')
 def close_periodic_alias(state: DomainState, cfg: RunConfig) -> None:
     """On a periodic axis, the extra staggered face IS face 0.  Say so.
 
@@ -4564,6 +4779,7 @@ def _rk_acoustic_stages(cfg: RunConfig):
             (ns, cfg.dt / ns))
 
 
+@_ad_seam('dycore.step')
 def step(state: DomainState, cfg: RunConfig, *, acoustic: bool = True,
          mass_flux_observer=None, mass_flux_accumulator=None,
          refl_10cm_due: bool = False, fire_history_due: bool = False) -> None:
@@ -4882,6 +5098,11 @@ def step(state: DomainState, cfg: RunConfig, *, acoustic: bool = True,
         launch_small_step_finish_final = launch_small_step_finish
     small_step_finishes = ((launch_small_step_finish,) * (len(stages) - 1)
                           + (launch_small_step_finish_final,))
+    # Opt-in, experimental: each stage's acoustic substeps replayed as one
+    # captured CUDA graph (_replay_acoustic_graph).  Off for open lateral
+    # boundaries and for the stage a mass-flux observer reads.
+    use_acoustic_graph = (_env_flag("WOOF_ACOUSTIC_GRAPH")
+                          and not (cfg.open_x or cfg.open_y))
     for istage, (nsub, dtau) in enumerate(stages):
         zero_tendencies()
         if not (istage == 0 and _wrf_reuse_diagnostics(state)):
@@ -5012,7 +5233,17 @@ def step(state: DomainState, cfg: RunConfig, *, acoustic: bool = True,
                 "accumulate_sumflux", (ru_m, rv_m, ww_m),
                 (state.u_pp, state.v_pp, state.ww_pp))
         separate_emdiv = emdiv and "emdiv" not in absorbed
+        observed = (istage == len(stages) - 1
+                    and (mass_flux_observer is not None
+                         or mass_flux_accumulator is not None))
+        replayed = (use_acoustic_graph and not observed
+                    and _replay_acoustic_graph(
+                        state, istage, nsub, launch_acoustic_substep,
+                        launch_emdiv_filter if separate_emdiv else None,
+                        launch_sumflux_accumulation if separate_sumflux else None))
         for i in range(nsub):
+            if replayed:                              # the graph ran them
+                break
             if separate_emdiv:
                 launch_emdiv_filter()                 # previous substep's
                                                       # mudf (zero only on

@@ -40,7 +40,15 @@ def test_shipped_pins_are_valid_and_name_the_row_and_plan():
     # example (its mesh and its plan in one part); from 0.6.0 the 3 km row's number cloud images (one file),
     # the default route's 3 km set with three double-arithmetic dynamics derivative images (the exact route keeps
     # the single-arithmetic set) and (F10-full) the full-physics rows' floored boundary-layer images (one file)
-    assert kinds == ["ad-aux", "ad-aux", "ad-aux", "ad-aux", "ad-aux", "ad-aux", "ad-aux", "ad-case", "ad-gradient-mesh",
+    # and, for each card family the door table carries a pack for, that family's derivative images (kind ad-arch;
+    # none while no family is proven); from 0.7.0 the taped TEMPO image with the boundary-layer subgrid radii (one
+    # file, fetched only by a window that runs that path)
+    from woof.hex import ad_doors
+    arch = [name for pack in (ad_doors.load_table().get("arch_packs") or {}).values() for name in pack["pinned_in"]]
+    assert sorted(n for n, r in pins["assets"].items() if r["kind"] == "ad-arch") == sorted(arch)
+    kinds = [k for k in kinds if k != "ad-arch"]
+    assert kinds == ["ad-aux", "ad-aux", "ad-aux", "ad-aux", "ad-aux", "ad-aux", "ad-aux", "ad-aux", "ad-case",
+                     "ad-gradient-mesh",
                      "ad-kset", "ad-kset", "ad-kset", "ad-mesh", "ad-mesh", "ad-mesh", "ad-plan", "ad-plan", "ad-plan",
                      "ad-plan", "ad-plan",
                      "ad-row"]

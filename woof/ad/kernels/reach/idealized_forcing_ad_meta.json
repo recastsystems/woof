@@ -1,0 +1,75 @@
+{
+  "source": "gpuwm/core/kernels/idealized_forcing.cu",
+  "source_sha256": "74018bcc2f8ae5211deb70e0b8e10fcf1ca9721263c65657089374ef0800a13f",
+  "scalar_type": "float",
+  "kernels": [
+    {
+      "name": "relax_temperature",
+      "tl_name": "relax_temperature_tl",
+      "ad_name": "relax_temperature_ad",
+      "args": [
+        {"name": "nx", "type": "int", "role": "passive_scalar"},
+        {"name": "ny", "type": "int", "role": "passive_scalar"},
+        {"name": "nz", "type": "int", "role": "passive_scalar"},
+        {"name": "lat", "type": "float", "role": "in", "array_id": 0},
+        {"name": "p", "type": "float", "role": "in", "array_id": 1},
+        {"name": "ps", "type": "float", "role": "in", "array_id": 2},
+        {"name": "pi", "type": "float", "role": "in", "array_id": 3},
+        {"name": "temperature", "type": "float", "role": "in", "array_id": 4},
+        {"name": "degrad", "type": "float", "role": "passive_scalar"},
+        {"name": "rd", "type": "float", "role": "passive_scalar"},
+        {"name": "cp", "type": "float", "role": "passive_scalar"},
+        {"name": "rth", "type": "float", "role": "inout", "array_id": 5}
+      ]
+    },
+    {
+      "name": "relax_pressure_halo",
+      "tl_name": "relax_pressure_halo_tl",
+      "ad_name": "relax_pressure_halo_ad",
+      "args": [
+        {"name": "nx", "type": "int", "role": "passive_scalar"},
+        {"name": "ny", "type": "int", "role": "passive_scalar"},
+        {"name": "nz", "type": "int", "role": "passive_scalar"},
+        {"name": "base_1d", "type": "int", "role": "passive_scalar"},
+        {"name": "perturbation", "type": "int", "role": "passive_scalar"},
+        {"name": "edge_x", "type": "int", "role": "passive_scalar"},
+        {"name": "edge_y", "type": "int", "role": "passive_scalar"},
+        {"name": "pressure", "type": "float", "role": "in", "array_id": 0},
+        {"name": "base", "type": "float", "role": "in", "array_id": 1},
+        {"name": "p", "type": "float", "role": "out"},
+        {"name": "pb", "type": "float", "role": "out"}
+      ]
+    },
+    {
+      "name": "relax_momentum",
+      "tl_name": "relax_momentum_tl",
+      "ad_name": "relax_momentum_ad",
+      "args": [
+        {"name": "nx", "type": "int", "role": "passive_scalar"},
+        {"name": "ny", "type": "int", "role": "passive_scalar"},
+        {"name": "nz", "type": "int", "role": "passive_scalar"},
+        {"name": "axis", "type": "int", "role": "passive_scalar"},
+        {"name": "stop", "type": "int", "role": "passive_scalar"},
+        {"name": "p", "type": "float", "role": "in", "array_id": 0},
+        {"name": "pb", "type": "float", "role": "in", "array_id": 1},
+        {"name": "wind", "type": "float", "role": "in", "array_id": 2},
+        {"name": "tend", "type": "float", "role": "inout", "array_id": 3}
+      ]
+    },
+    {
+      "name": "relax_momentum_masked",
+      "tl_name": "relax_momentum_masked_tl",
+      "ad_name": "relax_momentum_masked_ad",
+      "args": [
+        {"name": "nx", "type": "int", "role": "passive_scalar"},
+        {"name": "ny", "type": "int", "role": "passive_scalar"},
+        {"name": "nz", "type": "int", "role": "passive_scalar"},
+        {"name": "active", "type": "float", "role": "in", "array_id": 0},
+        {"name": "p", "type": "float", "role": "in", "array_id": 1},
+        {"name": "pb", "type": "float", "role": "in", "array_id": 2},
+        {"name": "wind", "type": "float", "role": "in", "array_id": 3},
+        {"name": "tend", "type": "float", "role": "inout", "array_id": 4}
+      ]
+    }
+  ]
+}

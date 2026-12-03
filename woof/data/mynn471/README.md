@@ -32,7 +32,7 @@ cloud mixing, total-water mixing and cloud-radiation switches. Selector
 6 is refused by WRF 4.7.1 itself; MYNN is selector 5.
 
 Retained real native inputs and references live at
-`~/weather/data/datasets/paper/wrf-ports/port-mynn-subopts/`.
+`datasets/paper/wrf-ports/port-mynn-subopts/`.
 The lane report records qualification, timings, forecast commands and
 map review. A raw column replay alone does not qualify a forecast.
 

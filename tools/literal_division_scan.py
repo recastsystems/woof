@@ -207,7 +207,9 @@ def _float_constants(code: str, extra_names=(), extra_values=None
                          r"([A-Za-z_]\w*)\s*(?:=\s*([^;{}]+?))?\s*[;,)]",
                          code):
         declared.setdefault(m.group(2), []).append(
-            m.group(3) if m.group(1) else None)
+            _whole_initializer(code, m.start(3), m.end(3))
+            if m.group(1) and m.group(3) is not None
+            else m.group(3) if m.group(1) else None)
     for m in re.finditer(r"(?<![\w.])(?:float|real)\s*[*&]\s*([A-Za-z_]\w*)",
                          code):
         declared.setdefault(m.group(1), []).append(None)
@@ -232,6 +234,23 @@ def _float_constants(code: str, extra_names=(), extra_values=None
             if found is not None and len(found) == 1:
                 values[name] = found.pop()
     return values, names
+
+
+def _whole_initializer(code: str, start: int, end: int) -> str:
+    """A const initializer the declaration pattern cut at its first ``)``,
+    extended to close every parenthesis it opened.
+
+    ``const float dtke = (tkemx - tkemn);`` was read as ``(tkemx - tkemn``,
+    which has no value, so ``x / dtke`` passed the gate while compute_120
+    compiled it as a multiply (the generated binary32 SAMF units)."""
+    depth = code.count("(", start, end) - code.count(")", start, end)
+    while depth > 0 and end < len(code) and code[end] not in ";{}":
+        if code[end] == "(":
+            depth += 1
+        elif code[end] == ")":
+            depth -= 1
+        end += 1
+    return code[start:end]
 
 
 def _exact(value: float) -> bool:
@@ -377,6 +396,25 @@ def _divisor(code: str, start: int, values, names):
     return None
 
 
+def _declared_double_here(code: str, at: int, token: str) -> bool:
+    """True when the nearest declaration of the name ``token`` before
+    ``at`` is a double.
+
+    The constant table is not scope-aware: a name that is a float constant
+    in one function and a ``const double`` of the same expression in the
+    next has one float value for the whole file.  Its divisions in the
+    second function are double divisions, which are IEEE on every card
+    (nssl2's ``z_factor``)."""
+    if not _IDENT.fullmatch(token):
+        return False
+    last = None
+    for m in re.finditer(
+            rf"(?<![\w.])(float|real|double)\s+{re.escape(token)}\b",
+            code[:at]):
+        last = m
+    return last is not None and last.group(1) == "double"
+
+
 def literal_divisions(text: str, extra_names=(), extra_values=None
                       ) -> list[tuple[int, str]]:
     """(line, divisor) of every plain ``/`` by a float constant.
@@ -396,6 +434,8 @@ def literal_divisions(text: str, extra_names=(), extra_values=None
             continue
         token, value = found
         if _exact(value):
+            continue
+        if _declared_double_here(code, s, token):
             continue
         if not m.group(1) and _numerator_is_constant(code, s, names):
             continue

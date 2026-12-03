@@ -1,6 +1,6 @@
 //! Public ingest seam between the extraction layer and the store:
 //! [`SelectedField2D`] in, `.rws` + `grid.rwg` + `run.json` out, plus the
-//! read-back helpers: [`read_field_2d`] reconstructs a `SelectedField2D`
+//! read-back helpers — [`read_field_2d`] reconstructs a `SelectedField2D`
 //! for extracted GRIB fields, [`read_grid_2d`] reads any 2D variable
 //! (including ingest-computed derived grids, whose selector is the
 //! [`derived_selector`] marker rather than a `FieldSelector`).
@@ -93,7 +93,7 @@ pub struct WrittenHour {
 /// field's grid on first use, bit-verified against it afterwards), and the
 /// updated `run.json` manifest.
 ///
-/// `written_unix` is supplied by the caller: the library never reads the
+/// `written_unix` is supplied by the caller — the library never reads the
 /// wall clock, so replays and tests stay deterministic. `encode_ms` is a
 /// duration measured internally.
 #[allow(clippy::too_many_arguments)]
@@ -221,7 +221,7 @@ fn write_hour_from_fields_with_derived_time(
     writer_build: &str,
     written_unix: u64,
 ) -> RwResult<WrittenHour> {
-    // v1: the grid rides on the first 2D field, volume planes are bare
+    // v1: the grid rides on the first 2D field — volume planes are bare
     // slices with no (nx, ny) of their own. This also covers "no inputs".
     let Some((_, first)) = fields_2d.first() else {
         return Err(RwStoreError::Format(format!(
@@ -545,7 +545,7 @@ impl HourIngestWriter {
 
         // Single-writer-per-run-dir (FORMAT.md §7). Take the exclusive
         // advisory lock before reading or writing grid.rwg / f*.rws /
-        // run.json: the whole begin→finish span is the critical section.
+        // run.json — the whole begin→finish span is the critical section.
         // 60s: the normal contention is another process finishing an hour
         // encode on this same run dir (seconds, not minutes); waiting that
         // out is correct, and on a true overrun the `Locked` error names
@@ -821,7 +821,7 @@ pub struct StoredField2D {
     pub projection: Option<GridProjection>,
 }
 
-/// Read any 2D variable from a store hour (derived or extracted) without
+/// Read any 2D variable from a store hour — derived or extracted — without
 /// deserializing the selector: variable meta gives units and the raw
 /// selector JSON, the hour file gives the values, and the grid file gives
 /// the coordinates and projection. The grid file must be the one the hour
@@ -860,7 +860,7 @@ pub fn read_grid_2d(reader: &HourReader, grid: &GridFile, name: &str) -> RwResul
 }
 
 /// Reconstruct a [`SelectedField2D`] from a store hour: [`read_grid_2d`]
-/// plus selector deserialization. Only valid for extracted GRIB fields:
+/// plus selector deserialization. Only valid for extracted GRIB fields —
 /// derived variables carry the [`derived_selector`] marker instead of a
 /// `FieldSelector` and must be read through [`read_grid_2d`].
 pub fn read_field_2d(

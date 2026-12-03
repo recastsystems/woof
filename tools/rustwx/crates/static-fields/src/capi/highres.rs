@@ -8,7 +8,7 @@
 //! Request schemas (all UTF-8 JSON):
 //!
 //! * `gpuwm_static_highres_terrain`: `{grid_spec?, halo?, smooth_passes?,
-//!   terrain: BoundRasterSpec}`, a nonzero grid handle wins over
+//!   terrain: BoundRasterSpec}` — a nonzero grid handle wins over
 //!   `grid_spec`; handle 0 uses `grid_spec` (the Python bridge always
 //!   sends the spec so both routes work before and after lane 1 lands).
 //! * `gpuwm_static_highres_overrides`: adds `landcover`,
@@ -21,7 +21,11 @@
 //!   `gpuwm_static_highres_audit_drop`.
 //! * `gpuwm_static_highres_derive_window`: `{kind:
 //!   "terrain-window"|"global-terrain-window"|"landcover-window", ...}`
-//!   writing the derived GeoTIFF and answering its audit JSON.
+//!   writing the derived GeoTIFF and answering its audit JSON; the
+//!   ranged-read kinds `"vrt-plan"` (which VRT sources paint a window),
+//!   `"tiff-ranged-missing"` (which bytes a partial replica still lacks)
+//!   and `"vrt-window"` (paint the window from the replicas and write
+//!   it) serve the SoilGrids file-server route.
 //!
 //! Additive helpers for the parity harness and the routed Python
 //! bodies: `gpuwm_static_highres_fieldset_new` (arrays → fieldset
@@ -39,7 +43,7 @@ use crate::error::StaticError;
 use crate::highres::{self, BoundRasterSpec};
 use crate::projection::GridSpec;
 use crate::raster::warp;
-use crate::raster::{Crs, Raster, geotiff};
+use crate::raster::{Crs, Raster, geotiff, vrt};
 use crate::types::{Field, FieldSet, Grid2, Stack3};
 
 static AUDITS: Mutex<BTreeMap<u64, String>> = Mutex::new(BTreeMap::new());
@@ -182,6 +186,25 @@ struct DeriveRequest {
     keep_holes: bool,
     #[serde(default)]
     source_nodata: Option<f64>,
+    /// `vrt-plan` / `vrt-window`: [x0, x1, y0, y1] in the VRT's own
+    /// projected metres.
+    #[serde(default)]
+    window_m: Option<[f64; 4]>,
+    /// `tiff-ranged-missing`: the remote file's full length, the extents
+    /// the local replica already holds, and the window to be read.
+    #[serde(default)]
+    file_len: Option<u64>,
+    #[serde(default)]
+    present: Vec<[u64; 2]>,
+    #[serde(default)]
+    window: Option<[usize; 4]>,
+    /// `vrt-window`: `SourceFilename` as written -> local replica.
+    #[serde(default)]
+    replicas: BTreeMap<String, std::path::PathBuf>,
+    /// `vrt-window`: the value nodata pixels are written as.
+    #[serde(default)]
+    nodata_as: Option<f64>,
+    #[serde(default)]
     out_path: std::path::PathBuf,
 }
 
@@ -293,7 +316,7 @@ fn build_overrides(
         let (fractions_extended, mut layer_audit) = soil_category_fractions(&soil_request)?;
         let mut fractions = crop_stack(&fractions_extended);
 
-        // Water pillars, missing-land fallback, land normalization:
+        // Water pillars, missing-land fallback, land normalization —
         // the `build_highres_overrides` soil-layer tail, verbatim.
         let water: Vec<bool> = landmask.data.iter().map(|value| *value == 0.0).collect();
         for cell in 0..ny * nx {
@@ -1410,9 +1433,104 @@ fn derive_window(request: &DeriveRequest) -> Result<String, DeriveFailure> {
             })
             .to_string())
         }
+        "vrt-plan" | "vrt-window" => {
+            let source = request.source.as_ref().ok_or_else(|| {
+                StaticError::Invalid(format!("{} requires the VRT as source", request.kind))
+            })?;
+            let window_m = request.window_m.ok_or_else(|| {
+                StaticError::Invalid(format!(
+                    "{} requires window_m [x0, x1, y0, y1]",
+                    request.kind
+                ))
+            })?;
+            let text = std::fs::read_to_string(source)?;
+            let parsed = vrt::parse_vrt(&text)
+                .map_err(|err| StaticError::Invalid(format!("{}: {err}", source.display())))?;
+            let window = vrt::window_pixels(&parsed, window_m)?;
+            if request.kind == "vrt-plan" {
+                let reads: Vec<serde_json::Value> = vrt::plan(&parsed, window)
+                    .into_iter()
+                    .map(|read| {
+                        let source = &parsed.sources[read.index];
+                        let (c, r, w, h) = read.src_window;
+                        serde_json::json!({
+                            "file": source.file,
+                            "relative": source.relative,
+                            "size": source.size.map(|(w, h)| [w, h]),
+                            "src_window": [c, r, w, h],
+                        })
+                    })
+                    .collect();
+                return Ok(serde_json::json!({
+                    "window_pixels": [window.0, window.1, window.2, window.3],
+                    "vrt_size": [parsed.width, parsed.height],
+                    "data_type": parsed.data_type,
+                    "nodata": parsed.nodata,
+                    "reads": reads,
+                })
+                .to_string());
+            }
+            let sample = match parsed.data_type.as_str() {
+                "Int16" => geotiff::SampleType::I16,
+                "Byte" => geotiff::SampleType::U8,
+                "UInt16" => geotiff::SampleType::U16,
+                "Int32" => geotiff::SampleType::I32,
+                "Float32" => geotiff::SampleType::F32,
+                other => {
+                    return Err(StaticError::Invalid(format!(
+                        "VRT band type {other:?} is outside the window writer"
+                    ))
+                    .into());
+                }
+            };
+            let audit = vrt::write_window(
+                &parsed,
+                window,
+                &request.replicas,
+                &Crs::InterruptedGoodeHomolosine,
+                sample,
+                request
+                    .nodata_as
+                    .unwrap_or(parsed.nodata.unwrap_or(0.0)),
+                &request.out_path,
+            )?;
+            Ok(serde_json::to_string(&audit)
+                .map_err(|err| StaticError::Invalid(err.to_string()))?)
+        }
+        "tiff-ranged-missing" => {
+            let source = request.source.as_ref().ok_or_else(|| {
+                StaticError::Invalid("tiff-ranged-missing requires the replica as source".into())
+            })?;
+            let [c, r, w, h] = request.window.ok_or_else(|| {
+                StaticError::Invalid("tiff-ranged-missing requires window [c, r, w, h]".into())
+            })?;
+            // The first round knows nothing of the remote file, not even
+            // its length (the first range answer's Content-Range tells it):
+            // the header is what it lacks.
+            let Some(file_len) = request.file_len else {
+                if !request.present.is_empty() {
+                    return Err(StaticError::Invalid(
+                        "tiff-ranged-missing: present extents without file_len".into(),
+                    )
+                    .into());
+                }
+                return Ok(serde_json::json!({
+                    "missing": [[0u64, geotiff::RANGED_HEADER_BYTES]],
+                })
+                .to_string());
+            };
+            let present: Vec<(u64, u64)> =
+                request.present.iter().map(|[o, l]| (*o, *l)).collect();
+            let missing = geotiff::ranged_missing(source, file_len, &present, (c, r, w, h))?;
+            Ok(serde_json::json!({
+                "missing": missing.iter().map(|(o, l)| [*o, *l]).collect::<Vec<_>>(),
+            })
+            .to_string())
+        }
         other => Err(StaticError::Invalid(format!(
             "unknown derive-window kind {other:?} (terrain-window, \
-             global-terrain-window, landcover-window)"
+             global-terrain-window, landcover-window, vrt-plan, \
+             vrt-window, tiff-ranged-missing)"
         ))
         .into()),
     }

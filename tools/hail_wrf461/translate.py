@@ -82,7 +82,14 @@ def generate(form="wrf_461"):
         else: current["body"].append((n,line))
     out=["// Generated from public-domain "+f["title"]+".",
          "// Notice: "+f["notice"],
-         "// SHA256: "+f["pin"], "template<int NZ> struct "+f["struct"]+" {"]
+         "// SHA256: "+f["pin"], "struct "+f["struct"]+" {",
+         # The column arrays (dimension nz) are views into a global workspace
+         # the launcher hands each thread (woof.core.hail), not per-thread
+         # local arrays: a local array is backed for the card's whole
+         # resident-thread capacity at the first launch, whoever integrates.
+         "float* column_workspace_base=nullptr; int column_workspace_stride=0; int column_workspace_levels=0;",
+         "__device__ HailArray<float> column_workspace(int slot) const { return HailArray<float>{column_workspace_base+slot*column_workspace_levels*column_workspace_stride,column_workspace_stride}; }"]
+    workspace_slots=0
     for r in routines:
         symbols=r["vars"]; args=[]
         for name in r["args"]:
@@ -94,8 +101,12 @@ def generate(form="wrf_461"):
             if name in r["args"] or v.typ=="char": continue
             if v.dims:
                 assert len(v.dims)==1
-                cap="NZ" if v.dims[0]=="nz" else v.dims[0]
-                out.append(f"HailStorage<{v.typ},{cap}> {name};")
+                if v.dims[0]=="nz":
+                    assert v.typ=="float", name
+                    out.append(f"HailArray<float> {name}=column_workspace({workspace_slots});")
+                    workspace_slots+=1
+                else:
+                    out.append(f"HailStorage<{v.typ},{v.dims[0]}> {name};")
             else:
                 init=" = "+lake.expr(v.initial,symbols) if v.initial else " = 0"
                 out.append(("const " if v.const else "")+v.typ+" "+name+init+";")
@@ -136,6 +147,7 @@ def generate(form="wrf_461"):
             if r["name"]=="hailstone_driver" and line.startswith("call interpp("):
                 out.append("if(ifout) { dhails(i)=0; continue; }")
         out.append("}")
+    out.insert(6, f"static constexpr int COLUMN_WORKSPACE_ARRAYS={workspace_slots};")
     out.append("};")
     return "\n".join(out)+"\n"
 if __name__=="__main__":

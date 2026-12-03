@@ -194,10 +194,16 @@ _GO_INPUT_CONTROLS = (
 )
 
 
+#: Input controls the CONFIG route also carries (woof.go_cli._at_flag_lake_state
+#: writes them into every [[domain]]), so they are not refused there.
+_CONFIG_ROUTED_CONTROLS = ('lake_state', 'lake_state_path')
+
+
 def refuse_unrouted_go_controls(args):
     """A WRF-only control must not disappear on go's CONFIG route."""
     unused = ['--' + key.replace('_', '-') for key in _GO_INPUT_CONTROLS
-              if getattr(args, key, None) is not None
+              if key not in _CONFIG_ROUTED_CONTROLS
+              and getattr(args, key, None) is not None
               and getattr(args, key) is not False]
     if unused:
         raise ValueError(', '.join(unused) + ' controls WRF-input execution; '

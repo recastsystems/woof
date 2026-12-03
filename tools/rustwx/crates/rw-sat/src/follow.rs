@@ -1,6 +1,6 @@
 //! The follow engine: poll the live GOES bucket per band, fetch new objects
 //! as soon as they land, ingest them into the rolling store, and evict old
-//! frames, with typed [`SatEvent`] progress, a cancel flag, jittered poll
+//! frames — with typed [`SatEvent`] progress, a cancel flag, jittered poll
 //! intervals, and exponential backoff on HTTP failures (never on "nothing
 //! new yet": an empty diff is the normal idle case).
 //!
@@ -281,7 +281,7 @@ pub fn fetch_and_ingest(
 /// skipped on purpose (not ours, stale, already seen) or successfully
 /// ingested. On a retryable ingest failure the watermark stays put and the
 /// rest of the prefix is left alone, so the next poll re-lists the failed
-/// object and retries it: a transient S3 503 or truncated read no longer
+/// object and retries it — a transient S3 503 or truncated read no longer
 /// leaves a permanent gap in the loop. `attempts` caps the retries per key
 /// ([`MAX_INGEST_ATTEMPTS`]) so one poisoned object cannot stall its
 /// prefix forever. `seen` is only marked on success.
@@ -312,8 +312,8 @@ fn process_listed_objects(
                     && parsed.channel == Some(band)
                     // Never ingest a scan the rolling window would evict
                     // on the spot: a (re)start re-lists the whole hour
-                    // prefix, which can hold frames older than the window,
-                    // pure download/encode/evict churn otherwise.
+                    // prefix, which can hold frames older than the window
+                    // — pure download/encode/evict churn otherwise.
                     && stale_cutoff.is_none_or(|cutoff| parsed.start_time_utc >= cutoff)
             })
             .map(|parsed| parsed.start_time_utc);
@@ -537,7 +537,7 @@ pub fn follow(
         seen.prune_older_than(Utc::now() - chrono::Duration::days(1));
         // The raw-object cache obeys the rolling window too: each ingest
         // already deletes its own cached object (above); this sweep catches
-        // leftovers (interrupted sessions, repeatedly failing objects)
+        // leftovers — interrupted sessions, repeatedly failing objects —
         // so a 24/7 follow keeps a bounded disk footprint even though
         // `enforce_window` only knows the store. Without a max-age the
         // sweep uses the same one-day horizon as the dedup set.

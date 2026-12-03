@@ -66,4 +66,10 @@ def diagnostic_export(seam, field_names, *, selective=False, resident=False):
         # capture. Restarts and ordinary diagnostic callers keep host exports.
         from types import SimpleNamespace
         view._cp = SimpleNamespace(asnumpy=lambda value: value)
+    if hasattr(view, "_gfs_host"):
+        # A history view needs no checkpoint of the gfs_v17 GFS physics state: on this shallow copy the exporter
+        # then skips the host-pool copy to the CPU it makes for a restart (every frame of every gfs_v17 run) and the
+        # coupled ocean's checkpoint refusal at the first frame.  The live seam keeps its host; restarts use the
+        # complete exporter.
+        view._gfs_host = None
     return view.export_state(), tuple(manifest)

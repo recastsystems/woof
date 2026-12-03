@@ -2854,6 +2854,13 @@ def _stub_run_experiment(fail_at=None, frames=2):
 
 @pytest.fixture()
 def stubbed_runtime(monkeypatch):
+    # The stub's frames are placeholder bytes, not WRF files. With a real
+    # sounding renderer on the host (WOOF_SOUNDINGS) the any-point column
+    # store would try to read them and, failing twice, fail the run; these
+    # tests are about the event stream, so they ask for no store, as a user
+    # does. The store's own outcomes are tests/test_live_columns.py's.
+    monkeypatch.setenv("WOOF_COLUMNS", "off")
+
     def install(**kwargs):
         from woof import runtime
         monkeypatch.setattr(runtime, "run_experiment",

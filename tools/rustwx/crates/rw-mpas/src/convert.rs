@@ -640,7 +640,7 @@ fn convert_frame_inner(
     let started = std::time::Instant::now();
     if !field_set_is_known(&options.field_set) {
         return Err(MpasError::Refusal(format!(
-            "unknown field set '{}' (known: full, surface)",
+            "unknown field set '{}' (known: full, surface, mpassit, record)",
             options.field_set
         )));
     }
@@ -738,7 +738,7 @@ fn convert_frame_inner(
             })
             .cloned(),
     );
-    let radar_winds = options.field_set == "full"
+    let radar_winds = matches!(options.field_set.as_str(), "full" | crate::fieldmap::RECORD_FIELD_SET)
         && frame.fields.contains_key("U")
         && frame.fields.contains_key("V");
     if radar_winds {
@@ -852,14 +852,14 @@ fn convert_frame_inner(
     // Resolved once so the writer gets the whole schema up front, then walked
     // a second time to push the data. `plan` holds what each variable is; the
     // values are produced on the second pass so no frame is held twice.
-    struct Planned {
-        name: &'static str,
+    struct Planned<'a> {
+        name: &'a str,
         dims: Vec<usize>,
         mapping: Option<usize>,
         stagger: &'static str,
         rank_is_3d: bool,
-        units: &'static str,
-        description: &'static str,
+        units: &'a str,
+        description: &'a str,
     }
 
     let mut plan: Vec<Planned> = Vec::new();
@@ -919,6 +919,22 @@ fn convert_frame_inner(
             description: mapping.description,
         });
     }
+    // The record field set's further planes (history::record_planes), each a surface plane of its own.
+    for plane in &frame.passthrough {
+        if frame.fields.contains_key(&plane.name) {
+            plan.push(Planned {
+                name: &plane.name, dims: vec![dimid("Time"), dimid("south_north"), dimid("west_east")],
+                mapping: None, stagger: "", rank_is_3d: false, units: &plane.units, description: &plane.description,
+            });
+        }
+    }
+    // How each planned field is remapped: a record plane by its own class, every other by its name; under
+    // `--remap cells` every field (record planes too) keeps its cell's own value but for the model-level winds
+    // (ProductRemap::class_of).
+    let class_of = |name: &str| match remap {
+        Some(r) if r.cells => r.class_of(name),
+        _ => frame.passthrough.iter().find(|plane| plane.name == name).map_or_else(|| remap_class(name), |plane| plane.class),
+    };
 
     let mut vars: Vec<NcVarDef> = vec![
         NcVarDef::new(
@@ -995,7 +1011,7 @@ fn convert_frame_inner(
             planned.stagger,
         );
         if remap.is_some() {
-            let class = remap_class(planned.name);
+            let class = class_of(planned.name);
             let constant = planned
                 .mapping
                 .is_some_and(|i| FIELD_MAP[i].source == FieldSource::Constant);
@@ -1128,7 +1144,25 @@ fn convert_frame_inner(
         // share the same Rayon pool (including single-level fields).
         for batch in plan.chunks(8) {
           let prepared: Vec<MpasResult<_>> = batch.par_iter().map(|planned| {
-            let mut composite_fallbacks = Vec::new();
+            let mut composite_fallbacks: Vec<String> = Vec::new();
+            if planned.mapping.is_none() {
+                // A record plane (history::record_planes): one surface plane, remapped by its own class.
+                let (source, levels) = &frame.fields[planned.name];
+                if *levels != 1 {
+                    return Err(MpasError::Refusal(format!("{} is not a surface plane", planned.name)));
+                }
+                if composite.is_some() {
+                    return Err(MpasError::Refusal(format!(
+                        "{} is a record plane, and a composite frame carries only the field map's rows",
+                        planned.name
+                    )));
+                }
+                let values = match remap {
+                    Some(r) => r.gather(class_of(planned.name), source, 1)?,
+                    None => weights.gather(source, 1)?,
+                };
+                return Ok((values, 1, composite_fallbacks));
+            }
             let mapping = &FIELD_MAP[planned.mapping.expect("every planned entry maps")];
             let levels = expected_levels(mapping, frame).ok_or_else(|| {
                 MpasError::Refusal(format!(
@@ -1169,7 +1203,7 @@ fn convert_frame_inner(
                             values
                         }
                         None => match remap {
-                            Some(r) => r.gather(remap_class(mapping.wrf_name), source, levels)?,
+                            Some(r) => r.gather(r.class_of(mapping.wrf_name), source, levels)?,
                             None => weights.gather(source, levels)?,
                         },
                     }
@@ -1192,7 +1226,7 @@ fn convert_frame_inner(
                     // hPa following the mountains, 1000 hPa heights of -1462 m).
                     let ground: Vec<f32> = zgrid.chunks(*zl).map(|c| c[0]).collect();
                     values = match remap {
-                        Some(r) => r.gather(remap_class("HGT"), &ground, 1)?,
+                        Some(r) => r.gather(r.class_of("HGT"), &ground, 1)?,
                         None => weights.gather(&ground, 1)?,
                     };
                 },
@@ -1202,11 +1236,16 @@ fn convert_frame_inner(
           }).collect();
           let mut slabs: Vec<(&str, Vec<f32>)> = Vec::new();
           for (planned, prepared) in batch.iter().zip(prepared) {
-            let mapping = &FIELD_MAP[planned.mapping.expect("every planned entry maps")];
             let (values, levels, fallbacks) = prepared?;
             for note in fallbacks {
                 if !composite_fallbacks.contains(&note) { composite_fallbacks.push(note); }
             }
+            if planned.mapping.is_none() {
+                slabs.push((planned.name, values));
+                written.push(planned.name.to_string());
+                continue;
+            }
+            let mapping = &FIELD_MAP[planned.mapping.expect("every planned entry maps")];
             if radar_winds {
                 let mass_name = match mapping.wrf_name {
                     "U" => Some(RADAR_U_EARTH),
@@ -1380,7 +1419,7 @@ mod tests {
             valid_time: crate::history::Timestamp::parse("2026-10-28_20:00:00").unwrap(),
             n_cells: 2, n_levels: 1, n_soil_levels: 0, fields: Default::default(),
             latitude_degrees: vec![], longitude_degrees: vec![], absent: vec![], science_attributes: vec![],
-            split: None, companion_diag: None,
+            split: None, companion_diag: None, passthrough: vec![], not_kept: vec![],
         };
         frame.fields.insert("REFC".into(), (vec![-35.0, 41.0], 1));
         assert_eq!(refc_note(&frame), None);

@@ -1,0 +1,55 @@
+diff --git a/tools/rustwx/crates/rustwx-products/src/direct/projection.rs b/tools/rustwx/crates/rustwx-products/src/direct/projection.rs
+index 843d12e3..0f7921ca 100644
+--- a/tools/rustwx/crates/rustwx-products/src/direct/projection.rs
++++ b/tools/rustwx/crates/rustwx-products/src/direct/projection.rs
+@@ -988,9 +988,27 @@ fn robinson_presentation_projection(bounds: (f64, f64, f64, f64)) -> rustwx_rend
+     }
+ }
+ 
++/// The environment word a caller names a whole-globe map's central meridian with (degrees east).
++pub const GLOBE_CENTRAL_MERIDIAN_ENV: &str = "RUSTWX_GLOBE_CENTRAL_MERIDIAN";
++
++/// The central meridian a whole-globe map is drawn about: the caller's ([`GLOBE_CENTRAL_MERIDIAN_ENV`]) or 0.
++///
++/// THE BREAKAGE THIS PREVENTS (render-anywhere item 24, hex 0.6.2, 22 Nov 2026): a variable-resolution run whose
++/// fine region sits on the date line (Fiji, 178.6 E) had every whole-globe map cut through that region, Viti Levu at
++/// the right edge and Taveuni at the left, because a whole-globe grid spans 360 degrees and its centre was always 0.
++/// The hex products door names the run's fine region here, so the place paid for is in the middle.
++pub(super) fn globe_central_meridian() -> f64 {
++    std::env::var(GLOBE_CENTRAL_MERIDIAN_ENV)
++        .ok()
++        .and_then(|text| text.trim().parse::<f64>().ok())
++        .filter(|value| value.is_finite())
++        .map(normalize_longitude_for_bounds)
++        .unwrap_or(0.0)
++}
++
+ pub(super) fn center_longitude_for_bounds(bounds: (f64, f64, f64, f64)) -> f64 {
+     if longitude_bounds_span_deg(bounds) >= 359.0 {
+-        return 0.0;
++        return globe_central_meridian();
+     }
+     let west = normalize_longitude_for_bounds(bounds.0);
+     let mut east = normalize_longitude_for_bounds(bounds.1);
+@@ -1046,6 +1064,21 @@ fn straight_western_presentation_projection(
+ 
+ #[cfg(test)]
+ mod tests {
++    #[test]
++    fn a_whole_globe_is_centred_where_the_caller_names_or_on_zero() {
++        // render-anywhere item 24: Fiji's fine region at 178.6 E was split across a whole-globe map's two edges.
++        let globe = (-180.0, 179.8, -90.0, 90.0);
++        unsafe { std::env::remove_var(super::GLOBE_CENTRAL_MERIDIAN_ENV) };
++        assert_eq!(super::center_longitude_for_bounds(globe), 0.0);
++        unsafe { std::env::set_var(super::GLOBE_CENTRAL_MERIDIAN_ENV, "178.6") };
++        assert!((super::center_longitude_for_bounds(globe) - 178.6).abs() < 1e-9);
++        unsafe { std::env::set_var(super::GLOBE_CENTRAL_MERIDIAN_ENV, "-181.4") };
++        assert!((super::center_longitude_for_bounds(globe) - 178.6).abs() < 1e-9);
++        // a regional box keeps its own centre whatever the caller names
++        assert!((super::center_longitude_for_bounds((10.0, 30.0, 40.0, 50.0)) - 20.0).abs() < 1e-9);
++        unsafe { std::env::remove_var(super::GLOBE_CENTRAL_MERIDIAN_ENV) };
++    }
++
+     use super::*;
+ 
+     #[test]

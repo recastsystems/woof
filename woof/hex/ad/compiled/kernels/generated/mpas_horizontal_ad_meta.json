@@ -1,0 +1,84 @@
+{
+  "source": "mpas_horizontal_src.cu",
+  "scalar_type": "float",
+  "kernels": [
+    {
+      "name": "edge_fields_from_saved_u_f32",
+      "tl_name": "edge_fields_from_saved_u_f32_tl",
+      "ad_name": "edge_fields_from_saved_u_f32_ad",
+      "args": [
+        {"name": "rho", "type": "float", "role": "in", "array_id": 0},
+        {"name": "normal_velocity", "type": "float", "role": "in", "array_id": 1},
+        {"name": "dc_edge", "type": "float", "role": "in", "array_id": 2},
+        {"name": "dv_edge", "type": "float", "role": "in", "array_id": 3},
+        {"name": "cells_on_edge", "type": "int", "role": "passive_ptr"},
+        {"name": "nlev", "type": "int", "role": "passive_scalar"},
+        {"name": "ncells", "type": "int", "role": "passive_scalar"},
+        {"name": "nedges", "type": "int", "role": "passive_scalar"},
+        {"name": "rho_edge", "type": "float", "role": "out"},
+        {"name": "ke_edge", "type": "float", "role": "out"}
+      ]
+    },
+    {
+      "name": "tangential_velocity_f32",
+      "tl_name": "tangential_velocity_f32_tl",
+      "ad_name": "tangential_velocity_f32_ad",
+      "args": [
+        {"name": "normal_velocity", "type": "float", "role": "in", "array_id": 0},
+        {"name": "edges_on_edge", "type": "int", "role": "passive_ptr"},
+        {"name": "n_edges_on_edge", "type": "int", "role": "passive_ptr"},
+        {"name": "weights_on_edge", "type": "float", "role": "in", "array_id": 1},
+        {"name": "nlev", "type": "int", "role": "passive_scalar"},
+        {"name": "nedges", "type": "int", "role": "passive_scalar"},
+        {"name": "max_edges2", "type": "int", "role": "passive_scalar"},
+        {"name": "tangential_velocity", "type": "float", "role": "out"}
+      ]
+    },
+    {
+      "name": "pv_edge_base_f32",
+      "tl_name": "pv_edge_base_f32_tl",
+      "ad_name": "pv_edge_base_f32_ad",
+      "args": [
+        {"name": "pv_vertex", "type": "float", "role": "in", "array_id": 0},
+        {"name": "vertices_on_edge", "type": "int", "role": "passive_ptr"},
+        {"name": "nlev", "type": "int", "role": "passive_scalar"},
+        {"name": "nedges", "type": "int", "role": "passive_scalar"},
+        {"name": "nvertices", "type": "int", "role": "passive_scalar"},
+        {"name": "pv_edge", "type": "float", "role": "out"}
+      ]
+    },
+    {
+      "name": "density_tendency_f32",
+      "tl_name": "density_tendency_f32_tl",
+      "ad_name": "density_tendency_f32_ad",
+      "args": [
+        {"name": "mass_divergence", "type": "float", "role": "in", "array_id": 0},
+        {"name": "rho_w", "type": "float", "role": "in", "array_id": 1},
+        {"name": "rdzw", "type": "float", "role": "in", "array_id": 2},
+        {"name": "physics_tendency", "type": "float", "role": "in", "array_id": 3},
+        {"name": "has_physics", "type": "int", "role": "passive_scalar"},
+        {"name": "nlev", "type": "int", "role": "passive_scalar"},
+        {"name": "ncells", "type": "int", "role": "passive_scalar"},
+        {"name": "tendency", "type": "float", "role": "out"}
+      ]
+    },
+    {
+      "name": "divergence_damping_f32",
+      "tl_name": "divergence_damping_f32_tl",
+      "ad_name": "divergence_damping_f32_ad",
+      "args": [
+        {"name": "theta_m", "type": "float", "role": "in", "array_id": 0},
+        {"name": "rtheta_pp", "type": "float", "role": "in", "array_id": 1},
+        {"name": "rtheta_pp_old", "type": "float", "role": "in", "array_id": 2},
+        {"name": "cells_on_edge", "type": "int", "role": "passive_ptr"},
+        {"name": "spec_zone_mask_edge", "type": "float", "role": "in", "array_id": 3},
+        {"name": "coefficient", "type": "float", "role": "passive_scalar"},
+        {"name": "n_cells_solve", "type": "int", "role": "passive_scalar"},
+        {"name": "nlev", "type": "int", "role": "passive_scalar"},
+        {"name": "ncells", "type": "int", "role": "passive_scalar"},
+        {"name": "nedges", "type": "int", "role": "passive_scalar"},
+        {"name": "rho_u_perturbation", "type": "float", "role": "inout", "array_id": 4}
+      ]
+    }
+  ]
+}

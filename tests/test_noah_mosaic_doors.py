@@ -186,6 +186,30 @@ def test_domain_cli_writes_mosaic_to_every_grid(tmp_path):
                for dc in load_experiment(path).domains)
 
 
+def test_domain_cli_names_the_noah_suite_when_tiles_meet_another_land_surface(tmp_path, capsys):
+    """Noah tiles over a RUC suite are refused before anything is written,
+    with the Noah suite that carries them named (the loader's own refusal
+    named a switch, not a --physics-profile a reader can type)."""
+    from test_domain_wizard import _run_wizard
+    from woof.hrrr_route_inputs import ROUTE_DEFAULT_PHYSICS_PROFILE
+    from woof.physics_menu import default_profile_for
+    noah = default_profile_for("era5")
+    rc, path = _run_wizard(tmp_path, "--sf-surface-mosaic", "1", "--mosaic-cat", "5",
+                           "--physics-profile", ROUTE_DEFAULT_PHYSICS_PROFILE,
+                           point="40,10", card="24gb")
+    err = capsys.readouterr().err
+    assert rc == 2
+    assert "sf_surface_physics 3" in err and f"--physics-profile {noah}" in err, err
+    assert not path.exists()
+    # The suite named is the one that carries them.
+    rc, path = _run_wizard(tmp_path, "--sf-surface-mosaic", "1", "--mosaic-cat", "5",
+                           "--physics-profile", noah, point="40,10", card="24gb")
+    assert rc == 0
+    from woof.experiment import load_experiment
+    assert all((dc.run.sf_surface_physics, dc.run.sf_surface_mosaic) == (2, 1)
+               for dc in load_experiment(path).domains)
+
+
 @pytest.mark.parametrize("lsm,refused", [("noah", False), ("off", True), ("noah-mp", True)])
 def test_registry_and_run_door_share_the_noah_pairing(lsm, refused):
     from test_authority_agreement import _permissive_registry, _base_template_id, _single_domain_plan, _PERMISSIVE_RUNNER

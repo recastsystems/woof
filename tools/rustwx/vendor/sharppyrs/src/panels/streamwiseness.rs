@@ -1,4 +1,4 @@
-//! "Streamwiseness" inset: port of `sharpmod.viz.streamwiseness`
+//! "Streamwiseness" inset — port of `sharpmod.viz.streamwiseness`
 //! (`streamwiseness_profile` + `plotStreamwiseness`): the fraction of
 //! horizontal vorticity aligned with the storm-relative wind through 6 km AGL,
 //! shaded cyclonic (red) / anticyclonic (blue), with dashed threshold markers

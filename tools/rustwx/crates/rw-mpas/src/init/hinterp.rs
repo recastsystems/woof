@@ -158,7 +158,7 @@ impl LatLonProjection {
 /// The reference `init_atmosphere_model` is built with `mpiifx -O3`, and
 /// Intel Fortran turns on `-ftz` at every optimisation level above `-O0`.  In
 /// that build `1e-20 * 1e-20` is flushed to zero, the guard reports "zero",
-/// and `oned` returns its initialised `0.0`, which makes the *outer* `oned`
+/// and `oned` returns its initialised `0.0` — which makes the *outer* `oned`
 /// take the one-sided parabola instead of the two-sided one.  The
 /// substitution is annihilated precisely where it was put in to help.
 ///
@@ -301,7 +301,7 @@ fn four_pt(xx: f32, yy: f32, ctx: &InterpContext<'_>, list: &[Method], idx: usiz
 ///
 /// The zero tests are the Fortran's, exactly: a zero neighbour degrades the
 /// parabola to a line on that side, and a zero *centre* pair leaves the result
-/// at whatever the leading `x == 0` / `x == 1` branch set, which is 0.0 when
+/// at whatever the leading `x == 0` / `x == 1` branch set — which is 0.0 when
 /// `x` is strictly interior.  That is why the caller substitutes `1.E-20` for
 /// exact zeros before calling and maps it back afterwards.
 /// MPAS v8.4.2 mpas_init_atm_hinterp.F:1025-1057.
@@ -652,7 +652,7 @@ fn nearest_neighbor(
 }
 
 /// Fortran `nint`: round half away from zero, not Rust's banker-free `round`
-/// (which agrees), spelled out because the two differ on some platforms'
+/// (which agrees) — spelled out because the two differ on some platforms'
 /// `f32::round_ties_even`.
 #[inline]
 fn fortran_nint(v: f32) -> i32 {
@@ -740,9 +740,75 @@ fn search_extrap(xx: f32, yy: f32, ctx: &InterpContext<'_>, _list: &[Method], _i
     out
 }
 
+/// Relative humidity the horizontal pass returned below zero, read as zero,
+/// in place; returns how many first-guess values it moved.
+///
+/// THE BREAKAGE THIS PREVENTS (measured 30 Nov 2026, GFS 27 Nov 06Z): RH
+/// takes the profile method list, whose first method is the sixteen-point
+/// overlapping-parabola stencil.  It is not monotone: beside a sharp edge
+/// between near-saturated and near-dry air it returns values below the
+/// smallest of the points it reads, below zero where the dry side is near
+/// zero.  Every producer then converts RH to water vapour as
+/// `0.01 * rs * relhum`, so a negative RH is negative vapour in the start or
+/// boundary file, and the density, `theta_m` and hydrostatic column are built
+/// from it: 6,548 cell-levels down to -0.16 g/kg on the 60 km globe, 19,583
+/// down to -0.31 g/kg on a 1.6 M-cell zoom globe, levels 12 to 59.  Specific
+/// humidity and every hydrometeor were already read through `max(0)` at this
+/// point (scalars.rs, the `fg.sh` vertical pass); RH was the one moisture
+/// field that was not.  A value at or above zero, a signed zero and a NaN are
+/// left with their exact bits, so a first guess with no negative RH gives the
+/// same file as before.
+pub fn zero_negative_relhum(columns: &mut [Vec<f32>]) -> u64 {
+    use rayon::prelude::*;
+    columns
+        .par_iter_mut()
+        .map(|column| {
+            let mut moved = 0u64;
+            for value in column.iter_mut() {
+                if *value < 0.0 {
+                    *value = 0.0;
+                    moved += 1;
+                }
+            }
+            moved
+        })
+        .sum()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn negative_relhum_is_read_as_zero_and_nothing_else_moves() {
+        let mut columns = vec![
+            vec![-3.8f32, 0.0, 41.5, -0.0, f32::NAN, 100.25],
+            vec![f32::MIN_POSITIVE, -f32::MIN_POSITIVE, -1.0e-30, 7.0],
+        ];
+        let before: Vec<Vec<u32>> = columns.iter().map(|c| c.iter().map(|v| v.to_bits()).collect()).collect();
+        assert_eq!(zero_negative_relhum(&mut columns), 3);
+        let after: Vec<Vec<u32>> = columns.iter().map(|c| c.iter().map(|v| v.to_bits()).collect()).collect();
+        assert_eq!(after[0], vec![0.0f32.to_bits(), before[0][1], before[0][2], before[0][3], before[0][4], before[0][5]]);
+        assert_eq!(after[1], vec![before[1][0], 0.0f32.to_bits(), 0.0f32.to_bits(), before[1][3]]);
+        assert_eq!(zero_negative_relhum(&mut columns), 0, "a second pass moves nothing");
+    }
+
+    #[test]
+    fn sixteen_point_rh_beside_a_dry_edge_undershoots_zero_and_is_floored() {
+        // A 6 x 6 RH slab: near-dry (0.5 %) west of a sharp edge, saturated east of it.  The
+        // profile list (sixteen-point first) at a point just inside the dry side reads the moist
+        // columns through its parabola and returns a value below every dry point it read.
+        let (nx, ny) = (6usize, 6usize);
+        let values: Vec<f32> = (0..nx * ny).map(|i| if i % nx < 3 { 0.5 } else { 95.0 }).collect();
+        let array = Slab::from_met(&values, nx, ny);
+        let ctx = InterpContext { array: &array, msgval: -1.0e30, maskval: None, mask: None,
+                                  underflow: Underflow::Preserve, underflow_hits: None };
+        let raw = interp_sequence(2.75, 3.5, &ctx, &[Method::SixteenPoint, Method::Search], 0);
+        assert!(raw < 0.0, "the stencil is expected to overshoot below zero here, got {raw}");
+        let mut column = vec![vec![raw]];
+        assert_eq!(zero_negative_relhum(&mut column), 1);
+        assert_eq!(column[0][0].to_bits(), 0.0f32.to_bits());
+    }
 
     fn plain(values: &[f32], nx: usize, ny: usize) -> Slab {
         let mut s = Slab::new(1, nx as i32, 1, ny as i32);
@@ -872,7 +938,7 @@ mod tests {
     }
 
     /// The RH stencil at cell 122857, level 70000 Pa, of
-    /// `MET:2026-08-12_06`, a moist/dry boundary where a whole row of the
+    /// `MET:2026-08-12_06` — a moist/dry boundary where a whole row of the
     /// sixteen-point stencil is exactly zero.  The two expected values are
     /// not invented: they are what `ifx -O3` and `ifx -O3 -no-ftz` print for
     /// the reference `oned`/`sixteen_pt` fed this stencil.

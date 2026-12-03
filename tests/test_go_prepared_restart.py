@@ -103,6 +103,8 @@ def test_go_case_data_restart_reaches_existing_experiment_runtime(
     called = []
     stub = _stub_run_experiment()
     monkeypatch.setattr(go_cli, "geography_refusal", lambda path, **_: None)
+    # Placeholder frames, not WRF files: no column store (a real renderer would fail on them; see test_runplan.py).
+    monkeypatch.setenv("WOOF_COLUMNS", "off")
 
     def execute(exp, data, outdir, **kwargs):
         called.append(kwargs["restart"])

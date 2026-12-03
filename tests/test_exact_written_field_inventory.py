@@ -84,7 +84,9 @@ def test_noah_cold_start_replaces_snoalb_from_maxalb_unless_rdmaxalb():
     import inspect
     from woof.ingest import wrfinput
     source = inspect.getsource(wrfinput.initialize_wrfinput_physics)
-    noah = source[source.index("int(cfg.sf_surface_physics) == 2\n"):]
+    # Noah (2) and Pleim-Xiu (7) share LSMINIT's cold-start branch since
+    # 7e22f0f656; the guarded hunk is that branch, up to RUC's.
+    noah = source[source.index("int(cfg.sf_surface_physics) in (2, 7)\n"):]
     noah = noah[:noah.index("elif int(cfg.sf_surface_physics) == 3")]
     assert "if not cfg.rdmaxalb:" in noah
     assert "wrf_noah_snow_albedo(" in noah and 'driver.fields["snoalb"]' in noah

@@ -4,7 +4,7 @@ WOOF-ArWen's radiation-call sun (`radconst` + `calc_coszen`, and the calendar
 that feeds them) against the native strict referee build's own object
 code, word for word. See docs/dev/solar-generations.md for the result.
 
-On a development machine (`~/wrf480-port` holds the referee builds):
+On test host B (`<scratch>/wrf480-port` holds the referee builds):
 
 ```
 podman run --rm -v $HOME/wrf480-port:/w -v $PWD:/r -w /r localhost/wrfref2404:1 \

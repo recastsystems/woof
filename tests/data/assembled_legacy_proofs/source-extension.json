@@ -1,7 +1,7 @@
 {
   "schema": "measured-legacy-source-extension-v1",
   "baseline": "cd336e62d6e6b6312c9636e0fdfff84801909b6a",
-  "measured_tip": "5f81efef03ffe754ea0878035df4515e45031c63",
+  "measured_tip": "69d71205112750a1651dd0086eeb68a9dc2b91d0",
   "sources": {
     "woof/core/acoustic.py": {
       "before": {
@@ -9,8 +9,8 @@
         "sha256": "2552a40bdf24715e611f5500786a4636a7fb77daac45a6e2bc4b04d6f6ca3384"
       },
       "after": {
-        "bytes": 45975,
-        "sha256": "479e19bc9dfc821dbc0ad5abb4825aa320774b3a7da65ae620faaf026ddec06a"
+        "bytes": 49251,
+        "sha256": "d188822f65c1dcbb717c52da93cfff49329e72625e3f79a9a6d9015fed9930aa"
       }
     },
     "woof/core/constants.py": {
@@ -29,8 +29,8 @@
         "sha256": "d4cc20c6a23c94f169228d19937724bb678b51b4e597495af09a1672ce8c263b"
       },
       "after": {
-        "bytes": 280258,
-        "sha256": "79aef78728d6284f8d891ea0c26615d9a2220d76cf0075035613ef3e330152de"
+        "bytes": 291560,
+        "sha256": "d77cfbdc427ab5102aed9b68ea2b45d8649b999df2b955445ac6b3f798d90107"
       }
     },
     "woof/core/kernels/__init__.py": {
@@ -39,8 +39,8 @@
         "sha256": "e44a76e72880e6cbacee4a3cf299ab7e1a0b418e737355b3b64bfd60358b67cc"
       },
       "after": {
-        "bytes": 95392,
-        "sha256": "69f483367162051eb2c2cd7a8e3d355005ada73f647db53f953648cd47d80c51"
+        "bytes": 99827,
+        "sha256": "7091ab1c4180d999e32928aafad4e005bcc2c2598dd005335000b3e02c87aada"
       }
     },
     "woof/wrf_exact.py": {
@@ -79,8 +79,8 @@
         "sha256": "89af01f989f6a61a697fba00f1effcfe393d74016a52a5cd100a184701adbc25"
       },
       "after": {
-        "bytes": 107767,
-        "sha256": "14f8d637ecfa54b7b8c19d80fc2bbf5ad5566f6fdc57b9671d0cfa8566f4331b"
+        "bytes": 112414,
+        "sha256": "f77019d65f9d8e37b4e57a234e9d0dba5618586891a38b3bc24e31fa31a3d39b"
       }
     },
     "woof/core/kernels/smag2d.cu": {
@@ -152,12 +152,12 @@
   },
   "loader_slimming_replay": {
     "receipt": "slimming-loader-source-replay.json",
-    "sha256": "4a9334918db99b5a3b9d18d6c69e0c14ed9033878204f8198fccdc1eebc65f51"
+    "sha256": "713141753388f97fad55f2d9d6041f6f99547427b90096bc11708e028cf1b030"
   },
   "module_sources": {
     "acoustic": {
       "before": "22704608360351a64d84bbf90ed1574e8e62edb5b06f5deea85376d93fca5cf8",
-      "after": "5c7205005dfa7457f8e27bc1f636a751a297f78710b03bfd5920256de3d2d57c",
+      "after": "ff7d292e278740afe3e0616f7e9bfe98610613ebc208bb1d2c36f0d6b9474ab5",
       "source": "woof/core/kernels/acoustic.cu"
     },
     "smag2d": {

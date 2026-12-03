@@ -394,7 +394,8 @@ def _preparer_fixture(monkeypatch):
                                   _history_time=60.0)
     out_state.physics = SimpleNamespace(
         fields={"tsk": np.arange(ny * nx, dtype=F32).reshape(ny, nx)},
-        cumulus_callable=out_adapter, call_counts={"microphysics": 9},
+        cumulus_callable=out_adapter, radiation_callable=None,
+        call_counts={"microphysics": 9},
         ysu_nan_guard_fires=2, microphysics_updates=9)
     out_state.elapsed_seconds = 60.
     node = SimpleNamespace(cfg=child_dc, state=out_state)
@@ -405,7 +406,7 @@ def _preparer_fixture(monkeypatch):
     new_state.elapsed_seconds = 0.
     new_state.physics = SimpleNamespace(
         fields={}, call_counts={}, ysu_nan_guard_fires=0, microphysics_updates=0,
-        cumulus_callable=SimpleNamespace(
+        radiation_callable=None, cumulus_callable=SimpleNamespace(
             w0avg=None, _history_state=None, _history_time=None))
     initialized = SimpleNamespace(static_fields=statics_for(new_dc),
                                   grid="new-grid", state=new_state)

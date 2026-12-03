@@ -86,7 +86,7 @@
             "what": "the boundary layer's turbulence closure, its diffusivities, its mixing length, the plume and the boundary-layer height it returns are differentiated, under the weak-shear guard: where the forecast's own squared wind shear between two model levels is under 1e-4 s-2, that interface's stability functions keep their forecast value and carry no slope; the species outputs of the four number tendencies (nc, ni, nifa, nwfa) are held (hold_out). The 3 km storm row's guarded route: the same three images, laid over the made row's scheme bundle. Taped. The default of the limited-area classes; on the global classes a named option, whose default holds the diffusivities and the height at the trajectory, so a change in stability reaches the surface layer and the land without its mixing (a 30 km tangent 12.5 per cent off at 11 steps)",
             "hold_out": "the four number tendencies of the boundary layer (nc, ni, nifa, nwfa) carry no derivative; the three cloud species tendencies (qc, qi, qs) stay live. Holding all seven, as the 3 km and 12 km rows do, put this row's 11-step tangent 6.9 per cent off at h 0.1 (4.2 at h 0.01) where the four alone leave it at 0.77 (2.1), the same to nine digits as nothing held",
             "shown": {
-              "where": "30 km limited-area mesh point-n38.50w96.00-30000m-r1900km-cull (16,933 columns, 150 s steps, from 14Z), its 11-step plan, one RTX PRO 6000, 2026-11-19, the made row's files with these three images laid over gen-B9's p3 and this route's window_env",
+              "where": "30 km limited-area mesh point-n38.50w96.00-30000m-r1900km-cull (16,933 columns, 150 s steps, from 14Z), its 11-step plan, one 96 GB card of compute capability 12.0, 2026-11-19, the made row's files with these three images laid over gen-B9's p3 and this route's window_env",
               "tangent_against_real_model": {
                 "what": "theta_m bump 1 K at 40.0N 94.8W, R 150 km, levels 1-8 box mean 40-43N 96.5-92W at the window end: |fd / tangent - 1| at h 1 / 0.1 / 0.01",
                 "steps_1": [
@@ -201,7 +201,7 @@
             }
           }
         },
-        "default_when": "taped on the global classes (the guarded route is not measured on a global made row); guarded on the limited-area classes from 0.6.2 (boundary_layer_default). The held closure leaves the 30 km made row's 11-step tangent 12.5 per cent off the real model; the guarded route with the four number tendencies held reads 1.7 / 0.77 / 2.1 per cent at h 1 / 0.1 / 0.01, its species self-dot -0.37 roundings at 11 steps and -0.33 at 1 hour, -0.73 at 29 steps on the 6 km made row (bar 4); its reverse costs 1.19x the held closure's at 30 km (41.4 s against 34.9 s) and 1.46x at 6 km (92.9 s against 63.8 s), on an RTX PRO 6000. The tape-free form (aux/bl-closure) is not this row's default: on the same 11 steps its tangent reads 3.7 / 2.7 / 0.096 per cent at h 1 / 0.1 / 0.01, worse than guarded at the two larger sizes, and with no hold its reverse carries the aerosol-number plane 1.34e6 times the shipped bundle's (a taped run against a generated one) Past 30 minutes the held closure runs (default_live_max_s).",
+        "default_when": "taped on the global classes (the guarded route is not measured on a global made row); guarded on the limited-area classes from 0.6.2 (boundary_layer_default). The held closure leaves the 30 km made row's 11-step tangent 12.5 per cent off the real model; the guarded route with the four number tendencies held reads 1.7 / 0.77 / 2.1 per cent at h 1 / 0.1 / 0.01, its species self-dot -0.37 roundings at 11 steps and -0.33 at 1 hour, -0.73 at 29 steps on the 6 km made row (bar 4); its reverse costs 1.19x the held closure's at 30 km (41.4 s against 34.9 s) and 1.46x at 6 km (92.9 s against 63.8 s), on a 96 GB card of compute capability 12.0. The tape-free form (aux/bl-closure) is not this row's default: on the same 11 steps its tangent reads 3.7 / 2.7 / 0.096 per cent at h 1 / 0.1 / 0.01, worse than guarded at the two larger sizes, and with no hold its reverse carries the aerosol-number plane 1.34e6 times the shipped bundle's (a taped run against a generated one) Past 30 minutes the held closure runs (default_live_max_s).",
         "default_live_max_s": 1800,
         "default_live_max_what": "a made row whose class runs a live boundary layer by default (the limited-area classes: guarded) runs it on windows up to this many seconds and the held closure (taped) on longer ones when the command names no route, and says so in one line; --boundary-layer guarded still runs it on any window. The limiter's rule and number (fct_live_max_s). THE BREAKAGE THIS PREVENTS: on the 30 km made row (the same plan, the same theta bump, the same TEMPO image F08 and the same guarded images, read by sha256) the guarded route with the four number tendencies held is the best linear model to 11 steps (27.5 min: 1.7 / 0.77 / 2.1 per cent from the real model at h 1 / 0.1 / 0.01, against 16.5 / 15.7 / 13.3 held) and the worst at 1 hour (24 steps: its tangent 8.867e-02 sits below the real model's change at every step size, 9.002e-02 to 9.459e-02 over h 1 to 0.1, 6.7 / 4.3 per cent at h 1 / 0.1; held 9.339e-02, 1.3 / 0.94 per cent). The guarded route with the three cloud species held as well read 9.264e-02 at 1 hour (0.13 per cent at h 0.1, adj-3h a3-x24L) and 6.9 per cent at 11 steps: that hold list, not the image or the measure, is the whole difference between the two 1-hour readings, and at 1 hour the real model moves 5 per cent between h 1 and 0.3, so it cannot rank the held closure against that route"
       },
@@ -349,7 +349,7 @@
       "runner_needs": "the window runner this wheel carries (hexcore/libexec/ad-binder), with the files of the published set 20261112T0001Z-284234ec"
     },
     "hrrrv5-any-full": {
-      "what": "template of the rows made on demand (--mesh --suite hrrrv5-full), full-physics composition of the published set 20261112T0001Z-284234ec with the live-physics files made on it: RRFS hrrrv5 suite with every physics derivative live except the mountain-drag closure (held; below) and nothing refused: the boundary layer (MYNN-EDMF, moisture mixing live, plume speed on a ramp), the bounded land derivative (RUC), radiation and cloud in (the radiation preparation images with live, bounded clouds), and the transport limiter live (its exact derivative, --fct-frozen 0); the kernel set builds its topology tables per launch from the run's own mesh (--local-topology 1). The mountain-drag closure (GSL drag) is held at the trajectory in this row, as in the default row (bundle phys-B9-gfrz: the full-physics bundle with the default row's two drag images): differentiated, that closure's derivative grows without bound over high ground after about an hour at 120 km (measured on three dates on the fast composition). The TEMPO tangent runs in float32 and its adjoint is the block reverse (recomputed, not taped); the forward is the recorded forecast. param-grad runs the parameter-carrier bundle, which holds the MYNN-EDMF boundary layer's turbulence closure and plume",
+      "what": "template of the rows made on demand (--mesh --suite hrrrv5-full), full-physics composition of the published set 20261112T0001Z-284234ec with the live-physics files made on it: RRFS hrrrv5 suite with every physics derivative live except the mountain-drag closure (held; below) and nothing refused: the boundary layer (MYNN-EDMF, moisture mixing live, plume speed on a ramp), the bounded land derivative (RUC), radiation and cloud in (the radiation preparation images with live, bounded clouds), and the transport limiter live (its exact derivative, --fct-frozen 0); the kernel set builds its topology tables per launch from the run's own mesh (--local-topology 1). The mountain-drag closure (GSL drag) is held at the trajectory in this row, as in the default row (bundle phys-B9-gfrz: the full-physics bundle with the default row's two drag images): differentiated, that closure's derivative grows without bound over high ground after about an hour at 120 km (measured on three dates on the fast composition). The TEMPO tangent runs in double precision (ti2.tlf.cubin, the default row's image) and its adjoint is the block reverse (recomputed, not taped): with the float32 dual-number tangent (tlfd-fp32.cubin) against that reverse, whose partials are double, this row's whole-state dot leaned one way over 8 directions (6 of 8 positive, mean +0.04 roundings, standard error 0.01; 26 Nov 2026) and failed the drift bar; the forward is the recorded forecast. param-grad runs the parameter-carrier bundle, which holds the MYNN-EDMF boundary layer's turbulence closure and plume",
       "mesh": null,
       "dt_s": null,
       "cells": null,
@@ -373,7 +373,7 @@
         "tempo_serial_cubin": "latest/aux/tempo_ad_serial_sm120.cubin",
         "bundle": "latest/bundle/phys-B9-gfrz",
         "tempo_block_cubin": "latest/img/c2chain_120.cubin",
-        "tempo_tlf_cubin": "latest/img/tlfd-fp32.cubin",
+        "tempo_tlf_cubin": "latest/img/ti2.tlf.cubin",
         "cubins": "latest/kset/b10-kset-d12/cubins",
         "kernels": "latest/kset/b10-kset-d12/kernels.json",
         "schemes": "latest/aux/schemes18-phys.json",
@@ -483,6 +483,12 @@
       "cells": 40962,
       "edges": 122880,
       "need_free_mib": 73156,
+      "card_peak_mib": {
+        "adjoint-test": {
+          "1": 61650
+        }
+      },
+      "card_peak_mib_source": "door receipts of the 0.7.0 build on one card of compute capability 12.0 (each receipt's card_peak_mib): adjoint-test over 1 step held 61,650 MiB (a plan recorded from a start of this mesh with --init). It is under the row's own figure, so the door is not priced higher by it; tangent and sensitivity of this build have no receipt on such a card, so the row's figure stands for them (recording from --init is not supported in WOOF 1.2.0)",
       "suite": "hrrrv5",
       "levels": 59,
       "default_steps": 3,
@@ -499,7 +505,7 @@
         0.03,
         0.015
       ],
-      "door_steps_what": "adjoint-test on this row runs a 1-step (12 minute) window and reruns the real model at eight step sizes a factor of two apart (2 to 0.015); tangent, sensitivity and param-grad keep the row's 3 steps. Over the row's 3-step window the real model's change per unit step moves by 1 to 6 per cent between neighbouring step sizes at 120 km, so a working install read NOT PASSED (UNRESOLVED), 1 of 8 directions resolved; at 1 step on the table's five sizes a factor of three apart it was still 1 resolved, near-ground moisture missing by 5e-04 (1.0e-04 from 1 plus a spread of 1.04e-02). At 1 step on these eight sizes the same install reads PASS, 5 of 8 directions resolved, each inside the bar (bump 2.1e-04, near-ground moisture 8.5e-04 from 1; one 96 GB RTX PRO 6000 Blackwell, 15 Nov 2026). --steps and --taylor still choose any other window and sizes",
+      "door_steps_what": "adjoint-test on this row runs a 1-step (12 minute) window and reruns the real model at eight step sizes a factor of two apart (2 to 0.015); tangent, sensitivity and param-grad keep the row's 3 steps. Over the row's 3-step window the real model's change per unit step moves by 1 to 6 per cent between neighbouring step sizes at 120 km, so a working install read NOT PASSED (UNRESOLVED), 1 of 8 directions resolved; at 1 step on the table's five sizes a factor of three apart it was still 1 resolved, near-ground moisture missing by 5e-04 (1.0e-04 from 1 plus a spread of 1.04e-02). At 1 step on these eight sizes the same install reads PASS, 5 of 8 directions resolved, each inside the bar (bump 2.1e-04, near-ground moisture 8.5e-04 from 1; one 96 GB card of compute capability 12.0, 15 Nov 2026). --steps and --taylor still choose any other window and sizes",
       "state_copy": "canonical",
       "holds_physics": false,
       "record_env": {
@@ -591,7 +597,7 @@
         "sm_120"
       ],
       "runner_needs": "the window runner this wheel carries (hexcore/libexec/ad-binder), with the files of the published set 20261112T0001Z-284234ec",
-      "need_host_mib": 81920,
+      "need_host_mib": 110592,
       "self_dot_dead": {
         "list": "latest/lists/dead120-tail-s3.json",
         "recipe_proof": "latest/proof/g1-120D",
@@ -608,7 +614,7 @@
           "mib_per_column_level": 0.02203,
           "margin": 1.0,
           "margin_mib": 2000,
-          "source": "fast suite door peak on a free 96 GB RTX PRO 6000 plus 2,000 MiB: x1.40962 x 59 levels, 3 steps, plan pk120e4; adjoint-test 71,156 (self-dot window), sensitivity 69,888, tangent 62,186 MiB (one 96 GB card, 2026-11-11, receipt.json card_peak_mib). Fixed part = 71,156 less the per-column-level cost (0.02203 x 40,962 x 59); the slope is not measured at a second mesh size"
+          "source": "fast suite door peak on a free 96 GB card of compute capability 12.0 plus 2,000 MiB: x1.40962 x 59 levels, 3 steps, plan pk120e4; adjoint-test 71,156 (self-dot window), sensitivity 69,888, tangent 62,186 MiB (one 96 GB card, 2026-11-11, receipt.json card_peak_mib). Fixed part = 71,156 less the per-column-level cost (0.02203 x 40,962 x 59); the slope is not measured at a second mesh size"
         },
         "window_class": {
           "max_cells": 50000,
@@ -626,16 +632,16 @@
       "known_limits": {
         "descent": {
           "text": "1.008 to 1.047 of the real change at eight step sizes over the 1-step window (UNRESOLVED, 1.14e-02 from 1): along minus the gradient the real model's change per unit step moves by 1 to 4 per cent between neighbouring step sizes, so it does not settle at the 0.01 bar. Over 2 steps (24 minutes) it settles at 0.977 to 0.987 at the four smallest sizes one-sided and reads OUTSIDE the bar (1.74e-02 from 1); centred (each size at both signs) it reads 0.986 to 0.992 there, a gap of about 1 per cent that the 1-step window cannot show and that is not yet explained; over 3 steps 0.971 to 1.061, unresolved",
-          "source": "one 96 GB RTX PRO 6000 Blackwell, a 0.6.0 build's runner: 1 and 2 steps on eight step sizes a factor of two apart (2 to 0.015), 3 steps on eight sizes (1 to 0.0075) (15 Nov 2026)"
+          "source": "one 96 GB card of compute capability 12.0, a 0.6.0 build's runner: 1 and 2 steps on eight step sizes a factor of two apart (2 to 0.015), 3 steps on eight sizes (1 to 0.0075) (15 Nov 2026)"
         },
         "smooth-draw": {
           "text": "no step size counts (the ratio runs from 0.62 to 1.05 over 1 step, -10.6 to 1.8 over 3): along this direction the measure changes less than the forecast's own roughness, so the window gives it nothing to test",
-          "source": "one 96 GB RTX PRO 6000 Blackwell, a 0.6.0 build's runner: 1 step on eight step sizes a factor of two apart (2 to 0.015), and 3 steps on eight sizes (1 to 0.0075) (15 Nov 2026)"
+          "source": "one 96 GB card of compute capability 12.0, a 0.6.0 build's runner: 1 step on eight step sizes a factor of two apart (2 to 0.015), and 3 steps on eight sizes (1 to 0.0075) (15 Nov 2026)"
         }
       }
     },
     "hrrrv5-full-x1.40962": {
-      "what": "hrrrv5-full suite on x1.40962 (40,962 cells, 59 levels), dt 720 s, made on demand from row hrrrv5-any-full: RRFS hrrrv5 suite with every physics derivative live except the mountain-drag closure (held; below) and nothing refused: the boundary layer (MYNN-EDMF, moisture mixing live, plume speed on a ramp), the bounded land derivative (RUC), radiation and cloud in (the radiation preparation images with live, bounded clouds), and the transport limiter live (its exact derivative, --fct-frozen 0); the kernel set builds its topology tables per launch from the run's own mesh (--local-topology 1). The mountain-drag closure (GSL drag) is held at the trajectory in this row, as in the default row (bundle phys-B9-gfrz: the full-physics bundle with the default row's two drag images): differentiated, that closure's derivative grows without bound over high ground after about an hour at 120 km (measured on three dates on the fast composition). The TEMPO tangent runs in float32 and its adjoint is the block reverse (recomputed, not taped); the forward is the recorded forecast. param-grad runs the parameter-carrier bundle, which holds the MYNN-EDMF boundary layer's turbulence closure and plume",
+      "what": "hrrrv5-full suite on x1.40962 (40,962 cells, 59 levels), dt 720 s, made on demand from row hrrrv5-any-full: RRFS hrrrv5 suite with every physics derivative live except the mountain-drag closure (held; below) and nothing refused: the boundary layer (MYNN-EDMF, moisture mixing live, plume speed on a ramp), the bounded land derivative (RUC), radiation and cloud in (the radiation preparation images with live, bounded clouds), and the transport limiter live (its exact derivative, --fct-frozen 0); the kernel set builds its topology tables per launch from the run's own mesh (--local-topology 1). The mountain-drag closure (GSL drag) is held at the trajectory in this row, as in the default row (bundle phys-B9-gfrz: the full-physics bundle with the default row's two drag images): differentiated, that closure's derivative grows without bound over high ground after about an hour at 120 km (measured on three dates on the fast composition). The TEMPO tangent runs in double precision (ti2.tlf.cubin, the default row's image) and its adjoint is the block reverse (recomputed, not taped): with the float32 dual-number tangent (tlfd-fp32.cubin) against that reverse, whose partials are double, this row's whole-state dot leaned one way over 8 directions (6 of 8 positive, mean +0.04 roundings, standard error 0.01; 26 Nov 2026) and failed the drift bar; the forward is the recorded forecast. param-grad runs the parameter-carrier bundle, which holds the MYNN-EDMF boundary layer's turbulence closure and plume",
       "mesh": "x1.40962",
       "dt_s": 720.0,
       "cells": 40962,
@@ -657,7 +663,7 @@
         0.03,
         0.015
       ],
-      "door_steps_what": "adjoint-test on this row runs a 1-step (12 minute) window and reruns the real model at eight step sizes a factor of two apart (2 to 0.015); tangent, sensitivity and param-grad keep the row's 3 steps. Over the row's 3-step window the real model's change per unit step moves by 1 to 6 per cent between neighbouring step sizes at 120 km, so a working install read NOT PASSED (UNRESOLVED), 1 of 8 directions resolved; at 1 step on the table's five sizes a factor of three apart it was still 1 resolved, near-ground moisture missing by 5e-04 (1.0e-04 from 1 plus a spread of 1.04e-02). At 1 step on these eight sizes the same install reads PASS, 5 of 8 directions resolved, each inside the bar (bump 2.1e-04, near-ground moisture 8.5e-04 from 1; one 96 GB RTX PRO 6000 Blackwell, 15 Nov 2026). --steps and --taylor still choose any other window and sizes",
+      "door_steps_what": "adjoint-test on this row runs a 1-step (12 minute) window and reruns the real model at eight step sizes a factor of two apart (2 to 0.015); tangent, sensitivity and param-grad keep the row's 3 steps. Over the row's 3-step window the real model's change per unit step moves by 1 to 6 per cent between neighbouring step sizes at 120 km, so a working install read NOT PASSED (UNRESOLVED), 1 of 8 directions resolved; at 1 step on the table's five sizes a factor of three apart it was still 1 resolved, near-ground moisture missing by 5e-04 (1.0e-04 from 1 plus a spread of 1.04e-02). At 1 step on these eight sizes the same install reads PASS, 5 of 8 directions resolved, each inside the bar (bump 2.1e-04, near-ground moisture 8.5e-04 from 1; one 96 GB card of compute capability 12.0, 15 Nov 2026). --steps and --taylor still choose any other window and sizes",
       "state_copy": "canonical",
       "holds_physics": false,
       "record_env": {
@@ -672,7 +678,7 @@
         "tempo_serial_cubin": "latest/aux/tempo_ad_serial_sm120.cubin",
         "bundle": "latest/bundle/phys-B9-gfrz",
         "tempo_block_cubin": "latest/img/c2chain_120.cubin",
-        "tempo_tlf_cubin": "latest/img/tlfd-fp32.cubin",
+        "tempo_tlf_cubin": "latest/img/ti2.tlf.cubin",
         "cubins": "latest/kset/b10-kset-d12/cubins",
         "kernels": "latest/kset/b10-kset-d12/kernels.json",
         "schemes": "latest/aux/schemes18-phys.json",
@@ -824,7 +830,7 @@
             "known_limits": {
               "descent": {
                 "text": "OUTSIDE on this row (5.84e-02 from 1): one-sided the real change reads 0.925 to 0.984 of the gradient's prediction over the 1-step window, and centred (each size at both signs, which cancels the curvature) 0.949 and 0.954 at the two largest sizes, then 0.971 to 1.084 as the forecast's roughness takes over. The window's transpose is exact (whole-state dot 1.0e-10), so this is the tangent: along minus the gradient it misses about 5 per cent of the real model's response. The term is the boundary layer's live mixing (the diffusivities follow the turbulence speed): on the same window and direction, with this row's boundary-layer images replaced by the default row's (mixing and plume held) the centred readings are 1.030 and 1.035, with the default row's land image or the limiter held they are 0.949 and 0.954 to every digit, and with the closure-live images of the 3 km and 12 km default route 0.832 and 0.836. The gap sits in six coastal desert columns of West Africa (13 to 25 N, 12 to 16 W) at the two lowest model levels, where the tangent moves theta_m by 7 to 31 K per unit step and the real model by -8 to +3 K. The row's other directions read inside the bar (the bump 1.3e-04, near-ground moisture 7.2e-04)",
-                "source": "one 96 GB RTX PRO 6000 Blackwell, a 0.6.0 build's runner, 1 step, eight step sizes a factor of two apart (2 to 0.015) and six sizes at both signs (0.5 to 0.015) (15 Nov 2026); the one-suspect readings: this build's runner on that run's window, objective and direction, tangent only, sizes 0.5 and 0.25 at both signs (16 Nov 2026)"
+                "source": "one 96 GB card of compute capability 12.0, a 0.6.0 build's runner, 1 step, eight step sizes a factor of two apart (2 to 0.015) and six sizes at both signs (0.5 to 0.015) (15 Nov 2026); the one-suspect readings: this build's runner on that run's window, objective and direction, tangent only, sizes 0.5 and 0.25 at both signs (16 Nov 2026)"
               }
             }
           }
@@ -840,6 +846,15 @@
       "cells": 38278,
       "edges": 115121,
       "need_free_mib": 93000,
+      "card_peak_mib": {
+        "adjoint-test": {
+          "1": 81456
+        },
+        "sensitivity": {
+          "2": 87700
+        }
+      },
+      "card_peak_mib_source": "door receipts of the 0.7.0 build on one card of compute capability 12.0 (each receipt's card_peak_mib): adjoint-test over 1 step held 81,456 MiB (the example plan, 8 test directions); sensitivity over 2 steps 87,700 MiB (the example plan, --self-dot). Both are under the row's own figure, so neither door is priced higher by them; no run of 3 steps or more through this build on such a card has a receipt, so the row's figure stands there",
       "suite": "hrrrv5",
       "levels": 59,
       "default_steps": 3,
@@ -995,7 +1010,7 @@
       "example_plan_steps": 239,
       "example_plan_steps_what": "the 3 km storm example plan is recorded for 240 steps of 15 s; its window covers 1 to 239 steps, as the README says",
       "example_case": "cases/q3.96.38278.n40.60w91.30-20230331T18/case.env",
-      "example_case_what": "the storm box's start, static file, boundaries at 18Z and 19Z, mesh rows and contract deck, for --init (record a plan of your own from the same start: --init <assets>/cases/q3.96.38278.n40.60w91.30-20230331T18/init.nc --case <assets>/cases/q3.96.38278.n40.60w91.30-20230331T18/case.env) (recording from --init is not supported in WOOF 1.1.7)",
+      "example_case_what": "the storm box's start, static file, boundaries at 18Z and 19Z, mesh rows and contract deck, for --init (record a plan of your own from the same start: --init <assets>/cases/q3.96.38278.n40.60w91.30-20230331T18/init.nc --case <assets>/cases/q3.96.38278.n40.60w91.30-20230331T18/case.env) (recording from --init is not supported in WOOF 1.2.0)",
       "gradient_line": {
         "what": "the 3 km storm box's gradient line: the run words of the measured whole-window gradients that held their answer (the same answer files, grad-raw 37096b881573276a and sensitivity 585ddd1ac9456ab8, at 59 steps on one 96 GB card, first gradient and later ones from one loaded program): checkpoints sqrt, a card tape of 34 GiB with 4 GiB of scratch, the boundary store in host memory, and the drain, snapshot-reuse, free-beside, boundary-layer forward-lane, fused boundary-layer launch, previous-step count and unchecked re-run words",
         "replace_args": {
@@ -1076,11 +1091,11 @@
               "known_limits": {
                 "bump": {
                   "text": "1.0102 to 1.0133 of the real change (UNRESOLVED, 1.02e-02 from 1), and the first window's fd and taylor read 1.017e-02 against the 1e-02 bar",
-                  "source": "one 96 GB RTX PRO 6000 Blackwell, 59 steps, the build before this one"
+                  "source": "one 96 GB card of compute capability 12.0, 59 steps, the build before this one"
                 },
                 "descent": {
                   "text": "0.873 to 0.971 of the real change (OUTSIDE, 2.86e-02 from 1): the held boundary layer",
-                  "source": "one 96 GB RTX PRO 6000 Blackwell, 59 steps, the build before this one"
+                  "source": "one 96 GB card of compute capability 12.0, 59 steps, the build before this one"
                 }
               }
             },
@@ -1088,7 +1103,7 @@
               "window_env": {
                 "AD_P3_DIRECT": "1"
               },
-              "error": "the answer differs from the exact (taped) route's by design and is not byte-equal: from this build this route's linear model differentiates the boundary layer's turbulence closure (the stability functions and the turbulence-energy terms), the plume's transport of heat, moisture and momentum with the plume's own coefficients held, and the boundary-layer height the column returns, under a weak-shear rule (an interface whose forecast squared wind shear is under 1e-5 s-2 keeps its stability functions' value); the exact route holds all of these at the forecast's values, as this route did before this build. Through adjoint-test on this example (59 steps, one 96 GB card) this route read PASS: its known limits give the readings. Its difference from the exact route was not measured on this build. On the 12 km example row (a cut of this storm box, 15 steps, one RTX 5090 (32 GB)), whose adjoint-test runs this route by default, adjoint-test read PASS through this command (read on 0.6.0's release build: bump inside, 9.91e-04 from 1; descent inside, 5.00e-04 from 1; near-ground moisture and the smooth draw unresolved, 7.2e-03 and 1.5e-02 from 1), where the held form read FAIL (the gradient's own descent direction 4.4 per cent and near-ground moisture 12 per cent off the real model's change)",
+              "error": "the answer differs from the exact (taped) route's by design and is not byte-equal: from this build this route's linear model differentiates the boundary layer's turbulence closure (the stability functions and the turbulence-energy terms), the plume's transport of heat, moisture and momentum with the plume's own coefficients held, and the boundary-layer height the column returns, under a weak-shear rule (an interface whose forecast squared wind shear is under 1e-5 s-2 keeps its stability functions' value); the exact route holds all of these at the forecast's values, as this route did before this build. Through adjoint-test on this example (59 steps, one 96 GB card) this route read PASS: its known limits give the readings. Its difference from the exact route was not measured on this build. On the 12 km example row (a cut of this storm box, 15 steps, one 32 GB card of compute capability 12.0), whose adjoint-test runs this route by default, adjoint-test read PASS through this command (read on 0.6.0's release build: bump inside, 9.91e-04 from 1; descent inside, 5.00e-04 from 1; near-ground moisture and the smooth draw unresolved, 7.2e-03 and 1.5e-02 from 1), where the held form read FAIL (the gradient's own descent direction 4.4 per cent and near-ground moisture 12 per cent off the real model's change)",
               "saves": "50 s of a first 59-step gradient and 80 s of a further target of the same forecast, measured through this command on the build before this one (239.5 s against 289.6 s exact, and 180.5 s against 260.8 s, the further target taking the forward kept from the first; one 96 GB card, the card run started 2026-11-14 23:30Z; a second card run that night read 232.6 s against 280.8 s, and 177.2 s against 256.0 s) (measured with the boundary-layer images of the builds before this one. With this build's images, through this command at 3 km, once on a 0.6.0 pre-release build of 2026-11-16: a first 59-step sensitivity with its answer check and the forward not kept (--keep-forward off) read its reverse sweep in 191.3 s and 630.4 s in all, one 96 GB card; a further target and a later command were not timed on this build. On the 12 km cut of this box, one 32 GB card, the first and later gradient read 22.6 and 14.7 s with this build's images against 23.4 and 15.0 s with the images before, read back to back on that card)",
               "engine": "the boundary-layer fall-back (refused columns and initflag launches reversed on the taped route) and the taped scratch freed after a gradient's last backward step, both in this build's engine; from this build also the re-run's rule tables and rolling compares taken from the same step of the gradient before (every one still compared on the card; a miss re-tapes the step), and the refused-column redo that takes the card budget measured before instead of asking the driver at every launch (that call could wait 4 s while another program on the machine started or ended)",
               "replace_args": {
@@ -1120,7 +1135,7 @@
                 "what": "the decisions are kept in a file in the door's cache, named by the plan, the kernel set, the runner, the route and the step count, so the first gradient of a later command starts with them; a file of another window is never read"
               },
               "need_free_mib": 96600,
-              "need_free_source": "the largest card peak of this route through this command: 96,214 MiB by the command's own count (96,571 MiB sampled on the card) in the answer check of a first 59-step sensitivity (--strict; one 96 GB RTX PRO 6000 Blackwell, 2026-11-15), and 95,662 MiB the day before; the need was 96,000 MiB until that run read over it. 96,600 MiB is just over the sampled peak: the card shows 97,252 MiB free when empty, so there is no room for a wider margin. The same route through adjoint-test held 93,976 MiB (59 steps, 2026-11-15); a gradient alone 89,904 to 91,650 MiB; the taped route 89,040 to 90,014 MiB (the row states 93,000 MiB for it). This build's tape-free backward keeps 90,960 bytes of frame a column where the builds before the 2026-11-15 one kept 56,008 (read in the runner's own lines on the 12 km cut)",
+              "need_free_source": "the largest card peak of this route through this command: 96,214 MiB by the command's own count (96,571 MiB sampled on the card) in the answer check of a first 59-step sensitivity (--strict; one 96 GB card of compute capability 12.0, 2026-11-15), and 95,662 MiB the day before; the need was 96,000 MiB until that run read over it. 96,600 MiB is just over the sampled peak: the card shows 97,252 MiB free when empty, so there is no room for a wider margin. The same route through adjoint-test held 93,976 MiB (59 steps, 2026-11-15); a gradient alone 89,904 to 91,650 MiB; the taped route 89,040 to 90,014 MiB (the row states 93,000 MiB for it). This build's tape-free backward keeps 90,960 bytes of frame a column where the builds before the 2026-11-15 one kept 56,008 (read in the runner's own lines on the 12 km cut)",
               "assets": {
                 "kernels": {
                   "path": "latest/kset/storm-bs5-lean2-astra2-dynE5-sp74-ddr/kernels.json",
@@ -1306,7 +1321,7 @@
                 "generator": "ad/phys/mynn/fast-closure/build-kit.sh: gen_whole.py --freeze closure --freeze-mask 0x7c9 --weakshear 1e-5 --plume-live momheat --fused m8, fast-closure/pknock.py O, fast-closure/compose-m4l.sh (composed source sha256 33ba6f365597ee284f5d95fe30c3bf339fecf86c5aae4584efec6b422f1caf89); the joined backward from ad/phys/mynn/direct with -DJOIN_PMOM -DJOIN_MIX -DJOIN_CLOSURE -DJOIN_PHEAT -DJOIN_PBLH, its capture forward with the threshold 1e-5",
                 "derivative_of": "MYNN-EDMF at commit c6d08709 (the pinned MYNN, the code RRFS 44c0849 runs) and the MYNN surface layer v6.0.0; a plain hrrrv5 forecast of this release runs MYNN-EDMF v6.1.1 and the MYNN surface layer v6.1.0, whose derivatives are not in this release",
                 "shown": {
-                  "where": "a 12 km cut of this storm box (2,890 columns, 15 steps of 60 s), one RTX 5090 (32 GB) of this card family, this release's runner; the same digits through adjoint-test on the 12 km example row, which runs this route by default (fresh install, 2026-11-15)",
+                  "where": "a 12 km cut of this storm box (2,890 columns, 15 steps of 60 s), one 32 GB card of compute capability 12.0 of this card family, this release's runner; the same digits through adjoint-test on the 12 km example row, which runs this route by default (fresh install, 2026-11-15)",
                   "adjoint_test_12km_15_steps": {
                     "what": "adjoint-test's own handler along its four test directions (the real model's change over the gradient's prediction; bar: within 0.01 of 1), the cut's own cloud images",
                     "this_form": {
@@ -1455,15 +1470,15 @@
               "known_limits": {
                 "bump": {
                   "text": "0.9996 / 0.9993 / 0.9989 / 0.9987 / 0.9996 of the real change at step sizes 0.3, 0.2, 0.1, 0.06 and 0.03 (INSIDE, 3.65e-04 from 1), and the first window's fd and taylor read 3.653e-04 and 3.652e-04 against the 1e-02 bar, PASS",
-                  "source": "one 96 GB RTX PRO 6000 Blackwell, 59 steps, a 0.6.0 pre-release build of 2026-11-16 (number cloud route, live transport limiter, three double-arithmetic dynamics images; this row's step sizes 0.3, 0.2, 0.1, 0.06 and 0.03)"
+                  "source": "one 96 GB card of compute capability 12.0, 59 steps, a 0.6.0 pre-release build of 2026-11-16 (number cloud route, live transport limiter, three double-arithmetic dynamics images; this row's step sizes 0.3, 0.2, 0.1, 0.06 and 0.03)"
                 },
                 "descent": {
                   "text": "0.9842 / 0.9894 / 0.9947 / 0.9951 / 0.9981 of the real change at step sizes 0.3, 0.2, 0.1, 0.06 and 0.03 (INSIDE, 1.92e-03 from 1), so with the bump the command ends PASS, exit status 0; at step sizes 1 to 0.01 the same direction read 0.9332 to 1.0044 (UNRESOLVED), because at 0.01 it moves the measure by only about 5 single-precision spacings of the measure",
-                  "source": "one 96 GB RTX PRO 6000 Blackwell, 59 steps, a 0.6.0 pre-release build of 2026-11-16 (number cloud route, live transport limiter, three double-arithmetic dynamics images; this row's step sizes 0.3, 0.2, 0.1, 0.06 and 0.03)"
+                  "source": "one 96 GB card of compute capability 12.0, 59 steps, a 0.6.0 pre-release build of 2026-11-16 (number cloud route, live transport limiter, three double-arithmetic dynamics images; this row's step sizes 0.3, 0.2, 0.1, 0.06 and 0.03)"
                 },
                 "window": {
                   "text": "two directions (the bump and the descent) are shown inside the bar at 3 km on this route, none on the exact route; the window dot read 1.317e-08 (bar 2e-05) and the whole-state dot 1.786e-07 relative (-1.50 roundings, bar 4, on the 12 model fields), both PASS",
-                  "source": "one 96 GB RTX PRO 6000 Blackwell, 59 steps, a 0.6.0 pre-release build of 2026-11-16 (number cloud route, live transport limiter, three double-arithmetic dynamics images; this row's step sizes 0.3, 0.2, 0.1, 0.06 and 0.03)"
+                  "source": "one 96 GB card of compute capability 12.0, 59 steps, a 0.6.0 pre-release build of 2026-11-16 (number cloud route, live transport limiter, three double-arithmetic dynamics images; this row's step sizes 0.3, 0.2, 0.1, 0.06 and 0.03)"
                 }
               }
             },
@@ -1551,7 +1566,7 @@
                   "all": 77.7
                 },
                 "card_3km_59_steps_through_the_command": {
-                  "what": "sensitivity --boundary-layer guarded --strict on the 3 km storm example, 59 steps, one target (theta_m, levels 1-10, 150 km at 40.6N 91.3W), the default (gated) cloud derivative, one 96 GB RTX PRO 6000 Blackwell; the same digits on two builds (15 Nov 2026)",
+                  "what": "sensitivity --boundary-layer guarded --strict on the 3 km storm example, 59 steps, one target (theta_m, levels 1-10, 150 km at 40.6N 91.3W), the default (gated) cloud derivative, one 96 GB card of compute capability 12.0; the same digits on two builds (15 Nov 2026)",
                   "answer_check": 5.342e-08,
                   "answer_check_bar": 1e-07,
                   "largest_dtheta_over_exact_route": 8.558,
@@ -1839,7 +1854,7 @@
         0.06,
         0.03
       ],
-      "adjoint_test_taylor_h_what": "adjoint-test on this row reruns the real model at five step sizes, 0.3, 0.2, 0.1, 0.06 and 0.03, neighbours at most a factor of two apart and none under 0.03, instead of the table's 1, 0.3, 0.1, 0.03, 0.01. On the table's sizes the descent direction's smallest size sits near single-precision rounding of the measure: the measure J is 348.18697 K (the mean of theta_m over 854,969 words), one float32 spacing of it is 3.05e-05 K, and the change of J at h = 0.01 is -1.6408e-04 K, 5.4 spacings, while 7 per cent of the state words changed at h = 1 no longer change at h = 0.01. So the descent direction read 0.9332 / 0.9842 / 0.9947 / 0.9981 / 1.0044 and the command printed NOT PASSED (UNRESOLVED), 1.92e-03 from 1, on an install whose bump read INSIDE and whose whole-state dot read -1.50 roundings (one 96 GB RTX PRO 6000 Blackwell, 16 Nov 2026). --taylor still chooses any other sizes"
+      "adjoint_test_taylor_h_what": "adjoint-test on this row reruns the real model at five step sizes, 0.3, 0.2, 0.1, 0.06 and 0.03, neighbours at most a factor of two apart and none under 0.03, instead of the table's 1, 0.3, 0.1, 0.03, 0.01. On the table's sizes the descent direction's smallest size sits near single-precision rounding of the measure: the measure J is 348.18697 K (the mean of theta_m over 854,969 words), one float32 spacing of it is 3.05e-05 K, and the change of J at h = 0.01 is -1.6408e-04 K, 5.4 spacings, while 7 per cent of the state words changed at h = 1 no longer change at h = 0.01. So the descent direction read 0.9332 / 0.9842 / 0.9947 / 0.9981 / 1.0044 and the command printed NOT PASSED (UNRESOLVED), 1.92e-03 from 1, on an install whose bump read INSIDE and whose whole-state dot read -1.50 roundings (one 96 GB card of compute capability 12.0, 16 Nov 2026). --taylor still chooses any other sizes"
     },
     "hrrrv5-q12.96.2890.n40.60w91.30": {
       "what": "hrrrv5 suite on the 12 km cut of the storm box q12.96.2890.n40.60w91.30 (2,890 cells of 12 km around 40.6N 91.3W, a limited-area cull of 405 km radius with its boundary zone, 59 levels), dt 60 s: the 3 km storm row's boundary-layer route on kernel set storm-bs5-lean2-astra2-dyn6 (scheme bundle gen-B9, over which the default route lays the closure-live form's three images; TEMPO images and schemes list of the published set 20261112T0001Z-284234ec) on a mesh a 32 GB card holds. Labelled approximations: FCT limiter coefficients held (the 3 km row runs the limiter live on windows up to 30 minutes); lateral-boundary driving data held (zero tangent), the relax zone itself is differentiated; on the default route (tape-free) the boundary layer's mixing length and the plume's own speed, area and condensation are held and the plume's transport is differentiated; the boundary layer's seven species outputs (its tendencies of cloud water, cloud ice, snow and four numbers) are held on this row; `--boundary-layer taped` holds the whole plume (bundle B9); in a plan recorded with a cumulus scheme on, the cumulus scheme (New Tiedtke) is held by name. No gradient line: every door runs the plain window, with the boundary layer on this row's default route (rows.<row>.boundary_layer: tape-free, the closure-live linear model of the 3 km row's default route; --boundary-layer taped runs the held form)",
@@ -1894,6 +1909,10 @@
         "WOOF_HEX_OZONE_MONTHS": "all"
       },
       "record_env_why": "the forward kernel forms the kernel set has rows for: hex hoists the edge kernels at nEdges >= 30,000 (hoisted/chunked/element/column forms) and picks MYNN-EDMF lane widths by size; on x1.10242 without these the window refused 30 kernel kinds (dot 1.1e-3, Taylor err 2.28); the forms carry the same bits. Since 2026-11-11 also the plain ordered add (two add_inplace_f32 for one add_pair_inplace_f32) and the twelve-month ozone update (ozone_time for ozone_time_pair): the kernel set has a row for the first and the radiation list holds the second by name, and a 120 km plan recorded from --init without them was refused at step 1 (ozone_time_pair) and step 3 (add_pair_inplace_f32): no derivative row and no rule",
+      "record_physics": {
+        "config_convection_scheme": "off"
+      },
+      "record_physics_why": "the forecast options a recording from --init on this row runs (--physics KEY=VALUE, after the radiation seed's words): the deck the row's example plan was recorded with, so a plan recorded on another card family is the same model as the one every number on this row is about. The example plan (recorded 2026-11-14) ran no cumulus scheme: its plan.json physics.active reads radiation_lw and radiation_sw on and convection off. Since 2026-11-16 the hrrrv5 deck takes NOAA's conus12km row on a 12 km mesh (config_convection_scheme = cu_ntiedtke, config_gfl_sub3d = 1). THE BREAKAGE THIS PREVENTS: adjoint-test --row hrrrv5-q12.96.2890.n40.60w91.30 --init <the example start> recorded with New Tiedtke on, so its frames carried convection on where the example plan has it off, and the pair could not seal (stage-2 residual: 637 unresolved arguments, 48 of them in the convection phase, and 57 allocations first used without a whole write; a compute capability 9.0 card, 2026-12-01). --cumulus cu_ntiedtke still records NOAA's 12 km cumulus (the window holds it by name) (recording from --init is not supported in WOOF 1.2.0)",
       "kset_mesh": "any",
       "assets": {
         "tempo_serial_cubin": "latest/aux/tempo_ad_serial_sm120.cubin",
@@ -1961,7 +1980,7 @@
         "AD_TEMPO_ARENA_GIB": "2",
         "CUDA_MODULE_LOADING": "EAGER"
       },
-      "window_why": "the cut's measured window sizes: card tape 3 GiB (up to 5), 2 GiB of scratch, a 2 GiB TEMPO arena, checkpoints sqrt with 8 GiB of them in host memory, the boundary layer's count reused from the step before; the words of the 12 km runs on one RTX 5090 (2026-11-14 and 15)",
+      "window_why": "the cut's measured window sizes: card tape 3 GiB (up to 5), 2 GiB of scratch, a 2 GiB TEMPO arena, checkpoints sqrt with 8 GiB of them in host memory, the boundary layer's count reused from the step before; the words of the 12 km runs on one 32 GB card of compute capability 12.0 (2026-11-14 and 15)",
       "doors": [
         "tangent",
         "adjoint-test",
@@ -1973,9 +1992,23 @@
       ],
       "runner_needs": "the window runner of the published set 20261112T0001Z-284234ec (its bin/ad-binder)",
       "mesh_kind": "limited-area",
-      "need_free_mib_source": "card peak 23,614 MiB through adjoint-test on this row (15 steps, four test directions and the whole-state check, one RTX 5090, 2026-11-15), about 6 per cent over it; one measured point",
+      "need_free_mib_source": "card peak 23,614 MiB through adjoint-test on this row (15 steps, four test directions and the whole-state check, one 32 GB card of compute capability 12.0, 2026-11-15), about 6 per cent over it; one measured point",
+      "card_peak_mib": {
+        "adjoint-test": {
+          "2": 25040,
+          "6": 28574,
+          "15": 27194
+        },
+        "sensitivity": {
+          "15": 27530
+        },
+        "tangent": {
+          "15": 17012
+        }
+      },
+      "card_peak_mib_source": "door receipts of the 0.7.0 build on one card of compute capability 12.0 (each receipt's card_peak_mib): adjoint-test over 2 steps held 25,040 MiB and over 6 steps 28,574 MiB (the example plan), over 15 steps 27,194 MiB (a plan recorded from the row's start with --init, 8 test directions); sensitivity over 15 steps 27,530 MiB and tangent over 15 steps 17,012 MiB (the same recorded plan). All are under the row's figure with its default route (28,700 MiB), so no door is priced higher by them (recording from --init is not supported in WOOF 1.2.0)",
       "need_host_mib": 47104,
-      "need_host_source": "47,104 MiB covers the release check adjoint-test --directions all --dot-directions 8, which peaked at 46,681 MiB on one RTX 5090 host (it was 46,080 before); host peak 44,613 MiB through adjoint-test on this row on its default route on a 512 GiB host, and 43,198 and 43,348 MiB on a 123 GiB host, each by the command's own count (fresh installs of a 2026-11-15 pre-release build, one RTX PRO 6000 Blackwell and one RTX 5090); 39,612 MiB on the exact route. 47,104 MiB is 0.9 per cent over the largest (46,681 MiB); sensitivity on the same row held 36,904 to 37,595 MiB over the pre-release builds' runs (36,904 MiB on expected.json's run)",
+      "need_host_source": "47,104 MiB covers the release check adjoint-test --directions all --dot-directions 8, which peaked at 46,681 MiB on a host with one 32 GB card of compute capability 12.0 (it was 46,080 before); host peak 44,613 MiB through adjoint-test on this row on its default route on a 512 GiB host, and 43,198 and 43,348 MiB on a 123 GiB host, each by the command's own count (fresh installs of a 2026-11-15 pre-release build, one 96 GB card of compute capability 12.0 and one 32 GB card of compute capability 12.0); 39,612 MiB on the exact route. 47,104 MiB is 0.9 per cent over the largest (46,681 MiB); sensitivity on the same row held 36,904 to 37,595 MiB over the pre-release builds' runs (36,904 MiB on expected.json's run)",
       "example_plan": "plans/hrrrv5-q12.96.2890.n40.60w91.30-20240521T15-e15",
       "example_plan_what": "the 12 km example: a hex forecast from NOAA HRRR 2024-05-21 15Z on the 2,890-cell cut of the storm box, dt 60 s, recorded for 15 steps (15 minutes) on an sm_120 card; the payloads the window replays only. --steps 1 to 15; the default is 15",
       "example_plan_steps": 15,
@@ -1985,7 +2018,7 @@
       "accuracy_notes": [
         "the gradient along further test directions, on this row's example (adjoint-test, 15 steps, the bump at 40.6N 91.3W, 150 km, the default boundary-layer route): PASS (exit status 0): the bump 1.0030 / 1.0016 / 1.0020 / 1.0010 / 0.9977 of the real model's change at step sizes 1 to 0.01 (9.91e-04 from 1) and the gradient's own steepest descent 0.9967 / 0.9995 / 1.0014 / 1.0024 / 1.0049 (5.00e-04 from 1), both inside the 0.01 bar; the whole-state dot 7.494e-08 relative, +0.63 single-precision roundings (bar 4 roundings); near-ground moisture and the smooth draw UNRESOLVED, which a PASS does not count. Near-ground moisture read at ten step sizes of both signs (0.3 to 0.02 each way) on the same window: the real change is 1.010 to 1.049 of the gradient's prediction at every one of them, and the centred quotients (the two signs averaged) 1.021 to 1.036, so along this direction the gradient is about 2 to 4 per cent short of the real model's change, outside the 0.01 bar; the forecast's own roughness along it (the one-sided quotients jump by up to 3.7 per cent from one step size to the next) is why the command's five step sizes read it UNRESOLVED. The term behind it is the plume's own speed and condensation, which this route holds: with them live (a form not in this release) the same centred quotients read 0.998 to 1.013. On the exact route (--boundary-layer taped, the held form) the same command ends FAIL: descent 0.955 (4.4e-02 outside), near-ground moisture 0.88 (1.2e-01 outside)"
       ],
-      "measured": "adjoint-test on this row from a fresh install, default route, one RTX 5090 (32 GB), 2026-11-15: 417.7 s in the shell (410.3 s counted; first run, its 1.20 GB of downloads fetched from a local folder and unpacked); card peak 24,766 MiB, host peak 42,114 MiB. sensitivity after it on the same row and window (its answer check taken from that run's kept verdict): 60.8 s in the shell, card peak 27,048 MiB, host peak 37,503 MiB (36,904 to 37,595 MiB over the pre-release builds' runs). The exact route (held form) measured before: adjoint-test 447.6 s, card peak 23,614 MiB, host peak 39,612 MiB. From the published 0.6.0 wheel in an empty home (one RTX 5090, 2026-11-17, the 1.20 GB fetched from GitHub): adjoint-test 457.9 s in the shell, card peak 24,766 MiB, host peak 41,190 MiB; sensitivity after it 74.6 s",
+      "measured": "adjoint-test on this row from a fresh install, default route, one 32 GB card of compute capability 12.0, 2026-11-15: 417.7 s in the shell (410.3 s counted; first run, its 1.20 GB of downloads fetched from a local folder and unpacked); card peak 24,766 MiB, host peak 42,114 MiB. sensitivity after it on the same row and window (its answer check taken from that run's kept verdict): 60.8 s in the shell, card peak 27,048 MiB, host peak 37,503 MiB (36,904 to 37,595 MiB over the pre-release builds' runs). The exact route (held form) measured before: adjoint-test 447.6 s, card peak 23,614 MiB, host peak 39,612 MiB. From the published 0.6.0 wheel in an empty home (one 32 GB card of compute capability 12.0, 2026-11-17, the 1.20 GB fetched from GitHub): adjoint-test 457.9 s in the shell, card peak 24,766 MiB, host peak 41,190 MiB; sensitivity after it 74.6 s",
       "store_what": "no boundary size is stated for this row: its windows run with checkpoints (--checkpoints sqrt) and 8 GiB of them in host memory, and the measured run wrote 180 MiB to its run folder in all",
       "boundary_layer": {
         "default": "tape-free",
@@ -2038,9 +2071,9 @@
               }
             },
             "need_free_mib": 28700,
-            "need_free_source": "card peak through sensitivity on this route on this row: 27,642 MiB on one RTX PRO 6000 Blackwell and 27,048 MiB on one RTX 5090 (15 steps, fresh installs of a 2026-11-15 pre-release build); adjoint-test on it held 24,766 to 25,360 MiB. 28,700 MiB is about 4 per cent over the largest",
+            "need_free_source": "card peak through sensitivity on this route on this row: 27,642 MiB on one 96 GB card of compute capability 12.0 and 27,048 MiB on one 32 GB card of compute capability 12.0 (15 steps, fresh installs of a 2026-11-15 pre-release build); adjoint-test on it held 24,766 to 25,360 MiB. 28,700 MiB is about 4 per cent over the largest",
             "shown": {
-              "where": "this row's example, 15 steps, one RTX 5090 (32 GB), through the installed command (fresh install, empty home), 2026-11-15",
+              "where": "this row's example, 15 steps, one 32 GB card of compute capability 12.0, through the installed command (fresh install, empty home), 2026-11-15",
               "adjoint_test": {
                 "verdict": "pass",
                 "bump": [
@@ -2069,11 +2102,11 @@
             "known_limits": {
               "near-ground-moisture": {
                 "text": "about 2 to 4 per cent short: read at ten step sizes of both signs on this window, the real change was 1.010 to 1.049 of the gradient's prediction at every one of them (centred 1.021 to 1.036; read on centred differences of both signs this direction is OUTSIDE the bar, 2.6e-02 from 1), which the five one-sided step sizes of this command cannot resolve (the forecast's own roughness, up to 3.7 per cent between neighbouring step sizes). The term behind it is the boundary-layer plume's own speed and condensation, which this route holds; with them live (a form not in this release) the centred readings were 0.998 to 1.013",
-                "source": "one RTX 5090, 15 steps, 0.6.0's release runner; ten-step ladder through the command's own handler"
+                "source": "one 32 GB card of compute capability 12.0, 15 steps, 0.6.0's release runner; ten-step ladder through the command's own handler"
               },
               "window": {
                 "text": "the window's consistency check (tangent against backward, a seeded field direction, bar 4 single-precision roundings of the dot) read +0.63, +0.33, -0.87, -0.25, +0.96, -0.34, +0.11 and +2.26 roundings on seeds 1 to 8 (largest 2.69e-07 relative, seed 8), each within the bar, with no one-signed drift (5 of 8 positive, mean +0.35, standard error 0.34)",
-                "source": "one RTX 5090, 15 steps, a 0.6.0 build (with the output-details door) through adjoint-test --dot-directions 8, one window, exit status 0, its own output (2026-11-16); seeds 3 and 4 read the same through --directions all --seed N, and seed 1 through the README command"
+                "source": "one 32 GB card of compute capability 12.0, 15 steps, a 0.6.0 build (with the output-details door) through adjoint-test --dot-directions 8, one window, exit status 0, its own output (2026-11-16); seeds 3 and 4 read the same through --directions all --seed N, and seed 1 through the README command"
               }
             }
           },
@@ -2084,15 +2117,15 @@
             "known_limits": {
               "descent": {
                 "text": "0.954 to 0.959 of the real change at five step sizes (about 4.4 per cent off): the held boundary layer",
-                "source": "one RTX 5090, 15 steps, the held form"
+                "source": "one 32 GB card of compute capability 12.0, 15 steps, the held form"
               },
               "near-ground-moisture": {
                 "text": "0.850 to 0.882 of the real change at the step sizes that count (about 12 per cent off): the held boundary layer",
-                "source": "one RTX 5090, 15 steps, the held form"
+                "source": "one 32 GB card of compute capability 12.0, 15 steps, the held form"
               },
               "window": {
                 "text": "the window's consistency check reads 1.74e-07 on seed 4 (1.46 single-precision roundings of the dot, within the bar of 4); seeds 1 to 3 pass",
-                "source": "one RTX 5090, 15 steps, each window's own window.json"
+                "source": "one 32 GB card of compute capability 12.0, 15 steps, each window's own window.json"
               }
             }
           },
@@ -2127,7 +2160,7 @@
               }
             },
             "shown": {
-              "where": "this row's example, 15 steps, one RTX 5090 (32 GB), 2026-11-16: 0.6.0's release install with this route's row laid over its table, through adjoint-test, and the same route's tangent rerun along the default route's own descent direction against a forward-only ladder of the real model at 17 step sizes of both signs",
+              "where": "this row's example, 15 steps, one 32 GB card of compute capability 12.0, 2026-11-16: 0.6.0's release install with this route's row laid over its table, through adjoint-test, and the same route's tangent rerun along the default route's own descent direction against a forward-only ladder of the real model at 17 step sizes of both signs",
               "low_level_temperature_under_rain": {
                 "what": "theta_m, levels 1-10, a 60 km circle at 41.85N 92.92W under rain; the real model's change over the gradient's prediction, each step size read at both signs and averaged",
                 "steps": [
@@ -2431,7 +2464,7 @@
           "recorded": {
             "in_this_build": true,
             "covers": "every step of the window",
-            "what": "the forecast is recorded first (--init records it; the example plans are recorded already), then the gradient replays the recording; every later gradient on the same forecast replays the same recording, so it pays the recording once (recording from --init is not supported in WOOF 1.1.7)"
+            "what": "the forecast is recorded first (--init records it; the example plans are recorded already), then the gradient replays the recording; every later gradient on the same forecast replays the same recording, so it pays the recording once (recording from --init is not supported in WOOF 1.2.0)"
           },
           "direct": {
             "in_this_build": false,
@@ -2703,7 +2736,7 @@
             "mib_per_column_level": 0.052,
             "margin": 1.0,
             "margin_mib": 2000,
-            "source": "the card memory the window holds on the SMALLEST card measured, plus a stated margin of 2,000 MiB: x1.2562 x 59 levels, 3 steps, on a 32,607 MiB RTX 5090 held 19,406 (tangent) to 24,360 MiB (sensitivity), 2026-11-11 (the door receipts' card_peak_mib; the card's peak 24,360). The fixed part is that peak less the per-column-level cost (24,360 - 0.052 x 2,562 x 59 = 16,500). The per-column-level cost is the slope of the free 80 GB card peaks (x1.2562 35,510; 4,905-cell zoom globe 41,520; x1.10242 58,954 MiB, all x 59 levels): on a big card the runner grows into free memory, about 12,000 MiB more at x1.2562, and that growth is taken as fixed. It asks 26,360 / 33,548 / 49,922 MiB for those three meshes; only x1.2562 is measured on a small card"
+            "source": "the card memory the window holds on the SMALLEST card measured, plus a stated margin of 2,000 MiB: x1.2562 x 59 levels, 3 steps, on a 32,607 MiB card of compute capability 12.0 held 19,406 (tangent) to 24,360 MiB (sensitivity), 2026-11-11 (the door receipts' card_peak_mib; the card's peak 24,360). The fixed part is that peak less the per-column-level cost (24,360 - 0.052 x 2,562 x 59 = 16,500). The per-column-level cost is the slope of the free 80 GB card peaks (x1.2562 35,510; 4,905-cell zoom globe 41,520; x1.10242 58,954 MiB, all x 59 levels): on a big card the runner grows into free memory, about 12,000 MiB more at x1.2562, and that growth is taken as fixed. It asks 26,360 / 33,548 / 49,922 MiB for those three meshes; only x1.2562 is measured on a small card"
           },
           "asset_env": {
             "AD_TAPE_UNREAD": "tape_unread"
@@ -2714,8 +2747,8 @@
           "from_recipe": "120",
           "why": "the sizes of the 120 km one-card recipe (a whole 96 GB card)",
           "cards": 1,
-          "need_host_mib": 81920,
-          "need_host_source": "host memory of the 120 km window, 80 GiB: through the four commands on the default row (3 steps, one 96 GB card, 2026-11-12) the largest host peak was about 75,000 MiB (adjoint-test, with its self-dot and proof windows); one measured point and about 9 per cent over it",
+          "need_host_mib": 110592,
+          "need_host_source": "host memory of the 120 km window, 108 GiB: the release check (adjoint-test --steps 1 --dot-directions 8 on the default row, one 96 GB card, 2026-11-26) peaked at 104,348,432 KiB (101,903 MiB) on the 0.7.0 candidate and 104,195,224 KiB on released 0.6.2, by /usr/bin/time; 108 GiB is 8.5 per cent over it. It was 80 GiB from one 2026-11-12 point of about 75,000 MiB (the four commands, 3 steps), which the release check exceeds",
           "window_args": [
             "--anchors",
             "4",
@@ -2740,7 +2773,7 @@
             "mib_per_column_level": 0.02203,
             "margin": 1.0,
             "margin_mib": 2000,
-            "source": "fast suite door peak on a free 96 GB RTX PRO 6000 plus 2,000 MiB: x1.40962 x 59 levels, 3 steps, the recorded plan; adjoint-test 71,156 (self-dot window), sensitivity 69,888, tangent 62,186 MiB (2026-11-11, receipt.json card_peak_mib). Fixed part = 71,156 less the per-column-level cost (0.02203 x 40,962 x 59); the slope is not measured at a second mesh size"
+            "source": "fast suite door peak on a free 96 GB card of compute capability 12.0 plus 2,000 MiB: x1.40962 x 59 levels, 3 steps, the recorded plan; adjoint-test 71,156 (self-dot window), sensitivity 69,888, tangent 62,186 MiB (2026-11-11, receipt.json card_peak_mib). Fixed part = 71,156 less the per-column-level cost (0.02203 x 40,962 x 59); the slope is not measured at a second mesh size"
           },
           "asset_env": {
             "AD_TAPE_UNREAD": "tape_unread"
@@ -2871,7 +2904,7 @@
           },
           "what": "3 km limited-area mesh of up to 50,000 cells on one whole card (the 38,278-cell storm box's size; the class's sizes measured on a 4-step window of that box), the fast composition as development work measured it (MYNN-EDMF bundle B9 with the guarded boundary-layer images laid over it (the turbulence closure, plume and returned height differentiated under the weak-shear guard; the species outputs of the four number tendencies held), fixed adjoint arena, TEMPO block reverse that keeps no tape, fp32 TEMPO tangent; kernel set storm-bs5-lean2-astra2-dynE5-sp74-ddr (the 3 km storm row's default-route set: the same tangent to seven digits on the 30 km made row, its reverse 21.0 s against 41.4 s on the set it replaces); radiation and land live, NO refuse list; --local-topology 1 --mesh-constants 1). The check it makes is the strict self dot (AD_DOT_SELF=1). Labelled approximations: the FCT limiter runs live on windows up to fct_live_max_s and holds its coefficients past that; the species outputs of the boundary layer's four number tendencies held; lateral-boundary driving data held (zero tangent), the relax zone itself is differentiated; --boundary-layer taped runs B9's own held boundary layer instead. The mountain-drag closure is live in this class (bundle gen-B9, as measured on the storm box), unlike the fast suite's global classes: below about 3.6 km grid spacing (ls_taper under 0.01 in ugwp_oro_v842.py) the drag scheme skips its mesoscale drag and blocking entirely, and the closure (the stress limiter and the Richardson number) belongs to that part, so on the storm box it has nothing to act on. On a coarser limited-area mesh it acts, and its derivative can grow without bound after about an hour, as on the 120 km globe.",
           "boundary_layer_default": "guarded",
-          "kernel_set_why": "storm-bs5-lean2-astra2-dynE5-sp74-ddr replaces storm-h (0.6.2): on the 30 km made row (its 11-step plan, guarded boundary layer, limiter live) the tangent's slope is 0.10062330897 against 0.10062329383 on storm-h, the species self-dot -1.05 roundings against -0.37 (bar 4), the reverse's adjoint entry 21.0 s against 41.4 s and the window 69 s against 120 s (RTX PRO 6000). The 3 km row's other gradient-line words (34 GiB tape, checkpoints sqrt, the eleven environment words) added nothing here (22.5 s with them, ar-fsd11k), so they are not taken. A run first showed this set's speed on a made row (23.2 s, its tape-free closure)."
+          "kernel_set_why": "storm-bs5-lean2-astra2-dynE5-sp74-ddr replaces storm-h (0.6.2): on the 30 km made row (its 11-step plan, guarded boundary layer, limiter live) the tangent's slope is 0.10062330897 against 0.10062329383 on storm-h, the species self-dot -1.05 roundings against -0.37 (bar 4), the reverse's adjoint entry 21.0 s against 41.4 s and the window 69 s against 120 s (96 GB card of compute capability 12.0). The 3 km row's other gradient-line words (34 GiB tape, checkpoints sqrt, the eleven environment words) added nothing here (22.5 s with them, ar-fsd11k), so they are not taken. A run first showed this set's speed on a made row (23.2 s, its tape-free closure)."
         },
         {
           "mesh_kind": "limited-area",
@@ -3026,7 +3059,7 @@
             "mib_per_column_level": 0.052,
             "margin": 1.0,
             "margin_mib": 2000,
-            "source": "the card memory the window holds on the SMALLEST card measured, plus a stated margin of 2,000 MiB: x1.2562 x 59 levels, 3 steps, on a 32,607 MiB RTX 5090 held 19,406 (tangent) to 24,360 MiB (sensitivity), 2026-11-11 (the door receipts' card_peak_mib; the card's peak 24,360). The fixed part is that peak less the per-column-level cost (24,360 - 0.052 x 2,562 x 59 = 16,500). The per-column-level cost is the slope of the free 80 GB card peaks (x1.2562 35,510; 4,905-cell zoom globe 41,520; x1.10242 58,954 MiB, all x 59 levels): on a big card the runner grows into free memory, about 12,000 MiB more at x1.2562, and that growth is taken as fixed. It asks 26,360 / 33,548 / 49,922 MiB for those three meshes; only x1.2562 is measured on a small card"
+            "source": "the card memory the window holds on the SMALLEST card measured, plus a stated margin of 2,000 MiB: x1.2562 x 59 levels, 3 steps, on a 32,607 MiB card of compute capability 12.0 held 19,406 (tangent) to 24,360 MiB (sensitivity), 2026-11-11 (the door receipts' card_peak_mib; the card's peak 24,360). The fixed part is that peak less the per-column-level cost (24,360 - 0.052 x 2,562 x 59 = 16,500). The per-column-level cost is the slope of the free 80 GB card peaks (x1.2562 35,510; 4,905-cell zoom globe 41,520; x1.10242 58,954 MiB, all x 59 levels): on a big card the runner grows into free memory, about 12,000 MiB more at x1.2562, and that growth is taken as fixed. It asks 26,360 / 33,548 / 49,922 MiB for those three meshes; only x1.2562 is measured on a small card"
           },
           "asset_env": {
             "AD_TAPE_UNREAD": "tape_unread"
@@ -3731,7 +3764,7 @@
             "carry_grids": [
               "cell"
             ],
-            "scope": "one storm (the HRRR 2024-05-21 15Z start), one smooth target, one 15-minute window, one card class (RTX PRO 6000, 96 GB). dJ/dtheta and dJ/dqv were compared with the 3 km gradient; the other cell fields are carried by the same map and were not compared; edge and interface fields are not carried. Not shown: storm-scale targets (rain water, low-level wind, vertical velocity, a 30 km circle), a second day, 12 km, any other region, longer windows",
+            "scope": "one storm (the HRRR 2024-05-21 15Z start), one smooth target, one 15-minute window, one card class (96 GB, compute capability 12.0). dJ/dtheta and dJ/dqv were compared with the 3 km gradient; the other cell fields are carried by the same map and were not compared; edge and interface fields are not carried. Not shown: storm-scale targets (rain water, low-level wind, vertical velocity, a 30 km circle), a second day, 12 km, any other region, longer windows",
             "shown": [
               {
                 "what": "mean modified potential temperature (theta_m) over the 150 km circle at 40.6N 91.3W, every level, an 885 s window (59 steps of 15 s on 3 km; 30 of 30 s on 6 km), the HRRR 2024-05-21 15Z start",
@@ -3758,7 +3791,7 @@
                 "starts": [
                   "2024-05-21T15:00:00"
                 ],
-                "evidence": "the 6 km and 3 km gradients of this target on one card (RTX PRO 6000, 96 GB) compared field by field, and the real 3 km cost along the carried 6 km direction against the 3 km direction"
+                "evidence": "the 6 km and 3 km gradients of this target on one card (96 GB, compute capability 12.0) compared field by field, and the real 3 km cost along the carried 6 km direction against the 3 km direction"
               }
             ],
             "plan_start": "2024-05-21T15:00:00"
@@ -3778,7 +3811,7 @@
       "hrrrv5-q12.96.2890.n40.60w91.30": "on this example's storm band (a 60 km circle on the radar's 58 dBZ band at 41.85N 92.92W, 15 steps): rain water (qr, levels 1-20) cannot be checked to 1 per cent on this window: a nudge of 1e-06 of the 1 K bump moves the mean rain by up to 7.6e-08 kg/kg, 13,000 times the gradient's prediction, so every step size is below the forecast's roughness (adjoint-test ends NOT PASSED (UNRESOLVED); read centred, 0.99 to 1.04 of the gradient at steps 0.1 to 0.003); updraft (w, levels 12-30): the bump is inside the bar read centred (0.9995 to 1.005 at steps 1 to 0.3); the steepest descent reads 1.0005 to 1.016 at steps 1 to 0.1, the same with every linear model tried (the cloud route with rain and droplet number following, the live limiter, the boundary layer's exact route), and over a 5-step window 0.992 to 1.0004 at steps 0.3 to 0.03: it is the forecast's own melt-or-freeze switch in one column near the melting level (in the circle's other 55 cells the real change is 0.997 to 1.009 of the gradient's prediction at every step from 0.07 to 1, and that one column adds 0.4 to 1.6 per cent), which no linear model carries and no step size removes; adjoint-test reads it UNRESOLVED. A low-level temperature measure (theta_m, levels 1-10) on the same circle reads 2.2 per cent short on the default route (the boundary layer's held plume and mixing length) and 0.996 to 1.000 of the prediction with --boundary-layer guarded. The transpose passes on both. A map of such a measure shows where and with what sign it responds; its size is not shown to 1 per cent",
       "hrrrv5-q3.96.38278.n40.60w91.30": "on a 66 dBZ cell of this example (a 40 km circle at 39.85N 91.11W, 59 steps) adjoint-test read updraft (w, levels 12-30) FAIL along the steepest descent: 1.008 to 1.023 of the gradient's prediction (1.8e-02 from 1, bar 1e-02); the bump 0.953 to 0.998 (unresolved); a low-level temperature measure (theta_m, levels 1-10) on the same cell also FAILS (finite difference 0.245 against 0.01, the descent 1.022 to 1.025); the transpose passes. Rain water has not been read through the command on this row. A map of such a measure shows where and with what sign it responds; its size is not shown to 1 per cent"
     },
-    "source": "adjoint-test --metric on 0.6.0's release build, 16 Nov 2026: the 12 km updraft and rain and the 3 km updraft on one RTX PRO 6000 Blackwell 96 GB (one reading each); the 12 km rain ladder of both signs on one RTX 5090; the 3 km temperature measure on the same cell on one RTX PRO 6000 Blackwell 96 GB (one reading); the 12 km rain and updraft read again at both signs with a 1e-06 probe and with the number cloud route and the live limiter on one RTX 5090",
+    "source": "adjoint-test --metric on 0.6.0's release build, 16 Nov 2026: the 12 km updraft and rain and the 3 km updraft on one 96 GB card of compute capability 12.0 (one reading each); the 12 km rain ladder of both signs on one 32 GB card of compute capability 12.0; the 3 km temperature measure on the same cell on one 96 GB card of compute capability 12.0 (one reading); the 12 km rain and updraft read again at both signs with a 1e-06 probe and with the number cloud route and the live limiter on one 32 GB card of compute capability 12.0",
     "probe_h": 1e-06,
     "probe_what": "adjoint-test on a storm measure runs the row's step sizes at both signs and a probe step of 1e-06 at both signs: the probe reads the forecast's own roughness (what a one-rounding nudge of the start does to the measure), each step size is read centred, and a step size counts only where that roughness moves its ratio by at most half the bar and its neighbours agree (the steady rule); where none does, the finite-difference and Taylor checks and the direction read UNRESOLVED, not FAIL. The probe's roughness is a lower bound: a larger step flips more of the forecast's switches (on the 12 km updraft over 5 steps the bump's ratio moved 8 per cent at step 0.1 where the probe bound read 0.3 per cent), which is why the steady rule still applies",
     "taylor_h": {
@@ -3791,5 +3824,150 @@
       ]
     },
     "taylor_h_what": "a row's storm ladder (each size run at both signs, beside the probe); a row not named runs its own adjoint-test ladder. On the 12 km example the roughness of a storm measure moves the ratio by more than half the bar below a step of about 0.3, so its ladder keeps three sizes between 1 and 0.3 (1, 0.6, 0.3), the run of three a step size needs to count"
+  },
+  "arch_packs": {
+    "sm_90": {
+      "pinned_in": [
+        "ad-arch-sm90-images-v1.tar.gz"
+      ],
+      "paths": {
+        "latest/aux/bl-closure/cap120.cubin": "sm_90/latest/aux/bl-closure/cap90.cubin",
+        "latest/aux/bl-closure/cap90.cubin": "sm_90/latest/aux/bl-closure/cap90.cubin",
+        "latest/aux/bl-closure/direct120.cubin": "sm_90/latest/aux/bl-closure/direct90.cubin",
+        "latest/aux/bl-closure/direct90.cubin": "sm_90/latest/aux/bl-closure/direct90.cubin",
+        "latest/aux/bl-closure/p3/rel.0.cubin": "sm_90/latest/aux/bl-closure/p3/rel.0.cubin",
+        "latest/aux/bl-closure/p3/rel.1.cubin": "sm_90/latest/aux/bl-closure/p3/rel.1.cubin",
+        "latest/aux/bl-closure/p3/rel.2.cubin": "sm_90/latest/aux/bl-closure/p3/rel.2.cubin",
+        "latest/aux/bl-closure/rel.0.cubin": "sm_90/latest/aux/bl-closure/p3/rel.0.cubin",
+        "latest/aux/bl-closure/rel.1.cubin": "sm_90/latest/aux/bl-closure/p3/rel.1.cubin",
+        "latest/aux/bl-closure/rel.2.cubin": "sm_90/latest/aux/bl-closure/p3/rel.2.cubin",
+        "latest/aux/cloud-gated/c2chain-0xc6-rd3600n100.cubin": "sm_90/latest/aux/cloud-gated/c2chain-0xc6-rd3600n100.cubin",
+        "latest/aux/cloud-gated/split2-0xc6-rd3600n100.cubin": "sm_90/latest/aux/cloud-gated/split2-0xc6-rd3600n100.cubin",
+        "latest/aux/cloud-gated/tlfd-0xc6-rd3600n100.cubin": "sm_90/latest/aux/cloud-gated/tlfd-0xc6-rd3600n100.cubin",
+        "latest/aux/cloud-gated/tlfd64-0xc6-rd3600n100.cubin": "sm_90/latest/aux/cloud-gated/tlfd64-0xc6-rd3600n100.cubin",
+        "latest/aux/cloud-number/c2chain-0x06-rd3600n100-nfr-nfc-ts-dg200.cubin": "sm_90/latest/aux/cloud-number/c2chain-0x06-rd3600n100-nfr-nfc-ts-dg200.cubin",
+        "latest/aux/cloud-number/split2-0x06-rd3600n100-nfr-nfc-ts-dg200.cubin": "sm_90/latest/aux/cloud-number/split2-0x06-rd3600n100-nfr-nfc-ts-dg200.cubin",
+        "latest/aux/cloud-number/tlfd-0x06-rd3600n100-nfr-nfc-ts-dg200.cubin": "sm_90/latest/aux/cloud-number/tlfd-0x06-rd3600n100-nfr-nfc-ts-dg200.cubin",
+        "latest/aux/cloud-number/tlfd64-0x06-rd3600n100-nfr-nfc-ts-dg200.cubin": "sm_90/latest/aux/cloud-number/tlfd64-0x06-rd3600n100-nfr-nfc-ts-dg200.cubin",
+        "latest/aux/rad-step/rsw_taumol.sm_120.cubin": "sm_90/latest/aux/rad-step/rsw_taumol.sm_120.cubin",
+        "latest/aux/rad-step/taumol.sm_120.cubin": "sm_90/latest/aux/rad-step/taumol.sm_120.cubin",
+        "latest/aux/split2-f08.cubin": "sm_90/latest/aux/split2-f08.cubin",
+        "latest/aux/split2.cubin": "sm_90/latest/aux/split2.cubin",
+        "latest/aux/tempo_ad_serial_sm120.cubin": "sm_90/latest/aux/tempo_ad_serial_sm120.cubin",
+        "latest/bundle/gen-B9/": "sm_90/latest/bundle/gen-B9/",
+        "latest/img/c2chain_120.cubin": "sm_90/latest/img/c2chain_120.cubin",
+        "latest/img/ti2.tlf.cubin": "sm_90/latest/img/ti2.tlf.cubin",
+        "latest/img/tlfd-fp32.cubin": "sm_90/latest/img/tlfd-fp32.cubin",
+        "latest/kset/storm-bs5-lean2-astra2-dyn6/": "sm_90/latest/kset/storm-bs5-lean2-astra2-dyn6/",
+        "latest/kset/storm-bs5-lean2-astra2-dynE5-sp74-ddr/cubins": "sm_90/latest/kset/storm-bs5-lean2-astra2-dyn6/cubins",
+        "latest/kset/storm-bs5-lean2-astra2-dynE5-sp74-ddr/kernels.json": "sm_90/latest/kset/storm-bs5-lean2-astra2-dyn6/kernels.json",
+        "latest/kset/storm-bs5-lean2-astra2-dynE5-sp74/cubins": "sm_90/latest/kset/storm-bs5-lean2-astra2-dyn6/cubins",
+        "latest/kset/storm-bs5-lean2-astra2-dynE5-sp74/kernels.json": "sm_90/latest/kset/storm-bs5-lean2-astra2-dyn6/kernels.json",
+        "rows/hrrrv5-any/bundle-params/": "sm_90/rows/hrrrv5-any/bundle-params/"
+      },
+      "proven": {
+        "hrrrv5-q3.96.38278.n40.60w91.30": {
+          "card": "one 140 GB card of compute capability 9.0",
+          "doors": {
+            "adjoint-test": "PASS on a plan recorded on such a card (1 step: whole-state dot -0.02 roundings against a bar of 4, card peak 110,292 MiB, 386 s; 2 steps: whole-state dot -0.12 roundings against a bar of 4, card peak 117,766 MiB, 517 s; 15 steps: whole-state dot -0.62 roundings against a bar of 4, card peak 125,482 MiB, 1577 s)",
+            "tangent": "PASS on a plan recorded on such a card (1 step: whole-state dot -0.02 roundings against a bar of 4, card peak 72,150 MiB, 77 s; 2 steps: whole-state dot -0.12 roundings against a bar of 4, card peak 117,766 MiB, 234 s; 15 steps: whole-state dot -0.62 roundings against a bar of 4, card peak 125,482 MiB, 752 s)",
+            "sensitivity": "PASS on a plan recorded on such a card (1 step: whole-state dot -0.02 roundings against a bar of 4, card peak 85,386 MiB, 201 s; 2 steps: whole-state dot -0.12 roundings against a bar of 4, card peak 92,880 MiB, 237 s; 15 steps: whole-state dot -0.62 roundings against a bar of 4, card peak 102,028 MiB, 823 s)",
+            "param-grad": "PASS on a plan recorded on such a card (1 step: whole-state dot +0.01 roundings against a bar of 4, card peak 118,252 MiB, 165 s; 2 steps: whole-state dot +3.08 roundings against a bar of 4, card peak 118,274 MiB, 216 s)"
+          },
+          "steps_max": {
+            "adjoint-test": 15,
+            "tangent": 15,
+            "sensitivity": 15,
+            "param-grad": 2
+          },
+          "steps_why": {
+            "adjoint-test": "windows of 1, 2 and 15 steps were run on such a card; a longer one was not",
+            "tangent": "windows of 1, 2 and 15 steps were run on such a card; a longer one was not",
+            "sensitivity": "windows of 1, 2 and 15 steps were run on such a card; a longer one was not",
+            "param-grad": "windows of 1 and 2 steps were run on such a card; a longer one was not"
+          },
+          "card_peak_mib": {
+            "adjoint-test": {
+              "1": 129568,
+              "2": 136300,
+              "15": 141818
+            },
+            "tangent": {
+              "1": 129568,
+              "2": 136300,
+              "15": 125482
+            },
+            "sensitivity": {
+              "1": 85386,
+              "2": 93874,
+              "15": 103964
+            },
+            "param-grad": {
+              "1": 118252,
+              "2": 118274
+            }
+          }
+        }
+      },
+      "image_names": {
+        "p7/rsw_taumol.sm_120.cubin": "p7/rsw_taumol.sm_90.cubin",
+        "p7/taumol.sm_120.cubin": "p7/taumol.sm_90.cubin"
+      },
+      "stand_ins": [
+        {
+          "path": "sm_90/latest/kset/storm-bs5-lean2-astra2-dyn6/cubins/moist_edge_coefficients_v841_f32.fatbin",
+          "for": "33c3d88af6979adcd31869a9c5d3ef5b6a83725e9269913fb74119c3b4879025",
+          "is": "04447a362732a9ee79f38ac09372964214e3333508dd22f82c9b1bbdd74bb719",
+          "twin": "latest/kset/b10-kset-d12/cubins/moist_edge_coefficients_v841_f32.fatbin",
+          "why": "the first 9.0 build took the b10-kset-d12 set's image of this row; a second set built with the row's own image read the same tangent and sensitivity results over 1 and 2 steps to every printed digit"
+        },
+        {
+          "path": "sm_90/latest/kset/storm-bs5-lean2-astra2-dyn6/cubins/split_flux_add_v841_f32.fatbin",
+          "for": "b2f1d43fb97040885af02c0d81eed6db7470b2b96feac563287668e751403a7a",
+          "is": "03d5412245ac2ce3d037174425ca5cb75f3761676c9dac4224b4524e9fdffca5",
+          "twin": "latest/kset/storm-rev4/cubins/split_flux_add_v841_f32.fatbin",
+          "why": "the set's record of this row (dyn_kset): same entries, signature, launch and spec as the base row, every output word equal to the base image on the real 3 km mesh; the rewrite ships as sm_120 machine code only"
+        },
+        {
+          "path": "sm_90/latest/kset/storm-bs5-lean2-astra2-dyn6/cubins/transport_edge_values_mono_v841.fatbin",
+          "for": "5935d64b03a4531b8ad429b002de4f4639e4ce21d49bc346d27ef6c50516de37",
+          "is": "1b95edc1c598cf8a7600e7b4af9471f59df3932e8ca8993a7b56ad4c95d602a3",
+          "twin": "latest/kset/storm-rev4/cubins/transport_edge_values_mono_v841.fatbin",
+          "why": "the set's record of this row (rowset_join): the row is the base row's image joined for one launch; the joined image ships without PTX and its source is not kept"
+        },
+        {
+          "path": "sm_90/latest/kset/storm-bs5-lean2-astra2-dyn6/cubins/transport_edge_values_regional_v841.fatbin",
+          "for": "eaeb7b173aec62f3da1822e349d4c86d7bc04f6bb7cd44fa07d37c0217ff15b9",
+          "is": "aaaa85e03d3f95c8a8fcf19ad36e198faa66d305120b4e6a187bd6a4b7126cc2",
+          "twin": "latest/kset/storm-rev4/cubins/transport_edge_values_regional_v841.fatbin",
+          "why": "the set's record of this row names this image as the row's own (fatbin_sha256); the shipped one is a later rewrite of it (dyn_kset: every output word equal to the image it replaced), which ships as sm_120 machine code only"
+        },
+        {
+          "path": "sm_90/latest/kset/storm-bs5-lean2-astra2-dyn6/cubins/transport_vertical_flux.fatbin",
+          "for": "01654fd062e7bfdce7a04df4713929661756e35380479f30b036297a2b133b5d",
+          "is": "837c2b2466ae952599ecc8bb5ec89f469b470aa886dbf669d9b586868c4c3856",
+          "twin": "latest/kset/storm-rev4/cubins/transport_vertical_flux.fatbin",
+          "why": "the set's record of this row (dyn_kset): same entries, signature, launch and spec as the base row, every output word equal to the base image on the real 3 km mesh; the rewrite ships as sm_120 machine code only"
+        }
+      ],
+      "pins": {
+        "058f8a52e8efd3263fcc743e1e6ff0677651a2e4780715bd9bbef2b30f2d161d": "a0357f59b649f95fa962c96d98c4d1c96113cf8e3b52da0e503b89284c9063f1",
+        "2b80d55bd75280612078a7a5526afa7d738e76f42e1c19040e46c0ed5088e515": "a563dff7814ec1dd3326a0d1b8be538829a40ff7da94e6c23506deff15604c01",
+        "34bc34bf6e05aca1797efefb95539dac5e1fa7b86f4d0ed718219198a5f72042": "aa16a20985fc8f40ed03057cc1429fa276df235ad998bdaf59368ff8ab9e90b2",
+        "40c3988a9ebe518feece79cb6b1a0f7d77380ade7262b04dbfd64211ea00c3e4": "e09d7d88d484b34105d5feb51ca250cf822aa5f9152d76367958487f4ab69105",
+        "44227e04d040dcae468f307f61e2fbfa371f16f8139a83ff01090a797c8cc86c": "e8aebd1b3f5b9d45018df045c408174420f377e2d55c2b592faf54f8527e85e0",
+        "4d08a863ce3ce18cbc6fe87e3ae7c3bb181b04e3eac65251342cd63d0934aaa7": "8edc8f6e7c1c24bf57df214274ab360c10d23340be71394a28c4059e4fef8c12",
+        "4d1d5f3d14baa4f72b0bd805bbf5b9bc1e420ed75d5315d038201db2891618a7": "c416bfa2b00ab1258a6832336b371c617150aded84ddc5e4cc7bfff91903a0d4",
+        "6c04f8127a940c1088471a4ad32222e3f36d6e7e3212cfc9774b3c73612d1cd0": "31486ebd6a1e1816190dc5c362838752b756dd8b001b8218e69f7b315a1d212d",
+        "6d22a804ad93c38a0a769f873245b8209a1ba9ef78066e9d7b8ff2431be8b8fa": "e6ec02917db3af4ffee72e34526b1c69f2264a7307772b98e8e9c96d87fb1a22",
+        "6fb6043551d41db2b1f64882d4bb5818227797325fb960aa98923a84941a7265": "b02b8405c9b8dfeb0a0245125d3a01c955d165e0d5bd3a8b2d76f1f12228c1c3",
+        "9f7f018c3901d3033647183442ab6d98ca7002431ffe665957d4a0fe927afa88": "2b943503d178b8e9fd881d77895b613c838e342098925e97fe4a4d57c96bbcf9",
+        "bf6f507fff5b241938633ca09a77a9817bbd2b6e3465bc8d410c3f29df896063": "74be77f370fa279c238c95a4229c338c7b812633a061d2337e3202d57fef5462",
+        "c96d5e60cee0a0baf6b1651dd71701dea0b2c02ff6c563bf4105a57f3b55b617": "e2f96f1a150355d46767d435ba4ed6df590b252cbc7f2766d923e613b852bcd3",
+        "d7b12c3802a32446f307a07a16c58d3c36bcd52ee72f198269016974201d4574": "ab10b98fe1dbd3a796a1ed72fcd90ab9ae066cd7f2d9c42f4993c9d2c004e8cf",
+        "e183c5a708b12d61ddda08cb7d43bd34898f7ceed24aa7ddbafba08df6dc1ccd": "2fdbc2c2dcb9d04dc1c3928f34458bad0bf8425015447283fb3d8b6a7dbadd26",
+        "e1d67c6a5bfc399164f586f333a0a70d60f7123b472089d5110b8cf02746fc1e": "bac6625d6ab331b8035d40a31fd7c467ce62a75ee43460b666deef2c48a02a60"
+      }
+    }
   }
 }

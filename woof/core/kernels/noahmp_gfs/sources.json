@@ -1,0 +1,14 @@
+{
+ "repository": "https://github.com/ufs-community/ccpp-physics",
+ "commit": "8b1a00854f8355ce8860c5081c7e1e3bd5370834",
+ "licence": "Apache-2.0 (repository LICENSE: Copyright 2017, NOAA, UCAR/NCAR CU/CIRES)",
+ "files": {
+  "physics/SFC_Models/Land/Noahmp/noahmpdrv.F90": "029fcf654c53ab9f3d6306c1ad88e6ba5c23e1bbb7fc41b97d67ff15de38708b",
+  "physics/SFC_Models/Land/Noahmp/module_sf_noahmplsm.F90": "8f13809d749cbca9f3ffcdf857aa6c48723cf7bb2d32dc1f47fb8c95b986e6ec",
+  "physics/SFC_Models/Land/Noahmp/module_sf_noahmp_glacier.F90": "20cc03909a11c0a804a0b21ad70ab47501a4b36ebd8b525e17afe095494b8cbc",
+  "physics/SFC_Models/Land/Noahmp/noahmp_tables.f90": "c9e3e3ce1a505bdf1376f6fa4b17a723d6c870efe0dd10f044c2a21ec57dc35f",
+  "physics/SFC_Models/Land/Noahmp/noahmptable.tbl": "e00d7df6716da98db8ff0b5e7ba16fa3a9b88e32cd04adfd283902381b96d107",
+  "physics/SFC_Layer/UFS/sfc_diff.f": "99ef7412c2eac86d7131070fa0c84513f158fbcf5bd5d73829b736b872096bbc"
+ },
+ "not_used": "NCAR/noahmp (Noah-MP v5, UCAR licence) is not part of this pin and was not read"
+}

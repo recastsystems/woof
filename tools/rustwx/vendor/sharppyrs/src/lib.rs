@@ -23,6 +23,7 @@ pub mod barbs;
 pub mod derived;
 pub mod diagnostic_table;
 pub mod extras;
+pub(crate) mod labels;
 pub mod panels;
 pub mod profile;
 pub mod skewt;
@@ -49,7 +50,7 @@ pub const FONT_FAMILY: &str = "SpaceGrotesk";
 pub const FONT_FAMILY_BOLD: &str = "SpaceGrotesk-Bold";
 
 /// Add the bundled Space Grotesk fonts (OFL licensed) to an existing
-/// [`egui::FontDefinitions`]: use this when your app builds its own font set
+/// [`egui::FontDefinitions`] — use this when your app builds its own font set
 /// (call it before your own `ctx.set_fonts`).
 pub fn add_fonts(fonts: &mut egui::FontDefinitions) {
     fonts.font_data.insert(

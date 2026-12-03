@@ -1,0 +1,41 @@
+{
+  "source": "gpuwm/core/kernels/coriolis_map.cu",
+  "source_sha256": "505e5ce3a03a28482fc4d520dd60b82682e290885c1ffeb1920b87b1b18fb67e",
+  "scalar_type": "real",
+  "kernels": [
+    {
+      "name": "coriolis_curvature",
+      "tl_name": "coriolis_curvature_tl",
+      "ad_name": "coriolis_curvature_ad",
+      "args": [
+        {"name": "ru", "type": "real", "role": "in", "array_id": 0},
+        {"name": "rv", "type": "real", "role": "in", "array_id": 1},
+        {"name": "u", "type": "real", "role": "in", "array_id": 2},
+        {"name": "v", "type": "real", "role": "in", "array_id": 3},
+        {"name": "w", "type": "real", "role": "in", "array_id": 4},
+        {"name": "mut", "type": "real", "role": "in", "array_id": 5},
+        {"name": "msft", "type": "real", "role": "in", "array_id": 6},
+        {"name": "msfu", "type": "real", "role": "in", "array_id": 7},
+        {"name": "msfv", "type": "real", "role": "in", "array_id": 8},
+        {"name": "f", "type": "real", "role": "in", "array_id": 9},
+        {"name": "e", "type": "real", "role": "in", "array_id": 10},
+        {"name": "sina", "type": "real", "role": "in", "array_id": 11},
+        {"name": "cosa", "type": "real", "role": "in", "array_id": 12},
+        {"name": "c1f", "type": "real", "role": "in", "array_id": 13},
+        {"name": "c2f", "type": "real", "role": "in", "array_id": 14},
+        {"name": "fzm", "type": "real", "role": "in", "array_id": 15},
+        {"name": "fzp", "type": "real", "role": "in", "array_id": 16},
+        {"name": "rdx", "type": "real", "role": "passive_scalar"},
+        {"name": "rdy", "type": "real", "role": "passive_scalar"},
+        {"name": "ru_t", "type": "real", "role": "inout", "array_id": 17},
+        {"name": "rv_t", "type": "real", "role": "inout", "array_id": 18},
+        {"name": "rw_t", "type": "real", "role": "inout", "array_id": 19},
+        {"name": "boundary_x", "type": "int", "role": "passive_scalar"},
+        {"name": "boundary_y", "type": "int", "role": "passive_scalar"},
+        {"name": "nz", "type": "int", "role": "passive_scalar"},
+        {"name": "ny", "type": "int", "role": "passive_scalar"},
+        {"name": "nx", "type": "int", "role": "passive_scalar"}
+      ]
+    }
+  ]
+}

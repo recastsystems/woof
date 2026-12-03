@@ -245,6 +245,32 @@ class _Shared:
         self.close_fd()
 
 
+
+def fields_released_after_fence() -> bool:
+    """Whether a rank process's halo transport forgets a round's fields once its consumer fence is queued.
+
+    ``WOOF_HEX_HALO_FIELD_RELEASE``: ``fence`` (the default, as on the thread executor's transport) or ``completion``
+    / ``step`` (the fields stay referenced until the round's unpack event has completed and a later round retires it).
+
+    Why this is safe: a rank process runs its whole forecast on one compute stream (process_ranks_v842), so every
+    field it exchanges was allocated on that stream, and CuPy returns a freed block to the arena of the stream that
+    allocated it.  The pack reads the field on that stream before the fence, and the fence makes every later kernel
+    on that stream wait for the unpack, so a block freed after the fence is reused only by work the unpack precedes.
+    Dropping the reference changes no word of the forecast.
+
+    THE BREAKAGE THIS PREVENTS (24 km x1.1024002 on two 96 GB cards, mesoscale_reference, 26 Nov 2026, allocation
+    census): the retained rounds kept every field a step handed to a halo round -- each RK stage's transported
+    scalar block, each recovered candidate, every acoustic substep's temporaries -- referenced until a later round
+    found its unpack event done, and no round runs during the physics, so at the microphysics a rank held 22.5 GB of
+    dead step temporaries (43,000 bytes a local column) that a one-card run frees as it goes.  That is why a rank
+    held about 1.5 times per column what one card holds (146,400 against 96,300 bytes).
+    """
+
+    value = os.environ.get("WOOF_HEX_HALO_FIELD_RELEASE", "fence")
+    if value not in ("fence", "completion", "step"):
+        raise ValueError("WOOF_HEX_HALO_FIELD_RELEASE must be fence, completion or step")
+    return value == "fence"
+
 class ProcessHaloTransport(SameHostTransport):
     """This rank's end of the halo rounds; the other ranks run their own ends in their own processes.
 
@@ -275,7 +301,8 @@ class ProcessHaloTransport(SameHostTransport):
         self.descriptor_cache_size = int(os.environ.get("WOOF_HEX_HALO_DESCRIPTOR_CACHE", "4096"))
         self.stage_same_device = False
         self.field_halo_indices = dict(field_halo_indices or {})
-        self.release_fields_after_fence = False
+        # A rank drops its fields once its consumer fence is queued (fields_released_after_fence).
+        self.release_fields_after_fence = fields_released_after_fence()
         self.release_fields_on_retire = True
         if not self.tables or len(self.tables) != len(self.devices) or not 0 <= self.rank < len(self.tables):
             raise SameHostTransportError("one table and one device are required for every rank")
@@ -568,8 +595,9 @@ class ProcessHaloTransport(SameHostTransport):
                     wait_end = xp.cuda.Event()
                     wait_end.record(stream)
                     timing = (str(tag).split(":", 1)[0], receive_start, unpacked, wait_start, wait_end)
-                # Fields and descriptors stay referenced until the unpack has run on the card.
-                self._retained.append((unpacked, owners, fields, timing))
+                # Descriptors stay referenced until the unpack has run on the card; the fields only when the fence
+                # does not order their reuse (fields_released_after_fence).
+                self._retained.append((unpacked, owners, () if self.release_fields_after_fence else fields, timing))
                 with self._stats_lock:
                     self.stats["rounds"] += 1
                     self.stats["bytes"] += sent

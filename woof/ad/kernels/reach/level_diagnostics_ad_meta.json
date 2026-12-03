@@ -1,0 +1,42 @@
+{
+  "source": "gpuwm/core/kernels/level_diagnostics.cu",
+  "source_sha256": "b4a56afe2f6c4cec7066f267bec51fced33dacb411060e5f1d6a1d3aa8bce3f7",
+  "scalar_type": "float",
+  "kernels": [
+    {
+      "name": "level_initial_pressure",
+      "tl_name": "level_initial_pressure_tl",
+      "ad_name": "level_initial_pressure_ad",
+      "args": [
+        {"name": "p", "type": "float", "role": "in", "array_id": 0},
+        {"name": "pb", "type": "float", "role": "in", "array_id": 1},
+        {"name": "ht", "type": "float", "role": "in", "array_id": 2},
+        {"name": "c3f", "type": "float", "role": "in", "array_id": 3},
+        {"name": "c4f", "type": "float", "role": "in", "array_id": 4},
+        {"name": "pw", "type": "float", "role": "inout", "array_id": 5},
+        {"name": "bounds", "type": "float", "role": "out"},
+        {"name": "p00", "type": "float", "role": "passive_scalar"},
+        {"name": "t00", "type": "float", "role": "passive_scalar"},
+        {"name": "a", "type": "float", "role": "passive_scalar"},
+        {"name": "ptop", "type": "float", "role": "passive_scalar"},
+        {"name": "nz", "type": "int", "role": "passive_scalar"},
+        {"name": "n", "type": "int", "role": "passive_scalar"},
+        {"name": "pb3", "type": "int", "role": "passive_scalar"}
+      ]
+    },
+    {
+      "name": "level_capture_pressure",
+      "tl_name": "level_capture_pressure_tl",
+      "ad_name": "level_capture_pressure_ad",
+      "args": [
+        {"name": "p", "type": "float", "role": "in", "array_id": 0},
+        {"name": "pw", "type": "float", "role": "in", "array_id": 1},
+        {"name": "held_p", "type": "float", "role": "out"},
+        {"name": "held_pw", "type": "float", "role": "out"},
+        {"name": "bounds", "type": "float", "role": "out"},
+        {"name": "nz", "type": "int", "role": "passive_scalar"},
+        {"name": "n", "type": "int", "role": "passive_scalar"}
+      ]
+    }
+  ]
+}

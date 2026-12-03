@@ -178,7 +178,10 @@ _DAY = re.compile(r"^(\d{4})-(\d{2})-(\d{2})(?:[T_ ]|$)")
 #: -- ten of the twenty-four cycle hours, GFS 00Z and 06Z among them.  A
 #: parser that demanded two digits returned None for all of them, and
 #: every frame of those runs was left flat under a front door printing
-#: ``layout nested``.
+#: ``layout nested``.  The DELIVERED name writes the hour in two digits
+#: (:func:`padded_cycle_hour`, at ``woof.render._rebrand_engine_output``),
+#: so the one-digit form is read here for the engine's own names and for
+#: trees rendered before 3.0.8.
 #:
 #: The LEAD is THREE OR MORE digits, for the same reason the episode
 #: segment above is: three is the ZERO-PADDING WIDTH the engine formats
@@ -209,6 +212,24 @@ _ENGINE_NAME = re.compile(rf"^{_HEAD}_(?P<tail>.+)$")
 #: at all.  Spelled from the same ``_HEAD`` fragment as ``_ENGINE_NAME``
 #: so the two cannot drift into disagreeing about what a frame is.
 _DELIVERED_NAME = re.compile(rf"^{_HEAD}(?P<rest>.*)$")
+
+
+def padded_cycle_hour(name: str) -> str:
+    """``name`` with a one-digit cycle hour written in two (``_3z_`` -> ``_03z_``).
+
+    The engine formats the cycle hour with a plain ``{}``, so a 03Z run's
+    maps were ``arwen_wrf_20261128_3z_f003.png`` beside a 12Z run's
+    ``..._12z_...``: they sort out of cycle order and read as a different
+    grammar (3.0.8 usability round).  The product's name pads it, at the
+    one seam every engine-written picture passes through.  A name the
+    grammar does not read, or one already in two digits, is unchanged.
+    """
+
+    match = _DELIVERED_NAME.match(name)
+    if match is None or len(match.group("cycle")) != 1:
+        return name
+    start = match.start("cycle")
+    return name[:start] + "0" + name[start:]
 
 #: A domain slug at the head of that tail: ``d02-3km``, ``d05-111m``, a
 #: bare ``d02``, or the anonymous ``native_grid``.  The same three

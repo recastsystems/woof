@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import re
 import tomllib
 
 import numpy as np
@@ -186,6 +187,57 @@ def test_measured_low_free_memory_never_shrinks_the_requested_polygon(
     assert {path: path.read_bytes() for path in tmp_path.iterdir()
             if path.is_file()} == prior_files
     assert polygon.read_bytes() == original_polygon
+
+
+def test_a_polygon_refused_for_its_suite_names_a_lighter_suite_that_fits(
+        tmp_path, monkeypatch, capsys):
+    """The suite is a lever on the polygon road, as on the point fit's.
+
+    The footprint is fixed, so a lighter suite is often the one thing left
+    to change.  The HRRR route's suite at this 3 km footprint does not fit
+    9 GiB free on a 32 GiB card (at 10 GiB it fits since the suite's memory
+    cut of perf/308-hrrr-suite-memory; it needed 9.59 GiB against 9.50
+    before); the refusal
+    used to name only the buffer, the levels, the spacing and the card.
+    It now names the shipped suites priced at this layout inside this
+    budget -- never applying one -- and the first one named is accepted.
+    """
+    from woof import domain_wizard
+    from woof.hrrr_route_inputs import ROUTE_DEFAULT_PHYSICS_PROFILE
+
+    polygon = _write(tmp_path / "requested.geojson", {
+        "type": "Polygon", "coordinates": [
+            _ring(-101.0, 32.0, -93.0, 39.0)]})
+    probe = {"total_bytes": 32 * domain_wizard.GIB,
+             "free_bytes": 9 * domain_wizard.GIB, "profile": None}
+    monkeypatch.setattr(domain_wizard, "device_memory_probe_subprocess",
+                        lambda: dict(probe))
+    command = [
+        "domain", "--polygon", str(polygon), "--buffer-km", "50",
+        "--root-dx", "3", "--source", "gfs", "--cycle", "2000-01-01T00",
+        "--hours", "3",
+    ]
+    refused = tmp_path / "refused.toml"
+    assert cli_main([*command, "--physics-profile",
+                     ROUTE_DEFAULT_PHYSICS_PROFILE,
+                     "--out", str(refused)]) == 2
+    err = capsys.readouterr().err
+    assert "polygon plus the requested per-level buffers requires" in err
+    named = re.search(r"name a lighter --physics-profile \(([^)]+)\)", err)
+    assert named is not None, err
+    assert ROUTE_DEFAULT_PHYSICS_PROFILE not in named.group(1)
+    assert not refused.exists()
+
+    # The advice is true: the first suite named is accepted on the same
+    # footprint, grid and card.
+    accepted = tmp_path / "accepted.toml"
+    first = named.group(1).split(", ")[0]
+    assert cli_main([*command, "--physics-profile", first,
+                     "--out", str(accepted)]) == 0
+    experiment = load_experiment(accepted)
+    verify_polygon_containment(
+        experiment, load_polygon_footprint(polygon), (50.0,))
+    assert experiment.root.run.dx == 3000.0
 
 
 def test_polygon_input_is_local_and_buffer_count_matches_levels(

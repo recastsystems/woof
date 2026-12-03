@@ -1,0 +1,40 @@
+{
+  "source": "gpuwm/core/kernels/global_ideal_init.cu",
+  "source_sha256": "933aaed6956cd7b73b0bf17ef984ea1d0ddfa7b285e16d271dc5ae4264ce1d9a",
+  "scalar_type": "float",
+  "kernels": [
+    {
+      "name": "hs_init_coord",
+      "tl_name": "hs_init_coord_tl",
+      "ad_name": "hs_init_coord_ad",
+      "args": [
+        {"name": "nx", "type": "int", "role": "passive_scalar"},
+        {"name": "ny", "type": "int", "role": "passive_scalar"},
+        {"name": "nz", "type": "int", "role": "passive_scalar"},
+        {"name": "hybrid", "type": "int", "role": "passive_scalar"},
+        {"name": "c", "type": "float", "role": "in", "array_id": 0},
+        {"name": "s", "type": "float", "role": "out"},
+        {"name": "z", "type": "float", "role": "out"}
+      ]
+    },
+    {
+      "name": "hs_init_geography",
+      "tl_name": "hs_init_geography_tl",
+      "ad_name": "hs_init_geography_ad",
+      "args": [
+        {"name": "nx", "type": "int", "role": "passive_scalar"},
+        {"name": "ny", "type": "int", "role": "passive_scalar"},
+        {"name": "c", "type": "float", "role": "in", "array_id": 0},
+        {"name": "lat", "type": "float", "role": "out"},
+        {"name": "lon", "type": "float", "role": "out"},
+        {"name": "tx", "type": "float", "role": "out"},
+        {"name": "ty", "type": "float", "role": "out"},
+        {"name": "f", "type": "float", "role": "out"},
+        {"name": "e", "type": "float", "role": "out"},
+        {"name": "vx", "type": "float", "role": "out"},
+        {"name": "vy", "type": "float", "role": "out"},
+        {"name": "vinv", "type": "float", "role": "out"}
+      ]
+    }
+  ]
+}

@@ -25,7 +25,13 @@ from woof.verify_exact.replay import WRF_461_REFERENCE_GENERATIONS
 
 WRF_461 = {"solar_generation": "wrf_461", "ysu_version": "wrf_461",
            "urban_water_balance": "wrf_471", "noahmp_snow_age": "wrf_461",
-           "cu_gf_version": "wrf_461"}
+           "cu_gf_version": "wrf_461",
+           # The WRF 4.8.0 ports added these generations, each pinned
+           # below 4.8: Shin-Hong (b91254f8cf), NTU and UDM (a5586e689d),
+           # KIM GWDO and the Fitch wind farm (af43214ceb).
+           "shinhong_version": "wrf_461", "ntu_version": "wrf_471",
+           "udm_version": "wrf_471", "gwdo_version": "wrf_471",
+           "windfarm_fitch_version": "wrf_471"}
 
 
 @pytest.mark.parametrize("version, expected", [

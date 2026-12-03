@@ -82,6 +82,19 @@ A local wheel build takes them from a directory instead:
 WOOF_HEX_ENGINE_BRIDGES=out/ tools/build_manylinux_artifacts.sh /path/to/engine dist-out/
 ```
 
+The renderer recipe (`tools/build_s2s_diagnostics.sh`) also builds `rw_mpas_columns` (the level planes' column
+companion) and `rw_hexpath` (the cells a cross section crosses) from its patched source, and the converter recipe
+(`tools/build_chemistry_converter.sh`) builds `rw_mpas_keepplan` (a store's start-up) and `rw_mpas_levels` (the
+native model levels) beside the converter. `setup.py` checks each against its recipe's receipt and bundles it in
+`woof/hex/libexec`, where `woof.hex.engines` finds it (`LEVELS`, `COLUMNS`, `HEXPATH`).
+
+The globe store writer, `rw_mpas_store`, its container tool, `rw_store_mesh`, and its preview writer,
+`rw_store_preview` (`woof hex globe-store`, `--previews`), are built by `tools/build_store_writer.sh` from their own
+engine revision (their rows' `gpuwm_source_rev` in `source_prebuilts.files`, as `rw_sfc_series` has its own), with no
+patch: the one change, made in a private copy for `rw_mpas_store` only, leaves the built-in theme tables' title text
+out, which the writer never draws. `setup.py` checks all three against that recipe's receipt and bundles them in
+`woof/hex/libexec` (`woof.hex.engines` `STORE_WRITER`, `STORE_MESH`, `STORE_PREVIEW`).
+
 A build with neither `WOOF_HEX_ENGINE_BRIDGES` nor a woof source that carries
 every bridge (`GPUWM_HEX_ENGINE_SOURCE`) bundles nothing. It says so. The
 doors then look further down the ladder, and refuse by name if they find

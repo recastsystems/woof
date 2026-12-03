@@ -1,4 +1,4 @@
-//! `rw_asos`: ArWen's surface-observation front door.
+//! `rw_asos` — ArWen's surface-observation front door.
 //!
 //! ASOS/AWOS routine and special METARs from the Iowa Environmental Mesonet
 //! archive, frozen into a hash-pinned station table and a report set in

@@ -524,9 +524,9 @@ fn encode_grid_template_0(grid: &GridDefinition) -> Result<Vec<u8>, String> {
     // Octets 43-46: subdivisions of basic angle (0 = use 10^6)
     sec.extend_from_slice(&0u32.to_be_bytes());
 
-    // Octets 47-50: La1 (latitude of first grid point), signed, microdegrees
+    // Octets 47-50: La1 (latitude of first grid point) — signed, microdegrees
     sec.extend_from_slice(&encode_signed_u32(grid.lat1, 1_000_000.0));
-    // Octets 51-54: Lo1 (longitude of first grid point), signed, microdegrees
+    // Octets 51-54: Lo1 (longitude of first grid point) — signed, microdegrees
     sec.extend_from_slice(&encode_longitude(grid.lon1));
     // Octet 55: resolution and component flags
     sec.push(0x30); // bit 3+4 set: i and j direction increments given
@@ -534,9 +534,9 @@ fn encode_grid_template_0(grid: &GridDefinition) -> Result<Vec<u8>, String> {
     sec.extend_from_slice(&encode_signed_u32(grid.lat2, 1_000_000.0));
     // Octets 60-63: Lo2 (longitude of last grid point)
     sec.extend_from_slice(&encode_longitude(grid.lon2));
-    // Octets 64-67: Di (i direction increment), unsigned microdegrees
+    // Octets 64-67: Di (i direction increment) — unsigned microdegrees
     sec.extend_from_slice(&((grid.dx * 1_000_000.0).round() as u32).to_be_bytes());
-    // Octets 68-71: Dj (j direction increment), unsigned microdegrees
+    // Octets 68-71: Dj (j direction increment) — unsigned microdegrees
     sec.extend_from_slice(&((grid.dy * 1_000_000.0).round() as u32).to_be_bytes());
     // Octet 72: scanning mode
     sec.push(grid.scan_mode);
@@ -595,7 +595,7 @@ fn encode_grid_template_30(grid: &GridDefinition) -> Result<Vec<u8>, String> {
     // Octet 47: resolution and component flags
     sec.push(0x30);
 
-    // Octets 48-51: LaD (latitude where Dx/Dy are specified), for Lambert this
+    // Octets 48-51: LaD (latitude where Dx/Dy are specified) — for Lambert this
     // is sometimes set to latin1. Use latin1 if lad is 0.
     let lad = if grid.lad != 0.0 {
         grid.lad
@@ -1089,7 +1089,7 @@ fn encode_section5_simple(
 fn encode_section6(bitmap: &Option<Vec<bool>>, total_points: usize) -> Vec<u8> {
     match bitmap {
         None => {
-            // No bitmap, indicator = 255
+            // No bitmap — indicator = 255
             let section_len: u32 = 6;
             let mut sec = Vec::with_capacity(section_len as usize);
             sec.extend_from_slice(&section_len.to_be_bytes());
@@ -1098,7 +1098,7 @@ fn encode_section6(bitmap: &Option<Vec<bool>>, total_points: usize) -> Vec<u8> {
             sec
         }
         Some(bm) => {
-            // Bitmap present, indicator = 0
+            // Bitmap present — indicator = 0
             // Pack bits: 1 byte per 8 grid points, MSB first
             let bitmap_bytes = (total_points + 7) / 8;
             let section_len = 6 + bitmap_bytes as u32;

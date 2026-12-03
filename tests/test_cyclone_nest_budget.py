@@ -25,6 +25,20 @@ POINT = (18., -65.)
 CARD = dw.SizingBudget(16.0, int(9.0 * dw.GIB), None, "fixture", measured=False)
 
 
+#: The floor's price at this tree, which the readings below were taken at:
+#: 6,003,280,430 B, up from 5,254,488,212 at 2.9.2.  The moves, read off the
+#: floor's forecast estimate at 5fb15df1c7 against this tree: the
+#: non-pool term +593 MB (the HAILCAST kernel's 7,392 B local frame,
+#: HAILCAST being on by default at dx <= 4 km since f9695edc63, is now the
+#: widest frame on the 3 km nest) and the scratch arena +147 MB (the
+#: Morrison workspace, the NWP and HAILCAST maxima, the UH bands).
+#: 5,450,322,619 B since fix/308-memory-leftovers: HAILCAST's seven level
+#: arrays left its frame for a (7, nz, 32,768) FP32 workspace slot, so the
+#: 3 km nest's widest frame is Morrison's again (-593 MB of backing store,
+#: +45 MB of workspace).  Every band below was read again at this price.
+FLOOR_PRICE_READ_AT = 5_450_322_619
+
+
 def priced(dims, sizing=CARD):
     """The peak envelope and the budget this tree is admitted against."""
     _text, exp = tc.configuration_text(cycle=CYCLE, point=POINT, hours=3,
@@ -99,8 +113,10 @@ def test_a_resized_nest_moves_only_the_bounds_the_size_derives():
 
 
 def test_a_budget_chooses_the_largest_rung_that_fits_with_the_admission_margin():
+    # 6.2 GiB grows the nest past the preset (to 48 parent cells at the
+    # 6,003,280,430 B floor price; 5.5 GiB did until the floor priced that).
     plan = tc.plan_cyclone(cycle=CYCLE, point=POINT, sizing=CARD, hours=3,
-                           tiles="off", nest_budget_gib=5.5)
+                           tiles="off", nest_budget_gib=6.2)
     nest = plan["nest"]
     chosen = nest["parent_cells"]
     assert chosen > tc.PRESET_NEST_PARENT_CELLS
@@ -112,7 +128,7 @@ def test_a_budget_chooses_the_largest_rung_that_fits_with_the_admission_margin()
 
     # Priced against the budget the plan was priced against, which is the
     # narrowed allowance and not the card's own.
-    narrowed, bound = tc._budget_sizing(CARD, 5.5)
+    narrowed, bound = tc._budget_sizing(CARD, 6.2)
     assert bound == "request"
     envelope, budget = priced(tc._nest_dimensions(chosen), narrowed)
     assert envelope <= budget - dw.fit_headroom_bytes(budget)
@@ -131,7 +147,8 @@ def test_the_budget_is_what_the_whole_tree_is_priced_against():
     """A budget narrows the allowance every later number is measured
     against, so a smaller budget can never choose a larger nest."""
     sizes = []
-    for budget_gib in (5.1, 5.5, 6.5):
+    # Read at FLOOR_PRICE_READ_AT: 40, 48 and 54 parent cells.
+    for budget_gib in (5.6, 6.2, 7.0):
         plan = tc.plan_cyclone(cycle=CYCLE, point=POINT, sizing=CARD, hours=3,
                                tiles="off", nest_budget_gib=budget_gib)
         sizes.append(plan["nest"]["parent_cells"])
@@ -193,7 +210,7 @@ def test_the_cli_prints_the_chosen_nest_and_the_priced_memory(monkeypatch, capsy
     tc.register_cli(parser.add_subparsers(dest="command", required=True))
     args = parser.parse_args(["cyclone-setup", "--cycle", CYCLE, "--point=18,-65",
                               "--hours", "3", "--tiles", "off",
-                              "--nest-budget-gib", "5.5", "--json"])
+                              "--nest-budget-gib", "6.2", "--json"])
     monkeypatch.setattr(dw, "_domain_target_hardware",
                         lambda args: (CARD, None, False))
     assert tc.main(args) == 0
@@ -354,8 +371,11 @@ def layout(plan):
 # through 5.15 on the 2.9.2 tip 63063559075, where the floor prices
 # 5,254,488,212 B -- the RRTMGP flux rows and the WSM6 column workspace
 # moved the resident envelope 61,620,265 B -- read at 0.05 GiB steps from
-# 4.8 to 5.2).
-@pytest.mark.parametrize("budget_gib", [4.9, 5.0, 5.1])
+# 4.8 to 5.2); 5.6 through 5.85 at FLOOR_PRICE_READ_AT, read at 0.05 GiB
+# steps from 5.3 to 6.4 (5.55 is over the budget, 5.9 inside the fit target);
+# 5.1 through 5.3 at the present FLOOR_PRICE_READ_AT, read at 0.05 GiB steps
+# from 4.8 to 6.3 (5.05 is over the budget, 5.35 inside the fit target).
+@pytest.mark.parametrize("budget_gib", [5.1, 5.2, 5.3])
 def test_a_floor_inside_its_budget_is_the_preset_and_not_a_refusal(budget_gib):
     narrowed, bound = tc._budget_sizing(CARD, budget_gib)
     assert bound == "request"
@@ -449,8 +469,14 @@ def _assert_one_answer(dropped, flagged, reason):
 # 0.025 / 0.05 GiB steps: `--tiles off` refuses through 5.325 and admits from
 # 5.35, and `--tiles auto` refuses through 5.6 and admits from 5.65, both
 # doors agreeing at every step; the auto sweep moves up to cross its edge.
-CARD_SWEEP_OFF = [round(5.2 + 0.025 * k, 3) for k in range(15)]
-CARD_SWEEP_AUTO = [round(5.5 + 0.05 * k, 3) for k in range(8)]
+# At FLOOR_PRICE_READ_AT, read from 5.4 at 0.05 GiB steps (off) and from 5.6
+# at 0.1 (auto): `--tiles off` refuses through 6.05 and admits from 6.1, and
+# `--tiles auto` refuses through 6.3 and admits from 6.4.  At the present
+# FLOOR_PRICE_READ_AT, read from 5.0 at 0.025 GiB steps (off) and 0.05 (auto):
+# `--tiles off` refuses through 5.575 and admits from 5.6, and `--tiles auto`
+# refuses through 5.8 and admits from 5.85.
+CARD_SWEEP_OFF = [round(5.475 + 0.025 * k, 3) for k in range(15)]
+CARD_SWEEP_AUTO = [round(5.6 + 0.05 * k, 3) for k in range(8)]
 
 
 @pytest.mark.parametrize("tiles,free_gib",
@@ -484,8 +510,11 @@ def test_the_card_sweep_reaches_both_answers_on_both_roads():
 # The same question with the budget the flag names as the bound, on the 16
 # GiB fixture: the flagless door is asked on a card whose free memory IS that
 # budget (`_budget_sizing`'s own narrowing).  Across the old band 4.75 to 4.95
-# and one step either side.
-REQUEST_SWEEP = [round(4.7 + 0.05 * k, 3) for k in range(7)]
+# and one step either side; at FLOOR_PRICE_READ_AT the flag refuses through
+# 5.55 and admits from 5.6, so the sweep was 5.45 to 5.75; at the present
+# FLOOR_PRICE_READ_AT (read at 0.05 GiB steps from 4.8 to 5.8) it refuses
+# through 5.05 and admits from 5.1, so the sweep is 4.95 to 5.25.
+REQUEST_SWEEP = [round(4.95 + 0.05 * k, 3) for k in range(7)]
 
 
 @pytest.mark.parametrize("budget_gib", REQUEST_SWEEP)
@@ -529,8 +558,17 @@ def test_the_request_bound_flag_and_the_flagless_door_give_one_answer(
 # 63063559075.  The speed2 held-storage sharing (c563a6f8860: structurally
 # zero held radiation and KF tendency storage) moved it to 5.105 through
 # 5.115, admitting at 5.125, read at 0.005 GiB steps from 5.00 to 5.40 at
-# 3d4bfffd093.)
-TILE_BAND = [5.105, 5.11, 5.115]
+# 3d4bfffd093.  At FLOOR_PRICE_READ_AT the floor is held to the budget, with
+# no fit headroom (A175), and the tree road withholds d02's 293,734,748-byte
+# rebuild: read at 0.02 GiB steps from 5.5 to 6.1, `--tiles auto` refuses
+# through 5.86, quoting its own budget under the price, while the flat road's
+# budget is above the price from 5.6, and admits the preset from 5.88.  The
+# withholding is now smaller than the fit headroom, so the fit target sits
+# under the price throughout the band; the flat road's budget is the number
+# that would have admitted the floor.  At the present FLOOR_PRICE_READ_AT,
+# read at 0.02 GiB steps from 4.9 to 5.7: refused with the flat road's budget
+# above the price from 5.08 through 5.34, and the preset admitted from 5.36.)
+TILE_BAND = [5.30, 5.32, 5.34]
 
 
 @pytest.mark.parametrize("budget_gib", TILE_BAND)
@@ -544,9 +582,10 @@ def test_the_default_tile_modes_refusal_quotes_the_bound_that_bound_it(budget_gi
                            text).group(1))
     budget = refusal.value.memory["budget_bytes"]
     target = budget - dw.fit_headroom_bytes(budget)
-    # The band this sentence was wrong in, one road over: the fit target is
-    # ABOVE the price and the run is refused anyway.
-    assert target > cost
+    # The band this sentence was wrong in, one road over: the flat road's
+    # budget, which the floor is held to (A175), is ABOVE the price and the
+    # run is refused anyway.
+    assert budget > cost
     # What is quoted is what refused, and the flat road's number is not
     # printed beside it for a reader to raise the flag against.
     assert quoted <= cost
@@ -559,7 +598,7 @@ def test_the_tile_roads_band_ends_where_its_own_budget_clears_the_price():
     """And it ends there rather than where the flat road's budget or the fit
     target does, which is the whole reason neither can be the number quoted."""
     plan = tc.plan_cyclone(cycle=CYCLE, point=POINT, sizing=CARD, hours=3,
-                           tiles="auto", nest_budget_gib=5.125)
+                           tiles="auto", nest_budget_gib=5.36)
     assert plan["nest"]["dimensions"] == list(tc.CHILD_DIMS)
 
 

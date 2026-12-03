@@ -1,3 +1,9 @@
+#ifndef AD_WIDE
+#define AD_WIDE double
+#define AD_WIDEN(x) ((double)(x))
+#define AD_NARROW(x) ((real)(x))
+#define AD_PASSIVE_VAL(x) (x)
+#endif
 // gpuwm/core/kernels/noah.cu
 //
 // Noah land surface model, transcribed line-faithfully from WRF v4.6.1
@@ -68,7 +74,7 @@ __device__ __forceinline__ float noah_log10f(float x)
     // glibc 2.43's log10f is correctly rounded. A binary64 log10 followed
     // by one FP32 rounding matches the captured real native columns;
     // the legacy decomposition below preserves the 2.39 referee words.
-    return __double2float_rn(log10((double)x));
+    return __double2float_rn(log10(AD_WIDEN(x)));
 #else
     unsigned int hx = __float_as_uint(x);
     if ((hx & 0x7fffffffu) == 0u) return __uint_as_float(0xff800000u);
@@ -95,10 +101,10 @@ __device__ __forceinline__ float noah_log10f(float x)
 // to libgcc's __powisf2 (module_sf_noahlsm.F:3803 ACRT**(CVFRZ-J) and
 // module_sf_noahdrv.F:1312 T1**4): y = x if n is odd else 1, then square x
 // and multiply it in for each further bit, every product rounded to float.
-__device__ __forceinline__ float noah_powi(float x, int m)
+__device__ __forceinline__ real noah_powi(real x, int m)
 {
     unsigned int n = m < 0 ? (unsigned int)(-m) : (unsigned int)m;
-    float y = (n % 2u) ? x : 1.0f;
+    real y = (n % 2u) ? x : 1.0f;
     while (n >>= 1) {
         x = __fmul_rn(x, x);
         if (n % 2u) y = __fmul_rn(y, x);
@@ -993,14 +999,18 @@ __device__ static void noah_snowpack(real esd, real dtsec, real& snowh,
 // a plain (double)x cast is no better, because the cvt.f64.f32 it emits
 // DAZes the input too.  The bits are decoded instead, so the compare is the
 // IEEE one gfortran's `.GT. 0.0` makes.
-__device__ __forceinline__ double noah_f2d(real x)
+__device__ __forceinline__ AD_WIDE noah_f2d(real x)
 {
+#ifdef GPUWM_AD_MODE
+    return AD_WIDEN_SUBNORMAL(x);
+#else
     unsigned int ix = __float_as_uint(x);
     if (((ix >> 23) & 0xffu) == 0u) {     // zero or subnormal
         double v = (double)(ix & 0x7fffffu) * 0x1p-149;
         return (ix >> 31) ? -v : v;
     }
     return (double)x;                     // normal / inf / nan
+#endif
 }
 
 // ====================================================================
@@ -1436,19 +1446,19 @@ __device__ __noinline__ static void noah_glacial_column(
     real stc1_old = stc[0];
     real flx3 = 0.0f;
     int ebal_case;
-    double reslin;
+    AD_WIDE reslin;
     if (t12 <= NTFREEZ) {
         ebal_case = 1;
         t1 = t12;
         ssoil = __fdiv_rn(__fmul_rn(df1, __fsub_rn(t1, stc[0])), dtot);
         sneqv = fmaxf(0.0f, __fsub_rn(sneqv, esnow2));
-        reslin = ((double)fdown - (double)flx1 - (double)flx2
-                  - (double)emissi * (double)NSIGMA * (double)t24
-                  + (double)rch * ((double)th2 - (double)sfctmp)
-                  - (double)etanrg
-                  - (double)rch * (double)rr * ((double)t12 - (double)sfctmp)
-                  - (double)df1 * ((double)t12 - (double)stc1_old)
-                    / (double)dtot);
+        reslin = (AD_WIDEN(fdown) - AD_WIDEN(flx1) - AD_WIDEN(flx2)
+                  - AD_WIDEN(emissi) * AD_WIDEN(NSIGMA) * AD_WIDEN(t24)
+                  + AD_WIDEN(rch) * (AD_WIDEN(th2) - AD_WIDEN(sfctmp))
+                  - AD_WIDEN(etanrg)
+                  - AD_WIDEN(rch) * AD_WIDEN(rr) * (AD_WIDEN(t12) - AD_WIDEN(sfctmp))
+                  - AD_WIDEN(df1) * (AD_WIDEN(t12) - AD_WIDEN(stc1_old))
+                    / AD_WIDEN(dtot));
     } else {
         bool clipped = false;
         t1 = NTFREEZ;
@@ -1484,10 +1494,10 @@ __device__ __noinline__ static void noah_glacial_column(
             }
         }
         ebal_case = clipped ? 3 : 2;
-        reslin = ((double)fdown - (double)flx1 - (double)flx2
-                  - (double)emissi * (double)NSIGMA * (double)t14
-                  - (double)ssoil - (double)seh
-                  - (double)etanrg - (double)flx3);
+        reslin = (AD_WIDEN(fdown) - AD_WIDEN(flx1) - AD_WIDEN(flx2)
+                  - AD_WIDEN(emissi) * AD_WIDEN(NSIGMA) * AD_WIDEN(t14)
+                  - AD_WIDEN(ssoil) - AD_WIDEN(seh)
+                  - AD_WIDEN(etanrg) - AD_WIDEN(flx3));
     }
     real yy = __fsub_rn(stc[0], __fdiv_rn(__fmul_rn(__fmul_rn(
                   __fmul_rn(0.5f, ssoil), zsoil[0]), 1.0f), df1));
@@ -1523,6 +1533,9 @@ __device__ __noinline__ static void noah_glacial_column(
     emiss_a[idx] = emissi;
     znt_a[idx] = z0k;
     tsk_a[idx] = t1;
+#ifdef GPUWM_AD_MODE
+    if constexpr (!ad::is_same<decltype(rural_bep), decltype(nullptr)>::value)
+#endif
     if (bep_opt >= 2 && rural_bep != nullptr) rural_bep[idx] = t1;
     hfx_a[idx] = sheat;
     potevp_a[idx] = __fadd_rn(potevp_a[idx], __fmul_rn(etp_e,
@@ -1546,7 +1559,7 @@ __device__ __noinline__ static void noah_glacial_column(
                                    ssoil_out), eta_e),
                          __fmul_rn(__fmul_rn(emissi, NSTBOLT), t14)),
                          flx1), flx2), flx3);
-    reslin_a[idx] = (real)reslin;
+    reslin_a[idx] = AD_NARROW(reslin);
     ebal_a[idx] = ebal_case;
     smstav_a[idx] = 0.0f;
     smstot_a[idx] = __fmul_rn(0.0f, 1000.0f);
@@ -1713,10 +1726,11 @@ void noah_column_body(const int* __restrict__ ivgtyp,
         // TSK_RURAL_BEP = T1 (module_sf_noahdrv.F:1243-1247) holds for a
         // land-ice column too; only the URBAN instantiation passes it.
         int glacial_bep_opt = 0;
-        real* glacial_bep = nullptr;
+        auto glacial_bep = tsk_rural_bep;
         if constexpr (URBAN) {
             glacial_bep_opt = urban_opt;
-            glacial_bep = tsk_rural_bep;
+        } else {
+            glacial_bep = decltype(tsk_rural_bep){};
         }
         noah_glacial_column(idx, plane, psfc_a, sfcprs_a, sfctmp_a, qv1_a,
                             qgh_a, glw_a, swdown_a, rainbl_a, sr_a, chs_a,
@@ -2053,7 +2067,7 @@ void noah_column_body(const int* __restrict__ ivgtyp,
     for (int k = 0; k < NSOIL; ++k) et1k[k] = 0.0f;
     real etns = 0.0f, esnow = 0.0f, snomlt = 0.0f;
     int ebal_case;
-    double reslin;
+    AD_WIDE reslin;
     real fasdas_capacity = 0.0f;
 
     if (sneqv == 0.0f) {
@@ -2200,14 +2214,14 @@ void noah_column_body(const int* __restrict__ ivgtyp,
 #if NOAH_UA_PHYS
             flx4=0.0f;
 #endif
-            reslin = ((double)fdown - (double)flx1 - (double)flx2
-                      - (double)emissi * (double)NSIGMA * (double)t24
-                      + (double)rch * ((double)th2 - (double)sfctmp)
-                      - (double)etanrg
-                      - (double)rch * (double)rr
-                        * ((double)t12 - (double)sfctmp)
-                      - (double)df1 * ((double)t12 - (double)stc1_old)
-                        / (double)dtot);
+            reslin = (AD_WIDEN(fdown) - AD_WIDEN(flx1) - AD_WIDEN(flx2)
+                      - AD_WIDEN(emissi) * AD_WIDEN(NSIGMA) * AD_WIDEN(t24)
+                      + AD_WIDEN(rch) * (AD_WIDEN(th2) - AD_WIDEN(sfctmp))
+                      - AD_WIDEN(etanrg)
+                      - AD_WIDEN(rch) * AD_WIDEN(rr)
+                        * (AD_WIDEN(t12) - AD_WIDEN(sfctmp))
+                      - AD_WIDEN(df1) * (AD_WIDEN(t12) - AD_WIDEN(stc1_old))
+                        / AD_WIDEN(dtot));
         } else {
             t1 = NTFREEZ * fmaxf(0.01f, gfk_pow(sncovr, snoexp))
                  + t12 * (1.0f - fmaxf(0.01f, gfk_pow(sncovr, snoexp)));
@@ -2254,10 +2268,10 @@ void noah_column_body(const int* __restrict__ ivgtyp,
             real seh = rch * (t1 - th2);
             real t14 = t1 * t1;
             t14 = t14 * t14;
-            reslin = ((double)fdown - (double)flx1 - (double)flx2
-                      - (double)emissi * (double)NSIGMA * (double)t14
-                      - (double)ssoil_pac - (double)seh
-                      - (double)etanrg - (double)flx3);
+            reslin = (AD_WIDEN(fdown) - AD_WIDEN(flx1) - AD_WIDEN(flx2)
+                      - AD_WIDEN(emissi) * AD_WIDEN(NSIGMA) * AD_WIDEN(t14)
+                      - AD_WIDEN(ssoil_pac) - AD_WIDEN(seh)
+                      - AD_WIDEN(etanrg) - AD_WIDEN(flx3));
         }
         noah_smflx<IRRIGATION>(smc, cmc, dt, prcp1, zsoil, swc, slope, kdt,
                    frzx, smcmax, bexp, smcwlt, dksat, dwsat, shdfac,
@@ -2311,13 +2325,13 @@ void noah_column_body(const int* __restrict__ ivgtyp,
     else beta = eta_e / etp_e;
 
     if (ebal_case == 0) {
-        reslin = ((double)fdown
-                  - (double)emissi * (double)NSIGMA * (double)t24
-                  + (double)rch * ((double)th2 - (double)sfctmp)
-                  - (double)eta_e
-                  - (double)rch * (double)rr
-                    * ((double)t1 - (double)sfctmp)
-                  - (double)ssoil_pac);
+        reslin = (AD_WIDEN(fdown)
+                  - AD_WIDEN(emissi) * AD_WIDEN(NSIGMA) * AD_WIDEN(t24)
+                  + AD_WIDEN(rch) * (AD_WIDEN(th2) - AD_WIDEN(sfctmp))
+                  - AD_WIDEN(eta_e)
+                  - AD_WIDEN(rch) * AD_WIDEN(rr)
+                    * (AD_WIDEN(t1) - AD_WIDEN(sfctmp))
+                  - AD_WIDEN(ssoil_pac));
     }
 
     real ssoil_out = -1.0f * ssoil_pac;
@@ -2413,7 +2427,7 @@ void noah_column_body(const int* __restrict__ ivgtyp,
     noahres_a[idx]=(solnet+lwdn)-sheat+ssoil_out-eta_e-(emissi*NSTBOLT*t14ua)-flx1-flx2-flx3-flx4;
     flx4_a[idx]=flx4;fvb_a[idx]=fvb;fbur_a[idx]=fbur;fgsn_a[idx]=fgsn;
 #endif
-    reslin_a[idx] = (real)reslin;
+    reslin_a[idx] = AD_NARROW(reslin);
     ebal_a[idx] = ebal_case;
     chklowq_a[idx] = 1.0f;
     smstav_a[idx] = soilw;
@@ -2716,10 +2730,11 @@ __device__ __forceinline__ void nsice_clamp_depth(real& sneqv, real& snowh,
 
 extern "C" __global__
 #if GPUWM_SEAICE_OPTIONS
-void noah_seaice_options_column(
+void noah_seaice_options_column
 #else
-void noah_seaice_column(
+void noah_seaice_column
 #endif
+(
 const real* __restrict__ xice_a,
                         const real* __restrict__ psfc_a,
                         const real* __restrict__ sfcprs_a,
@@ -3034,10 +3049,11 @@ const real* __restrict__ xice_a,
         nice_hstep(stc, dt, rhsts, ai, bi, ci);
     }
 #if GPUWM_SEAICE_OPTIONS
-    if (esd >= snow_floor) {
+    if (esd >= snow_floor)
 #else
-    if (esd >= 0.01f) {
+    if (esd >= 0.01f)
 #endif                             // albedo_opt 0
+    {
         nglac_snowpack(esd, dt, snowh, sndens, t1, yy);
     } else {
 #if GPUWM_SEAICE_OPTIONS

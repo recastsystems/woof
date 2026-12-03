@@ -14,7 +14,8 @@ FUNCTIONS = {
     "mynn_pbl": ("mynn_dmp_mf_columns", "mynn_tendencies_columns"),
     "mynn_dmp_sibling": ("mynn_dmp_mf_columns", "mynn_tendencies_columns"),
     "mynn_pbl_v61": ("mynn_tendencies_columns",),
-    "acoustic": ("advance_w_phi_msf", "advance_mu_th_msf", "advance_nested_phi_w"),
+    "acoustic": ("advance_w_phi_msf", "advance_mu_th_msf", "advance_nested_phi_w",
+                 "advance_frame_phi_w_ring"),
     "advection": ("flux_div_scalar",),
     "diagnostics": ("calc_p_alpha",),
     "diff_opt1": ("wrf_diff_opt1_horizontal",),
@@ -22,6 +23,23 @@ FUNCTIONS = {
     "mynn_surface": ("mynn_surface_column",),
 }
 _KEYS = ("GPUWM_SHAPE_NZ", "GPUWM_SHAPE_NY", "GPUWM_SHAPE_NX")
+
+#: Column vectors of ``nz + 1`` levels the widest ncol-strided view of a
+#: module's shaped kernels walks: the GSD MYNN plume block is 8 state
+#: vectors x 10 plumes (``mynn_pbl_scratch.SLOT_PLUME_WORK``), and the module
+#: is specialized as a whole, so every MYNN unit takes that bound.
+#:
+#: Breakage it prevents (owed-merges 26 Nov 06:55Z, the 1232 x 1124 x 49
+#: HRRR-suite box): with the column stride a compile-time constant, NVRTC 12.9
+#: segfaults ("segfault at 18 ... in libnvrtc.so.12") once a constant element
+#: offset of that block reaches 2**31.  Reproduced offline on the
+#: ``mynn_pbl[MYNN_GSD41]`` tier at nz = 49: 536,870 columns compile and
+#: 536,871 crash (80 x 50 x 536,871 > 2**31 - 1).  The kernel pre-warm names
+#: the whole domain (nz, 1, ny * nx), so any domain above about 733 x 733
+#: killed the compile pool before step 1.  Such a shape keeps the generic
+#: kernel: the same arithmetic with runtime addressing (module docstring).
+_COLUMN_VECTORS = {"mynn_pbl": 80, "mynn_dmp_sibling": 80, "mynn_pbl_v61": 80}
+_INT32_MAX = 2147483647
 
 
 def shape_defines(name, function, shape):
@@ -31,6 +49,8 @@ def shape_defines(name, function, shape):
         raise ValueError("kernel shape must be three positive int32 dimensions (nz, ny, nx)")
     if shape[1] * shape[2] > 2147483647:
         raise ValueError("kernel column count exceeds int32")
+    if _COLUMN_VECTORS.get(name, 1) * (shape[0] + 1) * shape[1] * shape[2] > _INT32_MAX:
+        return ()
     return tuple(zip(_KEYS, shape))
 
 

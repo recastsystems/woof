@@ -1,0 +1,285 @@
+# SPDX-License-Identifier: Apache-2.0
+"""TEMPO as gfs_v17's phase two runs it on MPAS columns, with its tangent-linear and adjoint.
+
+The forward is the column seam's own call (woof.core.mpas_column_suite.run_phase2 -> woof.core.tempo.apply under
+``tempo_profile = "gfs_v17"`` -> WRF's moist_physics_finish), run here on the caller's float32 arrays: the dry
+potential temperature, the EOS pressure, the interface heights and vertical velocity, and the eight TEMPO species
+(qv qc qr qi qs qg ni nr, dry mixing ratios and numbers).  Exactly as there:
+
+* Exner from the float32 pressure (TempoRuntime.exner); layer depths from the interface heights as the seam forms
+  them (php = z * g, z8w = php / g, dz = z8w[1:] - z8w[:-1], float32); the vertical velocity at each layer's lower
+  interface;
+* ``n`` TEMPO calls of the GFS v17 driver's length (woof.core.tempo_profile.gfs_inner_steps), each packing the
+  float32 fields to binary64 (temperature = theta * Exner) and unpacking to float32 (theta = temperature / Exner);
+* moist_physics_finish: the theta change clamped to +/- mp_tend_lim * dt and added to the pre-call theta once.
+
+The derivative of each TEMPO call is the generated column twin (:class:`woof.ad.tempo_gfs.runtime.TempoGfsTwin`,
+branch-held, compensated sweeps); the hand-over (Exner, temperature, depths, the float32 rounding between calls,
+the clamp) is differentiated here line by line.  Nothing in the forecast imports this module.
+"""
+from __future__ import annotations
+
+import numpy as np
+
+from . import runtime as R
+
+SPECIES = ("qv", "qc", "qr", "qi", "qs", "qg", "ni", "nr")
+SURFACE = ("rain_precip", "ice_liquid_equiv_precip", "snow_liquid_equiv_precip", "graupel_liquid_equiv_precip",
+           "frozen_fraction")
+
+
+class TempoPhase2:
+    """Forward, tangent-linear and adjoint of gfs_v17's phase-two TEMPO on ``(nz, ncol)`` float32 columns."""
+
+    def __init__(self, nz: int, dt: float, *, inner_seconds: float = 0.0, mp_tend_lim: float = 10.0,
+                 tile: int = 512, runtime=None):
+        from types import SimpleNamespace
+        from woof.core import constants as c
+        from woof.core.tempo_profile import gfs_inner_steps
+        from woof.core.tempo_runtime import TempoRuntime
+        from woof.tempo_assets import ensure_tempo_tables
+        self.nz = int(nz)
+        self.dt = float(dt)
+        self.n_sub, self.sub_dt = gfs_inner_steps(self.dt, SimpleNamespace(tempo_inner_seconds=float(inner_seconds)))
+        self.mp_tend_lim = float(mp_tend_lim)
+        self.tile = int(tile)
+        # woof.core.tempo._runtime's gfs_v17 runtime: tempo_init without hail awareness, GFS host constants
+        # the twin reads only the runtime's blob; the runtime's own column work area serves forward_runtime (the
+        # identity check) alone, so it is kept small
+        self.rt = runtime if runtime is not None else TempoRuntime(
+            table_dir=ensure_tempo_tables(), nz_max=self.nz, hailaware=False, version="v3.2.5",
+            precision="auto", host_constants="gfs", max_work_bytes=256 << 20)
+        self.tw = R.TempoGfsTwin(self.rt, self.nz)
+        self.cfg = R.gfs_v17_config()
+        self.ctx = R.ctx_for(self.rt, self.cfg, self.sub_dt)
+        self.g = np.float32(c.G)
+        self.rcp = float(np.float32(c.RCP))
+        self.p0 = float(np.float32(c.P0))
+
+    def release(self) -> None:
+        """Give back the twin's tape and scratch buffers (kept between calls for speed); the compiled module stays.
+        The coupled step calls this after each phase two, so the dynamics' derivative engine finds the room."""
+        import cupy as cp
+        for name in ("_states", "_work", "_scratch_av", "_scratch_dd_h", "_scratch_dd_l", "_live_buf", "_remap_buf",
+                     "_slab_tag", "_slab_b", "_slab_p"):
+            if hasattr(self.tw, name):
+                setattr(self.tw, name, None)
+        self.tw._slab_ops = self.tw._slab_nb = self.tw._slab_np = 0
+        cp.get_default_memory_pool().free_all_blocks()
+
+    # -- the forward ------------------------------------------------------------------------------------------
+    def _exner(self, p32):
+        import cupy as cp
+        pii = cp.empty_like(p32)
+        self.rt.exner(cp.ascontiguousarray(p32), pii)
+        return pii
+
+    def _dz(self, z32):
+        import cupy as cp
+        php = cp.multiply(z32, self.g)                   # run_phase2: state.php = z * G
+        z8w = cp.divide(cp.add(cp.float32(0.0), php), self.g)   # tempo.apply: (phb + php) / G, phb = 0
+        return cp.ascontiguousarray(z8w[1:] - z8w[:-1])
+
+    def forward(self, theta, pressure, z_interface, w_interface, species: dict, *, held=None,
+                log_branches: bool = False) -> dict:
+        """Phase two on float32 ``(nz, ncol)`` arrays (``z_interface``/``w_interface`` ``(nz+1, ncol)``).  Returns the
+        record: the inputs, every call's packed binary64 inputs, the new theta and species (float32) and the summed
+        surface amounts (mm; the frozen fraction of the last call).  Gates only: ``log_branches`` keeps every call's
+        branch and integer logs in the record (``logs``); ``held`` (such a record's ``logs``) imposes them, the
+        house's branch-held forward."""
+        import cupy as cp
+        nz, ncol = theta.shape
+        th0 = cp.ascontiguousarray(theta, dtype=cp.float32).copy()
+        p32 = cp.ascontiguousarray(pressure, dtype=cp.float32)
+        pii = self._exner(p32)
+        dz32 = self._dz(cp.ascontiguousarray(z_interface, dtype=cp.float32))
+        w32 = cp.ascontiguousarray(w_interface[:-1], dtype=cp.float32)
+        q32 = {k: cp.ascontiguousarray(species[k], dtype=cp.float32).copy() for k in SPECIES}
+        th = th0.copy()
+        calls = []
+        sfc = {k: cp.zeros(ncol, dtype=cp.float64) for k in SURFACE}
+        pii64 = pii.astype(cp.float64)
+        logs = []
+        for i in range(self.n_sub):
+            f = {"t": th.astype(cp.float64) * pii64, "p": p32.astype(cp.float64), "w": w32.astype(cp.float64),
+                 "dz": dz32.astype(cp.float64)}
+            for k in SPECIES:
+                f[k] = q32[k].astype(cp.float64)
+            y = self._run(f, held=None if held is None else held[i], log=log_branches)
+            logs.append(y.pop("logs", None))
+            calls.append((f, y))
+            th = (y["t"] / pii64).astype(cp.float32)          # tempo_unpack_adapter: t / (double) pii, float32
+            for k in SPECIES:
+                q32[k] = y[k].astype(cp.float32)
+            for k in SURFACE[:4]:
+                sfc[k] += y["sfc"][k]
+            sfc["frozen_fraction"] = y["sfc"]["frozen_fraction"]
+        # moist_physics_finish (no_mp_heating = 0): thp + clamp(th_phy - thp, +/- f32(f32(lim) * f32(dt)))
+        lim = np.float32(np.float32(self.mp_tend_lim) * np.float32(self.dt))
+        mpten = cp.maximum(-lim, cp.minimum(lim, th - th0))
+        theta_out = th0 + mpten
+        return {"theta0": th0, "p": p32, "pii": pii, "dz": dz32, "w": w32, "calls": calls, "theta_phy": th,
+                "inside": cp.abs(th - th0) <= lim, "theta": theta_out, "species": q32, "surface": sfc,
+                "logs": logs if (log_branches or held is not None) else None}
+
+    def _run(self, f: dict, held=None, log: bool = False) -> dict:
+        """One TEMPO call on binary64 packed fields, through the twin's record (its primal is the forward's own,
+        word for word: G1 of tools/ad_tempo_gfs/gate.py)."""
+        import cupy as cp
+        nz, ncol = f["t"].shape
+        out = {k: cp.empty((nz, ncol), dtype=cp.float64) for k in R.OUT_FIELDS}
+        sfc = {k: cp.empty(ncol, dtype=cp.float64) for k in R.OUT_SURFACE}
+        fields = {k: cp.ascontiguousarray(f[k]) for k in R.IN_FIELDS}
+        logs = []
+        for ti, c0 in enumerate(range(0, ncol, self.tile)):
+            c1 = min(ncol, c0 + self.tile)
+            if held is not None:
+                rec = self.tw.record(fields, self.ctx, np.arange(c0, c1, dtype=np.int32), keep=False,
+                                     replay=held[ti], log_branches=True)
+            elif log:
+                rec = self.tw.record(fields, self.ctx, np.arange(c0, c1, dtype=np.int32), log_branches=True,
+                                     prune=False)
+                logs.append({"br": rec["br"], "il": rec["il"], "bcap": rec["bcap"], "icap": rec["icap"]})
+            else:
+                rec = self.tw.record(fields, self.ctx, np.arange(c0, c1, dtype=np.int32), keep=False)
+            yv = rec["yout"]
+            for m, k in enumerate(R.OUT_FIELDS):
+                out[k][:, c0:c1] = yv[m * nz:(m + 1) * nz]
+            for m, k in enumerate(R.OUT_SURFACE):
+                sfc[k][c0:c1] = yv[len(R.OUT_FIELDS) * nz + m]
+        out["sfc"] = sfc
+        if log:
+            out["logs"] = logs
+        return out
+
+    def forward_runtime(self, theta, pressure, z_interface, w_interface, species: dict) -> dict:
+        """The same phase two through the forecast's own TempoRuntime.step (the float32 theta interface), for the
+        identity check against :meth:`forward`: new theta (after moist_physics_finish) and species."""
+        import cupy as cp
+        nz, ncol = theta.shape
+        v3 = lambda a: cp.ascontiguousarray(a, dtype=cp.float32).reshape(nz, 1, ncol).copy()
+        th0 = v3(theta)
+        p32 = v3(pressure)
+        pii = self._exner(p32)
+        fields = {"t": th0.copy(), "p": p32, "w": v3(w_interface[:-1]),
+                  "dz": self._dz(cp.ascontiguousarray(z_interface, dtype=cp.float32)).reshape(nz, 1, ncol)}
+        for k in SPECIES:
+            fields[k] = v3(species[k])
+        for k in ("nc", "nwfa", "nifa", "ng", "qb"):
+            fields[k] = cp.zeros((nz, 1, ncol), dtype=cp.float32)
+        self.rt.first_call = False
+        for _ in range(self.n_sub):
+            self.rt.step(fields, self.sub_dt, self.cfg, exner=pii)
+        lim = np.float32(np.float32(self.mp_tend_lim) * np.float32(self.dt))
+        theta_out = th0 + cp.maximum(-lim, cp.minimum(lim, fields["t"] - th0))
+        return {"theta": theta_out.reshape(nz, ncol), "species": {k: fields[k].reshape(nz, ncol) for k in SPECIES}}
+
+    # -- tangent-linear ---------------------------------------------------------------------------------------
+    def _sweep(self, f, x: dict, adjoint: bool):
+        """One call's twin sweep over tiles: tangent (x = input tangents, returns output tangents) or adjoint
+        (x = output adjoints incl. 'sfc', returns input adjoints)."""
+        import cupy as cp
+        nz, ncol = f["t"].shape
+        fields = {k: cp.ascontiguousarray(f[k]) for k in R.IN_FIELDS}
+        res = ({k: cp.empty((nz, ncol), dtype=cp.float64) for k in R.IN_FIELDS} if adjoint else
+               {k: cp.empty((nz, ncol), dtype=cp.float64) for k in R.OUT_FIELDS})
+        if not adjoint:
+            res["sfc"] = {k: cp.empty(ncol, dtype=cp.float64) for k in R.OUT_SURFACE}
+        for c0 in range(0, ncol, self.tile):
+            c1 = min(ncol, c0 + self.tile)
+            rec = self.tw.record(fields, self.ctx, np.arange(c0, c1, dtype=np.int32))
+            if adjoint:
+                yb = cp.zeros((rec["nout"], c1 - c0), dtype=cp.float64)
+                for m, k in enumerate(R.OUT_FIELDS):
+                    yb[m * nz:(m + 1) * nz] = x[k][:, c0:c1]
+                for m, k in enumerate(R.OUT_SURFACE):
+                    if k in x["sfc"]:
+                        yb[len(R.OUT_FIELDS) * nz + m] = x["sfc"][k][c0:c1]
+                xb = self.tw.adj(rec, yb)
+                for j, k in enumerate(R.IN_FIELDS):
+                    res[k][:, c0:c1] = xb[j * nz:(j + 1) * nz]
+            else:
+                xd = cp.concatenate([x[k][:, c0:c1] for k in R.IN_FIELDS], axis=0)
+                yd = self.tw.tl(rec, cp.ascontiguousarray(xd))
+                for m, k in enumerate(R.OUT_FIELDS):
+                    res[k][:, c0:c1] = yd[m * nz:(m + 1) * nz]
+                for m, k in enumerate(R.OUT_SURFACE):
+                    res["sfc"][k][c0:c1] = yd[len(R.OUT_FIELDS) * nz + m]
+            del rec
+        return res
+
+    def tl(self, rec: dict, dtheta, dpressure, dz_interface, dw_interface, dspecies: dict) -> dict:
+        import cupy as cp
+        pii = rec["pii"].astype(cp.float64)
+        p = rec["p"].astype(cp.float64)
+        dp = cp.asarray(dpressure, dtype=cp.float64)
+        dpii = self.rcp * pii / p * dp
+        dzi = cp.asarray(dz_interface, dtype=cp.float64)
+        ddz = dzi[1:] - dzi[:-1]
+        dw = cp.asarray(dw_interface, dtype=cp.float64)[:-1]
+        dth0 = cp.asarray(dtheta, dtype=cp.float64)
+        dth = dth0
+        dq = {k: cp.asarray(dspecies[k], dtype=cp.float64) for k in SPECIES}
+        dsfc = {k: cp.zeros(rec["pii"].shape[1], dtype=cp.float64) for k in SURFACE}
+        th = rec["theta0"].astype(cp.float64)
+        for f, y in rec["calls"]:
+            x = {"t": dth * pii + th * dpii, "p": dp, "w": dw, "dz": ddz}
+            for k in SPECIES:
+                x[k] = dq[k]
+            yd = self._sweep(f, x, adjoint=False)
+            th = (y["t"] / pii).astype(cp.float32).astype(cp.float64)
+            dth = yd["t"] / pii - y["t"] * dpii / (pii * pii)
+            for k in SPECIES:
+                dq[k] = yd[k]
+            for k in SURFACE[:4]:
+                dsfc[k] += yd["sfc"][k]
+            dsfc["frozen_fraction"] = yd["sfc"]["frozen_fraction"]
+        dtheta_out = cp.where(rec["inside"], dth, dth0)
+        return {"theta": dtheta_out, "species": dq, "surface": dsfc}
+
+    # -- adjoint ----------------------------------------------------------------------------------------------
+    def ad(self, rec: dict, atheta, aspecies: dict, asurface: dict | None = None) -> dict:
+        import cupy as cp
+        pii = rec["pii"].astype(cp.float64)
+        p = rec["p"].astype(cp.float64)
+        ncol = pii.shape[1]
+        asurface = asurface or {}
+        at = cp.asarray(atheta, dtype=cp.float64)
+        inside = rec["inside"]
+        ath = cp.where(inside, at, 0.0)          # into the last call's theta
+        ath0 = cp.where(inside, 0.0, at)         # the clamped points keep the pre-call theta
+        aq = {k: cp.asarray(aspecies[k], dtype=cp.float64).copy() for k in SPECIES}
+        apii = cp.zeros_like(pii)
+        adz = cp.zeros_like(pii)
+        aw = cp.zeros_like(pii)
+        ap = cp.zeros_like(pii)
+        last = len(rec["calls"]) - 1
+        for i in range(last, -1, -1):
+            f, y = rec["calls"][i]
+            # theta_i = t_new / pii
+            yb = {"t": ath / pii}
+            apii += -ath * y["t"] / (pii * pii)
+            for k in SPECIES:
+                yb[k] = aq[k]
+            yb["sfc"] = {k: cp.asarray(asurface.get(k, cp.zeros(ncol)), dtype=cp.float64) for k in SURFACE[:4]}
+            if i == last and "frozen_fraction" in asurface:
+                yb["sfc"]["frozen_fraction"] = cp.asarray(asurface["frozen_fraction"], dtype=cp.float64)
+            xb = self._sweep(f, yb, adjoint=True)
+            # t_in = theta_{i-1} * pii
+            th_prev = (rec["calls"][i - 1][1]["t"] / pii).astype(cp.float32).astype(cp.float64) if i > 0 \
+                else rec["theta0"].astype(cp.float64)
+            ath = xb["t"] * pii
+            apii += xb["t"] * th_prev
+            ap += xb["p"]
+            aw += xb["w"]
+            adz += xb["dz"]
+            for k in SPECIES:
+                aq[k] = xb[k]
+        ath0 = ath0 + ath
+        ap += apii * self.rcp * pii / p
+        az = cp.zeros((pii.shape[0] + 1, ncol), dtype=cp.float64)
+        az[1:] += adz
+        az[:-1] -= adz
+        awi = cp.zeros((pii.shape[0] + 1, ncol), dtype=cp.float64)
+        awi[:-1] = aw
+        return {"theta": ath0, "pressure": ap, "z_interface": az, "w_interface": awi, "species": aq}

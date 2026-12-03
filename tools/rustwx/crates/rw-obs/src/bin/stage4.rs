@@ -1,4 +1,4 @@
-//! `rw_stage4`: ArWen's Stage-IV precipitation front door.
+//! `rw_stage4` — ArWen's Stage-IV precipitation front door.
 //!
 //! NCEP/EMC Stage IV multi-sensor QPE on the ~4.7625 km HRAP polar
 //! stereographic grid, fetched from the Iowa Environmental Mesonet's
@@ -12,7 +12,7 @@
 //! 2025, both the hourly and the six-hourly accumulation, every one:
 //! edition 2, grid template 3.20 (polar stereographic), product template
 //! 4.8, discipline 0 / category 1 / number 8, data representation template
-//! **5.3** (complex packing with spatial differencing) with a Section 6
+//! **5.3** — complex packing with spatial differencing — with a Section 6
 //! bitmap present and `missing_value_management = 0` on all of them.
 //!
 //! That last number is the one that matters. `grib-core` parses templates
@@ -73,9 +73,9 @@ const ACCUMULATIONS: &[(&str, u32)] = &[("01h", 1), ("06h", 6), ("24h", 24)];
 const DISCIPLINE: u8 = 0;
 const CATEGORY: u8 = 1;
 const PARAMETER: u8 = 8;
-/// Grid definition template 3.20, polar stereographic (the HRAP grid).
+/// Grid definition template 3.20 — polar stereographic (the HRAP grid).
 const GRID_TEMPLATE: u16 = 20;
-/// Data representation template 5.3, complex packing, spatial differencing.
+/// Data representation template 5.3 — complex packing, spatial differencing.
 const EXPECTED_DRT: u16 = 3;
 
 /// Packing-noise bound around zero, and the boundary between "dry
@@ -250,7 +250,7 @@ impl Options {
     }
 }
 
-/// `ST4.YYYYMMDDHH.<acc>.grib`: the archive's own name for one object.
+/// `ST4.YYYYMMDDHH.<acc>.grib` — the archive's own name for one object.
 fn object_name(valid: DateTime<Utc>, accumulation: &str) -> String {
     format!(
         "ST4.{:04}{:02}{:02}{:02}.{accumulation}.grib",

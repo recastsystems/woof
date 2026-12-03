@@ -78,6 +78,47 @@ PHYSICS_ARMS = (
     ("wsm6-ysu", {"mp_physics": 6, "bl_pbl_physics": 1, "sf_sfclay_physics": 91, **_NO_SCALAR_MIX}),
 )
 
+#: The arm order for a Thompson-family base (aerosol-aware mp 28, the 3 km default since 3.0.8; plain mp 8;
+#: Thompson-GH mp 38). Over :data:`PHYSICS_ARMS` the five base and lagged members of a 10-member GFS ladder were
+#: Thompson and the five fill members took thompson-ysu/-mynn/-myj, nssl2m-ysu and nssl2m-mynn: no Morrison
+#: member at all, and the first fill arm repeated the base's microphysics. This order puts a different
+#: microphysics family on each early fill arm, so 10 members carry Thompson, NSSL and Morrison microphysics.
+#: Every other base (Morrison included) keeps :data:`PHYSICS_ARMS` unchanged.
+THOMPSON_FAMILY_MP_PHYSICS = frozenset({8, 28, 38})
+_ARM = dict(PHYSICS_ARMS)
+THOMPSON_BASE_PHYSICS_ARMS = (
+    ("base", {}),
+    ("nssl2m-mynn", _ARM["nssl2m-mynn"]),
+    ("thompson-ysu", _ARM["thompson-ysu"]),
+    ("morrison-ysu", {"mp_physics": 10, "bl_pbl_physics": 1, "sf_sfclay_physics": 91, **_NO_SCALAR_MIX}),
+    ("nssl2m-ysu", _ARM["nssl2m-ysu"]),
+    ("thompson-myj", _ARM["thompson-myj"]),
+    ("morrison-myj", _ARM["morrison-myj"]),
+    ("wsm6-ysu", _ARM["wsm6-ysu"]),
+    ("thompson-mynn", _ARM["thompson-mynn"]),
+)
+del _ARM
+
+
+def arms_for_base(mp_physics, arms=PHYSICS_ARMS):
+    """The physics arm set for a base config with ``mp_physics``.
+
+    Only the default set is reordered; an arm set a caller, an adapter row or a model row names is kept.
+    """
+    if arms is PHYSICS_ARMS and mp_physics in THOMPSON_FAMILY_MP_PHYSICS:
+        return THOMPSON_BASE_PHYSICS_ARMS
+    return arms
+
+
+def base_mp_physics(raw):
+    """The root domain's ``mp_physics`` in a config payload (a [[domain]] row overrides [shared]), or None."""
+    shared = raw.get("shared") if isinstance(raw.get("shared"), dict) else {}
+    domains = [row for row in (raw.get("domain") or []) if isinstance(row, dict)]
+    root = next((row for row in domains if row.get("parent_id", 0) in (0, None) and row.get("grid_id", 1) == 1),
+                domains[0] if domains else {})
+    value = root.get("mp_physics", shared.get("mp_physics"))
+    return value if type(value) is int else None
+
 RUNG_SOURCE = "source-member"
 RUNG_LAGGED = "time-lagged"
 RUNG_FILL = "perturbation"
@@ -488,6 +529,8 @@ def ladder_for_payload(raw, options) -> WofsLadder:
     cycle = _utc(str(fetch["cycle"]))
     source = str(fetch["source"])
     table = raw.get("ensemble") or {}
+    # "base" is this config's own suite: a Thompson-family base takes the arm order that keeps a Morrison member.
+    options = replace(options, arms=arms_for_base(base_mp_physics(raw), options.arms))
     if options.family_weights is None and table.get("family_weights") is not None:
         options = replace(options, family_weights=table["family_weights"])
     if table.get("sources"):
@@ -523,11 +566,26 @@ def expand_config(config, options, *, into=None):
     changed["ensemble"] = ladder.ensemble_table(raw.get("ensemble"))
     from woof.experiment import load_experiment
     from woof.source_coverage import config_source_coverage_refusal
-    experiment = load_experiment(config)
-    for family in ladder.source_specs():
-        refusal = config_source_coverage_refusal(experiment, family["source"])
-        if refusal:
-            raise LadderRefusal(f"family {family['source']}: {refusal}")
+    target = Path(into) if into is not None else config.with_name(
+        f"{config.stem}.wofs{len(ladder.members)}.toml")
+    # The experiment is read from the expanded copy. An authored [ensemble] table with recipe = "wofs" names no
+    # member_variants until this ladder writes them, so loading the source config refused it ("member_variants must
+    # contain one named record for every requested member"; 3 km Iowa wofs check, 26 Nov 2026).
+    target.write_text(emit_experiment_toml(changed), encoding="utf-8")
+    companion = config.with_name(config.stem + ".namelist.wps")
+    if companion.is_file():
+        shutil.copyfile(companion, target.with_name(target.stem + ".namelist.wps"))
+    try:
+        experiment = load_experiment(target)
+        for family in ladder.source_specs():
+            refusal = config_source_coverage_refusal(experiment, family["source"])
+            if refusal:
+                raise LadderRefusal(f"family {family['source']}: {refusal}")
+    except BaseException:
+        target.unlink(missing_ok=True)
+        if companion.is_file():
+            target.with_name(target.stem + ".namelist.wps").unlink(missing_ok=True)
+        raise
     # Bind every member to its own source chain and selection owner.
     from woof.ensemble.recipe_door import plan_recipe, member_fetch
     from woof.ensemble.request import EnsembleRequest
@@ -577,12 +635,7 @@ def expand_config(config, options, *, into=None):
         changed.pop("case_data", None)
 
     changed.setdefault("shared", {}).setdefault("nwp_diagnostics", 1)
-    target = Path(into) if into is not None else config.with_name(
-        f"{config.stem}.wofs{len(ladder.members)}.toml")
     target.write_text(emit_experiment_toml(changed), encoding="utf-8")
-    companion = config.with_name(config.stem + ".namelist.wps")
-    if companion.is_file():
-        shutil.copyfile(companion, target.with_name(target.stem + ".namelist.wps"))
     (target.with_name(target.stem + ".ladder.json")).write_text(
         json.dumps(ladder.describe(), indent=2, sort_keys=True) + "\n", encoding="utf-8")
     return target, ladder
@@ -603,7 +656,8 @@ def summary_lines(ladder) -> list:
     return lines
 
 
-__all__ = ["CONTRACT", "DEFAULT_MEMBERS", "PHYSICS_ARMS", "LadderRefusal", "WofsOptions",
+__all__ = ["CONTRACT", "DEFAULT_MEMBERS", "PHYSICS_ARMS", "THOMPSON_BASE_PHYSICS_ARMS",
+           "THOMPSON_FAMILY_MP_PHYSICS", "arms_for_base", "base_mp_physics", "LadderRefusal", "WofsOptions",
            "WofsLadder", "LadderMember", "plan_ladder", "surface_draw", "ladder_for_payload",
            "expand_config", "per_member_route", "selection_owner", "source_population",
            "summary_lines"]

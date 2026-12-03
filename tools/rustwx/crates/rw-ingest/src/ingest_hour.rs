@@ -1,28 +1,28 @@
 //! Shared per-hour live-GRIB -> `.rws` ingest flow, used by `rw_ingest`
 //! (serial hours), `rw_batch` (pipelined hours), and the UI shell's
 //! ingest worker. Also the parent of the `ingest_profile` (what one run
-//! fetches/extracts/computes/stores: the default `full` profile is the
+//! fetches/extracts/computes/stores — the default `full` profile is the
 //! behavior described below, unchanged) and `size_estimate` (exact +
 //! predictive store/download sizing) child modules.
 //!
 //! Progress is reported through the [`IngestEvent`] sink on
 //! [`IngestConfig`] (stage start/done walls plus the historical
-//! stdout/stderr note lines: see [`crate::print_event`]); cancellation is
+//! stdout/stderr note lines — see [`crate::print_event`]); cancellation is
 //! observed at stage boundaries via the config's cancel flag and surfaces
 //! as [`IngestError::Cancelled`]. The store write is atomic (temp + rename
-//! inside rw-store), so a cancel mid-hour never leaves partial files, at
+//! inside rw-store), so a cancel mid-hour never leaves partial files — at
 //! worst the in-flight stage finishes and the hour is dropped before its
 //! write.
 //!
 //! Per forecast hour: fetch the `prs` product file (cache-aware), extract
 //! the full 3D isobaric superset plus the sparse per-level vorticity planes
 //! AND every isobaric plane a supported direct plot recipe consumes (stored
-//! as bit-exact 2D variables named by selector key: the 3D volume codec is
+//! as bit-exact 2D variables named by selector key — the 3D volume codec is
 //! quantized, so render-grade isobaric planes must ride the lossless f32
 //! 2D codec) in ONE decode pass, fetch the `sfc` product file, extract the
 //! 2D surface set in ONE decode pass (plus one re-select at `hour - 1` for
 //! the trailing 1 h window fields: the APCP increment, the native
-//! sub-hourly MXUPHL max, and the native sub-hourly WIND 10 m max: the two
+//! sub-hourly MXUPHL max, and the native sub-hourly WIND 10 m max — the two
 //! max fields the GRIB windowed lane consumed), then ENCODE the extracted
 //! 2D planes and volumes into the spill-backed
 //! [`rw_store::ingest::HourIngestWriter`] immediately (freeing the raw f32
@@ -37,18 +37,18 @@
 //! `run.json`. Output bytes are identical to the historical
 //! assemble-everything-then-write flow; only the peak memory changed.
 //!
-//! The flow is split at the network/CPU boundary: [`fetch_hour`] (network
+//! The flow is split at the network/CPU boundary — [`fetch_hour`] (network
 //! or cache disk read only) and [`process_fetched_hour`] (extract, derived,
-//! heavy, encode, all CPU on the ONE global rayon pool), so `rw_batch`
+//! heavy, encode — all CPU on the ONE global rayon pool) — so `rw_batch`
 //! can run hour N's compute while hour N+1 downloads. [`ingest_hour`]
 //! composes the two for serial callers.
 //!
 //! No `nat` (wrfnat) fetch: every formerly "native-only" 2D field this plan
 //! needs (composite reflectivity, 1 km AGL reflectivity, 2-5 km updraft
 //! helicity, 8 m AGL smoke, column-integrated smoke, simulated IR) is also
-//! carried by the HRRR `sfc` file: verified against the live
-//! `hrrr.t00z.wrfsfcf06.grib2.idx` listing on AWS for the 2026-06-08 00z run,
-//! so they ride the existing sfc fetch + decode pass for free instead of
+//! carried by the HRRR `sfc` file — verified against the live
+//! `hrrr.t00z.wrfsfcf06.grib2.idx` listing on AWS for the 2026-06-08 00z run
+//! — so they ride the existing sfc fetch + decode pass for free instead of
 //! pulling any of the ~770 MB wrfnat file.
 
 use std::collections::HashSet;
@@ -161,7 +161,7 @@ fn add_source_metadata(metadata: &mut serde_json::Value, config: &IngestConfig<'
 /// Moisture note: the derived/CAPE compute path (`rustwx_calc::ecape::
 /// {SurfaceInputs, EcapeVolumeInputs}`) consumes mixing ratio, which
 /// rustwx-products derives from dewpoint (preferred fallback after SPFH,
-/// which has no CanonicalField) plus pressure, `dewpoint_iso` here and
+/// which has no CanonicalField) plus pressure — `dewpoint_iso` here and
 /// `dewpoint_2m` + `surface_pressure` on the 2D side cover it, so no
 /// dedicated moisture volume is needed.
 fn volume_plan(profile: &IngestProfile) -> Vec<(CanonicalField, &'static str)> {
@@ -190,7 +190,7 @@ const TRAILING_2D_NAMES: [&str; 3] = ["apcp_1h", "uh_2to5km_max_1h", "wind_speed
 /// the trailing set rather than claim a 1 h field it can't produce. Accurate
 /// GFS windowed QPF (bucket-difference logic) is a separate, deferred feature.
 ///
-/// RRFS-A's `natlev.na` is genuinely HRRR-grade here: recon-verified messages
+/// RRFS-A's `natlev.na` is genuinely HRRR-grade here — recon-verified messages
 /// from `rrfs.t00z.natlev.3km.f001.na.grib2.idx` (2026-06-11 00z):
 /// ```text
 /// APCP:surface:0-1 hour acc fcst              (HOURLY, not GFS's 6 h reset)
@@ -204,13 +204,13 @@ fn model_has_trailing_1h_window(model: ModelId) -> bool {
 }
 
 /// Compute the crop-at-ingest spec for this hour, or `None` for models with no
-/// crop box (HRRR/GFS: no-op) or whose grid already fits the box. The spec is
+/// crop box (HRRR/GFS — no-op) or whose grid already fits the box. The spec is
 /// the contiguous index block whose cells' geographic coordinates intersect the
 /// model's CONUS box, computed ONCE from the reference (grid carrier) grid so
 /// every stored plane and the compute domain share the identical block.
 ///
 /// Errors only when a crop box is configured but no cell of the grid lies in it
-/// (a misconfigured box or a wrong-domain file): failing loud beats silently
+/// (a misconfigured box or a wrong-domain file) — failing loud beats silently
 /// storing an off-target or full-domain grid.
 fn compute_ingest_crop(
     model: ModelId,
@@ -307,7 +307,7 @@ const VORTICITY_PLAN: &[(u16, &str)] = &[
 /// variables named by selector key (e.g. `geopotential_height_500hpa`):
 /// the 3D volume codec quantizes to i16 per chunk, so a render-grade plane
 /// must ride the lossless f32 2D codec to keep store-rendered plots
-/// pixel-identical to the GRIB lane. Absolute vorticity is excluded: it
+/// pixel-identical to the GRIB lane. Absolute vorticity is excluded — it
 /// already ships through `VORTICITY_PLAN` under its stable store names.
 fn direct_isobaric_plane_selectors(model: ModelId) -> Vec<FieldSelector> {
     let mut selectors = Vec::new();
@@ -334,7 +334,7 @@ pub struct IngestConfig<'a> {
     pub member: Option<u8>,
     pub cycle: &'a CycleSpec,
     /// `Some` pins one source; `None` tries every configured source in
-    /// catalog order, which also lets a warm raw-byte cache hit no matter
+    /// catalog order — which also lets a warm raw-byte cache hit no matter
     /// which source originally served the file.
     pub source_override: Option<SourceId>,
     pub cache_root: &'a Path,
@@ -342,7 +342,7 @@ pub struct IngestConfig<'a> {
     pub store_root: &'a Path,
     pub model_slug: &'a str,
     pub run_slug: &'a str,
-    /// What to fetch/extract/compute/store, validated up front (see
+    /// What to fetch/extract/compute/store — validated up front (see
     /// `ingest_profile`); `IngestProfile::full()` is today's behavior.
     pub profile: &'a IngestProfile,
     /// After the write, re-open the hour and verify a bit-exact 2D
@@ -408,7 +408,7 @@ struct SpilledFetch {
 /// hours carry ~555 MB of raw bytes per hour, and `rw_batch`'s measured
 /// peak coincides with TWO queued raw-byte sets (the channel slot plus the
 /// fetch thread blocked in `send`) riding across the next hour's compute
-/// peaks (~1.1 GB of the 8.2 GB baseline peak). Spilling (not gating)
+/// peaks (~1.1 GB of the 8.2 GB baseline peak). Spilling — not gating —
 /// keeps the fetch overlap fully intact, warm and cold: on a cache hit the
 /// bytes are already on disk (the fetch cache file), so the spill is a
 /// metadata check; without a usable cache copy the bytes are written to a
@@ -439,7 +439,7 @@ fn spill_fetch(
     // with the matching length: on a cache hit the bytes were just read
     // from it, and on a cache-mediated miss the fetch wrote them to it.
     // Any doubt (missing file, length mismatch, --no-cache) falls through
-    // to writing a dedicated spill file, never a wrong-bytes risk.
+    // to writing a dedicated spill file — never a wrong-bytes risk.
     let cache_copy_usable = std::fs::metadata(&bytes_path)
         .map(|meta| meta.is_file() && meta.len() == bytes_len as u64)
         .unwrap_or(false);
@@ -509,7 +509,7 @@ impl FetchedHour {
 impl SpilledFetchedHour {
     /// Read the raw bytes back from disk, reproducing the exact
     /// [`FetchedHour`] that was spilled (same bytes, same provenance, same
-    /// fetch walls): `process_fetched_hour` sees no difference.
+    /// fetch walls) — `process_fetched_hour` sees no difference.
     pub fn rehydrate(self) -> std::io::Result<FetchedHour> {
         Ok(FetchedHour {
             hour: self.hour,
@@ -539,7 +539,7 @@ pub struct IngestedHour {
     pub sfc_cache_hit: bool,
     /// True when the model's fetch plan has exactly one file serving both the
     /// pressure and surface roles (GFS `pgrb2.0p25`). In that case `prs_mb`
-    /// holds the one download size and `sfc_mb` is `0.0`: the download is
+    /// holds the one download size and `sfc_mb` is `0.0` — the download is
     /// priced once, not twice. Consumers must check this flag before summing
     /// `prs_mb + sfc_mb` to avoid double-counting.
     pub single_file_model: bool,
@@ -617,7 +617,7 @@ fn fetch_product(
 }
 
 /// Fetch the per-model product file(s) for one hour (network or cache disk
-/// read; no decode, no rayon) and bind them to the two extraction roles:
+/// read; no decode, no rayon) and bind them to the two extraction roles —
 /// the pressure-source slot ([`FetchedHour::prs`]) and the surface-source
 /// slot ([`FetchedHour::sfc`]). The cancel flag is observed before each
 /// download; a cancel mid-download takes effect once the in-flight file
@@ -625,7 +625,7 @@ fn fetch_product(
 ///
 /// HRRR keeps its historical two-file sequence exactly: the `prs` file
 /// (pressure role, `FetchPrs` stage) downloads first, then the `sfc` file
-/// (surface role, `FetchSfc` stage), same URLs, same order, same events.
+/// (surface role, `FetchSfc` stage) — same URLs, same order, same events.
 /// GFS's single `pgrb2.0p25` file is fetched once under the `FetchPrs`
 /// stage and bound to BOTH slots (the surface slot clones it; only one
 /// HTTP fetch happens), so `process_fetched_hour` reads the same bytes for
@@ -639,7 +639,7 @@ pub fn fetch_hour(config: &IngestConfig<'_>, hour: u16) -> Result<FetchedHour, I
     let mut pressure: Option<(CachedFetchResult, u128)> = None;
     let mut surface: Option<(CachedFetchResult, u128)> = None;
     // First entry downloads under the FetchPrs stage, the second (HRRR's
-    // sfc) under FetchSfc, preserving the historical two-stage sequence;
+    // sfc) under FetchSfc — preserving the historical two-stage sequence;
     // GFS has a single entry and only emits FetchPrs.
     for product in &plan {
         if product.pressure_source && !product.surface_source && !config.profile.needs_prs() { continue; }
@@ -786,7 +786,7 @@ const PASS_TRAILING: usize = 2;
 
 /// The CPU half of one hour: extract both files, compute derived/heavy
 /// grids, write the store hour, and (optionally) verify the round-trip.
-/// All parallelism rides the rayon pool of the CALLING thread: the global
+/// All parallelism rides the rayon pool of the CALLING thread — the global
 /// pool for the bins, or a dedicated below-normal pool when an interactive
 /// host runs this inside `ThreadPool::install` (see [`crate::throttle`]).
 pub fn process_fetched_hour(
@@ -918,7 +918,7 @@ pub fn process_fetched_hour(
                 continue;
             }
             // Direct-recipe planes are stored as bit-exact 2D variables under
-            // their selector key, in addition to (not instead of) the volume,
+            // their selector key, in addition to (not instead of) the volume —
             // only the values clone, the grid is shared.
             if direct_planes.contains(&extracted.selector) {
                 prs_fields_2d.push((
@@ -1089,12 +1089,12 @@ pub fn process_fetched_hour(
     // re-select pass (the GRIB index re-parses, but only these three
     // messages decode):
     //
-    // * apcp_1h, both sfc APCP accumulations end at hour h and tie on
+    // * apcp_1h — both sfc APCP accumulations end at hour h and tie on
     //   match score at hour h, where the run total wins as first in file
     //   order (stored above as `apcp_run_total`). At `hour - 1` only the
     //   trailing window matches: its start hour scores an exact 0 while
     //   the run total's start and end both miss.
-    // * uh_2to5km_max_1h: the native sub-hourly MXUPHL max
+    // * uh_2to5km_max_1h — the native sub-hourly MXUPHL max
     //   (`MXUPHL:5000-2000 m above ground:(h-1)-h hour max fcst`), the
     //   exact message the GRIB windowed lane reduced. The start-hour match
     //   pins the statistical message even if a future HRRR build adds an
@@ -1102,7 +1102,7 @@ pub fn process_fetched_hour(
     //   selection at hour h; in current sfc files MXUPHL is the only 2-5 km
     //   UH message, so `uh_2to5km` is the same plane selected by its
     //   end-hour score).
-    // * wind_speed_10m_max_1h: the native sub-hourly
+    // * wind_speed_10m_max_1h — the native sub-hourly
     //   `WIND:10 m above ground:(h-1)-h hour max fcst` field the GRIB
     //   windowed lane consumed; the sfc file carries no instantaneous wind
     //   speed message (only UGRD/VGRD), so this is the only WIND match.
@@ -1199,7 +1199,7 @@ pub fn process_fetched_hour(
     // the store write bit-verifies that). The vorticity + direct-recipe
     // planes ride with any full-2D profile; the trailing 1 h window set
     // (apcp_1h, uh_2to5km_max_1h, wind_speed_10m_max_1h) rides only for
-    // models that carry it (HRRR-class): GFS omits it (bucketed APCP).
+    // models that carry it (HRRR-class) — GFS omits it (bucketed APCP).
     let planned_2d = surface_plan.len()
         + if include_full_2d {
             VORTICITY_PLAN.len() + direct_planes.len()
@@ -1259,7 +1259,7 @@ pub fn process_fetched_hour(
         let reference = &extraction_grids[ref_pass][ref_slot];
         // One-time grid identity check, once per distinct (pass, slot)
         // pair: every stored 2D plane must sit on the grid carrier's exact
-        // coordinates, the same bit-compare the store writer used to run
+        // coordinates — the same bit-compare the store writer used to run
         // per field (65x on identical arrays).
         let mut checked: HashSet<(usize, usize)> = HashSet::new();
         checked.insert((ref_pass, ref_slot));
@@ -1366,7 +1366,7 @@ pub fn process_fetched_hour(
     // --- derived + heavy precompute: decode the surface + pressure thermo
     //     pair from the still-resident raw bytes through the render lanes'
     //     own products decoder (same messages, same moisture preference,
-    //     same f64 precision, the stored grids are bit-identical to a
+    //     same f64 precision — the stored grids are bit-identical to a
     //     render-lane compute over the same files), then run every
     //     non-heavy recipe grid and every heavy ECAPE-class recipe grid ---
     let planned_derived = if profile.derived {
@@ -1515,7 +1515,7 @@ struct ComputedProductGrids {
 /// Decode the thermo pair from the raw sfc + prs bytes through the render
 /// lanes' own products decoder, then run the non-heavy derived pass and
 /// (when enabled) the heavy ECAPE pass. Each stage degrades independently
-/// to "no variables from this stage", never a failed ingest: the
+/// to "no variables from this stage", never a failed ingest — the
 /// extracted fields still carry the hour. Profiles with both stages off
 /// (e.g. `sounding`) skip even the thermo decode. The only error is
 /// `Cancelled`: the cancel flag is checked before each compute stage so a
@@ -1698,7 +1698,7 @@ fn verify_hour(
         .join("grid.rwg");
     let grid = GridFile::open(&grid_path)?;
 
-    // Every extracted 2D field must round-trip bit-exactly, not just the
+    // Every extracted 2D field must round-trip bit-exactly — not just the
     // first. (A sub-epsilon constant-tile shortcut in the f32 codec once
     // flattened the 8 m smoke plane while temperature_2m verified clean.)
     for (name, original) in fields_2d {
@@ -1854,7 +1854,7 @@ fn verify_marked_grid(
 }
 
 /// The store variables one profile plans to write per hour, by stable
-/// store name: the single source of truth the size estimator prices.
+/// store name — the single source of truth the size estimator prices.
 /// `volumes` carries the planned (candidate) level count; 2D names ride in
 /// stored order (surface plan, trailing windows, vorticity planes,
 /// direct-recipe planes), then the derived and heavy recipe slugs.
@@ -1885,7 +1885,7 @@ pub fn planned_store_variables(profile: &IngestProfile, model: ModelId) -> Plann
         .collect();
     if profile.includes_full_2d() {
         // Trailing 1 h window fields ride only for models that carry them
-        // (HRRR-class); GFS omits them (bucketed APCP: see
+        // (HRRR-class); GFS omits them (bucketed APCP — see
         // `model_has_trailing_1h_window`).
         if model_has_trailing_1h_window(model) {
             fields_2d.extend(TRAILING_2D_NAMES.iter().map(|name| (*name).to_string()));
@@ -2653,8 +2653,8 @@ mod tests {
         assert_eq!(parse_hours("0-6").unwrap(), (0..=6).collect::<Vec<u16>>());
     }
 
-    /// A pre-set cancel flag stops both halves at their first boundary
-    /// (before any network or extraction work) with the distinguishable
+    /// A pre-set cancel flag stops both halves at their first boundary —
+    /// before any network or extraction work — with the distinguishable
     /// `Cancelled` error and no events emitted.
     #[test]
     fn cancel_flag_stops_fetch_and_process_before_any_work() {
@@ -2780,7 +2780,7 @@ mod tests {
     }
 
     /// RRFS-A cadence comes straight from the registry and is domain-neutral
-    /// (it does not depend on the unsettled CONUS-vs-NA fetch-plan question:
+    /// (it does not depend on the unsettled CONUS-vs-NA fetch-plan question —
     /// see `docs/internal/plans/2026-06-11-rrfs-support.md`). Cycles run
     /// HOURLY 00z-23z and the forecast horizon is f000..=f060, so every cycle
     /// is valid, f060 passes, and f061 is rejected with the flag named.

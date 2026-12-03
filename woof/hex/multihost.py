@@ -52,7 +52,7 @@ ENV_TOKEN = "WOOF_HEX_MULTIHOST_TOKEN"
 ENV_HOST_INDEX = "WOOF_HEX_MULTIHOST_HOST_INDEX"
 _HELLO = struct.Struct("!I")
 #: Environment a remote (ssh) host's command needs to run the same installation the same way.
-_FORWARD_PREFIXES = ("GPUWM_", "RW_MPAS_", "MPAS_", "NCCL_", "CUPY_", "PYTHON", "OMP_", "OPENBLAS_", "UCX_",
+_FORWARD_PREFIXES = ("FI_", "GPUWM_", "RW_MPAS_", "MPAS_", "NCCL_", "CUPY_", "PYTHON", "OMP_", "OPENBLAS_", "UCX_",
                      "FI_", "HEX_", "RCCL_", "HIP_", "HSA_", "ROCM_", "ROCR_")
 _FORWARD_NAMES = ("PATH", "LD_LIBRARY_PATH", "PYTHONPATH", "VIRTUAL_ENV", "TMPDIR", "XDG_CACHE_HOME", "HOME", "HIPCC", "HIP_PATH", "ROCM_PATH")
 _NOT_FORWARDED = ("CUDA_VISIBLE_DEVICES", "HIP_VISIBLE_DEVICES", "ROCR_VISIBLE_DEVICES",
@@ -467,6 +467,10 @@ class LaunchSession:
         self.hosts = hosts
         self.plan: HostPlan | None = None
         self.out = Path(getattr(arguments, "out")).resolve()
+        # Where the other hosts' preparation and logs go: <out>/.multihost on the MPAS-physics route; beside <out>
+        # (<out>.multihost) on the engine-column route, whose driver requires its output root to be absent.
+        self.side = (self.out.parent / f"{self.out.name}.multihost" if getattr(arguments, "multihost_beside_out", False)
+                     else self.out / ".multihost")
         self.timeout = float(os.environ.get("WOOF_HEX_MULTIHOST_TIMEOUT", "3600"))
         port_text = os.environ.get("WOOF_HEX_MULTIHOST_PORT") or os.environ.get("MASTER_PORT") or "0"
         token = os.environ.get(ENV_TOKEN) or None
@@ -504,7 +508,7 @@ class LaunchSession:
     def _joined_argv(self, host: int) -> list[str]:
         argv = list(getattr(sys, "orig_argv", None) or [sys.executable, *sys.argv])
         argv[0] = sys.executable
-        host_out = self.out / ".multihost" / f"host{host}"
+        host_out = getattr(self, "side", self.out / ".multihost") / f"host{host}"
         # Local virtual hosts and hosts sharing a filesystem must not claim
         # rank 0's scratch owner or write its exclusive measurement receipt.
         paths = {"--out": host_out, "--scratch": host_out / "scratch",
@@ -528,7 +532,7 @@ class LaunchSession:
 
     def start(self) -> None:
         self.started_utc = time.time()
-        (self.out / ".multihost").mkdir(parents=True, exist_ok=True)
+        getattr(self, "side", self.out / ".multihost").mkdir(parents=True, exist_ok=True)
         if self.external:
             print(f"woof hex: multihost external rendezvous listening on {self.address}:{self.rendezvous.port} "
                   f"for {len(self.hosts) - 1} external host(s)", file=sys.stderr, flush=True)
@@ -540,7 +544,7 @@ class LaunchSession:
             join = dict(address=self.address, port=self.rendezvous.port, token=self.rendezvous.token, host=host,
                         timeout=self.timeout)
             argv = self._joined_argv(host)
-            log_path = self.out / ".multihost" / f"host{host}.log"
+            log_path = getattr(self, "side", self.out / ".multihost") / f"host{host}.log"
             self.logs[host] = str(log_path)
             log = open(log_path, "wb")
             if spec.launch == "local":
@@ -843,3 +847,31 @@ def recv_manifest_mirror(spec: dict[str, Any], token: str, rank: int, path: str 
             sock.close()
         except OSError:
             pass
+
+
+def interconnect_warning(environ=None) -> str | None:
+    """One line when halos between real hosts will take NCCL's TCP sockets instead of a fast interconnect.
+
+    NCCL uses a network plugin (EFA's aws-ofi-nccl, InfiniBand's) only when its library is on the loader path; without
+    one it falls back to sockets with no message unless NCCL_DEBUG is set.  The 16-card proof (26 Nov 2026) needed
+    LD_LIBRARY_PATH=/opt/amazon/ofi-nccl/lib:/opt/amazon/efa/lib and FI_PROVIDER=efa on every host for EFA.
+    Virtual hosts (local<N>) are one machine and are not checked.
+    """
+    env = os.environ if environ is None else environ
+    session = current()
+    if session is None or getattr(session, "joined", False):
+        return None
+    hosts = getattr(session, "hosts", ())
+    if not hosts or all(host.launch == "local" or host.name.startswith("local") for host in hosts[1:]):
+        return None
+    if env.get("NCCL_NET_PLUGIN") or env.get("NCCL_IB_HCA"):
+        return None
+    for folder in (env.get("LD_LIBRARY_PATH") or "").split(":"):
+        if folder and Path(folder).is_dir() and any(Path(folder).glob("libnccl-net*.so*")):
+            return None
+    efa = Path("/opt/amazon/ofi-nccl/lib")
+    hint = (f" On this machine: export LD_LIBRARY_PATH={efa}:/opt/amazon/efa/lib:$LD_LIBRARY_PATH FI_PROVIDER=efa"
+            if efa.is_dir() else "")
+    return ("woof hex: WARNING: no NCCL network plugin is on LD_LIBRARY_PATH, so halos between hosts take NCCL's TCP "
+            "sockets, not the fast interconnect (NCCL_DEBUG=INFO prints NET/Socket instead of NET/Libfabric or "
+            "NET/IB)." + hint)

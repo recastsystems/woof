@@ -691,18 +691,22 @@ extern "C" __global__ void transport_edge_values_mono_hoist_v841(
     for (int k = hex_k0; k < hex_k1; ++k) {
         const float vel = velocity[E2(k, edge, nedges)];
         const float sign = mpas_copysign(1.0f, vel);
+        const float cs = mpas_mul(coefficient, sign);
+        float w10[10];
+        if (count == 10 && hoisted) {
+#pragma unroll
+            for (int slot = 0; slot < 10; ++slot) {
+                w10[slot] = mpas_add(b[slot], mpas_mul(cs, t[slot]));
+            }
+        }
       for (int tracer = 0; tracer < ntracers; ++tracer) {
         float result;
         if (count == 10 && hoisted) {
-            float weight = mpas_add(b[0],
-                mpas_mul(mpas_mul(coefficient, sign), t[0]));
-            float value = mpas_mul(weight,
+            float value = mpas_mul(w10[0],
                 stage[Q3(tracer, k, cl[0], nlev, ncells)]);
 #pragma unroll
             for (int slot = 1; slot < 10; ++slot) {
-                weight = mpas_add(b[slot],
-                    mpas_mul(mpas_mul(coefficient, sign), t[slot]));
-                value = mpas_add(value, mpas_mul(weight,
+                value = mpas_add(value, mpas_mul(w10[slot],
                     stage[Q3(tracer, k, cl[slot], nlev, ncells)]));
             }
             result = mpas_mul(vel, value);
@@ -997,6 +1001,323 @@ extern "C" __global__ void fct_finish_elem_v841(
     output[index] = mpas_max(0.0f,
         mpas_div(value, target_density[C2(k, cell, ncells)]));
 }
+
+/* Round-3 tracer-hoisted FCT kernels (GPUWM_HEX_FCT_TRACER_HOIST=1).
+   One thread per (k, cell) or (k, edge) hoists mesh topology and tracer-invariant
+   state (rho_old, velocity, target_density, inv_area, rdzw) once into registers
+   and walks tracer = 0..ntracers-1 with identical mpas_* operations (0 B diff). */
+extern "C" __global__ void fct_minmax_source_hoist_v841(
+    const int ntracers, const int nlev, const int ncells,
+    const int max_edges, const float dt,
+    const int * __restrict__ n_edges_on_cell,
+    const int * __restrict__ cells_on_cell,
+    const float * __restrict__ old,
+    const float * __restrict__ source,
+    const float * __restrict__ rho_old,
+    float * __restrict__ source_old,
+    float * __restrict__ minimum,
+    float * __restrict__ maximum)
+{
+    const int element = blockDim.x * blockIdx.x + threadIdx.x;
+    if (element >= nlev * ncells) return;
+    const int cell = element % ncells;
+    const int k = element / ncells;
+    const int count = n_edges_on_cell[cell];
+    const bool hoisted = count <= HEX_HOIST_CELL;
+    const float rho_c = rho_old[C2(k, cell, ncells)];
+    const float rho_dn = (k > 0) ? rho_old[C2(k - 1, cell, ncells)] : 1.0f;
+    const float rho_up = (k + 1 < nlev) ? rho_old[C2(k + 1, cell, ncells)] : 1.0f;
+    int nb[HEX_HOIST_CELL];
+    float rho_nb[HEX_HOIST_CELL];
+#pragma unroll
+    for (int slot = 0; slot < HEX_HOIST_CELL; ++slot) {
+        const bool live = hoisted && slot < count;
+        const int ncell = live ? cells_on_cell[(slot * ncells + cell)] : 0;
+        nb[slot] = ncell;
+        rho_nb[slot] = live ? rho_old[C2(k, ncell, ncells)] : 1.0f;
+    }
+    for (int tracer = 0; tracer < ntracers; ++tracer) {
+        const int index = Q3(tracer, k, cell, nlev, ncells);
+        const float current = mpas_add(old[index], mpas_div(mpas_mul(dt, source[index]), rho_c));
+        source_old[index] = current;
+        float low = current;
+        float high = current;
+        if (k > 0) {
+            const int idx_dn = Q3(tracer, k - 1, cell, nlev, ncells);
+            const float value = mpas_add(old[idx_dn], mpas_div(mpas_mul(dt, source[idx_dn]), rho_dn));
+            low = mpas_min(low, value);
+            high = mpas_max(high, value);
+        }
+        if (k + 1 < nlev) {
+            const int idx_up = Q3(tracer, k + 1, cell, nlev, ncells);
+            const float value = mpas_add(old[idx_up], mpas_div(mpas_mul(dt, source[idx_up]), rho_up));
+            low = mpas_min(low, value);
+            high = mpas_max(high, value);
+        }
+        if (hoisted) {
+#pragma unroll
+            for (int slot = 0; slot < HEX_HOIST_CELL; ++slot) {
+                if (slot < count) {
+                    const int idx_n = Q3(tracer, k, nb[slot], nlev, ncells);
+                    const float value = mpas_add(old[idx_n], mpas_div(mpas_mul(dt, source[idx_n]), rho_nb[slot]));
+                    low = mpas_min(low, value);
+                    high = mpas_max(high, value);
+                }
+            }
+        } else {
+            for (int slot = 0; slot < count; ++slot) {
+                const int neighbor = cells_on_cell[(slot * ncells + cell)];
+                const int idx_n = Q3(tracer, k, neighbor, nlev, ncells);
+                const float value = mpas_add(old[idx_n], mpas_div(mpas_mul(dt, source[idx_n]), rho_old[C2(k, neighbor, ncells)]));
+                low = mpas_min(low, value);
+                high = mpas_max(high, value);
+            }
+        }
+        minimum[index] = low;
+        maximum[index] = high;
+    }
+}
+
+extern "C" __global__ void fct_vertical_low_order_fused_v841(
+    const int ntracers, const int nlev, const int ncells,
+    const float dt,
+    const float * __restrict__ source_old,
+    const float * __restrict__ rho_old,
+    const float * __restrict__ vertical_velocity,
+    const float * __restrict__ rdzw,
+    const float * __restrict__ high_vertical,
+    float * __restrict__ mass,
+    float * __restrict__ vertical_residual,
+    float * __restrict__ scale_in,
+    float * __restrict__ scale_out)
+{
+    /* One thread per (k, cell) walking tracers: preserves exact `(m - upper) + lower`
+       rounding of fct_vertical_low_order_v841 while eliminating 7 redundant HBM round-trips
+       and hoisting rho_old, rdzw, and vertical velocities across all 14 tracers. */
+    const int element = blockDim.x * blockIdx.x + threadIdx.x;
+    if (element >= nlev * ncells) return;
+    const int cell = element % ncells;
+    const int k = element / ncells;
+    const float rho_k = rho_old[C2(k, cell, ncells)];
+    const float rdzw_k = rdzw[k];
+    const float neg_rdzw_k = -rdzw_k;
+    const float v_lo = (k > 0) ? vertical_velocity[C2(k, cell, ncells)] : 0.0f;
+    const float v_lo_p = plus(v_lo), v_lo_m = minus(v_lo);
+    const float v_hi = (k + 1 < nlev) ? vertical_velocity[C2(k + 1, cell, ncells)] : 0.0f;
+    const float v_hi_p = plus(v_hi), v_hi_m = minus(v_hi);
+    for (int tracer = 0; tracer < ntracers; ++tracer) {
+        const int q = Q3(tracer, k, cell, nlev, ncells);
+        const float s_k = source_old[q];
+        float m = mpas_mul(s_k, rho_k);
+        const int qi_lo = QI3(tracer, k, cell, nlev, ncells);
+        const int qi_hi = QI3(tracer, k + 1, cell, nlev, ncells);
+        float res_lo = mpas_mul(dt, high_vertical[qi_lo]);
+        float res_hi = mpas_mul(dt, high_vertical[qi_hi]);
+        /* Pass 1: lose upper interface k+1 upwind flux first (exact rounding order!) */
+        if (k + 1 < nlev) {
+            const float s_hi = source_old[Q3(tracer, k + 1, cell, nlev, ncells)];
+            const float flux_hi = mpas_mul(dt, mpas_add(mpas_mul(v_hi_p, s_k), mpas_mul(v_hi_m, s_hi)));
+            m = mpas_sub(m, mpas_mul(flux_hi, rdzw_k));
+            res_hi = mpas_sub(res_hi, flux_hi);
+        }
+        /* Pass 2: gain lower interface k upwind flux second */
+        if (k > 0) {
+            const float s_lo = source_old[Q3(tracer, k - 1, cell, nlev, ncells)];
+            const float flux_lo = mpas_mul(dt, mpas_add(mpas_mul(v_lo_p, s_lo), mpas_mul(v_lo_m, s_k)));
+            m = mpas_add(m, mpas_mul(flux_lo, rdzw_k));
+            res_lo = mpas_sub(res_lo, flux_lo);
+        }
+        mass[q] = m;
+        vertical_residual[qi_lo] = res_lo;
+        if (k + 1 == nlev) {
+            vertical_residual[qi_hi] = res_hi;
+        }
+        scale_in[q] = mpas_mul(neg_rdzw_k, mpas_sub(minus(res_hi), plus(res_lo)));
+        scale_out[q] = mpas_mul(neg_rdzw_k, mpas_sub(plus(res_hi), minus(res_lo)));
+    }
+}
+
+extern "C" __global__ void fct_edge_residual_hoist_v841(
+    const int ntracers, const int nlev, const int ncells, const int nedges,
+    const float dt,
+    const float * __restrict__ source_old,
+    const float * __restrict__ velocity,
+    const float * __restrict__ dv_edge,
+    const int * __restrict__ cells_on_edge,
+    const float * __restrict__ high_flux,
+    float * __restrict__ upwind_flux,
+    float * __restrict__ horizontal_residual)
+{
+    const int element = blockDim.x * blockIdx.x + threadIdx.x;
+    if (element >= nlev * nedges) return;
+    const int edge = element % nedges;
+    const int k = element / nedges;
+    const int c0 = cells_on_edge[2 * edge];
+    const int c1 = cells_on_edge[2 * edge + 1];
+    const float vel = velocity[E2(k, edge, nedges)];
+    const float vp = plus(vel), vm = minus(vel);
+    const float dv_dt = mpas_mul(dv_edge[edge], dt);
+    for (int tracer = 0; tracer < ntracers; ++tracer) {
+        const int index = QE3(tracer, k, edge, nlev, nedges);
+        const float upwind = mpas_mul(dv_dt,
+            mpas_add(mpas_mul(vp, source_old[Q3(tracer, k, c0, nlev, ncells)]),
+                     mpas_mul(vm, source_old[Q3(tracer, k, c1, nlev, ncells)])));
+        upwind_flux[index] = upwind;
+        horizontal_residual[index] = mpas_sub(mpas_mul(dt, high_flux[index]), upwind);
+    }
+}
+
+extern "C" __global__ void fct_horizontal_low_order_scale_hoist_v841(
+    const int ntracers, const int nlev, const int ncells,
+    const int nedges, const int max_edges,
+    const int * __restrict__ n_edges_on_cell,
+    const int * __restrict__ edges_on_cell,
+    const float * __restrict__ acoustic_sign,
+    const float * __restrict__ inv_area_cell,
+    const float * __restrict__ upwind_flux,
+    const float * __restrict__ horizontal_residual,
+    float * __restrict__ mass,
+    float * __restrict__ scale_in,
+    float * __restrict__ scale_out,
+    const float * __restrict__ minimum,
+    const float * __restrict__ maximum,
+    const float * __restrict__ target_density)
+{
+    const int element = blockDim.x * blockIdx.x + threadIdx.x;
+    if (element >= nlev * ncells) return;
+    const int cell = element % ncells;
+    const int k = element / ncells;
+    const int count = n_edges_on_cell[cell];
+    const bool hoisted = count <= HEX_HOIST_CELL;
+    const float inverse_area = inv_area_cell[cell];
+    const float density = target_density[C2(k, cell, ncells)];
+    int ed[HEX_HOIST_CELL];
+    float sg[HEX_HOIST_CELL];
+#pragma unroll
+    for (int slot = 0; slot < HEX_HOIST_CELL; ++slot) {
+        const bool live = hoisted && slot < count;
+        ed[slot] = live ? edges_on_cell[(slot * ncells + cell)] : 0;
+        sg[slot] = live ? -acoustic_sign[(slot * ncells + cell)] : 0.0f;
+    }
+    const float eps = 1.0e-20f;
+    for (int tracer = 0; tracer < ntracers; ++tracer) {
+        const int index = Q3(tracer, k, cell, nlev, ncells);
+        float cell_mass = mass[index];
+        float incoming = scale_in[index];
+        float outgoing = scale_out[index];
+        if (hoisted) {
+#pragma unroll
+            for (int slot = 0; slot < HEX_HOIST_CELL; ++slot) {
+                if (slot < count) {
+                    const int qe = QE3(tracer, k, ed[slot], nlev, nedges);
+                    const float sign = sg[slot];
+                    cell_mass = mpas_add(cell_mass, mpas_mul(mpas_mul(sign, upwind_flux[qe]), inverse_area));
+                    const float signed_residual = mpas_mul(-sign, horizontal_residual[qe]);
+                    outgoing = mpas_sub(outgoing, mpas_mul(plus(signed_residual), inverse_area));
+                    incoming = mpas_sub(incoming, mpas_mul(minus(signed_residual), inverse_area));
+                }
+            }
+        } else {
+            for (int slot = 0; slot < count; ++slot) {
+                const int edge = edges_on_cell[(slot * ncells + cell)];
+                const float sign = -acoustic_sign[(slot * ncells + cell)];
+                const int qe = QE3(tracer, k, edge, nlev, nedges);
+                cell_mass = mpas_add(cell_mass, mpas_mul(mpas_mul(sign, upwind_flux[qe]), inverse_area));
+                const float signed_residual = mpas_mul(-sign, horizontal_residual[qe]);
+                outgoing = mpas_sub(outgoing, mpas_mul(plus(signed_residual), inverse_area));
+                incoming = mpas_sub(incoming, mpas_mul(minus(signed_residual), inverse_area));
+            }
+        }
+        mass[index] = cell_mass;
+        const float scaled_incoming = mpas_div(mpas_sub(mpas_mul(maximum[index], density), cell_mass), mpas_add(incoming, eps));
+        const float scaled_outgoing = mpas_div(mpas_sub(mpas_mul(minimum[index], density), cell_mass), mpas_sub(outgoing, eps));
+        scale_in[index] = mpas_min(1.0f, mpas_max(0.0f, scaled_incoming));
+        scale_out[index] = mpas_min(1.0f, mpas_max(0.0f, scaled_outgoing));
+    }
+}
+
+extern "C" __global__ void fct_limit_horizontal_hoist_v841(
+    const int ntracers, const int nlev, const int ncells, const int nedges,
+    const int * __restrict__ cells_on_edge,
+    const float * __restrict__ scale_in,
+    const float * __restrict__ scale_out,
+    float * __restrict__ residual)
+{
+    const int element = blockDim.x * blockIdx.x + threadIdx.x;
+    if (element >= nlev * nedges) return;
+    const int edge = element % nedges;
+    const int k = element / nedges;
+    const int c0 = cells_on_edge[2 * edge];
+    const int c1 = cells_on_edge[2 * edge + 1];
+    for (int tracer = 0; tracer < ntracers; ++tracer) {
+        const int index = QE3(tracer, k, edge, nlev, nedges);
+        const float flux = residual[index];
+        const int q0 = Q3(tracer, k, c0, nlev, ncells);
+        const int q1 = Q3(tracer, k, c1, nlev, ncells);
+        residual[index] = mpas_add(
+            mpas_mul(plus(flux), mpas_min(scale_out[q0], scale_in[q1])),
+            mpas_mul(minus(flux), mpas_min(scale_in[q0], scale_out[q1])));
+    }
+}
+
+extern "C" __global__ void fct_finish_hoist_v841(
+    const int ntracers, const int nlev, const int ncells,
+    const int nedges, const int max_edges,
+    const int * __restrict__ n_edges_on_cell,
+    const int * __restrict__ edges_on_cell,
+    const float * __restrict__ acoustic_sign,
+    const float * __restrict__ inv_area_cell,
+    const float * __restrict__ rdzw,
+    const float * __restrict__ horizontal_residual,
+    const float * __restrict__ vertical_residual,
+    const float * __restrict__ target_density,
+    const float * __restrict__ mass,
+    float * __restrict__ output)
+{
+    const int element = blockDim.x * blockIdx.x + threadIdx.x;
+    if (element >= nlev * ncells) return;
+    const int cell = element % ncells;
+    const int k = element / ncells;
+    const int count = n_edges_on_cell[cell];
+    const bool hoisted = count <= HEX_HOIST_CELL;
+    const float inverse_area = inv_area_cell[cell];
+    const float rdzw_k = rdzw[k];
+    const float density = target_density[C2(k, cell, ncells)];
+    int ed[HEX_HOIST_CELL];
+    float sg[HEX_HOIST_CELL];
+#pragma unroll
+    for (int slot = 0; slot < HEX_HOIST_CELL; ++slot) {
+        const bool live = hoisted && slot < count;
+        ed[slot] = live ? edges_on_cell[(slot * ncells + cell)] : 0;
+        sg[slot] = live ? -acoustic_sign[(slot * ncells + cell)] : 0.0f;
+    }
+    for (int tracer = 0; tracer < ntracers; ++tracer) {
+        const int index = Q3(tracer, k, cell, nlev, ncells);
+        float value = mass[index];
+        if (hoisted) {
+#pragma unroll
+            for (int slot = 0; slot < HEX_HOIST_CELL; ++slot) {
+                if (slot < count) {
+                    value = mpas_add(value, mpas_mul(
+                        mpas_mul(sg[slot], horizontal_residual[QE3(tracer, k, ed[slot], nlev, nedges)]),
+                        inverse_area));
+                }
+            }
+        } else {
+            for (int slot = 0; slot < count; ++slot) {
+                const int edge = edges_on_cell[(slot * ncells + cell)];
+                const float sign = -acoustic_sign[(slot * ncells + cell)];
+                value = mpas_add(value, mpas_mul(
+                    mpas_mul(sign, horizontal_residual[QE3(tracer, k, edge, nlev, nedges)]),
+                    inverse_area));
+            }
+        }
+        value = mpas_sub(value, mpas_mul(rdzw_k, mpas_sub(
+            vertical_residual[QI3(tracer, k + 1, cell, nlev, ncells)],
+            vertical_residual[QI3(tracer, k, cell, nlev, ncells)])));
+        output[index] = mpas_max(0.0f, mpas_div(value, density));
+    }
+}
 """
 
 _CACHE: Any | None = None
@@ -1087,6 +1408,9 @@ _STENCILS = {
     "fct_horizontal_low_order_elem_v841": (2, (6, 7)),
     "fct_horizontal_low_order_scale_elem_v841": (2, (6, 7)),
     "fct_finish_elem_v841": (2, (6, 7)),
+    "fct_minmax_source_hoist_v841": (2, (6,)),
+    "fct_horizontal_low_order_scale_hoist_v841": (2, (6, 7)),
+    "fct_finish_hoist_v841": (2, (6, 7)),
 }
 # The edge kernels run one thread per (edge, level chunk) and loop the scalars.
 _EDGE_PER_THREAD = ("transport_edge_values_hoist_v841", "transport_edge_values_mono_hoist_v841")
@@ -1113,6 +1437,22 @@ class _SlotMajorStencils:
     def __getattr__(self, name: str) -> Any:
         # attributes, max_threads_per_block, the CUfunction (kernel.kernel.ptr), ...
         return getattr(object.__getattribute__(self, "kernel"), name)
+
+
+def vertical_flux_form(nlev: int, ncells: int) -> tuple[str, int]:
+    """(kernel, threads) of the global vertical scalar flux.
+
+    One thread per (interface, cell), the tracers looped inside (transport_vertical_flux_hoist, the default since
+    the 0.7.0 speed fold); WOOF_HEX_VERTICAL_FLUX_HOIST=0 gives the kernel it re-tiles, transport_vertical_flux,
+    one thread per cell, with the same arguments and output words.  THE BREAKAGE THIS PREVENTS (0.7.0 candidate,
+    2026-11-30, 120 km 2-rank hrrrv5 recording): the fold made the hoisted form unconditional, so a recording on the
+    derivative route (whose words pick the forms with derivative rows) still launched it, and the plan was refused
+    at sealing ("no derivative for ... transport_vertical_flux_hoist (16 launches)").  The derivative and
+    hrrrv5-rules recording routes set the word to 0; the forecast's default is unchanged.
+    """
+    if os.environ.get("WOOF_HEX_VERTICAL_FLUX_HOIST", "1") == "0":
+        return "transport_vertical_flux", int(ncells)
+    return "transport_vertical_flux_hoist", (int(nlev) + 1) * int(ncells)
 
 
 def _launch(
@@ -1339,8 +1679,7 @@ def _standard_high_fluxes(
     else:
         _launch("transport_edge_values", nedges, (*edge_arguments, edge), kernel_cache)
     _launch(
-        "transport_vertical_flux",
-        ncells,
+        *vertical_flux_form(nlev, ncells),
         (
             np.int32(ntracers), np.int32(nlev), np.int32(ncells),
             np.float32(coefficient), stage, vertical_velocity, fzm, fzp,
@@ -1862,8 +2201,7 @@ def _monotonic_species_pass(
         (ntracers, nlev + 1, ncells), dtype=cp.float32
     )
     _launch(
-        "transport_vertical_flux",
-        ncells,
+        *vertical_flux_form(nlev, ncells),
         (
             np.int32(ntracers), np.int32(nlev), np.int32(ncells),
             np.float32(config_coef_3rd_order), stage, vertical_velocity,
@@ -1879,7 +2217,12 @@ def _monotonic_species_pass(
         np.int32(max_edges), np.float32(dt), counts, neighbors, old,
         source, rho0,
     )
-    if element_fct:
+    _fct_hoist = element_fct and os.environ.get("WOOF_HEX_FCT_TRACER_HOIST", "0").strip() == "1"
+    if _fct_hoist:
+        _launch_checked("fct_minmax_source_hoist_v841", nlev * ncells,
+                        "fct_minmax_source", ncells, minmax_inputs,
+                        (source_old, minimum, maximum), kernel_cache)
+    elif element_fct:
         _launch_checked("fct_minmax_source_elem_v841", ntracers * nlev * ncells,
                         "fct_minmax_source", ncells, minmax_inputs,
                         (source_old, minimum, maximum), kernel_cache)
@@ -1903,7 +2246,8 @@ def _monotonic_species_pass(
     scale_in = cp.empty_like(old)
     scale_out = cp.empty_like(old)
     _launch(
-        "fct_vertical_low_order_v841", ntracers * ncells,
+        "fct_vertical_low_order_fused_v841" if _fct_hoist else "fct_vertical_low_order_v841",
+        (nlev * ncells) if _fct_hoist else (ntracers * ncells),
         (
             np.int32(ntracers), np.int32(nlev), np.int32(ncells),
             np.float32(dt), source_old, rho0, vertical_velocity, rdnw,
@@ -1918,7 +2262,11 @@ def _monotonic_species_pass(
         np.int32(nedges), np.float32(dt), source_old, velocity, dv,
         cells_on_edge, high_edge,
     )
-    if element_fct:
+    if _fct_hoist:
+        _launch_checked("fct_edge_residual_hoist_v841", nlev * nedges,
+                        "fct_edge_residual_v841", nedges, residual_inputs,
+                        (upwind, horizontal_residual), kernel_cache)
+    elif element_fct:
         _launch_checked("fct_edge_residual_elem_v841", ntracers * nlev * nedges,
                         "fct_edge_residual_v841", nedges, residual_inputs,
                         (upwind, horizontal_residual), kernel_cache)
@@ -1948,7 +2296,8 @@ def _monotonic_species_pass(
         check = cuda_edge_hoist.check_wanted("fct_horizontal_low_order_scale_elem_v841", cp)
         if check:
             reference = tuple(cp.array(value, copy=True) for value in (mass, scale_in, scale_out))
-        _launch("fct_horizontal_low_order_scale_elem_v841", ntracers * nlev * ncells,
+        _launch("fct_horizontal_low_order_scale_hoist_v841" if _fct_hoist else "fct_horizontal_low_order_scale_elem_v841",
+                (nlev * ncells) if _fct_hoist else (ntracers * nlev * ncells),
                 (*low_inputs, mass, scale_in, scale_out, minimum, maximum, target), kernel_cache)
         if check:
             _launch("fct_horizontal_low_order_v841", ncells, (*low_inputs, *reference), kernel_cache)
@@ -1978,7 +2327,8 @@ def _monotonic_species_pass(
         scale_out,
     )
     if element_fct:
-        _launch_checked("fct_limit_horizontal_elem_v841", ntracers * nlev * nedges,
+        _launch_checked("fct_limit_horizontal_hoist_v841" if _fct_hoist else "fct_limit_horizontal_elem_v841",
+                        (nlev * nedges) if _fct_hoist else (ntracers * nlev * nedges),
                         "fct_limit_horizontal", nedges, limit_h_inputs,
                         (horizontal_residual,), kernel_cache, in_place=True)
         _launch_checked("fct_limit_vertical_elem_v841", ntracers * (nlev - 1) * ncells,
@@ -1995,7 +2345,8 @@ def _monotonic_species_pass(
         vertical_residual, target, mass,
     )
     if element_fct:
-        _launch_checked("fct_finish_elem_v841", ntracers * nlev * ncells,
+        _launch_checked("fct_finish_hoist_v841" if _fct_hoist else "fct_finish_elem_v841",
+                        (nlev * ncells) if _fct_hoist else (ntracers * nlev * ncells),
                         "fct_finish_v841", ncells, finish_inputs,
                         (output,), kernel_cache)
     else:

@@ -1162,7 +1162,7 @@ fn latest_available_run_rolls_back_to_previous_day_when_today_is_unpublished() {
 
 #[test]
 fn latest_available_run_prefers_today_even_with_rollback_enabled() {
-    // If both today and yesterday are available, today wins: the
+    // If both today and yesterday are available, today wins — the
     // rollback must not demote a published current-day run.
     let latest =
         latest_available_run_with_probe(ModelId::EcmwfOpenData, None, "20260414", |resolved| {

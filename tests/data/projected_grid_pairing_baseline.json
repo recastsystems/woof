@@ -1,6 +1,6 @@
 {
   "revision": "bf8a9a71d93e24748a872f04bea23d5bfe818ecd",
-  "source_adapters_sha256": "d5a7096f3c9db505341d234f1bea183fb9677bcbed7beaded84ec20913884634",
+  "source_adapters_sha256": "e4b4bdf35da17d8afddd40a2230c66d33010b92ab0b41822e7fd7ad28f2d1538",
   "frame_header_sha256": "834081c12b05041e1cadf2011ba4b10d56613b77a5eaef600e927a9d5a05e8eb",
   "source_files": [
     "woof/source_adapters.py",
@@ -17,6 +17,10 @@
     },
     {
       "commit": "c13785dfb341ad561416b6f3d951058f80c3268e",
+      "why": "Refresh acquired, generated and exported source metadata at the reviewed release candidate. Remove only the source row exact-grid opt-ins; retain the original frame-header oracle."
+    },
+    {
+      "commit": "ceeb81356110b4b30e937ae464469907d45a710a",
       "why": "Refresh acquired, generated and exported source metadata at the reviewed release candidate. Remove only the source row exact-grid opt-ins; retain the original frame-header oracle."
     }
   ]

@@ -1841,17 +1841,54 @@ def test_a_restore_array_module_other_than_numpy_or_the_default_is_refused(
             array_module=SimpleNamespace())
 
 
-@pytest.mark.parametrize("changed", [None, ("polar", True), ("fft_filter_lat", 60.0)])
-def test_old_regional_header_accepts_only_default_polar_controls(changed):
+_POLAR_KEYS = ("polar", "fft_filter_lat")
+
+
+@pytest.mark.parametrize("changed,tolerated_keys,differing_keys", [
+    # A regional run: the public document leaves both controls out
+    # (5db8982b65, woof.experiment._public_config_value), so an older
+    # regional header and today's document are the same document.
+    ({}, (), ()),
+    # fft_filter_lat has no reader without the polar filter: the document
+    # leaves it out with polar off, and the tree serves the run.
+    ({"fft_filter_lat": 60.0}, (), ()),
+    # A polar run is never served by a tree prepared without the filter;
+    # the cutoff at its default rides along tolerated.
+    ({"polar": True}, ("fft_filter_lat",), ("polar",)),
+    ({"polar": True, "fft_filter_lat": 60.0}, (), ("fft_filter_lat", "polar")),
+])
+def test_old_regional_header_accepts_only_default_polar_controls(
+        changed, tolerated_keys, differing_keys):
+    from dataclasses import replace
+
+    from woof.ingest.prepared_cache import (
+        compare_prepared_domain_config, prepared_domain_config_identity)
+
+    root = _live_experiment().root
+    cached = prepared_domain_config_identity(root)
+    assert not set(_POLAR_KEYS) & set(cached["run"])
+    live = prepared_domain_config_identity(
+        replace(root, run=replace(root.run, **changed)))
+    tolerated, differing = compare_prepared_domain_config(
+        cached, live, not_in_use=_undelayed())
+    assert sorted(differing) == ["run." + key for key in differing_keys]
+    assert sorted(tolerated) == ["run." + key for key in tolerated_keys]
+
+
+def test_a_header_stating_the_default_polar_controls_binds_a_regional_run():
+    """A header written while the document carried both controls at their
+    defaults (e3c27407c0) describes the regional prepared state today's
+    document omits them for."""
+
     from woof.ingest.prepared_cache import compare_prepared_domain_config
 
     live = _live_domain_identity()
-    cached = {**live, "run": {key: value for key, value in live["run"].items()
-                               if key not in ("polar", "fft_filter_lat")}}
-    if changed is not None:
-        live["run"][changed[0]] = changed[1]
+    cached = {**live, "run": {**live["run"], "polar": False,
+                              "fft_filter_lat": 45.0}}
     tolerated, differing = compare_prepared_domain_config(
         cached, live, not_in_use=_undelayed())
-    assert differing == ([] if changed is None else ["run." + changed[0]])
-    assert sorted(tolerated) == sorted("run." + key for key in ("polar", "fft_filter_lat")
-                                      if changed is None or key != changed[0])
+    assert differing == []
+    assert sorted(tolerated) == ["run." + key for key in sorted(_POLAR_KEYS)]
+    cached["run"]["polar"] = True
+    assert compare_prepared_domain_config(
+        cached, live, not_in_use=_undelayed())[1] == ["run.polar"]

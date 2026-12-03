@@ -25,6 +25,8 @@ tendencies cleared near expiry (``solve_em.F:3558-3571`` ->
 """
 
 from __future__ import annotations
+from woof.core.ad_seams import seam as _ad_seam
+from woof.core.launch_observer import observed_elementwise as _observed_elementwise
 
 import math
 import sys
@@ -786,6 +788,24 @@ def _cumulus_step_due(itimestep: int, stepcu: int,
             or itimestep % stepcu == 0)
 
 
+def satmedmf_held_scalar_names(cfg, state) -> tuple[str, ...]:
+    """Extra-scalar rates CCPP TKE-EDMF holds across a positive bldt.
+
+    Empty at bldt=0 (every step replaces them before any read, so they are
+    rebuilt, not carried) and for every other PBL.  Otherwise tke_edmf and
+    each transported species outside qv/qc/qr/qi and the passive tracers,
+    exactly the dictionary ``PhysicsDriver._run_satmedmf`` returns.  The
+    restart manifest carries these names (woof/io/restart.py).
+    """
+    if int(getattr(cfg, "bl_pbl_physics", 0) or 0) != 901 or float(cfg.bldt) == 0.0:
+        return ()
+    from woof.core.moist import extra_moist_species
+    from woof.core.passive_tracer_contract import TRACER_NAMES
+    skip = ("qv", "qc", "qr", "qi", "tke_edmf") + tuple(TRACER_NAMES)
+    return ("tke_edmf",) + tuple(name for name in extra_moist_species(state)
+                                 if name not in skip)
+
+
 def _surface_pbl_step_due(itimestep: int, stepbl: int,
                           bldt_minutes: float,
                           due_override: bool | None = None) -> bool:
@@ -831,6 +851,7 @@ def _trusted_canonical_array(
     return value
 
 
+@_ad_seam('physics._checked_array')
 def _checked_array(value, shape: tuple[int, ...], name: str) -> cp.ndarray:
     """Copy one scheme output into an owned, contiguous FP32 device array."""
     return _validated_array(value, shape, name).copy()
@@ -1214,6 +1235,7 @@ def validate_ysu_tendencies(
             _refuse(name)
 
 
+@_ad_seam('physics._radiation_theta_total')
 def _radiation_theta_total(longwave, shortwave):
     """Keep the total; strict mode publishes the stock SW residual.
 
@@ -1558,6 +1580,7 @@ class PhysicsTendencies:
                          if name == "rw" else cp.zeros_like(self.rqc))
                 setattr(self, name, value)
 
+    @_ad_seam('physics.PhysicsTendencies.add_to_slow')
     def add_to_slow(self, state: DomainState) -> None:
         """Add the held forward tendencies to the current RK slow slot."""
         state.ru_t += self.ru
@@ -1764,6 +1787,7 @@ def couple_ysu_tendencies(state: DomainState, cfg: RunConfig,
                                   else cp.ascontiguousarray(rqi)))
 
 
+@_ad_seam('physics.couple_column_tendencies')
 def couple_column_tendencies(
         state: DomainState, cfg: RunConfig, *, rtheta: cp.ndarray | None = None,
         rqv: cp.ndarray | None = None, rqc: cp.ndarray | None = None,
@@ -1855,6 +1879,7 @@ def couple_column_tendencies(
         None if qs is None else cp.ascontiguousarray(qs))
 
 
+@_ad_seam('physics._physics_exner')
 def _physics_exner(pressure, *, out=None):
     """Use the existing default power, or scalar WRF power in strict mode.
 
@@ -1950,6 +1975,7 @@ def _phy_prep_mass_kernel(species):
             "float32 temperature, float32 qtot, float32 layer, float32 rho",
             _PHY_PREP_MASS_BODY.replace("{species}", adds),
             "gpuwm_phy_prep_mass_" + ("_".join(species) or "dry"))
+        kernel = _observed_elementwise(kernel)
         _PHY_PREP_KERNELS[species] = kernel
     return kernel
 
@@ -1961,6 +1987,7 @@ def _phy_prep_column_kernel():
             "raw float32 layer, float32 ptop, int32 nz, int32 ny, int32 nx",
             "raw float32 pint, raw float32 pres",
             _PHY_PREP_COLUMN_BODY, "gpuwm_phy_prep_column")
+        kernel = _observed_elementwise(kernel)
         _PHY_PREP_KERNELS["column"] = kernel
     return kernel
 
@@ -1984,6 +2011,7 @@ def _compose_three(out, pbl, radiation, cumulus):
                 "float32 a, float32 b, float32 c", "float32 out",
                 "out = __fadd_rn(__fadd_rn(a, b), c);",
                 "gpuwm_compose_pbl_radiation_cumulus")
+            kernel = _observed_elementwise(kernel)
             _PHY_PREP_KERNELS["compose"] = kernel
         kernel(pbl, radiation, cumulus, out)
         return
@@ -2093,6 +2121,7 @@ def _prepare_atmosphere(state: DomainState) -> dict[str, cp.ndarray]:
             "qi": qi, "qs": qs, "rho": rho}
 
 
+@_ad_seam('physics._prepare_atmosphere_fused')
 def _prepare_atmosphere_fused(state: DomainState):
     """:func:`_prepare_atmosphere` with its mass-point chain in one launch
     and its hydrostatic-pressure loop in one column launch, or ``None``
@@ -2661,6 +2690,15 @@ class PhysicsDriver:
             self.pbl_tendencies.extra_scalars = {
                 name: cp.zeros_like(state.p) for name in names}
             self.tendencies.extra_scalars = self.pbl_tendencies.extra_scalars
+        held = satmedmf_held_scalar_names(cfg, state)
+        if held:
+            # Allocated here so a restart reader built before any PBL call
+            # knows the inventory and shapes it must restore.
+            bank = dict(self.pbl_tendencies.extra_scalars or {}) if names else {}
+            bank.update({name: cp.zeros_like(state.p) for name in held})
+            self.pbl_tendencies.extra_scalars = bank
+            if self.tendencies is not self.pbl_tendencies:
+                self.tendencies.extra_scalars = bank
         self.last_ysu: dict[str, cp.ndarray] | None = None
         self.call_counts = {"radiation": 0, "sfclay": 0,
                             "noah": 0, "ysu": 0, "cumulus": 0,
@@ -2923,6 +2961,7 @@ class PhysicsDriver:
         if self.eclipse is not None:
             self.eclipse.bind(self)
 
+    @_ad_seam('physics.PhysicsDriver.accept_microphysics')
     def accept_microphysics(self, result: MicrophysicsDiagnostics, *,
                             dt: float | None = None) -> None:
         """Capture one post-RK microphysics result for the next surface call.
@@ -3101,9 +3140,15 @@ class PhysicsDriver:
                 name, source=source, model_time=now,
                 value=float(array.reshape(-1)[0]))
 
+    @_ad_seam('physics.PhysicsDriver._run_radiation')
     def _run_radiation(self, atmosphere: Mapping[str, cp.ndarray],
                        state: DomainState, cfg: RunConfig) -> None:
         """Invoke and capture one due radiation result."""
+        if int(getattr(cfg, "mp_physics", 0) or 0) == 900 and getattr(cfg, "tempo_profile", "") == "gfs_v17":
+            # GFS v17 forms TEMPO's radiation radii in its radiation pre-step from the state radiation sees
+            # (woof.core.tempo.gfs_radiation_radii); the profile is opt-in, nothing else reaches this line.
+            from woof.core.tempo import gfs_radiation_radii
+            gfs_radiation_radii(state, cfg, self.fields)
         radiation_fields = self.fields
         cloud_view = None
         radiation_state = state
@@ -3394,8 +3439,10 @@ class PhysicsDriver:
             atmosphere=atmosphere, fields=self.fields, state=state, cfg=cfg)
         if not isinstance(result, CumulusResult):
             raise TypeError("cumulus callable must return CumulusResult")
+        if getattr(cfg, "physics_order", "wrf") == "gfs_v17":
+            self._gfs_deep_momentum = (result.rucuten, result.rvcuten)
         nz, ny, nx = state.p.shape
-        if getattr(cfg, "shcu_physics", 0) in (3, 4):
+        if getattr(cfg, "shcu_physics", 0) in (3, 4, 6):
             shallow_raincv = (result.raincv if result.raincv is not None else result.rainc)
             if shallow_raincv is not None:
                 self.cu_raincv[...] = shallow_raincv
@@ -3637,9 +3684,17 @@ class PhysicsDriver:
             clock_dt = plan.clock_dt
         else:
             clock_dt = _model_clock_dt(cfg)
+            # Only internal substeps (clock_dt > dt) wait for the clock
+            # step's end.  Without substeps every step IS a clock step:
+            # under an adaptive clock the elapsed time is a sum of unequal
+            # steps and is almost never a multiple of the current dt, so
+            # the phase test skipped WRF's every-step advance_ppt (RAINC,
+            # NCA countdown, KF expiry) on nearly every step.  Fix from
+            # jacobbieker/woof pull request 278 (Apache-2.0).
             end = float(state.elapsed_seconds) + float(cfg.dt)
             remainder = abs(math.fmod(end, clock_dt))
-            if min(remainder, clock_dt - remainder) > 1.0e-6 * clock_dt:
+            if (clock_dt > float(cfg.dt) and min(
+                    remainder, clock_dt - remainder) > 1.0e-6 * clock_dt):
                 return
         dt = DTYPE(clock_dt)
         from woof.core.kf import kf_nca_contract
@@ -3958,6 +4013,7 @@ class PhysicsDriver:
                 "the old footprint's tiles")
         self.recouple_cumulus_tendencies(state, cfg)
 
+    @_ad_seam('physics.PhysicsDriver.radiation_theta_forcing')
     def radiation_theta_forcing(self):
         """The stock total during physics, independent of the SW residual."""
         if self._wrf_rthraten is None:
@@ -3981,6 +4037,7 @@ class PhysicsDriver:
             if name in extra:
                 extra[name].fill(0)
 
+    @_ad_seam('physics.PhysicsDriver._compose_tendencies')
     def _compose_tendencies(self, cfg: RunConfig) -> None:
         """Compose held PBL/radiation/cumulus components in WRF order."""
         if not (self.radiation_active or self.cu_physics or self.fire_tendencies is not None
@@ -4003,6 +4060,13 @@ class PhysicsDriver:
         if cfg.tracer_opt == 2 or cfg.madwrf_opt == 2:
             # Tracer rates are zeroed every step, then replaced only when
             # PBL runs. Unlike R*BLTEN, WRF does not hold these across calls.
+            target.extra_scalars = getattr(pbl, "extra_scalars", None)
+        if target is not pbl and int(cfg.bl_pbl_physics) == 901:
+            # CCPP TKE-EDMF at a positive bldt: its held TKE and
+            # extra-species rates live on the PBL stack only.  Without this
+            # the separate RK target carries none of them and tke_edmf
+            # never advances.  The shallow branch below rebuilds the sum
+            # from pbl again, so this is the PBL-only value.
             target.extra_scalars = getattr(pbl, "extra_scalars", None)
         # THE SECOND HALF OF THE MOMENTUM DEFECT.  These two lanes were
         # ASSIGNED from the PBL alone while every scalar lane below
@@ -4044,7 +4108,7 @@ class PhysicsDriver:
                     value += source
             else:
                 setattr(target, name, None)
-        if cfg.cu_physics == 7 or getattr(cfg, "shcu_physics", 0) in (2, 3, 4, 5):
+        if cfg.cu_physics == 7 or getattr(cfg, "shcu_physics", 0) in (2, 3, 4, 5, 6):
             shallow = self.shallow_tendencies
             if shallow is not None:
                 for name in (("ru", "rv", "rtheta", "rqv", "rqc", "rqi", "rqr")
@@ -4067,6 +4131,7 @@ class PhysicsDriver:
             target.rtheta += self.fire_tendencies.rtheta
             target.rqv += self.fire_tendencies.rqv
 
+    @_ad_seam('physics.PhysicsDriver._run_sfclay')
     def _run_sfclay(self, atmosphere: Mapping[str, cp.ndarray],
                     cfg: RunConfig) -> None:
         f = self.fields
@@ -4711,6 +4776,10 @@ class PhysicsDriver:
                     "bl_fogdes reads its cloud water and layer depths, so "
                     "the PBL scheme's caller must hand it over")
             rates = fog.pbl_rates(rates, atmosphere, self.fields["vdfg"])
+        if getattr(cfg, "physics_order", "wrf") == "gfs_v17":
+            # GFS v17's running sum (tend_opt_pbl 2, tend_opt_gwd 3): the PBL rates with the
+            # drag already in du/dv, read by the deep-convection state below.
+            self._gfs_pbl_rates = rates
         # Raw, PRE-coupling, copied into the persistent carrier buffers.
         # Rebinding to a producer's temporary arrays would leave a tile's
         # gather/scatter views pointing at the previous PBL call's storage.
@@ -5187,6 +5256,7 @@ class PhysicsDriver:
         # Assign into the native target above, since reshaping a strided
         # field for writing could silently update a temporary instead.
 
+    @_ad_seam('physics.PhysicsDriver._run_noah')
     def _run_noah(self, atmosphere: Mapping[str, cp.ndarray],
                   cfg: RunConfig, itimestep: int) -> None:
         if int(getattr(cfg, "sf_surface_mosaic", 0)) == 1:
@@ -5579,6 +5649,7 @@ class PhysicsDriver:
             return
         noah_sfcdiags.refresh_any(f, qv1, **constants)
 
+    @_ad_seam('physics.PhysicsDriver._run_ysu')
     def _run_ysu(self, atmosphere: Mapping[str, cp.ndarray],
                  cfg: RunConfig) -> None:
         f = self.fields
@@ -6155,22 +6226,22 @@ class PhysicsDriver:
 
     def _run_satmedmf(self, atmosphere: Mapping[str, cp.ndarray], cfg: RunConfig) -> None:
         """Run the CCPP column with a generic scalar TKE carrier."""
-        from woof.core.satmedmf import bind_physics_columns,run_device,recover_physics_rates
-        state=self.state; f=self.fields; shape=state.p.shape
-        inputs=bind_physics_columns(atmosphere,f,state,cfg,
-                                   shortwave=self.rthratensw,longwave=self.rthratenlw)
-        out=run_device(inputs,dt=float(cfg.dt))
-        for name,value in out.items():
-            if not bool(cp.isfinite(value).all()):
-                raise FloatingPointError(f"CCPP TKE-EDMF returned non-finite {name}")
+        from woof.core import launch_observer
+        from woof.core.satmedmf import run_physics_fused,run_physics_packed
         from woof.core.moist import extra_moist_species
         from woof.core.passive_tracer_contract import TRACER_NAMES
+        state=self.state; f=self.fields; shape=state.p.shape
+        # DT is dtbl, the PBL cadence, as every other PBL here (bldt=0
+        # makes it cfg.dt, so that path is unchanged word for word).
+        dtbl=float(self.bldt_seconds)
         scalar_names=tuple(name for name in extra_moist_species(state) if name not in ("qv","qc","qr","qi","tke_edmf") + TRACER_NAMES)
-        rates=recover_physics_rates(inputs,out,shape,float(cfg.dt),scalar_names=scalar_names)
-        f["pblh"][...]=out["hpbl"].reshape(shape[1:]).astype(DTYPE)
-        f["kpbl"][...]=out["kpbl"].reshape(shape[1:])
-        f["exch_h"][...]=out["dkt"].T.reshape(shape).astype(DTYPE)
-        f["exch_m"][...]=out["dku"].T.reshape(shape).astype(DTYPE)
+        # One fused launch a chunk; with a launch observer attached, the
+        # packed route (the same words) so the observer sees the packed
+        # column launch it captures (woof.core.satmedmf.run_physics_packed).
+        run=run_physics_packed if launch_observer.OBSERVER is not None else run_physics_fused
+        rates=run(atmosphere,f,state,cfg,
+                  shortwave=self.rthratensw,longwave=self.rthratenlw,
+                  dt=dtbl,scalar_names=scalar_names)
         self.pbl_tendencies=self._couple_pbl_slot(cfg,rates,atmosphere=atmosphere)
         chm=state.c1h[:,None,None]*state.total_mu()[None]+state.c2h[:,None,None]
         rain=chm*rates["dqr"];energy=chm*rates["dtke_edmf"]
@@ -7415,6 +7486,10 @@ class PhysicsDriver:
         # guard for direct users and restored synthetic states.
         if cfg.cu_physics and self._cu_expiry_pending:
             self.finish_step()
+        # GFS v17 order (woof.core.gfs_physics_order): this step's PBL+drag rates and deep
+        # momentum, held by reference for this call only.
+        self._gfs_pbl_rates = None
+        self._gfs_deep_momentum = None
         reset_hold = getattr(
             getattr(self, "cumulus_callable", None), "reset_pbl_height_hold", None)
         if reset_hold is not None:
@@ -7861,6 +7936,18 @@ class PhysicsDriver:
         else:
             self.stepcu = _physics_interval_steps(self.cudt_minutes, cfg.dt)
             cumulus_due = bool(cu_override)
+        # GFS v17 order: deep convection reads the step start advanced by the summed
+        # radiation + PBL + drag rates (woof.core.gfs_physics_order); WRF order reads the
+        # step start itself.
+        gfs_order = getattr(cfg, "physics_order", "wrf") == "gfs_v17"
+        deep_atmosphere = None
+        if gfs_order and (cfg.cu_physics or getattr(cfg, "shcu_physics", 0)):
+            from woof.core import gfs_physics_order
+            if atmosphere is None:
+                atmosphere = _prepare_atmosphere(state)
+            deep_atmosphere = gfs_physics_order.after_pbl_and_drag(
+                atmosphere, float(cfg.dt), pbl_rates=self._gfs_pbl_rates,
+                radiation_theta=self.radiation_theta_forcing())
         if cfg.cu_physics and cumulus_due:
             if atmosphere is None:
                 atmosphere = _prepare_atmosphere(state)
@@ -7877,7 +7964,8 @@ class PhysicsDriver:
             if history_hook is not None:
                 history_hook(state=state, cfg=cfg)
                 self.call_counts["cumulus_history"] += 1
-            self._run_cumulus(atmosphere, state, cfg)
+            self._run_cumulus(atmosphere if deep_atmosphere is None else deep_atmosphere,
+                              state, cfg)
             self.call_counts["cumulus"] += 1
 
         from woof.core.cam5_coupling import selected as cam_selected
@@ -7886,11 +7974,20 @@ class PhysicsDriver:
                 atmosphere = _prepare_atmosphere(state)
             from woof.core.cam5_runtime import before_compose
             before_compose(self, atmosphere, state, cfg)
-        if getattr(cfg, "shcu_physics", 0) in (1, 3, 4, 5):
+        if getattr(cfg, "shcu_physics", 0) in (1, 3, 4, 5, 6):
             if atmosphere is None:
                 atmosphere = _prepare_atmosphere(state)
             from woof.core.shallow_runtime import before_compose as shallow_before_compose
-            shallow_before_compose(self, atmosphere, state, cfg)
+            shallow_atmosphere = atmosphere
+            if deep_atmosphere is not None:
+                # GFS v17 order: shallow convection reads deep convection's input advanced
+                # by deep convection's rates.
+                from woof.core import gfs_physics_order
+                shallow_atmosphere = gfs_physics_order.after_deep(
+                    deep_atmosphere, float(cfg.dt),
+                    cu_rates=self.cu_rates if cfg.cu_physics else None,
+                    momentum=self._gfs_deep_momentum)
+            shallow_before_compose(self, shallow_atmosphere, state, cfg)
         self.couple_cumulus_history(state, cfg)
         if getattr(self, "_wrf_rthraten", None) is not None:
             self.radiation_tendencies = couple_column_tendencies(
@@ -8301,6 +8398,21 @@ def _attach_terrain_drag(state, cfg, fields, static):
         gwd_if_nonhyd=getattr(cfg, "gwd_if_nonhyd", True))
 
 
+def _refuse_photochemistry_off_the_column_seam(state, cfg) -> None:
+    """oz_phys_2015 / h2o_phys run on the column seam only (woof.core.mpas_column_suite).
+
+    THE BREAKAGE: the ARW step has no photochemistry call, so an ARW run with oz_phys_2015 would
+    advect o3mr with no chemistry and h2o_phys would do nothing, both under a configuration that
+    says they ran.
+    """
+    if ((getattr(cfg, "oz_phys_2015", False) or getattr(cfg, "h2o_phys", False))
+            and not getattr(state, "column_seam_photochemistry", False)):
+        raise ValueError(
+            "oz_phys_2015 / h2o_phys (GFS v17 photochemistry) run on the column seam "
+            "(woof.core.mpas_column_suite, the hex WOOF-ArWen route) only; the ARW step has no "
+            "photochemistry call")
+
+
 def initialize_physics(
         state: DomainState, cfg: RunConfig, *, landmask=1.0, tsk=300.0,
         soil_temperature=285.0, soil_moisture=0.30, liquid_moisture=None,
@@ -8382,6 +8494,7 @@ def initialize_physics(
     :func:`woof.physics_compat.radiation_off_land_surface_refusal` read
     at load -- two separate claims, two separate tokens.
     """
+    _refuse_photochemistry_off_the_column_seam(state, cfg)
     dfi_inputs = None
     if getattr(state, '_dfi_remember_physics', bool(cfg.dfi_opt)):
         # Only an active startup owner retains these setup inputs. Never
@@ -8671,9 +8784,11 @@ def initialize_physics(
         latitude=radiation_latitude, longitude=radiation_longitude,
         cold_start=lsm_cold_start)
     if getattr(cfg, "sst_skin", 0):
-        f["sst"] = _as_2d(tsk if sst is None else sst, shape, "sst").copy()
-        # Bulk SST must stay independent if a device caller supplies the
-        # same array for SST and TSK; the skin write-back mutates TSK.
+        # f["sst"] is already its own copy (built above), independent of TSK,
+        # which the skin write-back mutates.  It is not rebuilt here: a
+        # rebuild from the caller's arrays threw away the lake water
+        # temperature initialize_surface had just bound, so a bound lake
+        # started from the forcing's skin temperature again.
         # WRF tools/gen_allocs.c initializes allocated REAL state to zero.
         # SSTSK has no later cold-start initializer before its first call.
         f["sstsk"] = cp.zeros(shape, dtype=DTYPE)
@@ -8771,11 +8886,12 @@ def initialize_physics(
     if int(cfg.sf_surface_physics) in (3, 8) or (int(cfg.sf_surface_physics) in (2, 4, 7) and cfg.fractional_seaice):
         # module_physics_init.F:3126-3131 initializes TSK_SAVE from TSK.
         # The open-water component comes from SST when the ingest carries it;
-        # otherwise the already repaired surface temperature is WRF's
-        # no-SST fallback.
+        # otherwise TSK is WRF's no-SST fallback.  Both are read from the
+        # fields after initialize_surface, so they carry the lake state it
+        # bound (water temperature in SST and TSK; ice temperature and the
+        # 273.15 K clamp in TSK), whatever array type the caller passed.
         f["tsk_save"] = cp.ascontiguousarray(f["tsk"].copy())
-        f["tsk_sea"] = _as_2d(
-            tsk if sst is None else sst, shape, "sst").copy()
+        f["tsk_sea"] = (f["tsk"] if sst is None else f["sst"]).copy()
         for name in ("znt", "ust", "mol", "zol", "flhc", "flqc", "cpm",
                      "cqs2", "chs2", "chs", "qsfc", "qgh", "hfx", "qfx",
                      "lh"):
@@ -9774,10 +9890,8 @@ def initialize_physics(
         import json as _wind_json
         print("[wind-farm detection] " + _wind_json.dumps(driver.wind_farm_detection), flush=True)
     if cfg.sst_update:
-        # Same bulk SST carrier name as the independent skin-SST port.
-        if "sst" not in driver.fields:
-            driver.fields["sst"] = _as_2d(sst if sst is not None else tsk,
-                                            shape, "sst").copy()
+        # Same bulk SST carrier name as the independent skin-SST port;
+        # f["sst"] is always built above, with any bound lake temperature.
         from woof.surface_analysis import bind_surface_analysis
         bind_surface_analysis(driver, cfg, radiation_start_time,
                               radiation_latitude, radiation_longitude)

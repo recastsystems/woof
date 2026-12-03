@@ -91,6 +91,9 @@ tests/test_release_notes_are_public_facing.py
 tests/test_case_token_leakage.py
 tests/test_public_claim_backing.py
 tests/test_parameter_claim_gate.py
+# 3.0.8: the positive half of the claim gate above (the gate passes on the real tree); on no list, it hid
+# 49 citations the gate could not prove and two defaulted knobs plan review refused.
+tests/test_physics_registry_declarations.py
 tests/test_physics_md_reachability_claims.py
 tests/test_shipped_acknowledgement_justifications.py
 tests/test_evidence_axes.py
@@ -242,6 +245,13 @@ tests/test_vendored_cargo_registry.py
 # is: stage 1 runs at a cut, this runs in every lane, and it is the lane that
 # grows the path.
 tests/test_release_snapshot_machine_paths.py
+tests/test_shipped_data_home_paths.py
+tests/test_gfs_v17_no_machine_paths.py
+
+# The GFS v17 port's public-source gate: it reads the package and the GFS v17 docs, tests and reference tools for a
+# source we may not ship under, a setting attributed to it, and machine paths.  It imports nothing first-party, so
+# no selection would pick it.
+tests/test_gfs_v17_public_sources.py
 
 # The documentation line-citation checker's gate.  A change to a .md page or
 # to a cited module has no import edge for fastfix to follow, which is why
@@ -302,3 +312,12 @@ tests/test_thompson_fork_plain_powf_receipt.py
 # no engine module imports arwen_global again; it reads the tree, so no import
 # edge selects it.
 tests/test_obs_streams_in_engine.py
+# 3.0.8 sweep of the files on no list (fix/308-unlisted-sweep): each was red or unowned at ceeb813561 and is
+# green at its cause; per-file causes in the sweep record (rel308-sweep.md).
+tests/test_acceptance_band.py
+tests/test_clock.py
+tests/test_did_not_finish_banner.py
+tests/test_exact_chain_default_sources.py
+tests/test_netcdf_rust_only_sweep.py
+tests/test_no_local_gpu_contract.py
+tests/test_wrf_output_schema.py

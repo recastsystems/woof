@@ -19,7 +19,7 @@ made the same calls. These timings measure the selector, not a radiation
 scheme speed comparison. Evidence: the lane report's ra-final-old.stage.json.
 
 Kept real-input captures and native outputs:
-`~/weather/data/datasets/paper/wrf-ports/port-madwrf-raoffset/ra_call_offset/`.
+`datasets/paper/wrf-ports/port-madwrf-raoffset/ra_call_offset/`.
 The manifest there pins the strict native executable, source, commands and
 hashes. Native WRF emits `CALL rrtmg_lw` after its own driver decision with
 `debug_level=100`; no source instrumentation changes that decision.

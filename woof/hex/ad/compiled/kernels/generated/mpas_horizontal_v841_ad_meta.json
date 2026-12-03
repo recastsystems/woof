@@ -1,0 +1,213 @@
+{
+  "source": "mpas_horizontal_v841_src.cu",
+  "scalar_type": "float",
+  "kernels": [
+    {
+      "name": "vertex_diagnostics_v841_f32",
+      "tl_name": "vertex_diagnostics_v841_f32_tl",
+      "ad_name": "vertex_diagnostics_v841_f32_ad",
+      "args": [
+        {"name": "normal_velocity", "type": "float", "role": "in", "array_id": 0},
+        {"name": "ke_edge", "type": "float", "role": "in", "array_id": 1},
+        {"name": "edges_on_vertex", "type": "int", "role": "passive_ptr"},
+        {"name": "vertices_on_edge", "type": "int", "role": "passive_ptr"},
+        {"name": "dc_edge", "type": "float", "role": "in", "array_id": 2},
+        {"name": "inv_area_triangle", "type": "float", "role": "in", "array_id": 3},
+        {"name": "f_vertex", "type": "float", "role": "in", "array_id": 4},
+        {"name": "nlev", "type": "int", "role": "passive_scalar"},
+        {"name": "nedges", "type": "int", "role": "passive_scalar"},
+        {"name": "nvertices", "type": "int", "role": "passive_scalar"},
+        {"name": "vertex_degree", "type": "int", "role": "passive_scalar"},
+        {"name": "vorticity", "type": "float", "role": "out"},
+        {"name": "ke_vertex", "type": "float", "role": "out"},
+        {"name": "pv_vertex", "type": "float", "role": "out"}
+      ]
+    },
+    {
+      "name": "tangential_velocity_hoist_v841_f32",
+      "tl_name": "tangential_velocity_hoist_v841_f32_tl",
+      "ad_name": "tangential_velocity_hoist_v841_f32_ad",
+      "args": [
+        {"name": "normal_velocity", "type": "float", "role": "in", "array_id": 0},
+        {"name": "edges_on_edge", "type": "int", "role": "passive_ptr"},
+        {"name": "n_edges_on_edge", "type": "int", "role": "passive_ptr"},
+        {"name": "weights_on_edge", "type": "float", "role": "in", "array_id": 1},
+        {"name": "nlev", "type": "int", "role": "passive_scalar"},
+        {"name": "nedges", "type": "int", "role": "passive_scalar"},
+        {"name": "max_edges2", "type": "int", "role": "passive_scalar"},
+        {"name": "tangential_velocity", "type": "float", "role": "out"},
+        {"name": "lpt", "type": "int", "role": "passive_scalar"}
+      ]
+    },
+    {
+      "name": "cell_diagnostics_v841_f32",
+      "tl_name": "cell_diagnostics_v841_f32_tl",
+      "ad_name": "cell_diagnostics_v841_f32_ad",
+      "args": [
+        {"name": "normal_velocity", "type": "float", "role": "in", "array_id": 0},
+        {"name": "ke_edge", "type": "float", "role": "in", "array_id": 1},
+        {"name": "ke_vertex", "type": "float", "role": "in", "array_id": 2},
+        {"name": "edges_on_cell", "type": "int", "role": "passive_ptr"},
+        {"name": "n_edges_on_cell", "type": "int", "role": "passive_ptr"},
+        {"name": "cells_on_edge", "type": "int", "role": "passive_ptr"},
+        {"name": "vertices_on_cell", "type": "int", "role": "passive_ptr"},
+        {"name": "cells_on_vertex", "type": "int", "role": "passive_ptr"},
+        {"name": "dv_edge", "type": "float", "role": "in", "array_id": 3},
+        {"name": "inv_area_cell", "type": "float", "role": "in", "array_id": 4},
+        {"name": "kite_areas", "type": "float", "role": "in", "array_id": 5},
+        {"name": "nlev", "type": "int", "role": "passive_scalar"},
+        {"name": "ncells", "type": "int", "role": "passive_scalar"},
+        {"name": "nedges", "type": "int", "role": "passive_scalar"},
+        {"name": "nvertices", "type": "int", "role": "passive_scalar"},
+        {"name": "max_edges", "type": "int", "role": "passive_scalar"},
+        {"name": "vertex_degree", "type": "int", "role": "passive_scalar"},
+        {"name": "divergence", "type": "float", "role": "out"},
+        {"name": "kinetic_energy", "type": "float", "role": "out"}
+      ]
+    },
+    {
+      "name": "pv_cell_v841_f32",
+      "tl_name": "pv_cell_v841_f32_tl",
+      "ad_name": "pv_cell_v841_f32_ad",
+      "args": [
+        {"name": "pv_vertex", "type": "float", "role": "in", "array_id": 0},
+        {"name": "vertices_on_cell", "type": "int", "role": "passive_ptr"},
+        {"name": "n_edges_on_cell", "type": "int", "role": "passive_ptr"},
+        {"name": "cells_on_vertex", "type": "int", "role": "passive_ptr"},
+        {"name": "kite_areas", "type": "float", "role": "in", "array_id": 1},
+        {"name": "inv_area_cell", "type": "float", "role": "in", "array_id": 2},
+        {"name": "nlev", "type": "int", "role": "passive_scalar"},
+        {"name": "ncells", "type": "int", "role": "passive_scalar"},
+        {"name": "nvertices", "type": "int", "role": "passive_scalar"},
+        {"name": "max_edges", "type": "int", "role": "passive_scalar"},
+        {"name": "vertex_degree", "type": "int", "role": "passive_scalar"},
+        {"name": "pv_cell", "type": "float", "role": "out"}
+      ]
+    },
+    {
+      "name": "pv_apvm_v841_f32",
+      "tl_name": "pv_apvm_v841_f32_tl",
+      "ad_name": "pv_apvm_v841_f32_ad",
+      "args": [
+        {"name": "normal_velocity", "type": "float", "role": "in", "array_id": 0},
+        {"name": "tangential_velocity", "type": "float", "role": "in", "array_id": 1},
+        {"name": "pv_vertex", "type": "float", "role": "in", "array_id": 2},
+        {"name": "pv_cell", "type": "float", "role": "in", "array_id": 3},
+        {"name": "vertices_on_edge", "type": "int", "role": "passive_ptr"},
+        {"name": "cells_on_edge", "type": "int", "role": "passive_ptr"},
+        {"name": "inv_dc_edge", "type": "float", "role": "in", "array_id": 4},
+        {"name": "inv_dv_edge", "type": "float", "role": "in", "array_id": 5},
+        {"name": "scale", "type": "float", "role": "passive_scalar"},
+        {"name": "nlev", "type": "int", "role": "passive_scalar"},
+        {"name": "ncells", "type": "int", "role": "passive_scalar"},
+        {"name": "nedges", "type": "int", "role": "passive_scalar"},
+        {"name": "nvertices", "type": "int", "role": "passive_scalar"},
+        {"name": "pv_edge", "type": "float", "role": "inout", "array_id": 6},
+        {"name": "grad_pv_normal", "type": "float", "role": "out"},
+        {"name": "grad_pv_tangential", "type": "float", "role": "out"}
+      ]
+    },
+    {
+      "name": "mass_flux_divergence_v841_f32",
+      "tl_name": "mass_flux_divergence_v841_f32_tl",
+      "ad_name": "mass_flux_divergence_v841_f32_ad",
+      "args": [
+        {"name": "rho_u", "type": "float", "role": "in", "array_id": 0},
+        {"name": "edges_on_cell", "type": "int", "role": "passive_ptr"},
+        {"name": "n_edges_on_cell", "type": "int", "role": "passive_ptr"},
+        {"name": "cells_on_edge", "type": "int", "role": "passive_ptr"},
+        {"name": "dv_edge", "type": "float", "role": "in", "array_id": 1},
+        {"name": "inv_area_cell", "type": "float", "role": "in", "array_id": 2},
+        {"name": "nlev", "type": "int", "role": "passive_scalar"},
+        {"name": "ncells", "type": "int", "role": "passive_scalar"},
+        {"name": "nedges", "type": "int", "role": "passive_scalar"},
+        {"name": "max_edges", "type": "int", "role": "passive_scalar"},
+        {"name": "mass_divergence", "type": "float", "role": "out"}
+      ]
+    },
+    {
+      "name": "pressure_gradient_v841_f32",
+      "tl_name": "pressure_gradient_v841_f32_tl",
+      "ad_name": "pressure_gradient_v841_f32_ad",
+      "args": [
+        {"name": "pressure_p", "type": "float", "role": "in", "array_id": 0},
+        {"name": "dpdz", "type": "float", "role": "in", "array_id": 1},
+        {"name": "cqu", "type": "float", "role": "in", "array_id": 2},
+        {"name": "zz", "type": "float", "role": "in", "array_id": 3},
+        {"name": "zxu", "type": "float", "role": "in", "array_id": 4},
+        {"name": "cells_on_edge", "type": "int", "role": "passive_ptr"},
+        {"name": "inv_dc_edge", "type": "float", "role": "in", "array_id": 5},
+        {"name": "nlev", "type": "int", "role": "passive_scalar"},
+        {"name": "ncells", "type": "int", "role": "passive_scalar"},
+        {"name": "nedges", "type": "int", "role": "passive_scalar"},
+        {"name": "tendency", "type": "float", "role": "out"}
+      ]
+    },
+    {
+      "name": "cell_diagnostics_chunk_v841_f32",
+      "tl_name": "cell_diagnostics_chunk_v841_f32_tl",
+      "ad_name": "cell_diagnostics_chunk_v841_f32_ad",
+      "args": [
+        {"name": "normal_velocity", "type": "float", "role": "in", "array_id": 0},
+        {"name": "ke_edge", "type": "float", "role": "in", "array_id": 1},
+        {"name": "ke_vertex", "type": "float", "role": "in", "array_id": 2},
+        {"name": "edges_on_cell", "type": "int", "role": "passive_ptr"},
+        {"name": "n_edges_on_cell", "type": "int", "role": "passive_ptr"},
+        {"name": "cells_on_edge", "type": "int", "role": "passive_ptr"},
+        {"name": "vertices_on_cell", "type": "int", "role": "passive_ptr"},
+        {"name": "cells_on_vertex", "type": "int", "role": "passive_ptr"},
+        {"name": "dv_edge", "type": "float", "role": "in", "array_id": 3},
+        {"name": "inv_area_cell", "type": "float", "role": "in", "array_id": 4},
+        {"name": "kite_areas", "type": "float", "role": "in", "array_id": 5},
+        {"name": "nlev", "type": "int", "role": "passive_scalar"},
+        {"name": "ncells", "type": "int", "role": "passive_scalar"},
+        {"name": "nedges", "type": "int", "role": "passive_scalar"},
+        {"name": "nvertices", "type": "int", "role": "passive_scalar"},
+        {"name": "max_edges", "type": "int", "role": "passive_scalar"},
+        {"name": "vertex_degree", "type": "int", "role": "passive_scalar"},
+        {"name": "divergence", "type": "float", "role": "out"},
+        {"name": "kinetic_energy", "type": "float", "role": "out"},
+        {"name": "lpt", "type": "int", "role": "passive_scalar"}
+      ]
+    },
+    {
+      "name": "pv_cell_chunk_v841_f32",
+      "tl_name": "pv_cell_chunk_v841_f32_tl",
+      "ad_name": "pv_cell_chunk_v841_f32_ad",
+      "args": [
+        {"name": "pv_vertex", "type": "float", "role": "in", "array_id": 0},
+        {"name": "vertices_on_cell", "type": "int", "role": "passive_ptr"},
+        {"name": "n_edges_on_cell", "type": "int", "role": "passive_ptr"},
+        {"name": "cells_on_vertex", "type": "int", "role": "passive_ptr"},
+        {"name": "kite_areas", "type": "float", "role": "in", "array_id": 1},
+        {"name": "inv_area_cell", "type": "float", "role": "in", "array_id": 2},
+        {"name": "nlev", "type": "int", "role": "passive_scalar"},
+        {"name": "ncells", "type": "int", "role": "passive_scalar"},
+        {"name": "nvertices", "type": "int", "role": "passive_scalar"},
+        {"name": "max_edges", "type": "int", "role": "passive_scalar"},
+        {"name": "vertex_degree", "type": "int", "role": "passive_scalar"},
+        {"name": "pv_cell", "type": "float", "role": "out"},
+        {"name": "lpt", "type": "int", "role": "passive_scalar"}
+      ]
+    },
+    {
+      "name": "mass_flux_divergence_chunk_v841_f32",
+      "tl_name": "mass_flux_divergence_chunk_v841_f32_tl",
+      "ad_name": "mass_flux_divergence_chunk_v841_f32_ad",
+      "args": [
+        {"name": "rho_u", "type": "float", "role": "in", "array_id": 0},
+        {"name": "edges_on_cell", "type": "int", "role": "passive_ptr"},
+        {"name": "n_edges_on_cell", "type": "int", "role": "passive_ptr"},
+        {"name": "cells_on_edge", "type": "int", "role": "passive_ptr"},
+        {"name": "dv_edge", "type": "float", "role": "in", "array_id": 1},
+        {"name": "inv_area_cell", "type": "float", "role": "in", "array_id": 2},
+        {"name": "nlev", "type": "int", "role": "passive_scalar"},
+        {"name": "ncells", "type": "int", "role": "passive_scalar"},
+        {"name": "nedges", "type": "int", "role": "passive_scalar"},
+        {"name": "max_edges", "type": "int", "role": "passive_scalar"},
+        {"name": "mass_divergence", "type": "float", "role": "out"},
+        {"name": "lpt", "type": "int", "role": "passive_scalar"}
+      ]
+    }
+  ]
+}

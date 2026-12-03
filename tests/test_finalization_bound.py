@@ -387,6 +387,11 @@ def test_the_drain_declares_every_domains_remaining_bytes_before_each_wait():
     writers = object.__new__(PerDomainWrfoutWriters)
     writers._writers = {2: _Domain(3 * GIB, drained),
                         1: _Domain(5 * GIB, drained)}
+    # The pressure/height-level streams (LevelOutputWriters), drained first;
+    # none is configured here.
+    from woof.io.level_output import LevelOutputWriters
+    writers._auxiliary = object.__new__(LevelOutputWriters)
+    writers._auxiliary.streams = {}
     recorder = _Recorder()
 
     writers.drain(before_domain=runtime._drain_progress(recorder))

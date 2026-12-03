@@ -30,10 +30,10 @@ const AZ_ADJACENCY_DEG: f32 = 2.0;
 /// Maximum range gap (gates) for adjacency.
 const RANGE_ADJACENCY_GATES: usize = 3;
 
-/// Minimum range to consider (km): filters ground clutter.
+/// Minimum range to consider (km) — filters ground clutter.
 const MIN_RANGE_KM: f32 = 10.0;
 
-/// Maximum range to consider (km): beyond this, beam broadening degrades detection.
+/// Maximum range to consider (km) — beyond this, beam broadening degrades detection.
 const MAX_RANGE_KM: f32 = 230.0;
 
 /// A detected storm cell from a single sweep.
@@ -71,7 +71,7 @@ pub struct StormCell {
     pub range_max_km: f32,
     /// Elevation angle of the sweep.
     pub elevation: f32,
-    /// Highest threshold this cell was detected at (dBZ), indicates core intensity.
+    /// Highest threshold this cell was detected at (dBZ) — indicates core intensity.
     pub core_threshold: f32,
 }
 
@@ -313,7 +313,7 @@ pub fn identify_cells(
             }
 
             if !merged {
-                // New core: compute centroid
+                // New core — compute centroid
                 let max_ref = gate_indices
                     .iter()
                     .map(|&gi| all_gates[gi].reflectivity)
@@ -497,7 +497,7 @@ fn compute_core_centroid(core: &mut CellCore, gates: &[Gate]) {
 
     for &gi in &core.gate_indices {
         let g = &gates[gi];
-        // Weight by reflectivity squared: emphasizes the core
+        // Weight by reflectivity squared — emphasizes the core
         let w = (g.reflectivity as f64).powi(2);
         let az_rad = (g.azimuth as f64).to_radians();
         sum_az_x += az_rad.cos() * w;

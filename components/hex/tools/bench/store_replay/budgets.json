@@ -1,0 +1,10 @@
+{
+  "rule": "A row passes only when, for its forecast hour, keep + draw + pack wall seconds, CPU seconds and the largest single tool call's peak memory are inside the row's budget, ECAPE reads 0 seconds with no --heavy given, no tool call failed, and (with a reference run named to summarize.py) every hashed file equals the reference's. Targets from PLAN.md section 1 (27 Nov 2026). 'aim' is shown, not judged. The 15 km rented target (100 s on a 192-vCPU host, beside the forecast) is judged only from a real run's receipts; until one exists it reads 'not shown'.",
+  "g60": {"hour_wall_s": 8.0, "aim_wall_s": 5.0, "cpu_s": 100.0, "rss_gib": 8.0, "startup_s": 5.0,
+          "judged_on": "a quiet home node, 16 threads; a loaded one shown beside it"},
+  "mesh": {"hour_wall_s": 60.0, "cpu_s": 800.0, "rss_gib": 24.0, "startup_s": 5.0,
+           "judged_on": "a home node, 16 threads"},
+  "l127": {"hour_wall_s": 240.0, "cpu_s": 3000.0, "rss_gib": 40.0, "startup_s": 5.0,
+           "judged_on": "a home node, 16 threads; rented 192-vCPU host: 100 s, not shown until a funded run's receipts exist",
+           "rented_hour_wall_s": 100.0}
+}

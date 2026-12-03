@@ -1,0 +1,16 @@
+{
+ "scheme": "noahmpdrv_run (GFS v17 Noah-MP, lsm 2), as gpuwm.core.noahmp_gfs runs it",
+ "forward": "gpuwm/core/kernels/noahmp_gfs/noahmp_gfs_gen.cuh",
+ "forward_sha256": "f1758cf6469e9cd0cba3a9f3e3547d26bc1cdf76ac1885e4215bd4db29ca06d4",
+ "forward_layout": "gpuwm/core/kernels/noahmp_gfs/noahmp_gfs_layout.json",
+ "forward_layout_sha256": "a5b5d0c9351de77dd39ddabb7f8a4cff8a52916991066a8719b959c079d6ce0b",
+ "options": "GFS_V17_OPTIONS of gpuwm.core.noahmp_gfs (compiled in as NMP_OPT_* macros)",
+ "kernel": "noahmpdrv_run_flat",
+ "stem": "noahmp_gfs",
+ "notice": "generated from gpuwm/core/kernels/noahmp_gfs/noahmp_gfs_gen.cuh, a transcription of ufs-community ccpp-physics 8b1a00854f Noah-MP (noahmpdrv, module_sf_noahmplsm, module_sf_noahmp_glacier, sfc_diff stability; Apache-2.0, NOTICE-ccpp-physics.txt beside it), and carries that notice",
+ "generator": "tools/ad/cuda-ad-gen --allow-widening --strip-comments",
+ "switches": "held along the trajectory: every comparison is on the recorded forward's values",
+ "regularization": {
+  "held_phase_change": "opt-in (-DNOAHMP_HELD_PHASE_CHANGE=1): holds soil supercooled liquid-water equilibrium supercool[j] passive in nmp_lsm::phasechange along the forward trajectory; warm snow-free columns untouched (exact); exact TL/AD transpose pair"
+ }
+}

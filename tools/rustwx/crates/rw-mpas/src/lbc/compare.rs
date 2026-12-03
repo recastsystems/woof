@@ -1,9 +1,9 @@
 //! Grading a produced lbc file against a native one.
 //!
 //! The pin's shape, stated once: **byte-exact where integer or coordinate,
-//! ULP-characterized where float**.  Every variable gets a measured row:
+//! ULP-characterized where float**.  Every variable gets a measured row —
 //! element count, differing elements, max ULP distance, max absolute
-//! difference and where it happened, never a wave-off.  The header is
+//! difference and where it happened — never a wave-off.  The header is
 //! compared field-by-field so the *expected* identity deltas (`file_id`,
 //! `history`, the trailing `gpuwm_provenance`) are named by measurement
 //! rather than assumed, and anything else differing is loud.
@@ -380,8 +380,8 @@ fn attr_render(a: &RawAttr) -> String {
 /// Read a character variable's first record as text.
 ///
 /// The promoting reader this crate uses elsewhere handles every numeric type
-/// and no character one, so a stream's `xtime` (the only thing in these files
-/// that is text rather than numbers) has to come from the header walk above.
+/// and no character one, so a stream's `xtime` — the only thing in these files
+/// that is text rather than numbers — has to come from the header walk above.
 /// It reads the header from the front of the file and then only the bytes the
 /// variable actually occupies, rather than the whole file, because the caller
 /// is about to read that file again for its fields.

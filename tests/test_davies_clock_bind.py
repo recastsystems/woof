@@ -61,13 +61,9 @@ SANCTIONED_BINDER_MODULES = (
     Path("runtime.py"),
     Path("verify") / "cases" / "real74_n5s.py",
     Path("offline_child_run.py"),
-    # Adjudicated (stale-tests-289, 2026-10-10): da/spread_vts.py, added by
-    # 4dcca7d16.  The VTSM future continuation replaces each node's clock
-    # with the continuation's resolve_clock clocks (the same scheduled
-    # recurrence) and binds every specified root's external mirror to it
-    # through this binder, then binds the previous clocks back in its
-    # finally -- the restart-restore shape, no new clock semantics.
-    Path("da") / "spread_vts.py",
+    # da/spread_vts.py (the VTSM future continuation, adjudicated
+    # 2026-10-10, added by 4dcca7d16) left with the first-generation local
+    # data assimilation in f4962a4014; no caller replaced it.
 )
 
 
@@ -180,7 +176,11 @@ def test_binder_references_are_exactly_the_sanctioned_callers():
     else.  Retains the F20 review hardening (names, attributes, string
     literals, import aliases) as a positive inventory."""
     package_root = REPO_ROOT / "woof"
-    expected = {package_root / rel for rel in SANCTIONED_BINDER_MODULES}
+    # Recast WOOF leaves the case modules out (tests/_woof_left_out.txt); an adjudicated caller the tree does not
+    # carry cannot reference the binder here, so it leaves the expected set by the rule that names it.
+    from _woof_snapshot import left_out
+    expected = {package_root / rel for rel in SANCTIONED_BINDER_MODULES
+                if not left_out(f"woof/{rel.as_posix()}")}
     referencing = set()
     for path in sorted(package_root.rglob("*.py")):
         if _binder_references(path):

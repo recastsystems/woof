@@ -1,0 +1,19 @@
+{
+  "source": "tools/ad/cuda-ad-gen/tests/golden/passive_typedef.cu",
+  "source_sha256": "0000000000000000000000000000000000000000000000000000000000000000",
+  "scalar_type": "real",
+  "kernels": [
+    {
+      "name": "masked_scale",
+      "tl_name": "masked_scale_tl",
+      "ad_name": "masked_scale_ad",
+      "args": [
+        {"name": "x", "type": "real", "role": "in", "array_id": 0},
+        {"name": "mask", "type": "real", "role": "passive_ptr"},
+        {"name": "y", "type": "real", "role": "out"},
+        {"name": "k", "type": "real", "role": "passive_scalar"},
+        {"name": "n", "type": "int", "role": "passive_scalar"}
+      ]
+    }
+  ]
+}

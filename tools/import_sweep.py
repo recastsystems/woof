@@ -51,9 +51,9 @@ open files beside them.  Importing them is a side effect, not a check, so the
 sweep covers the two packages whose modules are libraries.
 
 The former tilestream attack and digest programs have been retired.
-`SCRIPT_MODULES` remains an explicit inventory for any future script-only
-module: the sweep reports such an exclusion and tests forbid library imports
-from depending on it.
+`SCRIPT_MODULES` is an explicit inventory of the shipped modules that are not
+libraries (today `tilestream.conftest`, which needs a checkout): the sweep
+reports each exclusion and tests forbid library imports from depending on it.
 """
 
 from __future__ import annotations
@@ -82,20 +82,28 @@ OPTIONAL_MODULES: dict[str, str] = {
     # (WOOF 1.1.7 round 4) gpuwm-hex 0.6.2's torch bridge (the learned correction and its trainer)
     "torch": "recast-woof[torch]",
     "h5py": "recast-woof[publish]",
+    # The PyTorch front for the native adjoints (woof.ad.torch): an extra per CUDA major.
+    "torch": "recast-woof[gpu-cu13,regional-torch] / recast-woof[gpu-cu12,regional-torch-cu12]",
     # The Rust extension modules, which are built rather than pip-installed.
     "rw_odim": "cargo build --release (tools/rustwx)",
     "rw_wps": "cargo build --release (tools/rw_wps)",
 }
 
-#: Script-only modules are enumerated and reported without importing their
-#: program bodies.
-#: tests/test_import_sweep.py exercises this contract with a synthetic program
-#: and checks that future exclusions exist and have no library callers.
-#: (WOOF 1.1.7) gpuwm-hex 0.6.0 ships its differentiable recorder's command
-#: line and its audit and observation tools inside the package, as its own
-#: wheel does: the tools import their siblings by bare name and read their
-#: arguments at import, so importing one is running it.
+#: Modules that are not libraries are enumerated and reported without
+#: importing their bodies. tests/test_import_sweep.py exercises this contract
+#: with a synthetic program, checks that every exclusion exists and has no
+#: library callers, and runs the sweep over an installed layout.
 SCRIPT_MODULES: dict[str, str] = {
+    # The wheel carries tilestream/ whole, so it carries this conftest; it
+    # loads the checkout's tests/conftest.py and raises ImportError by design
+    # where there is none, which is every installed wheel.  Importing it made
+    # the sweep fail on every install.
+    "tilestream.conftest": "pytest's conftest for the tilestream suites; it needs the "
+                           "repository checkout's tests/conftest.py",
+    # (WOOF 1.1.7) gpuwm-hex 0.6.0 ships its differentiable recorder's command
+    # line and its audit and observation tools inside the package, as its own
+    # wheel does: the tools import their siblings by bare name and read their
+    # arguments at import, so importing one is running it.
     "woof.hex.ad.record.tools.audit_cublas_geam": "hex recorder tool: a script run from its own folder",
     "woof.hex.ad.record.tools.audit_library_bindings": "hex recorder tool: a script run from its own folder",
     "woof.hex.ad.record.tools.audit_library_calls": "hex recorder tool: a script run from its own folder",
@@ -170,6 +178,15 @@ class Failure:
 
 def tolerated(error: BaseException) -> str | None:
     """The extra that would supply this absence, or ``None`` if it is a fault.
+    # (WOOF 1.2.0) a module that catches the absence of a declared optional module and raises its own ImportError
+    # naming the extra (``raise ImportError(...) from exc``: woof.ad.torch.bridge, without PyTorch) is the same
+    # absence, read from the error it chains. THE BREAKAGE: without this the sweep failed every install without the
+    # torch extra on woof.ad.torch.bridge (round 1's suite), though the module says exactly which extra it needs.
+    cause = error.__cause__
+    if (not isinstance(error, ModuleNotFoundError) and type(error) is ImportError
+            and isinstance(cause, ModuleNotFoundError) and cause.name in OPTIONAL_MODULES):
+        error.name = cause.name
+        return OPTIONAL_MODULES[cause.name]
 
     Only a `ModuleNotFoundError` naming a declared optional TOP-LEVEL module
     is tolerated.  `ImportError` is not: a module that imports and then fails
@@ -178,9 +195,28 @@ def tolerated(error: BaseException) -> str | None:
     exception class.
     """
 
-    if not isinstance(error, ModuleNotFoundError) or not error.name:
-        return None
-    return OPTIONAL_MODULES.get(error.name)
+    name = missing_module(error)
+    return OPTIONAL_MODULES.get(name) if name else None
+
+
+def missing_module(error: BaseException) -> str | None:
+    """The module whose absence raised ``error``, or ``None``.
+
+    A `ModuleNotFoundError` names it.  A module that refuses with its own
+    ImportError raised FROM the missing module (woof.ad.torch: "needs
+    PyTorch ...") names it on its cause; that ImportError's own ``name`` is
+    None.  Anything else names no absence.  :func:`tolerated` and the report
+    in :func:`sweep` both read the name here: the report once read
+    ``error.name`` and crashed (AttributeError on None) on every install
+    without PyTorch, after the refusal had been tolerated.
+    """
+
+    if isinstance(error, ModuleNotFoundError):
+        return error.name or None
+    cause = error.__cause__
+    if type(error) is ImportError and isinstance(cause, ModuleNotFoundError):
+        return cause.name or None
+    return None
 
 
 #: What one module's import is allowed to do to the sweep.  `SystemExit` is
@@ -236,7 +272,7 @@ def sweep(packages=PACKAGES):
                 if extra is None:
                     failures.append(Failure(info.name, error))
                 else:
-                    absences.setdefault(error.name.split(".")[0],
+                    absences.setdefault(missing_module(error).split(".")[0],
                                         []).append(info.name)
     return walked, absences, failures
 
@@ -254,7 +290,7 @@ def main(argv=None) -> int:
         print(f"  absent, declared optional: {name} "
               f"({len(absences[name])} modules; {OPTIONAL_MODULES[name]})")
     for name in sorted(set(walked) & set(SCRIPT_MODULES)):
-        print(f"  not imported, the module body is the program: {name} "
+        print(f"  not imported, not a library module: {name} "
               f"({SCRIPT_MODULES[name]})")
     if not failures:
         print("import sweep: OK")

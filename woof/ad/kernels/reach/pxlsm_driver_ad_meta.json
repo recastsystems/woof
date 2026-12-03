@@ -1,0 +1,72 @@
+{
+  "source": "gpuwm/core/kernels/pxlsm_driver.cu",
+  "source_sha256": "eac9be8a2ec396948e38fe7a035a5c0b5014c5e34b4915be72b10d25dca30f96",
+  "scalar_type": "float",
+  "kernels": [
+    {
+      "name": "pxlsm_post",
+      "tl_name": "pxlsm_post_tl",
+      "ad_name": "pxlsm_post_ad",
+      "args": [
+        {"name": "n", "type": "int", "role": "passive_scalar"},
+        {"name": "dtbl", "type": "float", "role": "passive_scalar"},
+        {"name": "psfc", "type": "float", "role": "in", "array_id": 0},
+        {"name": "t2", "type": "float", "role": "in", "array_id": 1},
+        {"name": "qfx", "type": "float", "role": "in", "array_id": 2},
+        {"name": "th2", "type": "float", "role": "out"},
+        {"name": "chklowq", "type": "float", "role": "out"},
+        {"name": "sfcevp", "type": "float", "role": "inout", "array_id": 3},
+        {"name": "rainbl", "type": "float", "role": "out"},
+        {"name": "pending", "type": "float", "role": "out"}
+      ]
+    },
+    {
+      "name": "pxlsm_ice_prepare",
+      "tl_name": "pxlsm_ice_prepare_tl",
+      "ad_name": "pxlsm_ice_prepare_ad",
+      "args": [
+        {"name": "n", "type": "int", "role": "passive_scalar"},
+        {"name": "surface_called", "type": "int", "role": "passive_scalar"},
+        {"name": "xice", "type": "float", "role": "in", "array_id": 0},
+        {"name": "sst", "type": "float", "role": "inout", "array_id": 1},
+        {"name": "sea", "type": "float", "role": "inout", "array_id": 2},
+        {"name": "tsk", "type": "float", "role": "inout", "array_id": 3}
+      ]
+    },
+    {
+      "name": "pxlsm_ice_blend",
+      "tl_name": "pxlsm_ice_blend_tl",
+      "ad_name": "pxlsm_ice_blend_ad",
+      "args": [
+        {"name": "n", "type": "int", "role": "passive_scalar"},
+        {"name": "surface_called", "type": "int", "role": "passive_scalar"},
+        {"name": "xice", "type": "float", "role": "in", "array_id": 0},
+        {"name": "sea", "type": "float", "role": "in", "array_id": 1},
+        {"name": "tsk", "type": "float", "role": "inout", "array_id": 2},
+        {"name": "save", "type": "float", "role": "out"},
+        {"name": "flhc", "type": "float", "role": "inout", "array_id": 3},
+        {"name": "flqc", "type": "float", "role": "inout", "array_id": 4},
+        {"name": "cpm", "type": "float", "role": "inout", "array_id": 5},
+        {"name": "cqs2", "type": "float", "role": "inout", "array_id": 6},
+        {"name": "chs2", "type": "float", "role": "inout", "array_id": 7},
+        {"name": "chs", "type": "float", "role": "inout", "array_id": 8},
+        {"name": "qsfc", "type": "float", "role": "inout", "array_id": 9},
+        {"name": "qgh", "type": "float", "role": "inout", "array_id": 10},
+        {"name": "hfx", "type": "float", "role": "inout", "array_id": 11},
+        {"name": "qfx", "type": "float", "role": "inout", "array_id": 12},
+        {"name": "lh", "type": "float", "role": "inout", "array_id": 13},
+        {"name": "flhc_sea", "type": "float", "role": "in", "array_id": 14},
+        {"name": "flqc_sea", "type": "float", "role": "in", "array_id": 15},
+        {"name": "cpm_sea", "type": "float", "role": "in", "array_id": 16},
+        {"name": "cqs2_sea", "type": "float", "role": "in", "array_id": 17},
+        {"name": "chs2_sea", "type": "float", "role": "in", "array_id": 18},
+        {"name": "chs_sea", "type": "float", "role": "in", "array_id": 19},
+        {"name": "qsfc_sea", "type": "float", "role": "in", "array_id": 20},
+        {"name": "qgh_sea", "type": "float", "role": "in", "array_id": 21},
+        {"name": "hfx_sea", "type": "float", "role": "in", "array_id": 22},
+        {"name": "qfx_sea", "type": "float", "role": "in", "array_id": 23},
+        {"name": "lh_sea", "type": "float", "role": "in", "array_id": 24}
+      ]
+    }
+  ]
+}

@@ -139,7 +139,7 @@ pub fn enforce_window(
     // is a writer (it deletes f*.rws / run.json / grid.rwg), so each run dir
     // is mutated only while we hold its advisory lock (FORMAT.md §7). If a
     // frame writer (ours or another process's) holds the lock, skip this dir
-    // this pass and let the next cycle retry: this is exactly the fix for
+    // this pass and let the next cycle retry — this is exactly the fix for
     // the two-process rolling-window collision that motivated the lock.
     for run_name in &run_names {
         let run_dir = model_dir.join(run_name);
@@ -181,12 +181,12 @@ pub fn enforce_window(
             }
             // The store content is gone; all that can remain is the `.rw-lock`
             // file. Tearing down the whole run dir is the one place that file
-            // is removed (FORMAT.md §7's documented exception): every other
+            // is removed (FORMAT.md §7's documented exception) — every other
             // path leaves it in place. Release the OS lock and close our
             // handle FIRST (drop the guard), so deleting the file is clean on
             // Windows (you cannot unlink a file you still hold locked-open).
             // A drop+delete window lets another writer re-acquire and re-open
-            // the run dir; per §7's Windows pruning caveat we tolerate that,
+            // the run dir; per §7's Windows pruning caveat we tolerate that —
             // if the lock file or the dir can no longer be removed, leave them
             // and record a skip so the next cycle retries instead of erroring.
             let lock_path = run_dir.join(rw_store::LOCK_FILE_NAME);
@@ -237,7 +237,7 @@ fn remove_emptied_run_dir(run_dir: &Path, lock_path: &Path) -> Result<bool, Box<
 }
 
 /// Whether an I/O error reflects another process holding/using the file
-/// rather than a hard failure, on Windows a still-open locked handle yields
+/// rather than a hard failure — on Windows a still-open locked handle yields
 /// `PermissionDenied` (sharing violation); we treat that (and `WouldBlock`)
 /// as "retry next cycle".
 fn is_contention(err: &io::Error) -> bool {
@@ -309,7 +309,7 @@ mod tests {
             },
         )
         .unwrap();
-        // Cutoff 18:48, 18:41 and 18:46 go, 18:51 and 18:56 stay.
+        // Cutoff 18:48 — 18:41 and 18:46 go, 18:51 and 18:56 stay.
         assert_eq!(report.removed_frames, 2);
         assert!(report.removed_bytes > 0);
         assert!(report.removed_runs.is_empty());

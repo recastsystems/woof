@@ -114,5 +114,5 @@ def test_each_extra_brings_one_cupy_and_the_pages_say_ad_is_installed_alone():
     assert _cupy_of("gpu", extras) != _cupy_of("ad", extras)
     for page in ("README.md", "docs/differentiable/FIRST-HOUR.md", "docs/differentiable/README.md"):
         text = " ".join((ROOT / page).read_text(encoding="utf-8").split())
-        assert "not on top of" in text and "[gpu]" in text, (
+        assert ("not on top of" in text or "separate Python 3.14 environment" in text) and "[gpu]" in text, (
             f"{page} must say the [ad] extra goes in its own environment, not on top of [gpu]")

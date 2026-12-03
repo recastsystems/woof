@@ -1,0 +1,60 @@
+{
+ "schema": "gpuwm-hex.citation-sources/v1",
+ "note": "Upstream files cited by a port that the fork source manifests (src/hexcore/data/mpasphys-native/mpas-source-rrfs*.json) do not carry, pinned by SHA-256. tools/check_mpas_citations.py authenticates a citation made in a row's python file to one of the row's files (the exact cited path, or a bare file name naming one file) from RRFS_CITATION_CACHE/<sha256>/<file name>. A row is a declaration: a new upstream version gets its own row.",
+ "rows": [
+  {
+   "python": "src/hexcore/mpasphys/rrfs/bl_mynnedmf_v611.py",
+   "release": "NCAR/MYNN-EDMF v6.1.1 2b2da61b05a8",
+   "sources": "tools/rrfs_mynn_v61_replay/edmf-sources.json"
+  },
+  {
+   "python": "src/hexcore/mpasphys/rrfs/bl_mynnedmf_v611.py",
+   "release": "ufs-community/MPAS-Model noaa/develop de016e0ff43f",
+   "files": {
+    "src/core_atmosphere/physics/mpas_atmphys_driver_pbl.F": {
+     "bytes": 98961,
+     "sha256": "9dec0388fb98038a42628dceccbdf3b1f10d2806b8a31fb5f8cf81c43e3622a0",
+     "url": "https://raw.githubusercontent.com/ufs-community/MPAS-Model/de016e0ff43ff67ba84c9a675b84023c31c79d79/src/core_atmosphere/physics/mpas_atmphys_driver_pbl.F"
+    }
+   }
+  },
+  {
+   "python": "src/hexcore/mpasphys/rrfs/sf_mynnsfc_v610.py",
+   "release": "NCAR/MYNN-SFC v6.1.0 a038a9ea35a1",
+   "sources": "tools/rrfs_mynn_v61_replay/sfc-sources.json"
+  },
+  {
+   "python": "src/hexcore/mpasphys/rrfs/tempo_v325.py",
+   "release": "NCAR/TEMPO tempo_v3.2.5 c62699fb660e",
+   "files": {
+    "src/module_mp_tempo_main.F90": {
+     "bytes": 145324,
+     "sha256": "eb02fe72111d7b4f2b128b6ff9f67c729f8a8fad3a99b0204e1d070b63066fd5",
+     "url": "https://raw.githubusercontent.com/NCAR/TEMPO/c62699fb660ebbb14e4388f7b59a8b38decac1ab/src/module_mp_tempo_main.F90"
+    }
+   }
+  },
+  {
+   "python": "src/hexcore/cycle/land_state.py",
+   "release": "wrf-model/WRF v4.7.1 f52c197ed39d",
+   "files": {
+    "dyn_em/module_initialize_real.F": {
+     "bytes": 421460,
+     "sha256": "f79b37ec3e15c3d179873089bb92d2d2f6b804efc86032f0b4e47bdb14e12d9e",
+     "url": "https://raw.githubusercontent.com/wrf-model/WRF/f52c197ed39d12e087d02c50f412d90d418f6186/dyn_em/module_initialize_real.F"
+    }
+   }
+  },
+  {
+   "python": "src/hexcore/cycle/land_state.py",
+   "release": "NOAA-GSL/RUCLSM 8c9f1a8bb2cf (the RRFS fork's RUC land model)",
+   "files": {
+    "MPAS/module_ruc_land.F90": {
+     "bytes": 248382,
+     "sha256": "c1227f99d88f3bd21cf1815b4003758c48f0a6df250425e8f15c6292d3c57f23",
+     "url": "https://raw.githubusercontent.com/NOAA-GSL/RUCLSM/8c9f1a8bb2cfb5fb8d115440fced566361fe0f20/MPAS/module_ruc_land.F90"
+    }
+   }
+  }
+ ]
+}

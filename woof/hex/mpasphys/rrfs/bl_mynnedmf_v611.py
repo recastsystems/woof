@@ -11797,6 +11797,41 @@ def workspace_bytes(arguments: Mapping) -> int:
     return peak('mynnedmf_driver')
 
 
+
+#: config_mynn_math=fast (woof.hex.mpasphys.rrfs.mynn_math): the exact text above with the binary64 operations done in
+#: binary32 and contractable. Built from ARRAY_SUPPORT only when fast is selected, so the exact module's source, and
+#: every compiled artifact keyed by it, stays the candidate's byte for byte.
+_FAST_R6 = """#if defined(HEX_NUMERICS_FAST) && HEX_NUMERICS_FAST && defined(HEX_MYNN_FAST_MATH) && HEX_MYNN_FAST_MATH
+#define MYNN_R6_ADD(a,b) ((a)+(b))
+#define MYNN_R6_SUB(a,b) ((a)-(b))
+#define MYNN_R6_MUL(a,b) ((a)*(b))
+#define MYNN_R6_DIV(a,b) ((a)/(b))
+#elif defined(HEX_NUMERICS_FAST) && HEX_NUMERICS_FAST
+"""
+_FAST_DOUBLE = """__device__ __forceinline__ double mynn_dadd(double a,double b) { return (double)((float)a + (float)b); }
+__device__ __forceinline__ double mynn_dsub(double a,double b) { return (double)((float)a - (float)b); }
+__device__ __forceinline__ double mynn_dmul(double a,double b) { return (double)((float)a * (float)b); }
+__device__ __forceinline__ double mynn_ddiv(double a,double b) { return (double)((float)a / (float)b); }
+__device__ __forceinline__ float mynn_sqrt(float a) { return sqrtf(a); }
+__device__ __forceinline__ double mynn_sqrt(double a) { return (double)sqrtf((float)a); }
+"""
+
+
+def fast_array_support() -> str:
+    """ARRAY_SUPPORT for config_mynn_math=fast; each replaced line must be found exactly once."""
+    import re
+    text = ARRAY_SUPPORT
+    head = "#if defined(HEX_NUMERICS_FAST) && HEX_NUMERICS_FAST\n#define MYNN_R6_ADD(a,b) __fadd_rn(a,b)\n"
+    if text.count(head) != 1:
+        raise RuntimeError("MYNN fast text: the fast-numerics macro block moved")
+    text = text.replace(head, _FAST_R6 + "#define MYNN_R6_ADD(a,b) __fadd_rn(a,b)\n", 1)
+    doubles = re.compile(r"^__device__ double mynn_dadd\(.*?^__device__ double mynn_sqrt\(double a\)[^\n]*\n", re.M | re.S)
+    found = doubles.findall(text)
+    if len(found) != 1:
+        raise RuntimeError("MYNN fast text: the binary64 helper block moved")
+    return text.replace(found[0], _FAST_DOUBLE, 1)
+
+
 class MynnEdmfCuda:
     """Launch the complete NCAR/MYNN-EDMF v6.1.1 MPAS driver on resident device arrays.
 
@@ -11807,9 +11842,13 @@ class MynnEdmfCuda:
 
     def __init__(self, shared_math_source: str | None = None, *, batch_columns: int | None = None,
                  compiled_image: bytes | None = None):
+        from woof.hex.mpasphys.rrfs import mynn_math as _mynn_math
+        from woof.hex.turbo_controls import fwd_speed_enabled as _fwd_speed_mynn
+        self._use_fwd_speed = shared_math_source is None and _fwd_speed_mynn() and _mynn_math.fast_selected()
+        self._use_fast_math = shared_math_source is None and _mynn_math.fast_selected()
         if shared_math_source is None:
-            from woof.hex.mynn_glibc_math import mynn_glibc_source
-            shared_math_source = mynn_glibc_source()
+            from woof.hex.mynn_glibc_math import mynn_glibc_source, mynn_fast_math_source
+            shared_math_source = mynn_fast_math_source() if self._use_fast_math else mynn_glibc_source()
         if not shared_math_source:
             raise ValueError('Shared glibc device maths is required for the RRFS MYNN module')
         if batch_columns is not None and batch_columns < 1:
@@ -11819,13 +11858,17 @@ class MynnEdmfCuda:
         self._module = self._kernel = None
         self._kernels = {}
         self._lane_widths = {}
-        self.compiled_image = compiled_image
+        self.compiled_image = None if self._use_fast_math else compiled_image
 
     def _compile(self):
         import cupy as cp
         from cupy_backends.cuda.libs import nvrtc
         from woof.hex.cuda_fp32 import CUDA_FTZ_HELPERS
-        source = CUDA_FTZ_HELPERS + self.shared_math_source + ARRAY_SUPPORT + MODULE_CUDA
+        if getattr(self, '_use_fast_math', False):
+            source = ('#define HEX_MYNN_FAST_MATH 1\n' + CUDA_FTZ_HELPERS + self.shared_math_source
+                      + fast_array_support() + MODULE_CUDA)
+        else:
+            source = CUDA_FTZ_HELPERS + self.shared_math_source + ARRAY_SUPPORT + MODULE_CUDA
         if self.compiled_image is not None:
             self._module = cp.cuda.function.Module()
             self._module.load(self.compiled_image)
@@ -11837,16 +11880,33 @@ class MynnEdmfCuda:
             ptx = raw_image(source, _hex_numerics.options(CUDA_OPTIONS),
                             _compilation_target(xp=cp), filename='rrfs_mynnedmf_v611.cu')
         else:
-            options = _hex_numerics.options(CUDA_OPTIONS) + ('--gpu-architecture=sm_' + cp.cuda.Device().compute_capability,)
-            program = nvrtc.createProgram(source, 'rrfs_mynnedmf_v611.cu', (), ())
-            try:
+            import hashlib as _hl, os as _os
+            from pathlib import Path as _Path
+            cc = cp.cuda.Device().compute_capability
+            options = _hex_numerics.options(CUDA_OPTIONS) + ('--gpu-architecture=sm_' + cc,)
+            cache_dir = _Path(_os.environ.get('XDG_CACHE_HOME', str(_Path.home() / '.cache'))) / 'woof hex' / 'mynn-fast'
+            cache_key = _hl.sha256((source + '|' + '|'.join(options)).encode('utf-8')).hexdigest()[:24]
+            cache_file = cache_dir / f'mynn_v611_sm{cc}_{cache_key}.cubin'
+            if getattr(self, '_use_fast_math', False) and cache_file.exists():
+                ptx = cache_file.read_bytes()
+            else:
+                program = nvrtc.createProgram(source, 'rrfs_mynnedmf_v611.cu', (), ())
                 try:
-                    nvrtc.compileProgram(program, options)
-                except Exception as exc:
-                    raise RuntimeError(nvrtc.getProgramLog(program)) from exc
-                ptx = nvrtc.getCUBIN(program)
-            finally:
-                nvrtc.destroyProgram(program)
+                    try:
+                        nvrtc.compileProgram(program, options)
+                    except Exception as exc:
+                        raise RuntimeError(nvrtc.getProgramLog(program)) from exc
+                    ptx = nvrtc.getCUBIN(program)
+                finally:
+                    nvrtc.destroyProgram(program)
+                if getattr(self, '_use_fast_math', False):
+                    try:
+                        cache_dir.mkdir(parents=True, exist_ok=True)
+                        tmp = cache_file.with_suffix('.tmp')
+                        tmp.write_bytes(ptx)
+                        tmp.replace(cache_file)
+                    except OSError:
+                        pass
         self._module = cp.cuda.function.Module()
         self._module.load(ptx)
         self._load_kernels()
@@ -11893,10 +11953,18 @@ class MynnEdmfCuda:
                 actuals.append(np.float32(0 if value is None else value) if meta['kind'] == 'float' else np.int32(0 if value is None else value))
                 if meta['optional']:
                     actuals.append(np.int32(value is not None))
-        if self._kernel is None:
-            self._compile()
         ncols = (int(values['ite'])-int(values['its'])+1)*(int(values['jte'])-int(values['jts'])+1)
         stride = workspace_bytes(values)
+        if getattr(self, '_use_fwd_speed', False):
+            from woof.hex.mpasphys.rrfs.mynn_fast_v611 import run_fast as _mynn_run_fast
+            errors = _mynn_run_fast(self, values, actuals, ncols, stride)
+            for original, packed in copies:
+                original[...] = packed
+            return {**{n: values[n] for n, m in ARGUMENTS.items()
+                       if m['intent'] in ('out', 'inout') and m['dimensions'] and values.get(n) is not None},
+                    'errflg': errors}
+        if self._kernel is None:
+            self._compile()
         batch_columns = self.batch_columns or automatic_batch_columns(ncols, stride)
         self.last_batch_columns = batch_columns
         launch_columns = min(ncols, batch_columns)

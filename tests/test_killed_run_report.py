@@ -232,6 +232,13 @@ def test_a_disposition_this_module_cannot_restore_is_left_alone(monkeypatch,
 
     real_getsignal = signal.getsignal
     before = real_getsignal(signal.SIGTERM)
+    # The SIGINT leg needs an installable disposition.  A runner started
+    # under nohup or from a backgrounded shell inherits SIG_IGN, which the
+    # module leaves alone on purpose (the test above), so set the
+    # interactive default here instead of depending on how pytest was
+    # launched.
+    inherited_interrupt = real_getsignal(signal.SIGINT)
+    signal.signal(signal.SIGINT, signal.default_int_handler)
     interrupt_before = real_getsignal(signal.SIGINT)
 
     def foreign(number):
@@ -243,11 +250,12 @@ def test_a_disposition_this_module_cannot_restore_is_left_alone(monkeypatch,
             assert real_getsignal(signal.SIGTERM) is before, (
                 "installed over a disposition it cannot put back")
             assert real_getsignal(signal.SIGINT) is not interrupt_before
+        assert real_getsignal(signal.SIGTERM) is before
+        assert real_getsignal(signal.SIGINT) is interrupt_before
     finally:
         signal.signal(signal.SIGTERM, before)
+        signal.signal(signal.SIGINT, inherited_interrupt)
 
-    assert real_getsignal(signal.SIGTERM) is before
-    assert real_getsignal(signal.SIGINT) is interrupt_before
     assert capfd.readouterr().err == ""
 
 

@@ -145,8 +145,8 @@ class MemberWorkspace:
         self.member_id = member_id
 
     @property
-    def scratch(self):
-        return self._storage.workspace.scratch
+    def scratch_arena(self):
+        return self._storage.workspace.scratch_arena
 
     @property
     def rebuilt(self):

@@ -100,8 +100,13 @@ def test_projection_counts_frames_and_held_checkpoints():
 
 
 @pytest.mark.parametrize("delay,interval", [(0, 60), (120, 60), (120, 180), (540, 60)])
-def test_a_late_nest_is_charged_the_frames_its_clock_writes(delay, interval):
+def test_a_late_nest_is_charged_the_frames_its_clock_writes(delay, interval, classic_history_frames):
     """A nest that starts late writes history from its own start.
+
+    A frame-count test, so frames are priced classic (``classic_history_frames``):
+    since 93351d1a14 the default prices lossless compressed frames at
+    ``disk_budget.COMPRESSED_HISTORY_FRACTION`` of the layout
+    (tests/test_compressed_history_pricing.py).
 
     Admission charged it every frame of the whole run: a nest starting
     540 s into a 600 s run at one frame a minute was priced at 11 frames
@@ -160,7 +165,24 @@ def test_a_nest_that_starts_after_the_run_ends_is_charged_no_frames():
     assert p["domains"][1]["picture_bytes"] == 0
 
 
-def test_projection_reproduces_the_measured_run():
+#: The writer's history inventory for the measured run's physics when this
+#: projection last reproduced it (produced_history_shapes at ae24d40de2: 0.01 %
+#: over the written frames plus CLDFRA).  The writer has gained fields since
+#: (the radiation accumulations and fluxes, WRF's static coordinate, map-factor
+#: and surface words, the HAILCAST and NWP maxima, ...); the run wrote none of
+#: them, so their bytes are added to what it wrote, as CLDFRA's are below.
+_RECORD_ERA_HISTORY_FIELDS = frozenset((
+    'CLDFRA', 'COSALPHA', 'E', 'F', 'GLW', 'GRAUPELNC', 'GRDFLX', 'HAILNC', 'HFX', 'HGT', 'ISLTYP',
+    'ITIMESTEP', 'IVGTYP', 'LANDMASK', 'LH', 'LU_INDEX', 'MAPFAC_M', 'MAPFAC_U', 'MAPFAC_V', 'MU',
+    'MUB', 'OLR', 'P', 'PB', 'PBLH', 'PH', 'PHB', 'PSFC', 'PSIH', 'PSIM', 'P_TOP', 'Q2', 'QCLOUD',
+    'QFX', 'QGRAUP', 'QICE', 'QNCLOUD', 'QNGRAUPEL', 'QNICE', 'QNRAIN', 'QNSNOW', 'QRAIN', 'QSNOW',
+    'QVAPOR', 'RAINC', 'RAINNC', 'RAINSH', 'REFL_10CM', 'RTHRATLW', 'RTHRATSW', 'SEAICE', 'SH2O',
+    'SINALPHA', 'SMOIS', 'SNOW', 'SNOWC', 'SNOWH', 'SNOWNC', 'SWDOWN', 'T', 'T2', 'TH2', 'TMN',
+    'TSK', 'TSLB', 'Times', 'U', 'U10', 'UP_HELI_MAX', 'UST', 'V', 'V10', 'VEGFRA', 'W', 'XLAT',
+    'XLAT_U', 'XLAT_V', 'XLONG', 'XLONG_U', 'XLONG_V', 'XTIME', 'ZNU', 'ZNW'))
+
+
+def test_projection_reproduces_the_measured_run(classic_history_frames):
     """The run the constants were read from: its projection is within 3% of what it wrote, and not under it."""
     import json
     record = json.loads((Path(__file__).resolve().parents[1] / "tools" / "wiki_seed" / "runs"
@@ -191,6 +213,16 @@ def test_projection_reproduces_the_measured_run():
     wrote["history"] += sum(
         (int(7200 // intervals[name]) + 1) * 4 * g["levels"] * g["columns"][0] * g["columns"][1]
         for name, g in record["grids"].items())
+    # The fields the writer gained after the record, on every frame of each
+    # grid.  Classic frames (classic_history_frames): the run wrote CDF-2 and
+    # predates the compressed default (93351d1a14).
+    import math
+    from woof.io.history_layout import produced_history_shapes
+    for domain, (name, g) in zip(exp.domains, sorted(record["grids"].items())):
+        gained = sum(math.prod(shape) * 4 for field, shape
+                     in produced_history_shapes(domain.run).items()
+                     if field not in _RECORD_ERA_HISTORY_FIELDS)
+        wrote["history"] += (int(7200 // intervals[name]) + 1) * gained
     for key in ("history", "checkpoint"):
         assert wrote[key] <= p[f"{key}_bytes"] <= 1.03 * wrote[key], key
     pictures = sum(g["picture_bytes"] for g in record["grids"].values())

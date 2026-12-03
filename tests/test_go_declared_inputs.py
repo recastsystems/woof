@@ -90,6 +90,16 @@ def test_declared_inputs_refuse_an_unused_download_directory_before_creation(tmp
     assert not output.exists()
 
 
+@pytest.fixture(autouse=True)
+def _no_column_store(monkeypatch):
+    """The stub forecasts here write stand-in frames no reader can open, so
+    the live column store (on by default; a missing hour now ends the run,
+    woof.live_columns.require_complete) is switched off the way a run asks
+    for none.  The store itself is proved on real frames in
+    tests/test_live_columns.py."""
+    monkeypatch.setenv("WOOF_COLUMNS", "off")
+
+
 @pytest.fixture
 def launch_seams(monkeypatch):
     monkeypatch.setattr(capabilities, "require_for_command", lambda *a, **k: None)

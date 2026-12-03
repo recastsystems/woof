@@ -161,6 +161,19 @@ MP28_ACCUMULATOR_REWORK = "lane/cut286-mp28-g3 (2.8.6)"
 # Compiler request strings: batch007-compiled-pin-preview-review.json.
 # Numerical qualification remains in the lane and integration gates.
 BASELINE_PINNED: dict[str, str] = {
+    # The GFS v17 group's translation units (experimental, opt-in suite gfs_v17; 3.0.8): each graded
+    # against NOAA's Fortran, built unchanged, by the gfs_v17 end-to-end harness and its own tests.
+    "gfs_mp_post": '1c4fca6c237414865680ebba1e369c4f07cc55ec7e70169954056babaca93cdc',
+    "gfs_photochem": 'be20122367f5631d3e3321b747344edf6f823e6acac0ca447a1b3e15bb2fd987',
+    "gfs_radiation_inputs": '4ca4e5b9b4aa6457f63705ef66fb16d19552d9c967e289d0739d74b1c359fd13',
+    "gfs_rrtmgp": '4261fb575f51eedf161a8b7b03db071f3982776523a251d81e1e24b8ac4f064c',
+    # WOOF_FWD_SPEED=1's binary32 RRTMGP (experimental, opt-in; 3.0.8).
+    "gfs_rrtmgp_fast": '7a80b615b424533e642d20aeca68742d1541bd569c65a8b5c1ccbe653ec75c19',
+    "gfs_surface": '65bf7423d5a389491df56aa40d19171297f0c6e2429083b18a32d092d72e984a',
+    "gfs_v17_start": '3416cb2f3f55e99cec500a6d5ba68c0591191d8dccacd081e504e986380e2276',
+    "samf_post": 'e0db6b9f933305354c28005511605d6b74433791794eead83487409feff94b12',
+    "samf_shal": '9911993243b3c3b3c3612a8ffc08bc28e2c39363dcd8335d2aafe85c8a4f608f',
+    "ugwpv1_gsldrag": 'd9aff0ae44f809209b45d09b26583e41b4eeee8fe18f2ec7e987c2f49039fa0c',
     # WRF-480 L12: WRF v4.8.0 dynamic lightning (module_ltng_lpi / charge),
     # replayed 0 different against the native 4.8.0 strict referee
     # (20,148,480 words).
@@ -234,8 +247,14 @@ BASELINE_PINNED: dict[str, str] = {
     # CCPP sa-TKE-EDMF PBL (bl_pbl_physics = 901), joined with its port merge
     # for 2.9.1 (b90138f9d): 64 columns x 48 levels x 3 steps match the pinned
     # upstream CCPP GFSv17.HR4 Fortran (tools/satmedmf_ccpp_oracle) at 0 ULP in
-    # both arithmetic modes, re-run on an RTX 5090 at this tip.
-    "satmedmf": "9d43f30b081ef35dde5b7992f979c09c5db71d8aa15e5c475ed098e3ed4c5f82",
+    # both arithmetic modes, re-run on an RTX 5090 at this tip.  Re-pinned 27 Nov 2026 for the speed
+    # overlay's dtend/dtidx elision (ldiag3d is false in both entries, so the two arrays were never read):
+    # tempo_edmf 60 km L55 1 h, default and strict numerics, 0 of 520,361,624 values differ (RTX 5090).
+    # Re-pinned 1 Dec 2026 at the GFS v17 fold (9920fb59d6): the GFS v17 column's paths
+    # (satmedmf_options = "gfs_v17", experimental, opt-in) under #ifdef SM_GFS_V17, so the default
+    # modules' preprocessed source is unchanged; tempo_edmf 60 km 6 h against the 3.0.8 packet: 8 of 8
+    # files byte-identical (32 GB sm_120 card).
+    "satmedmf": '857841eeb2f9161126d7c59913d9369c02569551fe9bd2c992fc99c4c5790430',
     # WRF's one-dimensional ocean mixed layer (sf_ocean_physics = 1), joined
     # for 2.9.1: graded against WRF's own module_sf_oml column (112 columns,
     # 16 steps) at 0 ULP in both arithmetic modes (tests/test_oml_gpu.py).
@@ -533,11 +552,8 @@ BASELINE_PINNED: dict[str, str] = {
     # Added WRF diff4d/diff/invert for scalar_pblmix, which uses a separate
     # entry point. test_scalar_pblmix_gpu compares its output words with
     # compiled WRF and exercises consumption by the actual RK3 path.
-    # Re-pinned for the WOOF 1.0.0 text scrub: comments only (punctuation, host
-    # labels), proven equal with comments stripped; the preprocessor drops
-    # comments, so the compiled binary does not move.
     "mynn_scalar_mix":
-        "abc61827d645ce7af664a7294ecfd289834de5cc57b485bff20e20d27ed17c1f",
+        "0c9d0c9ef43e9393b7f4be6c723b4c9909f5d70321545cf932291098a5a293d3",
     # 342f8780d feat(glacier): NOAHMP_GLACIER ported, the sea-ice threshold configurable, na
     # RE-PINNED by the WRF 4.7 Noah-MP night snow-aging port: SNOW_AGE_GLACIER
     # runs before the COSZ test under wrf_470 (both generations graded by
@@ -1315,7 +1331,7 @@ BASELINE_PINNED: dict[str, str] = {
     # and sm_120); first-hour wrfout byte-identical.  Previously 74892789; after the
     # fold's entrainment Courant cap (1edfbfe953) previously 44acadb4.
     "ysu_480":
-        "3692a061665fb01fe1b900d4f63ed5cd20b76eb90ac375d4977775d432d74ddc",
+        '0994066da6e6fb3a4113b6aa488289fcf7ef30d12465118ff196b9a3569b54f3',
     # The 2.9.1 intake of the WRF exact chain (r290/exact-chain 6cb618fce):
     # source identity here, numerical gates in their own suites.
     # physics_exner, thompson_classic and thompson_fork are the strict
@@ -1328,11 +1344,11 @@ BASELINE_PINNED: dict[str, str] = {
     "nssl2_fused_gs_default": "07dff4bf34509e89b75683a83d356c4691b6eab1aa96140af3e6fa5b00fe429b",
     "nssl2_nucond_default": "45a31a20d2e957a70607189a63ebbad1500dcf6f10399dccba969da59383f38a",
     "physics_exner": "14d8847f39847e9637efc83b63dbf323eddfe4d3f21675210b6398ffe85c3636",
-    "rrtmgp_gas_default": "d13b914a28ad8b7ef88904977c7e33b9a7d7e800592473c0fb8debebca031edf",
-    "rrtmgp_rte_default": "731bd84717398320a1710b2c151a466b9e5bf1a30b633d858fd31d7162dbd173",
+    "rrtmgp_gas_default": '057bb354209bf2f4c901e0f9d0d1e6158023c89cc9c727b9b15f19ba64dc43e2',
+    "rrtmgp_rte_default": '8828f3a98e34c56a1d11959a816ada11ee3033445a1a617dc53e68e5afbba318',
     "thompson_classic": 'efc122d5dcdc19763584ed856dc7800b20621fd1b7dd80defefe82583b6152bd',
     "thompson_fork": "c7313ce62d863bdeb9478b7a503c8faffae6d17c8a20cbb1b6d458c216e4c947",
-    "ysu_default": "f56e3ec7646a111d07c5447383ae136b2959b5f4545441a598b51be16ccdc768",
+    "ysu_default": 'a707e08230d605193406ed43ad43c8c534d3e5b5aa449871f32aeb5688c3a730',
     # Fitch wind-farm drag and turbine TKE inside the GPU MYNN step (labs/windfarm 73cb37dd11, 2.9.11; opt-in
     # --wind-farms / WRF windfarm_opt = 1): its translation unit is pinned in the commit that ships it.
     "wind_farm": "693cd368feb1beffdc8805017806b13fe95a9558fb3a43e2e3a657dd89100412",
@@ -1364,6 +1380,10 @@ BASELINE_PINNED: dict[str, str] = {
     'udm': 'bdb41754f151bcfa329e21b3e12c673a0bb9f23f5e3c719baabc088d22d9371a',
     # r290 exact-chain intake: source identity, numerical gates separate.
     'sfs_output': 'f8df238d672aae46bfbe83e71fdd322feced36a8bda503544f9a9c2701236da9',
+    # gfs_v17 sea ice and open-water fluxes (ccpp-physics 8b1a00854f sfc_sice /
+    # sfc_ocean): sfc_sice bitwise to the UFS-flag Fortran on 4,096 real 60 km
+    # columns, 1 and 240 steps (tests/test_gfs_sice_ocean.py).
+    'gfs_sice_ocean': 'c0a3fc94ceaa044637e7a73e4c7c3b00b39ea1a9da324afd7fdb3ef04f9f0d09',
 }
 
 _FROZEN = _frozen_module()
@@ -1490,8 +1510,10 @@ PINNED_HEADERS = {
     # from satmedmfvdifq.F by tools/satmedmf_ccpp_oracle/transcribe.py, graded
     # with satmedmf.cu against the pinned upstream column at 0 ULP.
     "gfs_physcons.cuh": "fcdecf5a266c9f84b364599e6d6025be48f2b95f664f0b915cd1688e9ac3c461",
-    "satmedmf_common.cuh": "e40ec024b95912770d90f929a3304c88834bd28c5d7075171c41ddca6fd9832f",
+    "satmedmf_common.cuh": '30b68fcd2d146c08f20c1ca5f419216c4edd614f372873bd8b43611eb82ee1f2',
     "satmedmf_column.cuh": "67cbf35ff3d5f0f5f5498b98c5f38a81addcccff9afc0c28b2b2dbefd0faffbf",
+    # The GFS v17 column of the same unit (satmedmf_gfsv17 / satmedmf_gfsv17_tempo, experimental, opt-in).
+    "satmedmf_column_gfsv17.cuh": "0cffd4233af593ca6de55126a3d5505003be4edeee6f866e590c4953304eb797",
     # cu6's prepended headers (_EXTRA_HEADERS["tiedtke"]): the rounded
     # arithmetic and column arena, and the routines transcribed from
     # module_cu_tiedtke.F by tools/tiedtke_wrf461_oracle/transcribe.py,
@@ -1501,7 +1523,7 @@ PINNED_HEADERS = {
     "tiedtke_support.cuh": "ee7482d8f7909bbf00b3ef34054387595bdb4aa63eac2acf9c38a322f9a4c98f",
     "tiedtke_routines.cuh": "36b6b612d8a089079b7686c864474b353f208b3b174c68a9e6ad09e225bdedc1",
     # The WRF 4.8 YSU unit's own topo arm (bounded get_pblh searches).
-    "ysu_480_topo.cuh": 'bf51e47c4aa58cfccfb6fb4542c1c0091d55bb2b3edb593a799774f54a1aab35',
+    "ysu_480_topo.cuh": '7bf041fea1ec422458e1b3bbb3f197adcc7104afa7888c6c8bf07bd7ea3e2c8b',
     # The UW PBL's prepended headers, in the loader's order
     # (woof/core/kernels/__init__.py _EXTRA_HEADERS["uwpbl"]): the
     # binary64 libm (tools/uwpbl_wrf471_oracle/libm64 proves it), the
@@ -1557,7 +1579,7 @@ PINNED_HEADERS = {
     # source series.  Re-pinned at 2.8.8 (gfix/288-gpu-shards): ISFFLX=0 now
     # keeps the incoming CHS/CHS2/CQS2 words as WRF does and the 65 intake's
     # launch_sfclay contract states (it wrote zeros).
-    'sfclay_classic.cuh': '9b384adef3a2a6fac7e721332e02acd57e63739e81e64fe48ace630a50ce6eb2',
+    'sfclay_classic.cuh': '3f41968d6c43845e731e5ce14aeaee715fd28d57e4c1e5ccd9baf385077f51a5',
     # Selected Group A loader header from the delivered 58-sfclay-noftz-mynn-mm5-eta
     # source series; retain its exact original byte identity.
     'surface_subnormal.cuh': '99d0aaf80b1de9e243c11cbdcebbb16198b76bd40c8207847d9284718f8021d4',
@@ -1576,11 +1598,11 @@ PINNED_HEADERS = {
     'gf_wrf_normalization.cuh': '2f258d559bda0b6c97a7220f2eb4c27473817ad25daf69769e858d63a1731942',
     'rrtmgp_libm.cuh': '71c883fed0cffeed7ae49cd422a8519de6d1815f1c9abf1ddedd9e5039204c96',
     # r290 exact-chain intake: source identity, numerical gates separate.
-    'f64cr.cuh': '3adb76fc5f559a21a457572848772debd000f77ab6557428edfa2765f2a458bb',
+    'f64cr.cuh': '1a05d7f3d99fc77d9a475dcce6559429b473cd952f9c4829a405fff614d69459',
     # r290 exact-chain intake: source identity, numerical gates separate.
     'nssl2_wrf_math.cuh': '15578ff62956b321b6145d1eff2bfff88a22576ff24dc4b9d4200f9ca1b7fcb0',
     # Slimming promotes the retained YSU header to the loader closure.
-    'ysu_topo_default.cuh': '031efb139b827dd94fa9407455c3392e85cb29f4af6b954ef18d931e735890b0',
+    'ysu_topo_default.cuh': 'af4d04e40a27cb2192a255f255f03237e7f3a8676945612c04a2980b42008b8a',
     # r290 exact-chain intake: source identity, numerical gates separate.
     'column_r8.cuh': 'cddbef58db0879c9175766f069cb70d3d14c275009f016e5f3509063abcd498c',
     'cu_osas_table_seeds.cuh': '848e0e566611e26b83b8d741232af42f717aa7221c681f224c4b4500b0dfb80f',
@@ -1597,13 +1619,15 @@ PINNED_HEADERS = {
     'gsfcgce4ice.cu': 'a2e623b5f60bc5c540a23dc651807292faa874e35703605a0c10aaa59326c793',
     'gsfcgce4ice_log10.cuh': '3b28046f0ffd034df487ec69ee6a030c9e7f385dedecbd404f8de79b07694acc',
     'hailcast_support.cuh': 'a6b82a22fc3d4a8071e1fcd83c3d39ed2d7e17c97f59878cc8dfd68e8787a817',
-    'hailcast_wrf.cuh': '4cf483057a46b81514c2df4c0c0bc6d15a93a7a163b3a6cc308a825a226e9e73',
-    'hailcast_wrf39.cuh': '1057e2bde6bebbc2632ad1921afd2246d6f35753e74b12c30b085529160ebc1b',
+    # fix/308-memory-leftovers: both generations keep their seven level arrays in the
+    # launcher's workspace (HailArray views, not HailStorage<float,256>); arithmetic unchanged.
+    'hailcast_wrf.cuh': '09f89a2439f6a0d499174d7d703ab31ad8a893ba5eb0920cd2dcd1099a1c9c60',
+    'hailcast_wrf39.cuh': '68bb879352c31fb3fe5ce9f6af7bf5ac53a7c6ae0f85e31be14bf189d285f8c2',
     'ishmael_folded.cuh': 'fa2681465449ab28fca850e4481ce7dd7d9bed2c6fcae30cc9cd95357371871f',
     'km5_math.cuh': 'd3c096f002a8bca46a3fe4dcf762256f3b80fbb29ec7aa3fe72dd4b0b50fbcab',
     'lin_support.cuh': 'b75aa705f7598bc7131e3891c2f6ff6c81e5b99e5ce06c6303fb7924cdbb395c',
     'lin_wrf.cuh': '3954ddbef0420d1f88f0eba3ae81e5db9df3918a58f60779d1b5055e9ee8c2d0',
-    'mynn_pbl.cu': '17c4f8c5abb445b2213382c609bfa96ddae9d1c965b28d237b607d9b8b95c58c',
+    'mynn_pbl.cu': 'c13ee57a4fcd738ad5366ce46bc21d362963495ac08da5753817f9aa3beff82e',
     'nsas_constants.cuh': 'e50bd02c62e11ec3c4bf5619bab6e30805832401df930c1235a136db2fb4c907',
     'radar_backscatter_common.cuh': '7564e059e3e99be94134b97c625d85a9a74fdee872bba193197ade7196d9fd72',
     'refl.cu': '1e2c45699a721b4b042769f9f868d85d8a6eb4960fc547ce9affb59b69f43f66',
@@ -1625,7 +1649,7 @@ PINNED_HEADERS = {
     'deng_column.cuh': '43e5eb4a49722916539d2d9d0b4deb8031deea5ab18687351e16f7d4c9e4a5bf',
     'deng_support.cuh': 'c4a417c8377f8464ef8e7746992f380bb171b06e825c353d0bb2f96e8ae26133',
     'mskf_aerosol.cuh': '91fefcce94ec7bc775ba526b2d4a95eb4d4c7946ffd95da11f53474a2811bfa9',
-    'mynn_scalar_mix.cu': 'abc61827d645ce7af664a7294ecfd289834de5cc57b485bff20e20d27ed17c1f',
+    'mynn_scalar_mix.cu': '0c9d0c9ef43e9393b7f4be6c723b4c9909f5d70321545cf932291098a5a293d3',
     'noah_mosaic.cu': 'd8739ffa18b0f3f594871cd88a7be274697ba3fb583bf788b4ed49209bdc7e19',
     'noah_seaice_options.cuh': '033fec7afc7129e3455aba955f748e6eb49213aeab12e1ad82801b8c2dfd4b7b',
     'noah_ua.cuh': '6ffe8841f48994d15eb1e6dfeb1d2c0667e1ea0ad4b56a2f50c45ca24d07dba1',
@@ -1634,7 +1658,7 @@ PINNED_HEADERS = {
     'rrtmg_aer3.cu': '0ab8dab99a9b49c93699c0e3ce6778d63a6e8e1eb39966a1db49d4847db10dd3',
     'scalar_atan.cuh': '47e93ec8e1f6aa039191962a2add455dec0508f45cf715ec33cc9b65ae97f804',
     # port/wrf-480 L07: kim_tofd under #ifdef GPUWM_SFCLAY_TOFD (previously 2110f93e).
-    'sfclay.cu': '29be8e5edf5feac9af91b2bc6702ff09fed7be5f0f5414840b4fa5d539fdcca2',
+    'sfclay.cu': '408e9e6e19329bd2b4d4ca39e0411ff6fefed9e5cd39dfc7eef6a3ca0c9206d4',
     'sfclay_tofd.cuh': '91ff0cd9e40eca8f14303bec92e469e1acf9f94ea00c4573ef5b8f49ce9acc73',
     'sfclay_dx2d.cuh': '23210fb4a5482098c8e7c51ad89bdb0cbc086cff54780e29def306d73bd96cc1',
     'thompson_collision_constants.cuh': '01225b95f51e08a3127cd7703ce6915529ac0df7863d104af6193eeb20014e98',
@@ -1653,6 +1677,13 @@ PINNED_HEADERS = {
 #: tools/transcribe_urban_bem.py and compiled by woof/core/urban_bem.py
 #: (04118fa24) into the BEP+BEM unit.
 COMPOSED_HEADERS = {
+    # SAMF deep and shallow as GFS v17 runs them (composed by samf_ccpp.py, not the shared loader; binary64 and binary32).
+    "samf_deep_ccpp.cuh": "d8aa6eea15689407c6f7bdbc8e22f47890477ac1765021ff59799198a885833e",
+    "samf_shal_ccpp.cuh": "2809bce2cb84504f638e7dbad494b9237611e9f5bb2a21d5e9e5a8fee8df67b0",
+    # The binary32 pair regenerated with every division by a compile-time constant as __fdiv_rn (the generator's
+    # rule; compiler census: 0 sites compute_120 rewrites, 1 in each unit before).
+    "samf_deep32_ccpp.cuh": "922bfb5d5be2ad90fa1b156174ff42af546ccf0abc84c587c1ee2ac0fe55336d",
+    "samf_shal32_ccpp.cuh": "37d248bf8b6086896c2a4b8313b5d1d112f123998c89c16a7e05852e65e2187e",
     # GSFC SW production fast image, port-ra2-gsfcsw d15d6f3. Numerical checks are separate.
     'gsfcsw_fast.cuh': 'e6f663eaeaa24a205d74a287983ef7d9ecdc118c0b7b94d6d7a901db6d788dc2',
     # LF-normalized at golden/wrf-fixes: the lane blob ended in one stray CR after
@@ -1676,7 +1707,7 @@ COMPOSED_HEADERS = {
     "fast_sbm_init.cuh": "5f3e2136b6afba94edd2fc36145880eb3dc6ebd902a16b3ddc938d715991fa30",
     "fast_sbm_nucl.cuh": "8cd18b15d7deb2087320e935ef767470dabd801f4e61faeeeaa3bea3c67a05ac",
     # Retained base headers composed by their dedicated runtime loaders.
-    'f64cr.cuh': '3adb76fc5f559a21a457572848772debd000f77ab6557428edfa2765f2a458bb',
+    'f64cr.cuh': '1a05d7f3d99fc77d9a475dcce6559429b473cd952f9c4829a405fff614d69459',
     'nssl2_wrf_math.cuh': '15578ff62956b321b6145d1eff2bfff88a22576ff24dc4b9d4200f9ca1b7fcb0',
     'rrtmgp_libm.cuh': '71c883fed0cffeed7ae49cd422a8519de6d1815f1c9abf1ddedd9e5039204c96',
     # Retained intake source assets. These pins assert bytes, not active use.
@@ -1689,7 +1720,7 @@ COMPOSED_HEADERS = {
     # matched bitwise to the standalone kernel on 61,440,000 lay_source words.
     'rrtmgp_planck_staged_default.cuh': 'a311afa625da94395c2b7e05c99f0d6244db595136245fdee18451cfbb54ce16',
     # r290 exact-chain intake: source identity, numerical gates separate.
-    'ysu_topo_default.cuh': '031efb139b827dd94fa9407455c3392e85cb29f4af6b954ef18d931e735890b0',
+    'ysu_topo_default.cuh': 'af4d04e40a27cb2192a255f255f03237e7f3a8676945612c04a2980b42008b8a',
 }
 PINNED_HEADERS["sfire_libm.cuh"] = COMPOSED_HEADERS["sfire_libm.cuh"]
 _merge_extension_pins(PINNED_HEADERS, _EXTENSION_PINS["headers"])

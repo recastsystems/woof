@@ -1,7 +1,7 @@
 //! The `rw-wps.mapping.v1` document, as the decode path reads it.
 //!
-//! This is the port of the READ side of `gpuwm.mapped_source.load_mapping`:
-//! the accessors the data path uses, plus the structural refusals a
+//! This is the port of the READ side of `gpuwm.mapped_source.load_mapping`
+//! — the accessors the data path uses, plus the structural refusals a
 //! decoder cannot proceed without.  The full authoring grammar (allowed
 //! key sets, cross-field policy, the vocabulary a mapping author is held
 //! to) stays in Python: `load_mapping` is the mapping's validator of
@@ -123,7 +123,7 @@ impl Mapping {
             .ok_or_else(|| mapping_invalid("mapping.coordinates.vertical.kind must be a string"))
     }
 
-    /// Inline `vertical.hybrid_a`/`hybrid_b` literal arrays: the
+    /// Inline `vertical.hybrid_a`/`hybrid_b` literal arrays — the
     /// declared-data fallback coefficient channel.  `None` when neither
     /// is declared; both-or-neither is the contract.
     pub fn hybrid_literals(&self) -> Result<Option<(Vec<f64>, Vec<f64>)>> {

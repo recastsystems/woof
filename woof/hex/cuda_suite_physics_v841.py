@@ -253,6 +253,12 @@ def register_profile(profile: Mapping[str, Any]) -> Mapping[str, Any]:
     return frozen
 
 
+def synthesized_profiles() -> Mapping[str, Mapping[str, Any]]:
+    """The profiles :func:`register_profile` added in this process, by id, in registration order."""
+
+    return MappingProxyType(dict(_SYNTHESIZED))
+
+
 def _all_profiles() -> Mapping[str, Mapping[str, Any]]:
     return {**load_physics_suites(), **_SYNTHESIZED}
 
@@ -1441,7 +1447,8 @@ class PersistentSuiteCudaPhysicsBackendV841(PersistentTwoPhaseCudaPhysicsBackend
         from .cuda_arwen_helper_scope_v2 import bind_arwen_helpers_v2
 
         self._helper_scope = bind_arwen_helpers_v2(root)
-        self._rollback_snapshot = rollback_snapshot
+        from .turbo_controls import no_rollback_enabled as _no_rollback_enabled
+        self._rollback_snapshot = False if _no_rollback_enabled() else rollback_snapshot
         self._seam = self._new_seam()
         self._phase = "boundary"
         self._boundary_snapshot = None
@@ -1510,6 +1517,19 @@ class PersistentSuiteCudaPhysicsBackendV841(PersistentTwoPhaseCudaPhysicsBackend
         if hex_owns_ice() and self._constructor.selection.get("land_surface_scheme") == "noahmp":
             from .arwen_seaice import install_noahmp_seaice
             install_noahmp_seaice(self, seam)
+        # Otherwise woof's prognostic ice stays the owner and moves XICE every step: a column that crosses
+        # Noah-MP's threshold is converted (melted ice to open water, new ice to sea ice) before the step's
+        # physics, and that layout is the step's census authority.  THE BREAKAGE THIS PREVENTS: global 10 km
+        # L127 tempo_edmf, 2026-11-27, step 907: a melted ice-edge column kept MPAS's sea-ice categories, Noah-MP
+        # classified the ocean column as glacier, and the census check stopped the run (woof.hex.engine_ice_crossing).
+        from .engine_ice_crossing import EngineIceCrossings, engine_ice_live
+        self._engine_ice = None
+        self._engine_ice_census = None
+        if (self._constructor.selection.get("land_surface_scheme") == "noahmp" and engine_ice_live(seam)
+                and not getattr(type(seam._driver), "hex_seaice_hook", False)):
+            values = self._constructor._values
+            self._engine_ice = EngineIceCrossings(
+                seam, {name: values[name] for name in ("xland", "xice", "ivgtyp")})
         return seam
 
     def noahmp_routing_census(self) -> dict[str, Any] | None:
@@ -1727,17 +1747,52 @@ class PersistentSuiteCudaPhysicsBackendV841(PersistentTwoPhaseCudaPhysicsBackend
         rebuilt.validate(n_vert_levels=shape[0], n_cells=shape[1])
         return rebuilt, tuple(sorted(rates))
 
-    def diagnostic_snapshot(self, *, selective=False, resident=False, include_native_cloud=False) -> CudaArwenDiagnosticSnapshotV841:
-        """The frozen snapshot with the row's soil width."""
+    def history_diagnostic_snapshot(self):
+        """Resident history fields (the parent's), and for a run kept as a store the native cloud fractions its
+        globe products read (woof.hex.store_history rows, under their MPAS names). A boundary layer with no native
+        cloud (YSU), or one this route has no cloud authority for, writes none; a run kept as no store is as before.
+        THE BREAKAGE THIS PREVENTS (25 Nov 2026, 18Z globe run): history held no cloud fraction, and the globe's
+        cloud layers came out 0 or 100 %."""
+
+        from .producer_cloud import cloud_authority
+        from .store_history import arwen_cloud_fields, arwen_requested_fields
+        requested = arwen_requested_fields()
+        wanted = (*arwen_cloud_fields(), *requested)
+        if not wanted:
+            return self.diagnostic_snapshot(selective=True, resident=True)
+        pbl = self._constructor.selection["pbl_scheme"]
+        try:
+            authority = cloud_authority(pbl)
+        except (KeyError, ValueError):
+            authority = None
+        if "cldfrac_bl" in requested and authority != "native_mynn":
+            raise ValueError(f"--history-field cldfrac_bl: the boundary layer {pbl!r} holds no native subgrid cloud "
+                             "fraction (MYNN's alone); ask for cldfrac, the radiation's cloud fraction")
+        # --history-field cldfrac (store_history.ARWEN_HISTORY_FIELDS): the radiation's held CLDFRA, whatever the PBL.
+        radiation = "cldfrac" in requested
+        native = authority is not None and "cldfrac_bl" in wanted
+        if not native and not radiation:
+            return self.diagnostic_snapshot(selective=True, resident=True)
+        from dataclasses import replace as _replace
+        snapshot = self.diagnostic_snapshot(selective=True, resident=True, include_native_cloud=native,
+                                            include_radiation_cloud=radiation)
+        return _replace(snapshot, cloud=MappingProxyType(
+            {name: value for name, value in snapshot.cloud.items() if name in wanted}))
+
+    def diagnostic_snapshot(self, *, selective=False, resident=False, include_native_cloud=False,
+                            include_radiation_cloud=False) -> CudaArwenDiagnosticSnapshotV841:
+        """The frozen snapshot with the row's soil width; ``include_radiation_cloud`` adds the radiation's held cloud
+        fraction (the engine's diag/cldfra) to the cloud group as ``cldfrac``."""
 
         if self._phase != "boundary":
             raise RuntimeError("diagnostic_snapshot is legal only at a committed boundary")
+        self._poll_or_drain_health_ledger(drain=True)
         self._private_binding_guard()
         from .producer_cloud import arwen_cloud_fields, normalize_cloud, MYNN_CLOUD_FIELDS
         # The selected PBL, not allocated defaults or total cloud, owns SGS.
         pbl = self._constructor.selection["pbl_scheme"] if include_native_cloud else None
-        cloud_names = (arwen_cloud_fields(pbl)
-                       if include_native_cloud else ())
+        cloud_names = (*(arwen_cloud_fields(pbl) if include_native_cloud else ()),
+                       *(("cldfra",) if include_radiation_cloud else ()))
         names = (*_REQUIRED_ARWEN_EXPORT_FIELDS, *_OPTIONAL_ARWEN_EXPORT_FIELDS, *cloud_names)
         exported, export_inventory = diagnostic_export(self._seam, names, selective=selective, resident=resident)
         if (
@@ -1759,6 +1814,10 @@ class PersistentSuiteCudaPhysicsBackendV841(PersistentTwoPhaseCudaPhysicsBackend
             if key not in export_arrays and f"diag/{name}" in export_arrays:
                 key = f"diag/{name}"
             if key not in export_arrays:
+                if name == "cldfra" and include_radiation_cloud:
+                    raise ValueError("--history-field cldfrac: this run's radiation holds no cloud fraction (the "
+                                     "engine exports no diag/cldfra: no radiation scheme that publishes CLDFRA is "
+                                     "on)")
                 if name in (*_REQUIRED_ARWEN_EXPORT_FIELDS, *cloud_names):
                     raise ValueError(f"suite export lacks required {key!r}")
                 continue
@@ -1822,9 +1881,16 @@ class PersistentSuiteCudaPhysicsBackendV841(PersistentTwoPhaseCudaPhysicsBackend
         }
         surface = {k: v for k, v in selected.items()
                    if k not in _SOIL_DIAGNOSTIC_FIELDS and k not in cloud_names}
-        cloud = {public: selected[native] for public, native, _ in MYNN_CLOUD_FIELDS
+        cloud = {public: selected[native] for public, native, _ in (*MYNN_CLOUD_FIELDS, ("cldfrac", "cldfra", ""))
                  if native in cloud_names}
         surface.update(history_cumulus_rain_rate(self, self._seam, precipitation["rainc"], cp))
+        # THE BREAKAGE THIS PREVENTS: this snapshot carried no surface service, so with one attached
+        # (--ocean-mode prognostic or pwp, or a surface series) the first history frame after ice formed or
+        # melted was checked against the init classification and the run stopped ("metadata surface
+        # classification changed"), and the frames lacked the SST, skin SST and ocean fields.
+        self._surface_service_history(surface, cp)
+        service = ({"surface_update": self._surface_updates.receipt()}
+                   if getattr(self, "_surface_updates", None) is not None else {})
         soil = {k: v for k, v in selected.items() if k in _SOIL_DIAGNOSTIC_FIELDS}
         classification = self._validate_surface_classification()
         census = self._validate_noahmp_census(require=False)
@@ -1838,6 +1904,7 @@ class PersistentSuiteCudaPhysicsBackendV841(PersistentTwoPhaseCudaPhysicsBackend
             "selected_export_h2d_bytes": h2d,
             "n_soil_levels": nsoil,
             "surface_classification": dict(classification),
+            **service,
             "last_land_surface_census": None if census is None else dict(census),
             "gwdo_note": "hex-side YSU-GWDO absent; zero-filled carriers",
         }
@@ -1856,6 +1923,7 @@ class PersistentSuiteCudaPhysicsBackendV841(PersistentTwoPhaseCudaPhysicsBackend
                     "time_seconds": float(self._seam.elapsed_seconds),
                     "call_counts": MappingProxyType(dict(self._seam.call_counts)),
                     "surface_classification": classification,
+                    **service,
                     "last_noahmp_census": None,
                     "last_land_surface_census": census,
                     "gwdo_enabled": False,

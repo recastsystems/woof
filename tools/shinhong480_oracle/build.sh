@@ -4,7 +4,7 @@
 #
 #   build.sh WRF_480_BUILD OUT_DIR [IN.bin ...]     (inside wrfref2404:1)
 #
-# WRF_480_BUILD is the referee tree (a development machine ~/wrf480-port/build/
+# WRF_480_BUILD is the referee tree (test host B, <scratch>/wrf480-port/build/
 # WRF-4.8.0-serial-pristine: GNU Fortran 13.3, FCOPTIM -O2 -fno-fast-math
 # -ffp-contract=off -fno-tree-vectorize).  The objects are the ones its
 # wrf.exe links: phys/module_bl_shinhong.o, phys/physics_mmm/bl_shinhong.o and

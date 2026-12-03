@@ -267,8 +267,43 @@ def test_a_static_without_the_fork_fields_and_no_geography_is_refused_by_name(tm
 
     arguments = _door(tmp_path, monkeypatch)
     monkeypatch.setattr(cs, "static_missing_fields", lambda static, row: ["landusef", "soilf", "lai12m"])
+    monkeypatch.setattr(cs, "default_static_geog", lambda: None)   # no geography on this machine at all
     with pytest.raises(InitDoorRefusal, match="landusef, soilf, lai12m.*--geog"):
         run_init_command(arguments)
+
+
+def test_a_stock_hrrrv5_init_reads_the_default_geography_and_fetches_the_land_use_it_lacks(tmp_path, monkeypatch):
+    """render-anywhere item 2 (hex 0.6.2, all five places): `init-source --physics-suite hrrrv5 --grid --static` on a
+    stock install stopped on the mesh static's missing fork fields, and with --geog at the stock root on the missing
+    modis_landuse_20class_15s. The init now reads the root the mesh static was built from, fetches the land use from
+    its pinned source into it, and builds the fork static."""
+    from woof import geog_assets
+    from woof.hex.init_door import run_init_command
+
+    root = tmp_path / "WPS_GEOG"
+    for name in cs.static_geog_datasets(_row()).values():
+        if name != "modis_landuse_20class_15s":
+            (root / name).mkdir(parents=True, exist_ok=True)
+    fetched = []
+
+    def fetch(**given):
+        fetched.append((given["root"], given["datasets"], given["source"]))
+        for name in given["datasets"]:
+            (given["root"] / name).mkdir()
+        return 1
+
+    monkeypatch.setattr(geog_assets, "fetch_geog", fetch)
+    (tmp_path / "grid.nc").write_bytes(b"g")
+    arguments = _door(tmp_path, monkeypatch, "--grid", str(tmp_path / "grid.nc"))
+    monkeypatch.setattr(cs, "static_missing_fields", lambda static, row: ["landusef", "soilf", "lai12m"])
+    monkeypatch.setattr(cs, "default_static_geog", lambda: root)
+    from woof.hex import mesh_point
+    monkeypatch.setattr(mesh_point, "thirty_second_supersample", lambda grid: 1)
+    assert run_init_command(arguments) == 0
+    assert fetched == [(root, ("modis_landuse_20class_15s",), "hf")]
+    jobs = [json.loads(line) for line in (tmp_path / "jobs.jsonl").read_text().splitlines()]
+    static = [job for job in jobs if job["stage"] == "static"]
+    assert static and static[0]["config"]["geog"]["landuse"] == str(root / "modis_landuse_20class_15s")
 
 
 def test_a_worker_with_another_abi_is_refused(tmp_path, monkeypatch):
@@ -380,6 +415,56 @@ def test_the_mpas_route_finds_or_builds_the_gsl_drag_statistics_beside_the_grid(
     assert mpas_route_orographic_statistics(deck, ugwp) is None and len(built) == 1
 
 
+def test_a_generated_static_refusal_names_the_flags_that_work(tmp_path, monkeypatch):
+    """render-anywhere item 6 (Singapore-Sabah mesh, hex 0.6.2): the refusal said "Pass --grid and --geog", and doing
+    just that, with no --static, was refused with "--static is required to build the init". It now says to keep
+    --grid and --static and add --geog, and names the land use the root must carry."""
+    from woof.hex.init_door import run_init_command
+
+    arguments = _door(tmp_path, monkeypatch)
+    monkeypatch.setattr(cs, "static_missing_fields", lambda static, row: ["landusef", "soilf", "lai12m"])
+    with pytest.raises(Exception, match="lacks landusef") as refused:
+        run_init_command(arguments)
+    text = str(refused.value)
+    assert "Keep --grid" in text and f"--static {tmp_path / 'static.nc'}" in text and "add --geog" in text
+    assert "modis_landuse_20class_15s" in text and "Pass --grid and --geog" not in text
+
+
+def test_a_missing_cupy_is_named_with_the_extra_to_install_not_blamed_on_the_driver(monkeypatch):
+    """render-anywhere item 18 (fresh 0.6.2 venv, RTX 5090): "the CUDA driver refused a device-properties query (No
+    module named 'cupy')". The refusal now names the GPU extra."""
+    from woof.hex.forecast_door import ForecastDoorRefusal, read_card_profile
+
+    monkeypatch.delenv("WOOF_HEX_NO_LOCAL_GPU", raising=False)
+    monkeypatch.delenv("GPUWM_NO_LOCAL_GPU", raising=False)
+    monkeypatch.setitem(sys.modules, "cupy", None)
+    with pytest.raises(ForecastDoorRefusal) as refused:
+        read_card_profile(0)
+    assert "CuPy is not installed" in str(refused.value)
+    assert "recast-woof[gpu-cu13]" in str(refused.value)   # (WOOF) the extra is recast-woof's: pip installs that name
+    assert "CUDA driver refused" not in str(refused.value)
+
+
+def test_a_grid_only_hrrrv5_forecast_builds_its_drag_statistics_beside_the_grid(tmp_path, monkeypatch):
+    """render-anywhere item 3 (hex 0.6.2, 22 Nov 2026): `forecast --grid mesh/mesh.grid.nc` with no --mesh, as
+    `mesh-plan --generate` hands a mesh on, returned no statistics, so every hrrrv5 run of a generated mesh passed its
+    admission and stopped on "bl_ugwp_gwdo needs the orographic statistics". The mesh is now named by its file."""
+    from types import SimpleNamespace
+
+    import woof.hex.ugwp_oro as ugwp_oro
+    from woof.hex.forecast_door import grid_mesh_name, mpas_route_orographic_statistics
+
+    grid = tmp_path / "mesh" / "mesh.grid.nc"
+    built = []
+    monkeypatch.setattr(ugwp_oro, "ensure", lambda g, out, geog=None, log=None: built.append(out) or {})
+    ugwp = SimpleNamespace(execution_options={"config_gwdo_scheme": "bl_ugwp_gwdo"})
+    run = SimpleNamespace(grid=grid, mesh=None, streams=None, physics_namelist=None)
+    assert mpas_route_orographic_statistics(run, ugwp) == grid.parent / "mesh.ugwp_oro_data.nc"
+    assert built == [grid.parent / "mesh.ugwp_oro_data.nc"]
+    assert grid_mesh_name(Path("x1.40962.grid.nc")) == "x1.40962"
+    assert grid_mesh_name(Path("tibet2.grid.nc")) == "tibet2"
+
+
 def test_the_default_door_recovers_native_nodes_despite_legacy_four(tmp_path, monkeypatch):
     import numpy as np
     from test_soil_handover import write_met
@@ -435,3 +520,21 @@ def test_a_refused_balance_removes_the_rrfs_init(tmp_path, monkeypatch):
     with pytest.raises(InitDoorRefusal, match="incomplete file was removed"):
         run_init_command(arguments)
     assert not (tmp_path / "init.nc").exists()
+
+
+def test_a_producer_init_is_handed_no_recipe_switch_nobody_typed():
+    """render-anywhere item 42 (all five places, hex 0.6.2): every hrrrv5 init-source said "these switches are NOT
+    used: --extrap-airtemp constant ...; --use-spechumd no ...; Drop them", naming the door's own table defaults. A
+    producer suite's init is now handed none of them, so the note names only what a caller set."""
+    from woof.hex import init_sources
+
+    table = init_sources.load_table()
+    row = init_sources.resolve_source(table, "gfs")
+    argv = init_sources.init_argv(table, row, met=Path("MET"), grid=Path("g.nc"), static=Path("s.nc"),
+                                  vertical_spec=None, out=Path("i.nc"),
+                                  cycle=init_sources.Cycle.parse("2026-11-22T06"))
+    flags = {flag for flag, *_ in cs.RECIPE_SWITCHES}
+    assert flags & set(argv)                       # the door's own init still takes them
+    stripped = cs.without_recipe_switches(argv + ["--landuse-table=X"])
+    assert not flags & {word.split("=")[0] for word in stripped}
+    assert stripped[:3] == ["init", "--met", "MET"] and "--nfglevels" in stripped and "--start-time" in stripped

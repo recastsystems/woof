@@ -1985,6 +1985,7 @@ def run_renderer(renderer: Path, wrfout: Path, *, store_root: Path,
                  section_top_km: float | None = None,
                  fills: list | None = None,
                  from_import: Path | None = None,
+                 bounds: str | None = None,
                  ) -> tuple[list[Path], list[str],
                             list[tuple[str, str]]]:
     """Render one wrfout file into ``out_dir``; (written, failures, skipped).
@@ -2018,7 +2019,8 @@ def run_renderer(renderer: Path, wrfout: Path, *, store_root: Path,
         annotate=annotate, streamlines=streamlines, theme=theme,
         section=section, isotherms=isotherms,
         section_across_km=section_across_km, section_size=section_size,
-        section_top_km=section_top_km, fills=fills, from_import=from_import)
+        section_top_km=section_top_km, fills=fills, from_import=from_import,
+        bounds=bounds)
 
 
 RESIDENT_ENSEMBLE_ABI = (
@@ -2338,6 +2340,7 @@ def run_renderer_series(renderer: Path, wrfouts, *, store_root: Path,
                         fills: list | None = None,
                         from_import: Path | None = None,
                         threads: int | None = None,
+                        bounds: str | None = None,
                         ) -> tuple[list[Path], list[str],
                                    list[tuple[str, str]]]:
     """One invocation over a whole wrfout SERIES, into ONE store.
@@ -2421,6 +2424,11 @@ def run_renderer_series(renderer: Path, wrfouts, *, store_root: Path,
     # engine's own default look is what it draws.
     if theme is not None:
         command.extend(("--theme", str(theme)))
+    # A zoomed view: the map frame drawn over W,E,S,N degrees, laid out by
+    # the engine (title, colour bar and basemap at the canvas's own size).
+    # ``None`` adds no argument, so the native-grid picture is unchanged.
+    if bounds is not None:
+        command.extend(("--bounds", str(bounds)))
     # The vertical-section line for ``xsec:`` products, its isotherm set
     # and the optional across-line frame; every one is engine grammar,
     # forwarded verbatim so the engine's own refusals name the mistake.
@@ -2572,6 +2580,7 @@ def run_renderer_difference(renderer: Path,
                             width: int | None = None,
                             height: int | None = None,
                             difference_table: str | None = None,
+                            bounds: str | None = None,
                             ) -> tuple[list[Path], list[str],
                                        list[tuple[str, str]], list[dict]]:
     """Draw products as run A minus run B for one valid time.
@@ -2612,6 +2621,8 @@ def run_renderer_difference(renderer: Path,
                         "--height", str(height)))
     if sheet:
         command.append("--diff-sheet")
+    if bounds is not None:
+        command.extend(("--bounds", str(bounds)))
     if source_label:
         command.extend(("--source-label", source_label))
     if theme is not None:

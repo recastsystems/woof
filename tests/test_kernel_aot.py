@@ -350,7 +350,8 @@ def test_shipped_unit_packs_hold_every_current_loader_request(tmp_path):
     spec.loader.exec_module(module)
     directory = aot.DEFAULT_PACK.parent / 'kernel-packs'
     missing = []
-    for family in aot.UNIT_PACK_FAMILIES:
+    # The families this tool builds; firstrun is built from recorded runs (tools/build_firstrun_pack.py).
+    for family in sorted(module.FAMILIES):
         wanted = {}
         for label, settings in module.CATALOGS:
             out = tmp_path / f'{family}-{label}.json.xz'
@@ -416,3 +417,45 @@ def test_shipped_images_apply_beside_unnamed_cuda_library_headers(tmp_path, monk
     # A changed compiler header or an added header no library owns still misses.
     (root / 'new.h').write_text('#define ADDED 1\n')
     assert select() == 'header_tree_mismatch'
+
+
+def test_a_base_pack_image_is_reused_under_the_local_include_roots(tmp_path, monkeypatch):
+    """The builder's --base-pack asked the base with the recipe's portable options (``-I@SITE@...``), so every request
+    with include roots missed its image and compiled again beside it: 264 duplicate rows, 20 of them with other bytes
+    than the image they doubled (3.0.8 round 4).  It asks as the run does, and a compiled request replaces its base row."""
+    from woof import kernel_aot_build as build_module
+    site = str(tmp_path / 'site')
+    recipe_row = {"module_key": "cupy.cache.x", "source": "src", "options": ["-I@SITE@/cupy/_core/include"],
+                  "compile_request": {"backend": "nvrtc"}}
+    asked, written = [], []
+
+    class Base:
+        reason = None
+
+        def __init__(self, *args, **kwargs):
+            self.rows = [dict(recipe_row, arch=arch, cubin_sha256=arch) for arch in ("sm_89", "sm_120")]
+
+        def select(self, module_key, source, options, arch, metadata=None):
+            asked.append(list(options))
+            local = options == ["-I" + site + "/cupy/_core/include"]
+            return (next(row for row in self.rows if row["arch"] == arch) if local and arch == "sm_89" else None,
+                    None if local else "header_tree_mismatch")
+
+        def image(self, row):
+            return b"\x7fELF"
+
+    monkeypatch.setattr(build_module, "Pack", Base)
+    monkeypatch.setattr(build_module, "compiler_identity", lambda: {"test": 1})
+    monkeypatch.setattr(build_module, "read", lambda catalog, identity: [{"entry": 1}])
+    monkeypatch.setattr(build_module, "recipe", lambda entry: dict(recipe_row))
+    monkeypatch.setattr(build_module, "local_options", lambda options: [o.replace("@SITE@", site) for o in options])
+    monkeypatch.setattr(build_module, "_compile_job", lambda job: dict(job[0], arch=job[1], cubin_sha256="new"))
+    monkeypatch.setattr(build_module, "write", lambda output, identity, rows: written.extend(rows))
+    import concurrent.futures
+    monkeypatch.setattr(concurrent.futures, "ProcessPoolExecutor",
+                        lambda count, mp_context=None: concurrent.futures.ThreadPoolExecutor(count))
+    result = build_module.build(tmp_path / 'out.json.xz', [tmp_path / 'catalog.json'], architectures=("sm_89", "sm_120"),
+                                workers=1, base_pack=tmp_path / 'base.json.xz')
+    assert all(options == ["-I" + site + "/cupy/_core/include"] for options in asked)
+    assert result["reused"] == 1 and result["compiled"] == 1
+    assert sorted((row["arch"], row["cubin_sha256"]) for row in written) == [("sm_120", "new"), ("sm_89", "sm_89")]

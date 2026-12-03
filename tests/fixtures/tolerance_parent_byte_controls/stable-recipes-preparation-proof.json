@@ -140,7 +140,7 @@
       "bytes": 50093,
       "git_blob": "3c376e32f4f3f0fe0f89b7b42edcc8d6b421fddf",
       "path": "gpuwm/core/pace.py",
-      "sha256": "e6be43a96b0c4bf819d71fb912574bbf49d8e5ec9c4fdfc4f3e40b2cad919eec"
+      "sha256": "efdab930101793e08b0c2ead7fe322e39c362362030dd801900b66e76e5580cb"
     },
     "gpuwm.core.preflight": {
       "bytes": 648587,

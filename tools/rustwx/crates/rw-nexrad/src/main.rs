@@ -1,11 +1,11 @@
-//! `rw_nexrad`: ArWen's NEXRAD Level-II front door.
+//! `rw_nexrad` — ArWen's NEXRAD Level-II front door.
 //!
 //! A fail-closed CLI with two jobs and no opinions beyond them:
 //!
-//! * **acquire**: list and download archived WSR-88D volumes for a
+//! * **acquire** — list and download archived WSR-88D volumes for a
 //!   `(site, time window)` from the anonymous `noaa-nexrad-level2` S3
 //!   bucket, atomically, through a content-addressed cache;
-//! * **decode**: validate one volume's Archive-II framing, run it through
+//! * **decode** — validate one volume's Archive-II framing, run it through
 //!   the vendored `wx-radar` parser, and transcribe the surviving sweeps
 //!   into a flat `<f4` pack that the Python superob stage reads with
 //!   `numpy.frombuffer`.

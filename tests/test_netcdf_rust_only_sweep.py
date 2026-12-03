@@ -50,6 +50,12 @@ _DECODERS = {
     "woof/verify/profiles.py",
     "woof/verify/spectral_io.py",
     "woof/verify/t0_state_digest.py",
+    # Converted in the 3.0.8 unlisted sweep: the setup-target frame read
+    # (P, PB, T, QVAPOR, winds, PSFC, T2, Q2 ...) and the packaged-profile
+    # variant's layer-coordinate read both went onto netCDF4 after the
+    # 2026-08-18 sweep without joining any list.
+    "woof/setup_targets.py",
+    "woof/source_authorities.py",
 }
 
 #: Modules that may still import netCDF4, each with the reason.
@@ -81,9 +87,30 @@ _DECODERS = {
 #: "independent-oracle" -- verification-only field reads of the external
 #:                reference, kept independent of the production decoder so
 #:                a shared decoder defect cannot validate itself.
+#: "attrs"     -- needs each attribute's STORED type (an NC_INT stays an
+#:                int) to write a file back as its source was; rw_netcdf's
+#:                inventory hands attribute values back untyped.
+#: "foreign-runtime" -- a runner executed by the Earth2Studio interpreter
+#:                (WOOF_EARTH2_PYTHON), never imported by woof: woof and
+#:                its Rust bridge are not installed there, and xarray is
+#:                that framework's own data API (InferenceOutputSource).
 _PLUMBING_OR_BLOCKED = {
     "woof/certify/pins.py": "plumbing",
     "woof/downscale.py": "plumbing",
+    # Earth-2 member identity: two integer global attributes
+    # (earth2_member, earth2_generation_seed) checked against the receipt
+    # before a generated trajectory is reused or handed on.  No field data.
+    "woof/earth2_members.py": "plumbing",
+    "woof/earth2_run.py": "plumbing",
+    # `woof earth2-diagnose` and the Earth-2 diagnostic door's runners
+    # (see "foreign-runtime"); woof's side reads their output on the bridge.
+    "woof/earth2_diagnose_runner.py": "foreign-runtime",
+    "woof/earth2_diagnostic_runner.py": "foreign-runtime",
+    # Fields are read and written in Rust (open_parent_history, the classic
+    # writer); netCDF4 reads only the global and per-variable attributes
+    # with their stored types, for the cropped frame to carry them as the
+    # parent wrote them (the same reader gap as wrf_boundary_extension).
+    "woof/moving_downscale.py": "attrs",
     "woof/ensemble/wrfout_inventory.py": "char",
     # The source-orography FIELD read moved to the bridge (audit HIT-5);
     # what is left on netCDF4 here is the RRTMGP asset-table sweep.

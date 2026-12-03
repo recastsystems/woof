@@ -127,6 +127,8 @@ def main():
         "BASELINE_PINNED": physical_module_digest,
         "PINNED_HEADERS": lambda name: (digest((KDIR / name).read_bytes())
                                         if name in live_headers else None),
+        # Headers a module composes itself: the closure gate hashes them too.
+        "COMPOSED_HEADERS": lambda name: digest((KDIR / name).read_bytes()),
     }, {})
     record(ROOT / "tests/test_spp_consumers.py", {
         "pins": lambda name: digest(source(name).encode()),
@@ -165,13 +167,15 @@ def main():
     additions = {
         "COMPOSED_HEADERS": {name: digest((KDIR / name).read_bytes())
             for name in ("rrtmgp_planck_common_default.cuh", "ysu_topo_default.cuh")
-            if name not in closure["COMPOSED_HEADERS"]},
+            if name not in closure["COMPOSED_HEADERS"]
+            and name not in extension_pins["composed_headers"]},
         "BASELINE_PINNED": {p.stem: digest(p.read_bytes()) for p in KDIR.glob("*.cu")
             if p.stem not in frozen["FROZEN_MODULE_DIGESTS"]
             and p.stem not in closure["BASELINE_PINNED"]
             and p.stem not in extension_pins["modules"]},
         "PINNED_HEADERS": {name: digest((KDIR / name).read_bytes())
-            for name in live_headers if name not in closure["PINNED_HEADERS"]},
+            for name in live_headers if name not in closure["PINNED_HEADERS"]
+            and name not in extension_pins["headers"]},
     }
     closure_text = freeze_path.read_text()
     closure_lines = closure_text.splitlines(keepends=True)

@@ -334,7 +334,11 @@ def test_add_rhs_ph_hadv_uses_supplied_face_masses_numerically(monkeypatch):
     state.php[1, 0] = [0.0, 2.0, 5.0]
     mux = np.array([[1.0, 2.0, 4.0, 1.0]], dtype=np.float32)
     muy = np.ones((2, 3), dtype=np.float32)
+    # The supplied-face-mass kernel is the legacy order-2 path (an omitted
+    # h_sca_adv_order, which keeps the thin-domain admission); an explicit
+    # order 2 runs the open stencil since 2582c065c9 and needs nx, ny >= 3.
     cfg = SimpleNamespace(dx=1.0, dy=1.0, h_sca_adv_order=2,
+                          _legacy_h_sca=True,
                           open_x=False, open_y=False, specified=False)
 
     def fake_get_kernel(module, function):
@@ -374,7 +378,9 @@ def test_invalid_geopotential_order_applies_vertical_terms_before_raise(
         rotational=False,
         total_theta=lambda: np.zeros((2, 1, 1), dtype=np.float32),
     )
-    cfg = run_config_fake(dx=1.0, dy=1.0, h_sca_adv_order=3,
+    # Order 3 was the invalid probe until 2582c065c9 carried orders 0, 3, 4
+    # and 6 through the forecast path; 7 is an order WRF does not have.
+    cfg = run_config_fake(dx=1.0, dy=1.0, h_sca_adv_order=7,
                           open_x=False, open_y=False, specified=False)
     for name in ("launch_flux_div_scalar", "launch_flux_div_u",
                  "launch_flux_div_v", "launch_flux_div_w",
@@ -386,7 +392,7 @@ def test_invalid_geopotential_order_applies_vertical_terms_before_raise(
 
     monkeypatch.setattr(dycore, "_launch_slow_geopotential_vertical",
                         vertical_only)
-    with pytest.raises(ValueError, match=r"must be 2 or 5"):
+    with pytest.raises(ValueError, match=r"must be 0, 2, 3, 4, 5 or 6, got 7"):
         dycore._add_slow_tendencies(
             state, cfg, np.empty(0), np.empty(0), np.empty(0))
     assert state.rph_t[1, 0, 0] == np.float32(7.25)

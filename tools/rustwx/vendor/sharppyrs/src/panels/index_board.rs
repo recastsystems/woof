@@ -1,13 +1,13 @@
-//! SHARPpy-Reimagined bottom index board: port of
+//! SHARPpy-Reimagined bottom index board — port of
 //! `sharpmod/viz/index_board.py` laid out across THREE columns:
 //!
-//! 1. **Convective**: parcel table (PCL/CAPE/CINH/LCL/LI/LFC/EL/MPL for
+//! 1. **Convective** — parcel table (PCL/CAPE/CINH/LCL/LI/LFC/EL/MPL for
 //!    SFC/ML/FCST/MU), the thermo stats block (3 sub-columns), and the
 //!    lapse-rate box paired with the colored Severe Weather Composite box
 //!    (Supercell Comp / STP(cin) / STP(fix) / SHIP / Derecho Comp).
-//! 2. **Kinematics**: SRH/Shear/MnWind/SRW table, BRN Shear / 4-6km SR
+//! 2. **Kinematics** — SRH/Shear/MnWind/SRW table, BRN Shear / 4-6km SR
 //!    wind, the Storm-Motion vectors, and the 1 km / 6 km AGL wind-barb pair.
-//! 3. **Composite Indices**: the SHIP box-whisker chart (drawn by
+//! 3. **Composite Indices** — the SHIP box-whisker chart (drawn by
 //!    [`crate::panels::ship_inset`]), EHI 0-1/0-3 km, VGP, Peskov, MCS,
 //!    SWEAT, MOSHE, LRGHAIL, and HGZ CAPE / NSTP / NCAPE / ECAPE / LSCP /
 //!    WBZ Height.
@@ -1849,7 +1849,7 @@ impl Board<'_> {
 }
 
 // ---------------------------------------------------------------------------
-// AGL barb pair path building (port of `_barb_path`: needs per-barb color
+// AGL barb pair path building (port of `_barb_path` — needs per-barb color
 // and scale, which `crate::barbs::draw_barb` does not expose)
 // ---------------------------------------------------------------------------
 

@@ -35,8 +35,29 @@ def test_words_and_defaults(monkeypatch):
 
 
 def test_installed_gpuwm_carries_the_proven_stone_model():
-    hailcast.check_shared()
-    assert hailcast.shared_sources() == hailcast.SHARED_SHA256
+    generation = hailcast.check_shared()
+    assert hailcast.shared_sources() == hailcast.SHARED_GENERATIONS[generation]
+    assert generation == hailcast.launch_generation()
+
+
+def test_generations_differ_only_where_the_launch_moved():
+    """The two generations share hailcast_support.cuh; the 3.0.8 candidate's c0b307503d moved the other three."""
+    frame, workspace = hailcast.SHARED_GENERATIONS["frame"], hailcast.SHARED_GENERATIONS["workspace"]
+    assert set(frame) == set(workspace) == set(hailcast.SHARED_FILES)
+    assert {name for name in frame if frame[name] != workspace[name]} == {
+        "hail.cu", "hailcast_wrf.cuh", "hailcast_wrf39.cuh"}
+
+
+def test_a_kernel_generation_under_the_other_launch_is_refused(monkeypatch):
+    """THE BREAKAGE THIS GUARDS: workspace kernels launched without their workspace pointer (or the reverse)."""
+    monkeypatch.setattr(hailcast, "shared_sources", lambda: dict(hailcast.SHARED_GENERATIONS["workspace"]))
+    monkeypatch.setattr(hailcast, "launch_generation", lambda: "frame")
+    with pytest.raises(RuntimeError, match="workspace generation"):
+        hailcast.check_shared()
+    monkeypatch.setattr(hailcast, "shared_sources",
+                        lambda: {**hailcast.SHARED_GENERATIONS["frame"], "hail.cu": "0" * 16})
+    with pytest.raises(RuntimeError, match="hail.cu 0000000000000000"):
+        hailcast.check_shared()
 
 
 def test_oracle_is_gpuwms_bytes():
@@ -71,9 +92,9 @@ def test_shared_kernel_matches_fortran_on_real_storm_columns(version):
     fx, prof, n, nz = _fixture()
     profiles = [cp.asarray(np.ascontiguousarray(prof[v].T)) for v in range(11)]
     outputs = [cp.zeros(n, dtype=cp.float32) for _ in range(9)]
-    hailcast.gpuwm_kernel(hailcast.KERNELS[version])(
-        ((n + 31) // 32,), (32,), (*profiles, cp.asarray(fx["ht"]), cp.asarray(fx["wdur"]),
-                                    *outputs, np.int32(n), np.int32(1), np.int32(nz)))
+    generation = hailcast.check_shared()
+    hailcast.launch_stone(version, generation, tuple(profiles), cp.asarray(fx["ht"]), cp.asarray(fx["wdur"]),
+                          tuple(outputs), n, nz, hailcast.stone_workspace(cp, generation, nz, n))
     actual = np.stack([o.get() for o in outputs[:5]], 1)
     np.testing.assert_allclose(actual, fx[version], rtol=.005, atol=.1)
     assert np.array_equal(actual.max(1) > 0, fx[version].max(1) > 0)

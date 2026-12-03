@@ -24,7 +24,7 @@ const SVP2: f64 = 17.67;
 const SVP3: f64 = 29.65;
 const SVPT0: f64 = 273.15;
 
-/// Hydrostatic constants: `mapped_source._HYDROSTATIC_RD` and friends:
+/// Hydrostatic constants — `mapped_source._HYDROSTATIC_RD` and friends:
 /// ECMWF's own model-level geopotential build-up, so derived heights
 /// agree with the provider's archived pressure-level z.
 const HYDROSTATIC_RD: f64 = 287.06;
@@ -508,7 +508,7 @@ pub fn derivation_shape_operand(operation: &Node) -> Option<(&'static str, bool)
     }
 }
 
-/// `gpuwm.ingest.real._surface_relative_humidity`: ungrib's 2 m RH from
+/// `gpuwm.ingest.real._surface_relative_humidity` — ungrib's 2 m RH from
 /// dewpoint (WPS `rrpr.F:compute_rh_dewpt`), deliberately unclipped.
 pub fn surface_relative_humidity(dewpoint: &[f64], temperature: &[f64]) -> Vec<f64> {
     let xlv_over_rv = 2.5e6 / 461.5;
@@ -684,7 +684,7 @@ pub fn evaluate_derivation(
         .unwrap_or_default();
 
     // The declared surface-pressure channel both hybrid derivations
-    // consume.  `Ok(None)` when the field is not yet available: the
+    // consume.  `Ok(None)` when the field is not yet available — the
     // caller's fixpoint loop retries after composition injection.
     let surface_pressure_dependency = || -> Result<Option<&CanonicalField>> {
         let pressure_name = vertical

@@ -68,6 +68,7 @@ def _armed_backend_whose_rebuild_fails(monkeypatch, dt: float):
 
     class _Seam:
         elapsed_seconds = 0.0
+        step_index = 0  # the begin step names its step (turbo step context)
 
         def _restart_manifest(self):
             return {}
@@ -200,7 +201,7 @@ def test_the_forecast_reports_the_refusal_and_returns_without_a_physics_restart(
     monkeypatch.setattr(forecast.proof, "require_arwen_v2_surface_execution", lambda *args, **kwargs: {})
     monkeypatch.setattr(forecast.proof, "fingerprint_execution_boundary", lambda stack: {})
     monkeypatch.setattr(forecast.time_ledger, "emit", lambda *args, **kwargs: None)
-    monkeypatch.setattr(forecast, "_physics_cadence_proof", lambda *args: None)
+    monkeypatch.setattr(forecast, "_physics_cadence_proof", lambda *args, **kwargs: None)
     monkeypatch.setattr(forecast, "_mixing_treatment_proof", lambda *args: None)
     # The real digest reads the atmosphere first and then the adapter's
     # restart state; the harness atmosphere is not a full one, so the

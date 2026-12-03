@@ -22,7 +22,7 @@ refuses otherwise, so the fixture cannot come from an edited file.  The pin is
 the file, not a git commit, because the campaign trees on the weather nodes
 are tarball extractions.
 
-Built and run 2026-08-03 on a development machine (gfortran 15.2.0, glibc 2.43) from
+Built and run 2026-08-03 on test host A (gfortran 15.2.0, glibc 2.43) from
 the Thompson lane's pristine tarball extraction
 (`thompson-oracle-lane/wrf461-lane-pristine`), the tree
 `oracle-sha256sums.txt` records as `<wrf-4.6.1-checkout>`; every transfer

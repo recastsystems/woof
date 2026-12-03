@@ -17,6 +17,12 @@ Two kinds of constant exist, each a registry row:
     default.  If an anchor does not occur exactly ``count`` times the set
     is refused: the kernel was edited and the constant no longer reaches
     the literal it names.
+``kernel-transform``
+    A structural opt-in (default 0, off): the row names a Python function
+    (``transform = "module:function"``) and the exact source texts it
+    rewrites, with their counts.  Only an active set that changes the value
+    calls it, so with no set the unit's source string is today's; a count
+    that no longer matches refuses, as for a literal.
 ``table-multiplier``
     One column of one parameter table scaled for the listed categories,
     applied to the bundle AFTER its pinned-hash check (the pinned bytes are
@@ -85,6 +91,7 @@ class TunableConstant:
     sites: tuple[KernelSite, ...] = ()
     table: str | None = None
     column: str | None = None
+    transform: str | None = None
     categories: Mapping[str, tuple[int, ...]] = field(
         default_factory=lambda: MappingProxyType({}))
 
@@ -142,6 +149,21 @@ def registry() -> Mapping[str, TunableConstant]:
                 kind=kind, default=default, lower=lower, upper=upper,
                 units=str(row["units"]),
                 description=str(row["description"]), sites=sites)
+        elif kind == "kernel-transform":
+            # A structural opt-in: a named Python transformation rewrites
+            # its sites only while the set changes the row's value.  The
+            # default stays the row's ``default`` and no default source moves.
+            sites = tuple(
+                KernelSite(module=str(site["module"]),
+                           anchor=str(site["anchor"]), literal="",
+                           count=int(site["count"]))
+                for site in row["sites"])
+            rows[name] = TunableConstant(
+                name=name, scheme=str(row["scheme"]), requires=requires,
+                kind=kind, default=default, lower=lower, upper=upper,
+                units=str(row["units"]),
+                description=str(row["description"]), sites=sites,
+                transform=str(row["transform"]))
         elif kind == "table-multiplier":
             if default != 1.0:
                 raise PhysicsParamsError(
@@ -436,15 +458,25 @@ def edit_kernel_source(module: str, text: str, *, value_expressions=None) -> str
     if pset is None:
         return text
     edits = []
+    transforms = []
     for name in pset.changed():
         row = registry()[name]
         # Family-owned source transformations retain sites in the registry
         # for validation and process binding, and apply their own edits.
         if row.kind == "family-source":
             continue
+        if row.kind == "kernel-transform":
+            if any(site.module == module for site in row.sites):
+                transforms.append(row)
+            continue
         for site in row.sites:
             if site.module == module:
                 edits.append((row, site))
+    for row in transforms:
+        import importlib
+        module_name, _, function = row.transform.partition(":")
+        text = getattr(importlib.import_module(module_name), function)(
+            module, text, pset.value(row.name))
     if not edits:
         return text
     for row, site in edits:

@@ -1,4 +1,4 @@
-# Limits of the differentiable engine in 0.6.2
+# Limits of the differentiable engine in 0.7.0
 
 Every limit here was measured, and each states where. Nothing on this page is a limit nobody has reproduced. When a
 limit is lifted it leaves this page in the release that lifts it. [GUIDE.md](GUIDE.md) says what the tangent and
@@ -36,6 +36,19 @@ adjoint are; the README's *The differentiable engine* has every number with its 
 
 ## What the linear model is of
 
+> **In WOOF 1.2.0** recording a plan from a start of your own (`--init FILE`, `--init example`) is not supported: the derivative commands run on the example rows' own plans (`--row`).
+
+- **Experimental compiled reverse (`--reverse compiled`, off by default).** See
+  [COMPILED-REVERSE.md](COMPILED-REVERSE.md): the dry v8.4.1 dynamical core step only (no physics), one rank on one
+  card through the doors, meshes up to 60 km, from `--dycore-only --grid G --init I`; everything else is refused by
+  name before any card. The multi-rank halo adjoint and the physics-parameter tangents and reverses on it are Python
+  calls with no door yet.
+- **One table says what each physics suite differentiates, holds and refuses:**
+  [COVERAGE-BY-SUITE.md](COVERAGE-BY-SUITE.md). Two switches in it are experimental and off by default.
+  `--hrrrv5-rules experimental` enables window rules for `add_pair_inplace_f32`, `ozone_time_pair`,
+  `mynn_pre_rp1`, `mynn_post_rp1` and the six HAILCAST diagnostic kinds without altering default runs
+  ([HRRRV5-RULES.md](HRRRV5-RULES.md)). `--ad-backend livetape` differentiates the SA-TKE-EDMF column kernels of
+  the `tempo_edmf` suite alone and has no whole-step window ([livetape.md](livetape.md)).
 - **Exact mode's boundary layer, not the default forecast's.** The derivative is of MYNN-EDMF c6d08709, the
   version NOAA's RRFS-MPAS 44c0849 pins, and of the MYNN surface layer v6.0.0: what `--physics-mode exact` runs.
   A plain `hrrrv5` forecast runs correct mode, with MYNN-EDMF v6.1.1 and the surface layer v6.1.0; a gradient of
@@ -66,6 +79,8 @@ adjoint are; the README's *The differentiable engine* has every number with its 
 
 ## What the checks show, and what they do not
 
+> **In WOOF 1.2.0** recording a plan from a start of your own (`--init FILE`, `--init example`) is not supported: the derivative commands run on the example rows' own plans (`--row`).
+
 - **Radiation's cloud sample sets a floor under how small a change of the start a real forecast follows**
   (from 0.6.2). Under MPAS's seed rule, the default, RRTMG seeds each column's sub-column clouds from the fractional
   digits of its lowest layer pressures, so any change of the start, once it reaches those pressures, draws new clouds
@@ -93,6 +108,17 @@ adjoint are; the README's *The differentiable engine* has every number with its 
   centred (each size at both signs) it reads 0.986 to 0.992 there. A gap of about 1 per cent along minus the
   gradient sits under the 1-step window's roughness and is not yet explained;
   at 2 steps the bump reads inside the bar and near-ground moisture is unresolved (0.944 to 0.980).
+- **The 120 km full-physics row's cloud tangent runs in double precision** (`ti2.tlf.cubin`). With the float32
+  dual-number tangent the row ran before, against the block reverse (double partials), the whole-state dot leaned one
+  way: 6 of 8 directions positive, mean +0.04 roundings at standard error 0.01 (bar: within 2 standard errors of zero),
+  every direction inside its own bar of 4. A float32 tangent rounds each partial derivative it forms, the reverse does
+  not, and that difference keeps its sign whatever the direction (`tests/test_ad_full_row_tempo_tangent.py` shows it
+  on the processor). The 12 km and 3 km rows keep the float32 tangent: their documented readings were measured on it,
+  and on their documented windows the readings scatter far more than such a lean (12 km, 15 steps: standard error
+  0.34; 3 km: -1.20 to +1.31). The 3 km window with `--hrrrv5-rules experimental` (refused in this release) runs it
+  too and leans the same way (8 of 8 positive, mean +0.06). On a 96 GB card the changed row reads 4 of 8 directions
+  positive, mean -0.00 roundings at standard error 0.01, and passes; the float32 tangent on the same card still
+  leans (6 of 8 positive, mean +0.04).
 - **The 120 km full-physics row's own boundary-layer images fail its adjoint-test along the steepest descent**
   (`--boundary-layer taped`; the default, `floored`, passes: descent 1.4e-03 from 1, rc 0). On the same 1-step window
   (`--row hrrrv5-full-x1.40962 --boundary-layer taped`) the checks pass, the whole-state dot reads 1.0e-10 and the bump and near-ground
@@ -221,7 +247,13 @@ adjoint are; the README's *The differentiable engine* has every number with its 
   runner can take that launch down the taped route, but only with a cloud image built with it, and the images this
   release ships are not: a plan you record on NOAA's hrrrv5 deck (with `config_tempo_ml_for_bl_nc`) is refused at
   the first launch that runs the path, naming the image's missing part. The shipped example plans do not run it.
-  0.6.1 keeps 0.6.0's cloud images.
+  0.6.1 keeps 0.6.0's cloud images. From 0.7.0 the commands read the plan before any window: where a window reaches
+  such a launch (at 12 km, step 15 of a plan recorded from `--init`), they take the image built with the path (the
+  one `--tempo-image f08` names) by themselves: they fetch it once into their own asset root (about 1 MB to
+  download, compute capability 12.0 cards), or take the file named in `WOOF_HEX_AD_TEMPO_F08` or already at
+  `latest/aux/split2-f08.cubin` of an asset root you named (`tree/ad/phys/tempo/f08img/make.sh` builds it), and
+  otherwise stop before the window and say what to pass. A window that ends before that launch (`--steps 14` at
+  12 km) runs on the shipped image.
 - **The per-species check misses on rain at 12 km.** The runner's per-species form (`AD_DOT_PLANES=scalars`, [CHECKS.md](CHECKS.md)),
   read on the 12 km cut over 14 steps of 60 s with the transport limiter held: the rain plane's own dot is off by
   -2.2e-05 of itself (-42.9 roundings) and -1.7e-05 (-33.7) at two sizes on test direction 1, and +8.0e-06 (+18.8)
@@ -264,7 +296,7 @@ adjoint are; the README's *The differentiable engine* has every number with its 
 
 ## Recordings
 
-> **In WOOF 1.1.7** recording a plan from a start of your own (`--init FILE`, `--init example`) is not supported: the derivative commands run on the example rows' own plans (`--row`).
+> **In WOOF 1.2.0** recording a plan from a start of your own (`--init FILE`, `--init example`) is not supported: the derivative commands run on the example rows' own plans (`--row`).
 
 - A plan recorded with `--init` has not passed the strict check; the receipt runs it.
 - A plan replays only on the card family that recorded it.

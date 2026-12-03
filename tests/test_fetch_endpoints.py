@@ -135,7 +135,7 @@ def test_a_non_ncep_route_plans_byte_identical_urls():
         "icon-eu", cycle=datetime(2026, 8, 17, 0), hours=1)
     assert plan.host.name == "dwd"
     assert all(obj.url.startswith(
-        "https://opendata.dwd.de/weather/nwp/icon-eu/grib/")
+        "https://opendata.dwd.de/weather/nwp/v1/m/icon-eu/p/")
         for obj in plan.objects)
 
 

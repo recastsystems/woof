@@ -24,6 +24,7 @@ one proves the schema the forecast path actually declares is this one.
 from __future__ import annotations
 
 import os
+import re
 from datetime import datetime
 from pathlib import Path
 
@@ -43,9 +44,6 @@ from woof.io.wrfout import WrfoutWriter
 #: schemes and names are listed: a dtype gate proved at one field
 #: name in one scheme proves that field name in that scheme.
 INTEGER_FIELDS = {
-    # Registry/registry.cam:55-58, integer workspace indices.
-    "ideep2d": "CAM/SSiB", "jt2d": "CAM/SSiB",
-    "maxg2d": "CAM/SSiB", "lengath2d": "CAM/SSiB",
     # WRF v4.7.1 Registry.EM_COMMON:1581-1582,1797-1812.
     "i_rainc": "precipitation bucket", "i_rainnc": "precipitation bucket",
     "i_acswupt": "radiation bucket", "i_acswuptc": "radiation bucket",
@@ -58,6 +56,9 @@ INTEGER_FIELDS = {
     "i_aclwdnb": "radiation bucket", "i_aclwdnbc": "radiation bucket",
     "cupflag": "cu_physics=10",
     "cu_act_flag": "cu_physics=10",
+    # Registry/registry.cam:55-58: CAM Zhang-McFarlane's integer workspace
+    # indices.  (These four were listed twice, once as "CAM/SSiB"; a dict
+    # keeps the last entry, so the scheme set below never saw that label.)
     "ideep2d": "cu_physics=7",
     "jt2d": "cu_physics=7",
     "lengath2d": "cu_physics=7",
@@ -99,6 +100,12 @@ def _runtime_inventories():
     from woof.core.mynn_pbl_runtime import (MYNN_PBL_DIAGNOSTICS_2D,
                                              MYNN_PBL_DIAGNOSTICS_INT_2D,
                                              MYNN_PBL_STATE_3D)
+    # The TKE budget and EDMF plume diagnostics the 4.7.1 route writes, and
+    # 4.8.0's seven new per-column EDMF fields: woof/io/history_layout.py
+    # publishes all of them beside the state above when they are live.
+    from woof.core.mynn471_gpu import BUDGET as MYNN471_BUDGET
+    from woof.core.mynn471_gpu import PLUMES as MYNN471_PLUMES
+    from woof.core.mynn480_gpu import EDMF_2D_NEW as MYNN480_EDMF_2D
     from woof.core.noahmp_runtime import (NOAHMP_DIAGNOSTICS_2D,
                                            NOAHMP_STATE_2D,
                                            NOAHMP_STATE_INT_2D,
@@ -120,6 +127,7 @@ def _runtime_inventories():
         "MYNN": (MYNN_PBL_OUTPUT_FIELDS,
                  (*MYNN_PBL_STATE_3D, *MYNN_PBL_DIAGNOSTICS_2D,
                   *MYNN_PBL_DIAGNOSTICS_INT_2D,
+                  *MYNN471_BUDGET, *MYNN471_PLUMES, *MYNN480_EDMF_2D,
                   # shared EM_COMMON rows the MYNN block also publishes
                   "exch_h", "exch_m", "rmol", "kpbl", "tke_pbl")),
         # BouLac's two carried columns and the shared rows its block
@@ -135,7 +143,9 @@ def _runtime_inventories():
                      *NOAHMP_STATE_INT_2D, *NOAHMP_STATE_SNOW_3D,
                      *NOAHMP_STATE_SNOWSOIL_3D, *diagnostic_fields_2d(dveg=2),
                      *ACCUMULATORS.values(),
-                     *(n.lower() for option in (2, 3)
+                     # opt_soil 4, the direct soil-property arm (cd7e53236a),
+                     # publishes its nine *_3D inputs as well.
+                     *(n.lower() for option in (2, 3, 4)
                        for n in active_soil_inputs(option)))),
         "RUC": (RUC_OUTPUT_FIELDS,
                 (*RUC_STATE_2D, *RUC_STATE_3D, *RUC_DIAGNOSTICS_2D)),
@@ -174,6 +184,24 @@ def test_schema_types_and_field_types_agree():
         assert field.stagger in ("", "X", "Y", "Z"), name
 
 
+#: A citation into a WRF Registry file: Registry.EM_COMMON, Registry.EM or
+#: one of the Registry/registry.<package> files (noahmp, ssib, cam, les,
+#: new3d_wif, hyb_coord, stoch, avgflx, ...), optionally led by the WRF
+#: release it was read from, and followed by a line (or line ranges), the
+#: Registry's own variable name, or nothing (a whole package file).  What it
+#: refuses is a row whose provenance is not a Registry at all.
+_WRF_REGISTRY_CITATION = re.compile(
+    r"(?:WRF v?\d+\.\d+(?:\.\d+)? )?(?:Registry/)?"
+    r"(?:Registry\.EM_COMMON|Registry\.EM|registry\.[a-z0-9_]+)"
+    r"(?::\d+(?:-\d+)?(?:,\d+(?:-\d+)?)*(?: \(.+\))?|"
+    r" [A-Za-z_][A-Za-z0-9_]*|$)\Z")
+
+
+_DIRECT_SOIL_3D = frozenset(
+    name + "_3d" for name in ("smcwlt", "smcref", "smcmax", "bexp", "psisat",
+                              "dksat", "dwsat", "smcdry", "quartz"))
+
+
 def test_schema_rows_cite_the_pinned_registry_or_declare_themselves_gpuwm():
     """No row is metadata-shaped but provenance-free.
 
@@ -184,6 +212,12 @@ def test_schema_rows_cite_the_pinned_registry_or_declare_themselves_gpuwm():
     uncited_expected = {'ice_growth', 'ice_energy_error', 'ice_snow_mass', 'ice_snow_depth', 'ice_thickness', 'ice_melt', 'ice_skin', 'ice_thickness_change', 'ice_volume', 'om_density', 'ice_ocean_exchange', 'ruc_infiltr', 'ruc_runoff2', 'ruc_runoff1', 'ice_concentration_change', 'ruc_smelt', 'ocean_sst_change', 'ocean_sst', 'ice_energy'}
     # Total convective fraction is a driver extension, not a Registry state row.
     uncited_expected.add("cldfra_cu")
+    # The hurricane line's ocean coverage and heat-content diagnostics
+    # (ba5f12d375) and the CLM lake's three map fields (83e814adbf): woof
+    # additions that say so.  The lake's other four rows cite registry.lake.
+    uncited_expected |= {"om_active", "ocean_ohc26", "ocean_d26", "ocean_ild",
+                         "ocean_mld", "ocean_barrier_layer", "ocean_d26_censored",
+                         "lake_icefrac", "lake_ice_thickness", "t_lake_sfc"}
     uncited_seen = set()
     cited = 0
     for name, field in SCHEME_OUTPUT_FIELDS.items():
@@ -199,19 +233,16 @@ def test_schema_rows_cite_the_pinned_registry_or_declare_themselves_gpuwm():
             assert name == "hailncv" and field.netcdf_name == "HAILNCV"
             assert not field.wrf_history
         if field.registry:
-            assert (field.registry.startswith("Registry.EM_COMMON:")
-                    or field.registry.startswith("Registry.EM:")
-                    or field.registry.startswith("registry.noahmp:")
-                    or field.registry.startswith("Registry/Registry.EM_COMMON:")
-                    or field.registry.startswith("Registry/registry.cam:")
+            assert (_WRF_REGISTRY_CITATION.match(field.registry)
                     or (name == "hailncv" and field.registry == "module_microphysics_driver.F:2095")
                     or (name in native_call_outputs and field.registry == native_call_outputs[name])
                     or (name in {"chs", "chs2", "cqs2", "cpm", "qgh"}
                         and field.registry.startswith("phys/module_sf_pxsfclay.F:"))
-                    or field.registry.startswith("Registry/registry.ssib:")
-                    or field.registry.startswith("Registry/registry.cam:")
-                    or field.registry.startswith("Registry/Registry.EM_COMMON:")
-                    or field.registry.startswith("WRF v4.7.1 Registry.EM_COMMON:")), name
+                    # opt_soil 4's direct soil properties: WRF 4.7.1 reads
+                    # them in the Noah-MP driver, not from a Registry row.
+                    or (name in _DIRECT_SOIL_3D and field.registry
+                        == "WRF v4.7.1 noahmpdrv:933-941 (completed direct-input arm)")), \
+                (name, field.registry)
             # The pinned native Registry leaves these ten GFDL descriptions
             # empty. Preserve native metadata instead of inventing a label.
             native_blank = {
@@ -365,7 +396,7 @@ def test_the_writer_publishes_integers_as_integers(tmp_path):
                 np.asarray(variable[0]), frame[name], err_msg=name)
             schemes.add(scheme)
         assert schemes == {"GD", "bl_pbl_physics=5", "cu_physics=10", "sf_surface_physics=4",
-                           "ra_lw_physics=99 or ra_sw_physics=99", "CAM/SSiB",
+                           "ra_lw_physics=99 or ra_sw_physics=99", "cu_physics=7",
                            "precipitation bucket", "radiation bucket"}, schemes
         for key in REAL_FIELDS:
             name = SCHEME_OUTPUT_FIELDS[key].netcdf_name

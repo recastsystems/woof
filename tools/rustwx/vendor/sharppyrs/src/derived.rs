@@ -222,9 +222,19 @@ impl DerivedParams {
     ///
     /// Values `sharprs` provides are wired directly; the rest are ports of
     /// vendored `sharppy.sharptab.params`/`winds` and
-    /// `sharpmod.sharptab.{derived,ecape,params,winds}`: see
+    /// `sharpmod.sharptab.{derived,ecape,params,winds}` — see
     /// `tests/golden_full.rs` for the field-by-field reference values.
     pub fn compute(prof: &Profile) -> DerivedParams {
+        Self::compute_with(prof, true)
+    }
+
+    /// Everything but the ECAPE family: `ecape` and `ncape` stay NaN and are never evaluated (the entraining solver is
+    /// the dearest part of the board, and a window that never shows them should not pay for them).
+    pub fn compute_without_ecape(prof: &Profile) -> DerivedParams {
+        Self::compute_with(prof, false)
+    }
+
+    fn compute_with(prof: &Profile, with_ecape: bool) -> DerivedParams {
         let mut d = DerivedParams::nan();
         let inner = &prof.inner;
         if inner.num_levels() < 3 {
@@ -445,7 +455,7 @@ impl DerivedParams {
         d.esp = composites::esp(mlpcl.b3km, d.lapserate_3km, mlpcl.bplus).unwrap_or(f64::NAN);
         d.wndg = {
             let mw = kts2ms(mag_c(mean_wind(inner, p1km, p3_5km, 0.0, 0.0)));
-            composites::wndg(mlpcl.bplus, d.lapserate_3km, mw, mlpcl.bminus).unwrap_or(f64::NAN)
+            composites::wndg(mlpcl.bplus, d.lapserate_3km, mw, mlpcl.composite_cin()).unwrap_or(f64::NAN)
         };
         d.dcp =
             composites::dcp(d.dcape, mupcl.bplus, shr06_kt, mag_c(mean_6km)).unwrap_or(f64::NAN);
@@ -478,7 +488,7 @@ impl DerivedParams {
                 d.right_esrh
             };
             d.stp_cin =
-                composites::stp_cin(mlpcl.bplus, stp_esrh, ebwd_ms, mlpcl.lclhght, mlpcl.bminus)
+                composites::stp_cin(mlpcl.bplus, stp_esrh, ebwd_ms, mlpcl.lclhght, mlpcl.composite_cin())
                     .unwrap_or(f64::NAN);
             if prof.latitude() < 0.0 {
                 d.stp_cin = -d.stp_cin;
@@ -592,7 +602,7 @@ impl DerivedParams {
         // NCAPE (sharpmod, Blanchard 1998): MUCAPE / (EL - LFC) depth.
         d.ncape = {
             let depth = mupcl.elhght - mupcl.lfchght;
-            if qc(mupcl.bplus) && depth.is_finite() && depth > 0.0 {
+            if with_ecape && qc(mupcl.bplus) && depth.is_finite() && depth > 0.0 {
                 mupcl.bplus / depth
             } else {
                 f64::NAN
@@ -628,7 +638,7 @@ impl DerivedParams {
         } else if !qc(prof.ebottom) || !qc(prof.etop) {
             0.0
         } else if !qc(mupcl.bplus)
-            || !qc(mupcl.bminus)
+            || !qc(mupcl.composite_cin())
             || !left_esrh.is_finite()
             || !ebwspd.is_finite()
         {
@@ -642,10 +652,10 @@ impl DerivedParams {
             } else if ebwd_ms < 10.0 {
                 ebwd_ms = 0.0;
             }
-            let mucin_term = if mupcl.bminus > -40.0 {
+            let mucin_term = if mupcl.composite_cin() > -40.0 {
                 1.0
             } else {
-                -40.0 / mupcl.bminus
+                -40.0 / mupcl.composite_cin()
             };
             (mupcl.bplus / 1000.0) * (left_esrh / 50.0) * (ebwd_ms / 20.0) * mucin_term
         };
@@ -678,7 +688,9 @@ impl DerivedParams {
             }
         };
         d.wbz_height = indices::wet_bulb_zero(inner).unwrap_or(f64::NAN);
-        d.ecape = ecape(inner, mupcl);
+        if with_ecape {
+            d.ecape = ecape(inner, mupcl);
+        }
         // MOSHE's EBWD term needs an effective inflow layer. Without one it is
         // unavailable (`--`), like every other no-layer effective field.
         // sharpmod instead reads ConvectiveProfile's literal MISSING (-9999 kt)
@@ -760,7 +772,7 @@ fn helicity(inner: &sharprs::Profile, lower_agl: f64, upper_agl: f64, stu: f64, 
 }
 
 /// Linear interpolation of `field` against `xs` (both may contain NaN; pairs
-/// with either value missing are dropped). NaN outside the valid range:
+/// with either value missing are dropped). NaN outside the valid range —
 /// the same behaviour as sharpmod's `generic_interp_hght`.
 fn interp_h(xs: &[f64], field: &[f64], target: f64) -> f64 {
     let mut pts: Vec<(f64, f64)> = xs
@@ -914,7 +926,7 @@ fn max_bulk_shear(inner: &sharprs::Profile) -> (f64, f64) {
 }
 
 // ═══════════════════════════════════════════════════════════════════════════
-// Modified SHERBE (sharpmod `derived.modified_sherbe`: the SPC MOSHE)
+// Modified SHERBE (sharpmod `derived.modified_sherbe` — the SPC MOSHE)
 // ═══════════════════════════════════════════════════════════════════════════
 
 fn modified_sherbe(inner: &sharprs::Profile, lllr: f64, p1_5km: f64, ebwspd_kt: f64) -> f64 {
@@ -978,7 +990,7 @@ fn max_thetae_vertical_velocity(inner: &sharprs::Profile) -> f64 {
 }
 
 // ═══════════════════════════════════════════════════════════════════════════
-// Analytic ECAPE, port of the `ecape-rs` solver the reference stack ships
+// Analytic ECAPE — port of the `ecape-rs` solver the reference stack ships
 // (`rw_ecape_analytic`: Peters et al. 2023 analytic formula), with the parcel
 // quantities (CAPE, LFC, EL) taken from the sharprs MU parcel.
 // ═══════════════════════════════════════════════════════════════════════════
@@ -1091,7 +1103,7 @@ fn ec_wavg(pres: &[f64], hagl: &[f64], vals: &[f64], bottom: f64, depth: f64) ->
     if den.abs() > 1e-12 { num / den } else { lv[0] }
 }
 
-/// MetPy-parity Bunkers right mover (m/s): ecape-rs `bunkers_storm_motion`.
+/// MetPy-parity Bunkers right mover (m/s) — ecape-rs `bunkers_storm_motion`.
 fn ec_bunkers_rm(pres: &[f64], hagl: &[f64], u: &[f64], v: &[f64]) -> (f64, f64) {
     let mean = (
         ec_wavg(pres, hagl, u, 0.0, 6000.0),
@@ -1114,7 +1126,7 @@ fn ec_bunkers_rm(pres: &[f64], hagl: &[f64], u: &[f64], v: &[f64]) -> (f64, f64)
     (mean.0 + sh.1 * dev, mean.1 - sh.0 * dev)
 }
 
-/// Mean 0-1 km AGL storm-relative wind speed (m/s): ecape-rs `calc_sr_wind`.
+/// Mean 0-1 km AGL storm-relative wind speed (m/s) — ecape-rs `calc_sr_wind`.
 fn ec_sr_wind(hgts: &[f64], u: &[f64], v: &[f64], su: f64, sv: f64) -> f64 {
     let z0 = hgts[0];
     let mut sum = 0.0;
@@ -1129,7 +1141,7 @@ fn ec_sr_wind(hgts: &[f64], u: &[f64], v: &[f64], su: f64, sv: f64) -> f64 {
     if n == 0 { 0.0 } else { sum / n as f64 }
 }
 
-/// NCAPE dilution integral, clamped at >= 0: ecape-rs `compute_ncape_reference`.
+/// NCAPE dilution integral, clamped at >= 0 — ecape-rs `compute_ncape_reference`.
 fn ec_ncape(h: &[f64], p_pa: &[f64], t_k: &[f64], qv: &[f64], lfc_m: f64, el_m: f64) -> f64 {
     ec_ncape_with_saturation(h, p_pa, t_k, qv, lfc_m, el_m, ec_r_sat)
 }
@@ -1333,7 +1345,11 @@ fn ec_ecape_a(vsr: f64, psi: f64, ncape: f64, cape: f64) -> f64 {
 /// Analytic MU ECAPE (J/kg). CAPE / LFC / EL come from the sharprs MU parcel
 /// (the reference solver re-lifts its own MetPy-parity parcel; the resulting
 /// engine difference is ~2.5% for the golden sounding, within tolerance).
+/// How many times the ECAPE solver has run in this process (a caller that must never compute it can check).
+pub static ECAPE_EVALUATIONS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
 fn ecape(inner: &sharprs::Profile, mupcl: &ParcelResult) -> f64 {
+    ECAPE_EVALUATIONS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     if !qc(mupcl.bplus) {
         return f64::NAN;
     }

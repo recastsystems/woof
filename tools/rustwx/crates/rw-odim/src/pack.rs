@@ -1,13 +1,13 @@
 //! Write a decoded ODIM polar volume as a `gpuwm-obs.radar-sweeps.v3` pack.
 //!
 //! The bridge, and deliberately nothing more. gpuwm already has a complete
-//! radar-to-LETKF path (dealias, superob, radar grid, LETKF adapter) and
+//! radar-to-LETKF path — dealias, superob, radar grid, LETKF adapter — and
 //! none of it below the decoder is American. The join is at the *top*: one
 //! new pack writer, so that a European radial velocity is assimilated by
 //! exactly the code that assimilates an American one.
 //!
 //! The container is not re-implemented here. [`rw_nexrad::pack`] owns the
-//! byte format (magic, 64-byte header, JSON metadata, contiguous payload)
+//! byte format — magic, 64-byte header, JSON metadata, contiguous payload —
 //! and this module builds its [`PackMeta`] and hands it the same
 //! [`PayloadBuilder`]. One implementation of the format, two producers, which
 //! is what keeps a European pack readable by the reader that was written for
@@ -16,7 +16,7 @@
 //! # What ODIM makes this writer say differently
 //!
 //! - **Gate centres.** ODIM's `rstart` is the *start* of the first bin, and
-//!   the pack's `first_gate_range_m` is the *centre* of it: that is what the
+//!   the pack's `first_gate_range_m` is the *centre* of it — that is what the
 //!   Python reader's `slant_range_m()` computes from. Half a bin is added
 //!   here, once, at the seam. Py-ART omits it and places every gate half a
 //!   bin too close; at a 250 m bin that is a 125 m beam-height bias in the

@@ -46,9 +46,21 @@ def _renderer_row(directory, binary, **extra):
     sibling.write_bytes(b"ensemble renderer build")
     reducer = directory / "rw_s2s"
     reducer.write_bytes(b"native reducer build")
+    points = directory / "rw_hex_points"
+    points.write_bytes(b"sounding renderer build")
+    soundings = directory / "rw_soundings"
+    soundings.write_bytes(b"column-store writer build")
+    columns = directory / "rw_mpas_columns"
+    columns.write_bytes(b"column companion build")
+    hexpath = directory / "rw_hexpath"
+    hexpath.write_bytes(b"hex path walker build")
     row = {"sha256": sha(binary), "recipe_sha256": sha(ROOT / "tools/build_s2s_diagnostics.sh"),
            "patches": {p.name: sha(p) for p in sorted((ROOT / "docs/s2s/engine-patches").glob("*.patch"))},
            "ensemble_renderer": {"sha256": sha(sibling)},
+           "points_renderer": {"sha256": sha(points)},
+           "click_soundings": {"sha256": sha(soundings)},
+           "section_columns": {"sha256": sha(columns)},
+           "hex_path": {"sha256": sha(hexpath)},
            "diagnostics": {"rw_s2s_sha256": sha(reducer),
                            "reducer_lock_sha256": sha(ROOT / "tools/rustwx/Cargo.lock"),
                            "reducer_sources": {str(p.relative_to(ROOT)): sha(p) for p in
@@ -126,17 +138,21 @@ def test_prebuilt_bridges_are_bundled_only_with_their_pinned_bytes(hexsetup, tmp
 
 @pytest.mark.parametrize("name,marker", [
     ("rw_mpas_stream", "ordered_metadata"),
+    ("rw_mpas_stream", "codec-deflate-fast"),
     ("rw_mpas_static", "--preserve-lake-mask"),
 ])
 def test_hash_matched_old_bridge_cannot_satisfy_required_capability(hexsetup, tmp_path, monkeypatch, name, marker):
     # Old release assets matched their own hashes but stopped forecasts on
-    # ordered metadata or stopped TC member preparation on the lake mask.
-    data = b"\x7fELF bridge without the required capability"
+    # ordered metadata or stopped TC member preparation on the lake mask; an rw_mpas_stream without the
+    # deflate-fast codec stopped an MPAS-route --history-codec deflate-fast run at its first history write.
+    required = json.loads(PINS.read_text())["bridges"][name]["required_markers"]
+    assert marker in required
+    # every other required marker present, so the refusal is this one's
+    data = b"\x7fELF bridge without the required capability " + b" ".join(
+        other.encode("ascii") for other in required if other != marker)
     root = _pinned_root(tmp_path, {name: data})
     pins_path = root / "src/hexcore/data/engine-bridges.json"
     pins = json.loads(pins_path.read_text())
-    required = json.loads(PINS.read_text())["bridges"][name]["required_markers"]
-    assert marker in required
     pins["bridges"][name]["required_markers"] = required
     pins_path.write_text(json.dumps(pins))
     prebuilt = tmp_path / "prebuilt"
@@ -276,13 +292,43 @@ def test_s2s_renderer_prebuilt_rejects_stale_source_or_corrupt_bytes(hexsetup, t
         hexsetup.s2s_renderer_bridge(ROOT)
 
 
+def test_the_renderer_prebuilt_must_carry_its_rw_soundings(hexsetup, tmp_path, monkeypatch):
+    """hex 0.6.2 and the 0.7.0 candidate shipped no rw_soundings: a stock pip install rendered every map and
+    `woof hex render` exited 1 on the column store. The pinned directory must hold the renderer receipt's own."""
+    binary = tmp_path / "rw_wrfbatch"
+    binary.write_bytes(b"renderer build")
+    row = _renderer_row(tmp_path, binary)
+    (tmp_path / "provenance.json").write_text(json.dumps({"bridges": {"rw_wrfbatch": row}}))
+    monkeypatch.setenv("WOOF_HEX_ENGINE_BRIDGES", str(tmp_path))
+    assert hexsetup.s2s_renderer_bridge(ROOT) == binary
+    (tmp_path / "rw_soundings").write_bytes(b"another build")
+    with pytest.raises(SystemExit, match="rw_soundings prebuilt"):
+        hexsetup.s2s_renderer_bridge(ROOT)
+    (tmp_path / "rw_soundings").unlink()
+    with pytest.raises(SystemExit, match="rw_soundings prebuilt"):
+        hexsetup.s2s_renderer_bridge(ROOT)
+    assert "rw_soundings" in {path.name for path in hexsetup.bundled_helpers(ROOT)}
+
+
 def test_chemistry_converter_prebuilt_matches_source_and_binary(hexsetup, tmp_path, monkeypatch):
     binary = tmp_path / "rw_mpas_convert"
     binary.write_bytes(b"chemistry converter")
     sha = lambda p: hashlib.sha256(p.read_bytes()).hexdigest()
+    # The provenance a current build writes (tools/build_chemistry_converter.sh): the chemistry patch, the recipe and
+    # the HAILCAST field patch the 0.6.2 converter carries.  THE BREAKAGE (public CI on 0.6.2, both Pythons): this
+    # fixture predated the HAILCAST patch, so setup.py refused it as stale; a test run whose interpreter had no
+    # setuptools skipped the whole file and never saw it.
+    keepplan = tmp_path / "rw_mpas_keepplan"
+    keepplan.write_bytes(b"store start-up")
+    levels = tmp_path / "rw_mpas_levels"
+    levels.write_bytes(b"native levels")
     row = {"sha256": sha(binary),
            "patch_sha256": sha(ROOT / "engine-patches/chemistry-products.patch"),
-           "recipe_sha256": sha(ROOT / "tools/build_chemistry_converter.sh")}
+           "recipe_sha256": sha(ROOT / "tools/build_chemistry_converter.sh"),
+           "hailcast_patch_sha256": sha(ROOT / "engine-patches/rw-mpas-hailcast-field.patch"),
+           "globe_line_patch_sha256": sha(ROOT / "engine-patches/rw-mpas-globe-line.patch"),
+           "levels_mpas_winds_patch_sha256": sha(ROOT / "engine-patches/rw-mpas-levels-mpas-winds.patch"),
+           "keepplan_sha256": sha(keepplan), "levels_sha256": sha(levels)}
     receipt = tmp_path / "provenance.json"
     receipt.write_text(json.dumps({"chemistry_converter": row}))
     monkeypatch.setenv("WOOF_HEX_ENGINE_BRIDGES", str(tmp_path))
@@ -291,10 +337,119 @@ def test_chemistry_converter_prebuilt_matches_source_and_binary(hexsetup, tmp_pa
     with pytest.raises(SystemExit, match="current chemistry product provenance"):
         hexsetup.chemistry_converter_bridge(ROOT)
     binary.write_bytes(b"chemistry converter")
-    row["patch_sha256"] = "0" * 64
-    receipt.write_text(json.dumps({"chemistry_converter": row}))
+    for field in ("patch_sha256", "hailcast_patch_sha256"):
+        stale = dict(row, **{field: "0" * 64})
+        receipt.write_text(json.dumps({"chemistry_converter": stale}))
+        with pytest.raises(SystemExit, match="current chemistry product provenance"):
+            hexsetup.chemistry_converter_bridge(ROOT)
+    without_hail = {key: value for key, value in row.items() if key != "hailcast_patch_sha256"}
+    receipt.write_text(json.dumps({"chemistry_converter": without_hail}))
     with pytest.raises(SystemExit, match="current chemistry product provenance"):
         hexsetup.chemistry_converter_bridge(ROOT)
+
+
+def test_the_prebuilts_must_carry_the_globe_lines_four_programs(hexsetup, tmp_path, monkeypatch):
+    """hex 0.7.0 candidate: the bridges predated the globe line, so from a wheel rw_mpas_levels, rw_mpas_columns and
+    rw_hexpath were found only by hand (env or beside rw_wxtiles) and rw_mpas_keepplan never rode the wheel (each
+    store planned in Python). Each must now sit in the pinned directory with its receipt's own bytes, or the build
+    stops naming it."""
+    sha = lambda p: hashlib.sha256(p.read_bytes()).hexdigest()
+    monkeypatch.setenv("WOOF_HEX_ENGINE_BRIDGES", str(tmp_path))
+    binary = tmp_path / "rw_wrfbatch"
+    binary.write_bytes(b"renderer build")
+    (tmp_path / "provenance.json").write_text(json.dumps({"bridges": {"rw_wrfbatch": _renderer_row(tmp_path, binary)}}))
+    assert hexsetup.s2s_renderer_bridge(ROOT) == binary
+    for program in ("rw_mpas_columns", "rw_hexpath"):
+        good = (tmp_path / program).read_bytes()
+        (tmp_path / program).write_bytes(b"another build")
+        with pytest.raises(SystemExit, match=f"{program} prebuilt"):
+            hexsetup.s2s_renderer_bridge(ROOT)
+        (tmp_path / program).unlink()
+        with pytest.raises(SystemExit, match=f"{program} prebuilt"):
+            hexsetup.s2s_renderer_bridge(ROOT)
+        (tmp_path / program).write_bytes(good)
+    converter = tmp_path / "rw_mpas_convert"
+    converter.write_bytes(b"converter build")
+    for program in ("rw_mpas_keepplan", "rw_mpas_levels"):
+        (tmp_path / program).write_bytes(program.encode())
+    record = {"sha256": sha(converter),
+              "patch_sha256": sha(ROOT / "engine-patches/chemistry-products.patch"),
+              "recipe_sha256": sha(ROOT / "tools/build_chemistry_converter.sh"),
+              "hailcast_patch_sha256": sha(ROOT / "engine-patches/rw-mpas-hailcast-field.patch"),
+              "globe_line_patch_sha256": sha(ROOT / "engine-patches/rw-mpas-globe-line.patch"),
+              "levels_mpas_winds_patch_sha256": sha(ROOT / "engine-patches/rw-mpas-levels-mpas-winds.patch"),
+              "keepplan_sha256": sha(tmp_path / "rw_mpas_keepplan"), "levels_sha256": sha(tmp_path / "rw_mpas_levels")}
+    receipt = {"bridges": {"rw_wrfbatch": _renderer_row(tmp_path, binary), "rw_mpas_convert": record}}
+    (tmp_path / "provenance.json").write_text(json.dumps(receipt))
+    assert hexsetup.chemistry_converter_bridge(ROOT) == converter
+    stale = dict(record, globe_line_patch_sha256="0" * 64)
+    (tmp_path / "provenance.json").write_text(json.dumps({"bridges": {"rw_mpas_convert": stale}}))
+    with pytest.raises(SystemExit, match="globe line"):
+        hexsetup.chemistry_converter_bridge(ROOT)
+    # hex 0.7.0 candidate: a levels program built without the MPAS-route winds wrote no u, v or wind planes for the
+    # default route's history, and its columns refused.
+    stale = dict(record, levels_mpas_winds_patch_sha256="0" * 64)
+    (tmp_path / "provenance.json").write_text(json.dumps({"bridges": {"rw_mpas_convert": stale}}))
+    with pytest.raises(SystemExit, match="MPAS-route level winds"):
+        hexsetup.chemistry_converter_bridge(ROOT)
+    (tmp_path / "provenance.json").write_text(json.dumps(receipt))
+    for program in ("rw_mpas_keepplan", "rw_mpas_levels"):
+        (tmp_path / program).write_bytes(b"another build")
+        with pytest.raises(SystemExit, match=f"{program} prebuilt"):
+            hexsetup.chemistry_converter_bridge(ROOT)
+        (tmp_path / program).write_bytes(program.encode())
+    names = {path.name for path in hexsetup.bundled_helpers(ROOT)}
+    assert {"rw_mpas_columns", "rw_hexpath", "rw_mpas_keepplan", "rw_mpas_levels"} <= names
+
+
+def test_the_bridge_build_takes_the_globe_programs_from_their_own_recipes():
+    """The bare bridge source (gpuwm 5bf7ed8ca24) has no rw-columns or rw-hexpath crate and no rw_mpas_levels, so a
+    bridge build that compiled them there stopped in the image (the sections branch's first recipe). They come from
+    the renderer recipe's patched source and from beside the converter, and are checked and summed with the rest."""
+    script = (ROOT / "tools/build_engine_bridges.sh").read_text(encoding="utf-8")
+    assert "-p rw-columns" not in script and "-p rw-hexpath" not in script
+    for program in ("rw_mpas_columns", "rw_hexpath"):
+        assert f"cp /out/s2s-renderer-build/{program} /out/{program}" in script
+    assert "cp /out/converter-build/rw_mpas_levels /out/rw_mpas_levels" in script
+    assert "cp /out/converter-build/rw_mpas_keepplan /out/rw_mpas_keepplan" in script
+    for line in (l for l in script.splitlines() if l.startswith(("for b in ${BRIDGES} ${OBS_BRIDGES}", "cd /out && sha256sum"))):
+        assert "rw_mpas_columns rw_hexpath" in line and "${KEEPPLAN}" in line, line
+    renderer = (ROOT / "tools/build_s2s_diagnostics.sh").read_text(encoding="utf-8")
+    assert "--bin rw_mpas_columns --bin rw_hexpath" in renderer and "0017-renderer-globe-line.patch" in renderer
+    converter = (ROOT / "tools/build_chemistry_converter.sh").read_text(encoding="utf-8")
+    assert "--bin rw_mpas_levels" in converter and "rw-mpas-globe-line.patch" in converter
+    assert "rw-mpas-levels-mpas-winds.patch" in converter
+    assert converter.index("rw-mpas-globe-line.patch") < converter.index("rw-mpas-levels-mpas-winds.patch")
+
+
+def test_pinned_chemistry_converter_provenance_is_the_trees():
+    """The converter the publish build stages (engine-bridges.json, ``rw_mpas_convert``) was built from this tree's
+    chemistry patch, HAILCAST patch and recipe: the same three hashes setup.py demands of the staged prebuilt, so a
+    pin left behind by a patch or recipe change fails here, before the publish build refuses it."""
+    sha = lambda p: hashlib.sha256(p.read_bytes()).hexdigest()
+    pins = json.loads((ROOT / "../../woof/hex/data/engine-bridges.json").read_text(encoding="utf-8"))
+    rows = [row for row in _walk_rows(pins) if row.get("provenance", {}).get("schema")
+            == "gpuwm-hex.chemistry-converter-build/v1"]
+    assert rows, "engine-bridges.json pins no chemistry converter"
+    for row in rows:
+        record = row["provenance"]
+        assert record["patch_sha256"] == sha(ROOT / "engine-patches/chemistry-products.patch")
+        assert record["recipe_sha256"] == sha(ROOT / "tools/build_chemistry_converter.sh")
+        assert record["hailcast_patch_sha256"] == sha(ROOT / "engine-patches/rw-mpas-hailcast-field.patch")
+        assert record["globe_line_patch_sha256"] == sha(ROOT / "engine-patches/rw-mpas-globe-line.patch")
+        assert record["levels_mpas_winds_patch_sha256"] == sha(ROOT / "engine-patches/rw-mpas-levels-mpas-winds.patch")
+        assert record["sha256"] == row["sha256"]
+
+
+def _walk_rows(node):
+    if isinstance(node, dict):
+        if "sha256" in node and isinstance(node.get("provenance"), dict):
+            yield node
+        for value in node.values():
+            yield from _walk_rows(value)
+    elif isinstance(node, list):
+        for value in node:
+            yield from _walk_rows(value)
 
 
 def test_integrated_renderer_recipe_can_supply_its_actual_provenance(hexsetup, tmp_path, monkeypatch):
@@ -329,6 +484,26 @@ def test_s2s_renderer_is_reachable_from_the_wheel(tmp_path, monkeypatch):
         monkeypatch.delenv(name, raising=False)
     monkeypatch.setattr(engines, "bundled_candidate", lambda spec, **_: binary)
     assert locate(RENDERER) == (binary, "this distribution's woof/hex/libexec")
+
+
+@pytest.mark.skipif(os.name != "posix", reason="executable bits are a POSIX notion")
+@pytest.mark.parametrize("spec", [engines.LEVELS, engines.COLUMNS, engines.HEXPATH, engines.STORE_WRITER,
+                                  engines.STORE_MESH], ids=lambda spec: spec.name)
+def test_the_globe_lines_programs_are_found_in_the_wheels_libexec(tmp_path, monkeypatch, spec):
+    """hex 0.7.0 candidate: rw_mpas_levels, rw_mpas_columns and rw_hexpath were found only by hand (an environment
+    variable, beside rw_wxtiles, PATH), so a wheel install refused a levels run. They ride the wheel now, and the
+    ordinary ladder reads its libexec; an explicit setting still wins, the legacy variable included."""
+    bundled = _executable(tmp_path / "woof/hex/libexec" / spec.name)
+    staged = _executable(tmp_path / "elsewhere" / spec.name)
+    for name in (*spec.env_names, spec.gpuwm_env):
+        monkeypatch.delenv(name, raising=False)
+    # (WOOF) locate() asks bundled_candidate(spec, fetch=False): WOOF fetches the hex helpers on first use, and a
+    # stand-in without the keyword stopped on TypeError before the ladder was read
+    monkeypatch.setattr(engines, "bundled_candidate", lambda s, **_: bundled if s is spec else tmp_path / "none")
+    monkeypatch.setattr(engines, "gpuwm_candidates", lambda s: ())
+    assert locate(spec) == (bundled, "this distribution's woof/hex/libexec")
+    monkeypatch.setenv(spec.env_names[-1], str(staged))
+    assert resolve(spec) == staged
 
 
 def _executable(path: Path) -> Path:
@@ -380,7 +555,7 @@ def test_the_release_build_fetches_checks_and_requires_every_bridge():
     workflow = path.read_text(encoding="utf-8")
     assert "WOOF_HEX_ENGINE_BRIDGES" in workflow and "engine-bridges.json" in workflow
     for name in ("rw_mpas_geometry", "rw_mpas_stream", "rw_mpas_static", "rw_mpas_rrfs_connectivity",
-                 "rw_mpas_rrfs_damping", "rw_mpas_rrfs_deformation", "rw_mpas_lbc", "rw_igra2"):
+                 "rw_mpas_rrfs_damping", "rw_mpas_rrfs_deformation", "rw_mpas_lbc", "rw_igra2", "rw_soundings"):
         assert workflow.count(f"--require-libexec {name}") == 2, name
     script = (ROOT / "tools/build_manylinux_artifacts.sh").read_text(encoding="utf-8")
     assert "WOOF_HEX_ENGINE_BRIDGES" in script
@@ -395,8 +570,15 @@ def test_source_prebuilts_match_this_tree_so_publish_can_build():
     """
     pins = json.loads(PINS.read_text(encoding="utf-8"))
     files = pins["source_prebuilts"]["files"]
-    # setup.py s2s_renderer_bridge also requires rw_ensbatch and rw_s2s beside rw_wrfbatch.
-    assert set(files) == {"rw_wrfbatch", "rw_ensbatch", "rw_s2s", "rw_sfc_series", "rw_mpas_convert"}
+    # setup.py s2s_renderer_bridge also requires rw_ensbatch, rw_s2s and rw_hex_points beside rw_wrfbatch, and ships
+    # rw_wxtiles from beside it (`woof hex tiles`); publish.yml stages only what is pinned here, so a tile packer
+    # left off this list never reached a wheel and every `woof hex tiles` on a pip install refused. rw_soundings
+    # likewise: unpinned, no wheel carried it and every `woof hex render` on a pip install exited 1 (hex 0.7.0).
+    # The globe line (hex 0.7.0): the column companion and the path walker beside the renderer, the store's start-up
+    # and the native levels beside the converter; unpinned, none reached a wheel.
+    assert set(files) == {"rw_wrfbatch", "rw_ensbatch", "rw_s2s", "rw_hex_points", "rw_soundings", "rw_wxtiles",
+                          "rw_sfc_series", "rw_mpas_convert", "rw_mpas_columns", "rw_hexpath", "rw_mpas_keepplan",
+                          "rw_mpas_levels", "rw_mpas_store", "rw_store_mesh", "rw_store_preview"}
     # setup.py chemistry_converter_bridge refuses a converter whose patch or recipe differs from the tree;
     # publish.yml cannot build it from the sparse engine checkout, so it rides the bridge release too.
     converter = files["rw_mpas_convert"]["provenance"]
@@ -414,6 +596,16 @@ def test_source_prebuilts_match_this_tree_so_publish_can_build():
     assert renderer["recipe_sha256"] == sha(ROOT / "tools/build_s2s_diagnostics.sh")
     assert renderer["patches"] == {p.name: sha(p) for p in sorted((ROOT / "docs/s2s/engine-patches").glob("*.patch"))}
     assert renderer["ensemble_renderer"]["sha256"] == files["rw_ensbatch"]["sha256"]
+    assert renderer["points_renderer"]["sha256"] == files["rw_hex_points"]["sha256"]
+    assert renderer["tile_packer"]["sha256"] == files["rw_wxtiles"]["sha256"]
+    assert renderer["click_soundings"]["sha256"] == files["rw_soundings"]["sha256"]
+    assert renderer["click_soundings"]["bytes"] == files["rw_soundings"]["bytes"]
+    assert renderer["section_columns"]["sha256"] == files["rw_mpas_columns"]["sha256"]
+    assert renderer["hex_path"]["sha256"] == files["rw_hexpath"]["sha256"]
+    assert converter["keepplan_sha256"] == files["rw_mpas_keepplan"]["sha256"]
+    assert converter["levels_sha256"] == files["rw_mpas_levels"]["sha256"]
+    assert converter["globe_line_patch_sha256"] == sha(ROOT / "engine-patches/rw-mpas-globe-line.patch")
+    assert converter["levels_mpas_winds_patch_sha256"] == sha(ROOT / "engine-patches/rw-mpas-levels-mpas-winds.patch")
     diagnostics = renderer["diagnostics"]
     assert diagnostics["rw_s2s_sha256"] == files["rw_s2s"]["sha256"]
     assert diagnostics["reducer_lock_sha256"] == sha(ROOT / "tools/rustwx/Cargo.lock")
@@ -446,3 +638,75 @@ def test_the_pinned_converter_draws_a_global_start_with_a_float32_pole_cell():
     assert row["provenance"]["engine_source"] == f"gpuwm {fix}"
     assert row["provenance"]["sha256"] == row["sha256"] and row["provenance"]["bytes"] == row["bytes"]
     assert re.fullmatch(r"[0-9a-f]{64}", row["cargo_lock_sha256"])
+
+
+def test_the_store_writer_rides_the_wheel_with_its_own_pins(hexsetup, tmp_path, monkeypatch):
+    """hex 0.7.0, the globe store door: rw_mpas_store and rw_store_mesh are pinned with their own engine revision
+    (as rw_sfc_series has its own), their receipt names this tree's recipe, and setup.py bundles them only with
+    those bytes. THE BREAKAGE THIS PREVENTS: no wheel carried the store writer, so `woof hex globe-store` would
+    refuse on every install, or a writer of another build would write the store the page reads."""
+    sha = lambda p: hashlib.sha256(p.read_bytes()).hexdigest()
+    pins = json.loads(PINS.read_text(encoding="utf-8"))
+    files = pins["source_prebuilts"]["files"]
+    store, mesh, preview = files["rw_mpas_store"], files["rw_store_mesh"], files["rw_store_preview"]
+    # The engine integration branch of the globe fold (int/070-globe-polish): the ML parcel, the sea-level pressure
+    # from the model's ground, the check that asks the writer's rule, the computed radar of a TEMPO frame, previews.
+    assert (store["gpuwm_source_rev"] == mesh["gpuwm_source_rev"] == preview["gpuwm_source_rev"]
+            == "06099559bad7249ccebb39cabad78683aceea315")
+    assert store["gpuwm_source_rev"] != pins["source_prebuilts"]["gpuwm_source_rev"]
+    assert store["release_tag"] == mesh["release_tag"] == preview["release_tag"] == "engine-bridges-v0.7.0"
+    assert store["provenance"]["recipe_sha256"] == sha(ROOT / "tools/build_store_writer.sh")
+    assert store["provenance"]["store_mesh_sha256"] == mesh["sha256"]
+    assert store["provenance"]["store_preview_sha256"] == preview["sha256"]
+    assert store["provenance"]["store_preview_bytes"] == preview["bytes"]
+    assert (store["provenance"]["cargo_lock_sha256"] == store["cargo_lock_sha256"] == mesh["cargo_lock_sha256"]
+            == preview["cargo_lock_sha256"])
+    assert "tools/build_store_writer.sh" in pins["source_prebuilts"]["recipe"]
+    monkeypatch.setenv("WOOF_HEX_ENGINE_BRIDGES", str(tmp_path))
+    binary, packer, previewer = tmp_path / "rw_mpas_store", tmp_path / "rw_store_mesh", tmp_path / "rw_store_preview"
+    binary.write_bytes(b"store writer build")
+    packer.write_bytes(b"store mesh build")
+    previewer.write_bytes(b"store preview build")
+    record = {"sha256": sha(binary), "store_mesh_sha256": sha(packer), "store_preview_sha256": sha(previewer),
+              "recipe_sha256": sha(ROOT / "tools/build_store_writer.sh")}
+    (tmp_path / "provenance.json").write_text(json.dumps({"bridges": {"rw_mpas_store": record}}))
+    assert hexsetup.store_writer_bridge(ROOT) == binary
+    for key, match in (("recipe_sha256", "rw_mpas_store prebuilt"), ("sha256", "rw_mpas_store prebuilt"),
+                       ("store_mesh_sha256", "rw_store_mesh prebuilt"),
+                       ("store_preview_sha256", "rw_store_preview prebuilt")):
+        (tmp_path / "provenance.json").write_text(json.dumps({"bridges": {"rw_mpas_store": dict(record, **{key: "0" * 64})}}))
+        with pytest.raises(SystemExit, match=match):
+            hexsetup.store_writer_bridge(ROOT)
+    (tmp_path / "provenance.json").write_text(json.dumps({"bridges": {"rw_mpas_store": record}}))
+    packer.unlink()
+    with pytest.raises(SystemExit, match="rw_store_mesh prebuilt"):
+        hexsetup.store_writer_bridge(ROOT)
+    names = {path.name for path in hexsetup.bundled_helpers(ROOT)}
+    assert {"rw_mpas_store", "rw_store_mesh", "rw_store_preview"} <= names
+    recipe = (ROOT / "tools/build_store_writer.sh").read_text(encoding="utf-8")
+    assert "-p rw-mpas-store --bin rw_mpas_store -p rw-store-mesh $bins --features rw-store-mesh/tools" in recipe
+    assert 'bins="--bin rw_store_mesh"' in recipe and 'bins="$bins --bin rw_store_preview"' in recipe
+    assert "patch" not in recipe.split("set -euo pipefail", 1)[1]
+    # rw_mpas_store is built in a private copy, and the one change made there is the built-in theme tables' `text`
+    # block (site title wording the store writer never draws; daily rehearsal 20261129's leak scan stopped on it).
+    # rw_store_mesh, which links no theme table, is built in the engine source as given. The copy is written only by
+    # the copy step and that one change.
+    body = recipe.split("set -euo pipefail", 1)[1]
+    assert 'build "$engine"\ninstall -m 0755 "$CARGO_TARGET_DIR/release/rw_store_mesh"' in body
+    assert 'build "$source"\ninstall -m 0755 "$CARGO_TARGET_DIR/release/rw_mpas_store"' in body
+    assert "del data['text']" in body and body.count("table.write_text(") == 1
+
+
+def test_the_pinned_boundary_producer_reads_negative_relative_humidity_as_zero():
+    """hex 0.7.0 (IN6): the bundled rw_mpas_lbc is built from woof int/070-lbc-rh-nonnegative (5bf7ed8ca24 with the
+    relative-humidity floor of fix/308-init-rh-nonnegative).  THE BREAKAGE THIS PREVENTS: the sixteen-point horizontal
+    stencil returns relative humidity below zero beside air at 0 %, and the 0.6.2 pin (ed5aa09b..., 5bf7ed8ca24) turned
+    it into negative water vapour in the MPAS suites' boundary files.  Re-pinning from an engine without the floor
+    puts it back in every limited-area run's boundaries."""
+    row = json.loads(PINS.read_text(encoding="utf-8"))["bridges"]["rw_mpas_lbc"]
+    assert row["sha256"] != "ed5aa09b7d07280498cbd48cbbf206814d3c07fd7567c0f8f59fbf66fd2b109f"
+    assert row["gpuwm_source_rev"] == row["built_source_rev"] == "8b26a953206f14f930ece281dc7141891f0d65e6"
+    assert row["floor_source"] == "tools/rustwx/crates/rw-mpas/src/init/hinterp.rs"
+    assert re.fullmatch(r"[0-9a-f]{64}", row["floor_source_sha256"])
+    assert row["release_tag"] == "engine-bridges-v0.7.0"
+    assert "IN6" in row["holds"] and "exact mode keeps native case 9" in row["holds"]

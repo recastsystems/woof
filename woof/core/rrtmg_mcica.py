@@ -769,9 +769,13 @@ def _gpu_generate_subcolumns(ncol, nlay, ngpt, icld, permuteseed, irng,
 
     outs = {}
     optrs, sptrs, kinds, clears = [], [], [], []
+    from woof.core.transient_block import device_empty
     for name, kind, src, clear in out_specs:
-        o = cp.empty((ngpt, ncol, nlay) if layout == "gpoint" else
-                     (ncol, nlay, ngpt), dtype=cp.float32)
+        # Inside a borrowing legacy call's engine window the slabs carve the
+        # window's lease (woof.core.transient_block.open_window); the fill
+        # kernels below write every element.
+        o = device_empty((ngpt, ncol, nlay) if layout == "gpoint" else
+                         (ncol, nlay, ngpt), cp.float32)
         outs[name] = o
         optrs.append(o.data.ptr)
         sptrs.append(0 if src is None else srcs[src].data.ptr)

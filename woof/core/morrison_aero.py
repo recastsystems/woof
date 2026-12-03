@@ -304,11 +304,19 @@ def _radar_device(morr_rimed_ice):
     rc,bins,_=radar_products(morr_rimed_ice)
     return cp.asarray(rc),cp.asarray(bins)
 
-def launch_refl_morrison_aero(qv,qr,nr,qs,ns,qg,ng,t,p,refl,*,morr_rimed_ice=1):
+def launch_refl_morrison_aero(qv,qr,nr,qs,ns,qg,ng,t,p,refl,*,morr_rimed_ice=1,melting=True):
+    """WRF's aerosol-aware Morrison ``refl10cm_hm``; ``melting=False`` drops
+    its melting-particle term (woof.core.refl.morrison_refl_melting_for)."""
     from woof.core.kernels.no_ftz import get_kernel_no_ftz
     nz,ny,nx=qv.shape
     for name,value in (("qv",qv),("qr",qr),("nr",nr),("qs",qs),("ns",ns),("qg",qg),("ng",ng),("t",t),("p",p),("refl",refl)):
         _require(name,value,qv.shape)
+    if not melting:
+        from woof.core.refl import launch_refl10cm_morrison_dry
+        words,_,_=radar_products(morr_rimed_ice)
+        launch_refl10cm_morrison_dry(qv,qr,nr,qs,ns,qg,ng,t,p,refl,xam_r=words[0],xam_s=words[1],
+                                     xam_g=words[2],gamma4=words[11],gamma7=words[12])
+        return
     rc,bins=_radar_device(morr_rimed_ice)
     _,_,materials=radar_products(morr_rimed_ice)
     kernel=get_kernel_no_ftz("morrison_aero_refl","refl10cm_morrison_aero_column",(("REFL_KMAX",nz),))

@@ -14,6 +14,7 @@ referee is the pinned public Fortran scheme driven by
 """
 
 from __future__ import annotations
+from woof.core.ad_seams import seam as _ad_seam
 
 from typing import Mapping
 
@@ -97,6 +98,7 @@ YSU_BEP_TERMS = ("a_u_bep", "a_v_bep", "a_t_bep", "a_q_bep", "b_u_bep",
                  "b_v_bep", "b_t_bep", "b_q_bep", "sf_bep", "vl_bep")
 
 
+@_ad_seam('ysu.launch_ysu')
 def launch_ysu(u, v, theta, qv, qc, qi, p, p_interface, exner, dz,
                rthraten=None, *,
                psfc, znt, ust, hfx, qfx, wspd, br, psim, psih, xland,

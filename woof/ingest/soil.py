@@ -647,17 +647,32 @@ def _snow_undershoot_fraction() -> float:
 #: The two ceilings are one column stated twice, related by the same
 #: 5:1 liquid-to-depth ratio (200 kg m-3) the SNOW/SNOWH reconciliation
 #: below uses, so a field derived from its partner cannot land outside
-#: its own bound.  100 m is a bit over twice the deepest real field this
-#: preprocessor has been handed (the 44.5 m maximum recorded below) and
-#: well past the deepest snow ever measured; 20 000 kg m-2 is that
-#: column's water equivalent, itself twice the ECMWF land scheme's cap
-#: on permanent snow (10 m of water equivalent).  A ceiling catches a
-#: factor of 1000 -- metres of water equivalent read as kg m-2, or the
-#: reverse -- and it cannot catch a factor of two.  It is a plausibility
-#: bound, not a substitute for the field arriving under the name that
-#: states its unit.
-_SNOW_WATER_CEILING_KG_M2 = 2.0e4
-_SNOW_DEPTH_CEILING_M = 1.0e2
+#: its own bound.  The snow water bound is one past the largest value the
+#: observed snow analysis that replaces the forcing's snow can store
+#: (woof/ingest/snow_analysis.py: SNODAS keeps snow water in a signed
+#: 2-byte raster of millimetres, header "Maximum data value: 32767").
+#: SNODAS stores exactly that on permanent ice: 15 pixels on the summit
+#: glaciers of Mount Rainier and Mount Baker hold 32 767 mm on 2026-09-15,
+#: at the end of the melt season, as on 2026-11-27 and 2026-11-29, so it
+#: is the analysis's multi-year store on a glacier, not a decode error.
+#: The bound that sat here (20 000 kg m-2, twice the ECMWF land scheme's
+#: 10 m cap on permanent snow) was below it: the 3 km footprint mean over
+#: Rainier's summit is 25 358 kg m-2, and that one cell refused every GFS
+#: start of the HRRR recipe's US region.  real.exe bounds SNOW nowhere,
+#: glacier or not (module_initialize_real.F v4.6.1 :517-543 reconciles
+#: SNOW/SNOWH as given; :3660-3667 gives an ISICE point SNOALB 0.75 and
+#: nothing else).  The raw forcings stay far below it (GFS 0.25 degree
+#: WEASD holds nothing above 10 000 kg m-2 anywhere on 2026-11-27 12Z;
+#: ERA5 caps permanent snow at 10 000).  What the ceiling still prevents
+#: is a factor of 1000 -- metres of water equivalent read as kg m-2 by a
+#: route that believed the name meant metres -- which takes any snowpack
+#: over 33 kg m-2 past it; it cannot catch a factor of two.  It is a
+#: plausibility bound, not a substitute for the field arriving under the
+#: name that states its unit.  The depth bound is the same column at
+#: 200 kg m-3: 163.84 m, past the 44.5 m deepest real depth field this
+#: preprocessor has been handed (recorded below).
+_SNOW_WATER_CEILING_KG_M2 = 32768.0
+_SNOW_DEPTH_CEILING_M = _SNOW_WATER_CEILING_KG_M2 / 1000.0 * 5.0
 
 #: A route that declares no source mesh is announced once per process, not
 #: once per forcing time and per domain, on the same reasoning as

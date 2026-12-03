@@ -17,7 +17,7 @@
 //! - [`throttle`]: per-thread / dedicated-pool scheduling for interactive hosts.
 //! - [`events`] (re-exported at the crate root): [`IngestEvent`] progress
 //!   stream, [`IngestStage`], [`IngestError`] (with a `Cancelled` variant),
-//!   and [`print_event`]: the sink that reproduces the bins' historical
+//!   and [`print_event`] — the sink that reproduces the bins' historical
 //!   stdout/stderr lines byte-for-byte.
 
 mod events;
@@ -43,7 +43,7 @@ pub fn build_sha() -> &'static str {
 }
 
 /// One product file to fetch for an hour and the roles its messages serve.
-/// The per-hour flow has two extraction roles: a pressure-source file (the
+/// The per-hour flow has two extraction roles — a pressure-source file (the
 /// 3D isobaric volumes + render-grade isobaric planes + the prs-side thermo
 /// decode) and a surface-source file (the 2D surface set + the surface-side
 /// thermo decode). HRRR splits them across two physical files (`prs`/`sfc`);
@@ -57,11 +57,11 @@ pub struct ProductFetch {
     /// The 3D volume / isobaric-plane extraction reads this file.
     pub pressure_source: bool,
     /// `.idx` substring patterns selecting only the GRIB messages this file's
-    /// roles need. Empty = fetch the whole file (HRRR/GFS: preserving their
+    /// roles need. Empty = fetch the whole file (HRRR/GFS — preserving their
     /// historical byte-identical whole-file fetch). Non-empty = the fetch path
     /// passes these as `FetchRequest.variable_patterns`, which triggers the
     /// existing AWS/Google `.idx` message-subset fetch (ranged GET of just the
-    /// matched messages, cache keyed by the pattern set: see
+    /// matched messages, cache keyed by the pattern set — see
     /// `rustwx_io::fetch_bytes_with_cache`). RRFS-A's NA files are 4.3 GB
     /// (`prs-na`) + 9.1 GB (`nat-na`), so subsetting is mandatory: the surface
     /// subset is ~1.8% of the file, the pressure subset ~86% (the isobaric
@@ -76,7 +76,7 @@ pub struct ProductFetch {
 /// analysis products fetch once and serve both roles from the same bytes.
 ///
 /// Models that are not ingest-supported (see [`ingest_supported`]) return an
-/// error rather than a plan: callers gate on `ingest_supported` first, so
+/// error rather than a plan — callers gate on `ingest_supported` first, so
 /// this is a defensive guard, not the primary check.
 pub fn fetch_plan(model: rustwx_core::ModelId) -> Result<Vec<ProductFetch>, IngestError> {
     use rustwx_core::ModelId;
@@ -174,7 +174,7 @@ pub fn fetch_plan(model: rustwx_core::ModelId) -> Result<Vec<ProductFetch>, Inge
             idx_patterns: &[],
         }]),
         // RRFS-A: the only files carrying RRFS surface fields are the NA pair
-        // (recon-verified, `prslev.conus` is pressure-only, `natlev.conus`
+        // (recon-verified — `prslev.conus` is pressure-only, `natlev.conus`
         // 404s). Both are the SAME rotated-pole grid (GRIB template 1,
         // 4881x2961); they are cropped to a CONUS box at ingest (see
         // `model_crop_box`). The files are huge (prs-na 4.3 GB, nat-na 9.1 GB),
@@ -210,15 +210,15 @@ pub fn fetch_plan(model: rustwx_core::ModelId) -> Result<Vec<ProductFetch>, Inge
 ///
 /// **Pattern format (essential):** `find_entries` parses a pattern as
 /// `VARIABLE[:level-substring]`, matching the GRIB variable name EXACTLY and the
-/// level as a substring: it does NOT wrap the token in `.idx` field colons.
+/// level as a substring — it does NOT wrap the token in `.idx` field colons.
 /// A `:VAR:` form would split at the leading colon into an empty variable name
 /// and match nothing (the fetcher would then silently fall back to a whole-file
-/// GET: a ~4 GB regression). So these are bare `TMP`, `RH`, … exactly as every
+/// GET — a ~4 GB regression). So these are bare `TMP`, `RH`, … exactly as every
 /// other model's `idx_patterns` are written.
 ///
 /// Over-fetches the few stratospheric levels above the stored set (substring
 /// patterns can't express "≥100 mb"), so the realized subset is ~69% of the
-/// file (measured against the live f001 `.idx`, 2026-06-11): the isobaric
+/// file (measured against the live f001 `.idx`, 2026-06-11) — the isobaric
 /// volumes ARE most of the pressure file.
 const RRFS_PRS_IDX_PATTERNS: &[&str] = &["TMP", "RH", "DPT", "UGRD", "VGRD", "HGT", "ABSV"];
 
@@ -227,7 +227,7 @@ const RRFS_PRS_IDX_PATTERNS: &[&str] = &["TMP", "RH", "DPT", "UGRD", "VGRD", "HG
 /// (APCP 0-1 h acc, MXUPHL 2-5 km 0-1 h max, WIND 10 m 0-1 h max). `MSLET`
 /// (mean sea level) covers the `mslp` selector (`PARAMETER_MSLP` matches it).
 ///
-/// Same `VARIABLE[:level-substring]` format as [`RRFS_PRS_IDX_PATTERNS`]: bare
+/// Same `VARIABLE[:level-substring]` format as [`RRFS_PRS_IDX_PATTERNS`] — bare
 /// variable names and `VAR:level` tokens, never `:VAR:level:` (see that doc for
 /// why colon-wrapping silently disables subsetting). Level-qualified entries
 /// pin the height/surface variant (e.g. `TMP:2 m above ground`); bare entries
@@ -237,10 +237,10 @@ const RRFS_PRS_IDX_PATTERNS: &[&str] = &["TMP", "RH", "DPT", "UGRD", "VGRD", "HG
 /// `CAPE` (bare) pulls the native CAPE planes (surface / 90-0 mb ML /
 /// 255-0 mb MU, plus a harmless 180-0 mb layer) that the heavy native-ECAPE
 /// ratio recipes consume; `TCDC:entire atmosphere` is deliberately
-/// level-qualified: bare `TCDC` would drag ~60 per-hybrid-level cloud planes
+/// level-qualified — bare `TCDC` would drag ~60 per-hybrid-level cloud planes
 /// (hundreds of MB) instead of the 2 entire-atmosphere messages. LCDC/MCDC/HCDC
 /// exist in `natlev.na` only at their cloud-layer levels (live-idx verified
-/// 2026-06-11: the original recon's "only TCDC" claim was wrong), so bare
+/// 2026-06-11 — the original recon's "only TCDC" claim was wrong), so bare
 /// tokens are exact.
 ///
 /// Tiny: ~2.6% of the 9.2 GB file (measured against the live f001 `.idx`:
@@ -278,7 +278,7 @@ const RRFS_NAT_IDX_PATTERNS: &[&str] = &[
 
 /// The geographic CONUS crop box for a model whose native ingest domain is
 /// larger than CONUS (RRFS-A's North America rotated-pole grid), as
-/// `(west, east, south, north)` degrees. `None` = no crop (HRRR, GFS: the
+/// `(west, east, south, north)` degrees. `None` = no crop (HRRR, GFS — the
 /// native grid is already the store grid).
 ///
 /// RRFS-A: the NA files (4881x2961, GRIB template 1 rotated-pole, unrotated to
@@ -289,10 +289,10 @@ const RRFS_NAT_IDX_PATTERNS: &[&str] = &[
 /// these bounds (21.0..53.5, -134.5..-60.5) bound it with a small margin.
 /// Realized on the native rotated index grid as a contiguous block
 /// (~1736x2931 cells; the rotated grid is skewed so the index block
-/// over-covers the geographic rectangle: the true rectangle is fully inside).
+/// over-covers the geographic rectangle — the true rectangle is fully inside).
 /// Determinism: the crop index range is a pure function of the grid's per-cell
 /// coordinates (first/last row+col whose geographic point lies in the box),
-/// computed once per hour, no per-run floating-point branch.
+/// computed once per hour — no per-run floating-point branch.
 pub fn model_crop_box(model: rustwx_core::ModelId) -> Option<(f64, f64, f64, f64)> {
     use rustwx_core::ModelId;
     match model {
@@ -561,7 +561,7 @@ mod tests {
                 "prs patterns select nothing for {var}:{level}"
             );
         }
-        // No pattern may be colon-wrapped: that is the exact shape that
+        // No pattern may be colon-wrapped — that is the exact shape that
         // silently disabled subsetting and must never regress.
         for pattern in RRFS_NAT_IDX_PATTERNS.iter().chain(RRFS_PRS_IDX_PATTERNS) {
             assert!(

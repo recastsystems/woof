@@ -29,6 +29,7 @@ from __future__ import annotations
 import os
 from pathlib import Path
 import sys
+import time
 
 THREAD_VARIABLES = ("RAYON_NUM_THREADS", "OMP_NUM_THREADS")
 OPT_OUT = "GPUWM_HEX_CPU_QUOTA"
@@ -107,11 +108,37 @@ def affinity_cpus() -> int:
         return max(1, int(os.cpu_count() or 1))
 
 
+#: How long one reading of the quota files is reused by :func:`available_cpus`.
+QUOTA_SECONDS = 5.0
+_quota_reading: tuple[float, object, int | None] | None = None
+
+
+def _quota_now() -> int | None:
+    """``cgroup_cpus()``, read from the files at most once every ``QUOTA_SECONDS``.
+
+    THE COST THIS REMOVES (15 km globe start, 26 Nov 2026): every blocked host copy asks how many threads it may
+    use (woof.hex.host_parallel.threads), and each answer re-read ``/proc/self/cgroup`` and every ancestor's
+    ``cpu.max``: 3.3 s of the main thread before the ranks started (1.0 s at 60 km), all of it under the
+    interpreter lock.  A quota is a property of the container, changed by an operator if at all, so a reading is
+    reused for a few seconds; affinity, which a scheduler can change while we run, is still read every time.
+    The reading is dropped when ``cgroup_cpus`` itself is replaced (tests do that).
+    """
+
+    global _quota_reading
+    now = time.monotonic()
+    held = _quota_reading
+    if held is not None and held[1] is cgroup_cpus and 0.0 <= now - held[0] < QUOTA_SECONDS:
+        return held[2]
+    value = cgroup_cpus()
+    _quota_reading = (now, cgroup_cpus, value)
+    return value
+
+
 def available_cpus() -> int:
     """min(affinity, cgroup quota): the most threads that can run at once."""
 
     affinity = affinity_cpus()
-    quota = cgroup_cpus() if sys.platform.startswith("linux") else None
+    quota = _quota_now() if sys.platform.startswith("linux") else None
     return min(affinity, quota) if quota else affinity
 
 

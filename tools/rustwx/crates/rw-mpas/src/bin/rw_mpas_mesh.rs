@@ -100,6 +100,9 @@ fn usage() -> String {
         \x20                 MPAS-Limited-Area v2.2 cull for the same region: bdyMask rings\n\
         \x20                 0..7, parent-subset ordering, contiguous reindex, 0 sentinels\n\
         \x20                 on outermost-ring connectivity, and the METIS graph file.\n\
+         --cull-parent-sha256 HEX  the parent's SHA-256, already known to the caller for\n\
+        \x20                 this file version: written to the receipt instead of reading the\n\
+        \x20                 parent again (gpuwm-hex passes it from its version-keyed cache)\n\
          --cull-mark-parent GRID  mark the region on this file of the same mesh (its\n\
         \x20                 binary64 coordinates) instead of the parent's own, so a binary32\n\
         \x20                 native static is cut to the grid cut's cells and rings\n\
@@ -600,6 +603,9 @@ fn cull_region(args: &Args, parent: &str) -> Result<String, String> {
 
     let provenance_grid: Option<PathBuf> = args.get("cull-provenance-grid").map(PathBuf::from);
     let mark_parent: Option<PathBuf> = args.get("cull-mark-parent").map(PathBuf::from);
+    if let Some(digest) = args.get("cull-parent-sha256") {
+        rw_mpas::mesh::cull::declare_parent_sha256(Path::new(parent), digest).map_err(|e| e.to_string())?;
+    }
     let receipt = rw_mpas::mesh::cull::cull_file_marked_on(
         Path::new(parent),
         &shape,

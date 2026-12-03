@@ -41,8 +41,8 @@ pub use rw_nexrad::s3::hex_sha256;
 /// Provenance is re-hashed by a scoring pass that runs later, from a
 /// different working directory, on a different machine. A relative `uri`
 /// resolves against whatever directory the reader happens to be in, so it
-/// names the right file exactly once (in the shell the decode was typed
-/// into) and a missing file afterwards reads as a corrupted archive rather
+/// names the right file exactly once — in the shell the decode was typed
+/// into — and a missing file afterwards reads as a corrupted archive rather
 /// than as a path that was never portable.
 ///
 /// The `\\?\` verbatim prefix Windows canonicalization adds is stripped: it
@@ -76,7 +76,7 @@ pub const MAX_EXPANDED_BYTES: u64 = 512 * 1024 * 1024;
 /// Expand a gzip-wrapped archive object, or hand the bytes back unchanged.
 ///
 /// This is `rw_nexrad::pack::gunzip_if_wrapped`'s argument in generic
-/// wording, including its truncation check, which is the part that matters
+/// wording — including its truncation check, which is the part that matters
 /// and the part a naive `GzDecoder` call omits. A deflate stream can end on
 /// a block boundary with the 8-byte trailer missing, and the reader then
 /// returns the bytes it got and *no error*; the trailer's ISIZE is the

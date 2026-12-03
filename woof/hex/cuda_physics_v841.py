@@ -1077,11 +1077,25 @@ def couple_raw_column_physics_v841(
     # One shared zero buffer stands in for every species the phase-one seam
     # publishes no tendency for.  Allocated once and pointed at many times,
     # so the table costs one array however many such species a row has.
-    zero_rate = cp.zeros((n_vert_levels, n_cells), dtype=cp.float32)
-    rate_arrays = [raw.dscalars.get(name, zero_rate) for name in names]
-    rate_table = cp.asarray(
-        np.asarray([int(item.data.ptr) for item in rate_arrays],
-                   dtype=np.uint64))
+    from .turbo_controls import (
+        cache_ptr_tables_enabled as _cache_ptrs,
+        cached_uint64_table as _cached_u64,
+        cached_zero_plane as _cached_zero,
+    )
+    if _cache_ptrs():
+        zero_rate = (
+            _cached_zero(cp, (n_vert_levels, n_cells))
+            if any(name not in raw.dscalars for name in names)
+            else None
+        )
+        rate_arrays = [raw.dscalars.get(name, zero_rate) for name in names]
+        rate_table = _cached_u64(cp, [int(item.data.ptr) for item in rate_arrays])
+    else:
+        zero_rate = cp.zeros((n_vert_levels, n_cells), dtype=cp.float32)
+        rate_arrays = [raw.dscalars.get(name, zero_rate) for name in names]
+        rate_table = cp.asarray(
+            np.asarray([int(item.data.ptr) for item in rate_arrays],
+                       dtype=np.uint64))
     _launch(
         kernel_cache,
         "couple_cells_v841_f32",
@@ -1152,10 +1166,20 @@ def couple_raw_column_physics_v841(
     if garbage_cell is not None:
         raw.du[..., garbage_cell] = held_du
         raw.dv[..., garbage_cell] = held_dv
-    started = time.perf_counter()
-    from .cuda_solve_region_v841 import read_validation_word
-    invalid_value = read_validation_word(invalid, kernel_cache)
-    validation_d2h = TransferStats(int(invalid.nbytes), time.perf_counter() - started)
+    from .turbo_controls import defer_validation_word as _defer_word
+    if _defer_word(
+        invalid,
+        site="hexcore.couple_raw_column_physics",
+        message="non-finite/invalid raw physics or conservative coupling result",
+        error_cls=FloatingPointError,
+    ):
+        invalid_value = 0
+        validation_d2h = TransferStats(int(invalid.nbytes), 0.0)
+    else:
+        started = time.perf_counter()
+        from .cuda_solve_region_v841 import read_validation_word
+        invalid_value = read_validation_word(invalid, kernel_cache)
+        validation_d2h = TransferStats(int(invalid.nbytes), time.perf_counter() - started)
     if invalid_value != 0:
         # A refusal has to name what it refused.  The two kernels above set a
         # single flag between them, so the flag alone says "some field, some
@@ -1254,12 +1278,21 @@ def nonnegative_qv_scratch_v841(
         int(qv.size),
         (np.int32(qv.size), scalars, qv, invalid),
     )
-    started = time.perf_counter()
-    from .cuda_solve_region_v841 import read_validation_word
-    invalid_value = read_validation_word(invalid, kernel_cache)
-    transfer = TransferStats(int(invalid.nbytes), time.perf_counter() - started)
-    if invalid_value != 0:
-        raise FloatingPointError("non-finite qv refused before aggregate phase one")
+    from .turbo_controls import defer_validation_word as _defer_word
+    if _defer_word(
+        invalid,
+        site="hexcore.nonnegative_qv",
+        message="non-finite qv refused before aggregate phase one",
+        error_cls=FloatingPointError,
+    ):
+        transfer = TransferStats(int(invalid.nbytes), 0.0)
+    else:
+        started = time.perf_counter()
+        from .cuda_solve_region_v841 import read_validation_word
+        invalid_value = read_validation_word(invalid, kernel_cache)
+        transfer = TransferStats(int(invalid.nbytes), time.perf_counter() - started)
+        if invalid_value != 0:
+            raise FloatingPointError("non-finite qv refused before aggregate phase one")
     return qv, transfer
 
 
@@ -1276,6 +1309,34 @@ def clamp_wsm6_scalars_in_place_v841(
     species_row_for_names(names)
     require_resident_array("state.scalars", scalars, dtype=np.float32, ndim=3)
     invalid = cp.zeros((1,), dtype=cp.int32)
+    from .turbo_controls import (
+        defer_validation_word as _defer_word,
+        single_pass_clamp_enabled as _single_pass,
+    )
+    if _single_pass():
+        # Single sweep: clamp_wsm6_v841_f32(apply_clamp=1) checks finiteness,
+        # writes invalid=1 on NaN/Inf without mutating non-finite elements, and
+        # clamps negative finite values to +0 in one pass (0 B bitwise identical).
+        _launch(
+            kernel_cache,
+            "clamp_wsm6_v841_f32",
+            int(scalars.size),
+            (np.int32(scalars.size), np.int32(1), scalars, invalid),
+        )
+        if _defer_word(
+            invalid,
+            site="hexcore.clamp_wsm6",
+            message="non-finite WSM6 carrier refused before phase two",
+            error_cls=FloatingPointError,
+        ):
+            return TransferStats(int(invalid.nbytes), 0.0)
+        started = time.perf_counter()
+        from .cuda_solve_region_v841 import read_validation_word
+        invalid_value = read_validation_word(invalid, kernel_cache)
+        transfer = TransferStats(int(invalid.nbytes), time.perf_counter() - started)
+        if invalid_value != 0:
+            raise FloatingPointError("non-finite WSM6 carrier refused before phase two")
+        return transfer
     # Validate in a separate pass so a refusal cannot partially clamp the live
     # prognostic buffer. The second pass is safe only after the validation
     # word has crossed the transaction boundary successfully.
@@ -1344,13 +1405,23 @@ def recover_post_rk_wsm6_state_v841(
     # Device tables in the ROW's order for the species, and in the row's
     # declared order for the radii.  Both sizes travel with the row, so a
     # scheme with two radii instead of three needs no kernel change.
-    water_table = cp.asarray(np.asarray(
-        [int(update.species.get(name, state.scalars[index]).data.ptr)
-         for index, name in enumerate(names)],
-        dtype=np.uint64))
-    radius_table = cp.asarray(np.asarray(
-        [int(update.radii[name].data.ptr) for name in row.radius_names],
-        dtype=np.uint64))
+    from .turbo_controls import (
+        cache_ptr_tables_enabled as _cache_ptrs,
+        cached_int32_array as _cached_i32,
+        cached_uint64_table as _cached_u64,
+    )
+    _use_ptr_cache = _cache_ptrs()
+    _water_ptrs = [
+        int(update.species.get(name, state.scalars[index]).data.ptr)
+        for index, name in enumerate(names)
+    ]
+    _radius_ptrs = [int(update.radii[name].data.ptr) for name in row.radius_names]
+    if _use_ptr_cache:
+        water_table = _cached_u64(cp, _water_ptrs)
+        radius_table = _cached_u64(cp, _radius_ptrs)
+    else:
+        water_table = cp.asarray(np.asarray(_water_ptrs, dtype=np.uint64))
+        radius_table = cp.asarray(np.asarray(_radius_ptrs, dtype=np.uint64))
     _launch(
         kernel_cache,
         "recover_wsm6_v841_f32",
@@ -1384,8 +1455,10 @@ def recover_post_rk_wsm6_state_v841(
         )
 
     def _table(arrays):
-        return cp.asarray(np.asarray(
-            [int(item.data.ptr) for item in arrays], dtype=np.uint64))
+        ptrs = [int(item.data.ptr) for item in arrays]
+        if _use_ptr_cache:
+            return _cached_u64(cp, ptrs)
+        return cp.asarray(np.asarray(ptrs, dtype=np.uint64))
 
     # SR is formed by a scheme that precipitates.  A row with no bucket
     # (microphysics off) publishes none, and the engine's seam returns none
@@ -1399,9 +1472,12 @@ def recover_post_rk_wsm6_state_v841(
     inc_table = _table(
         [update.surface[f"{name}v"] for name in bucket_names])
     old_table = _table(old_values)
-    signed_fallout = cp.asarray(np.asarray(
-        [item.signed_fallout for item in row.surface_accumulators],
-        dtype=np.int32))
+    _fallout_vals = [int(item.signed_fallout) for item in row.surface_accumulators]
+    signed_fallout = (
+        _cached_i32(cp, _fallout_vals)
+        if _use_ptr_cache
+        else cp.asarray(np.asarray(_fallout_vals, dtype=np.int32))
+    )
     _launch(
         kernel_cache,
         "validate_wsm6_surface_v841_f32",
@@ -1419,14 +1495,23 @@ def recover_post_rk_wsm6_state_v841(
             invalid,
         ),
     )
-    started = time.perf_counter()
-    from .cuda_solve_region_v841 import read_validation_word
-    invalid_value = read_validation_word(invalid, kernel_cache)
-    transfer = TransferStats(int(invalid.nbytes), time.perf_counter() - started)
-    if invalid_value != 0:
-        raise FloatingPointError(
-            f"post-RK {row.scheme_name} numeric validation refused the candidate state"
-        )
+    from .turbo_controls import defer_validation_word as _defer_word
+    if _defer_word(
+        invalid,
+        site="hexcore.recover_wsm6",
+        message=f"post-RK {row.scheme_name} numeric validation refused the candidate state",
+        error_cls=FloatingPointError,
+    ):
+        transfer = TransferStats(int(invalid.nbytes), 0.0)
+    else:
+        started = time.perf_counter()
+        from .cuda_solve_region_v841 import read_validation_word
+        invalid_value = read_validation_word(invalid, kernel_cache)
+        transfer = TransferStats(int(invalid.nbytes), time.perf_counter() - started)
+        if invalid_value != 0:
+            raise FloatingPointError(
+                f"post-RK {row.scheme_name} numeric validation refused the candidate state"
+            )
 
     _launch(
         kernel_cache,

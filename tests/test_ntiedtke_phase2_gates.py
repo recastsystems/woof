@@ -458,7 +458,11 @@ def test_the_prepared_cache_identity_needs_no_scheme_entry():
                  "shinhong_version", "shinhong_nonlocal_flux",
                  "shinhong_scu_mixing", "shinhong_ke_dissipation",
                  "sf_mynn_sfcflux_land", "sf_mynn_sfcflux_water", "shalwater_z0",
-                 "tempo_version", "tempo_hailhyperaware"):
+                 "tempo_version", "tempo_hailhyperaware", "tempo_rain_snow_limiter",
+                 "satmedmf_precision", "gfs_sas_precision", "tempo_precision",
+                 "tempo_inner_seconds", "tempo_sedi_semi", "tempo_decfl", "tempo_profile",
+                 "physics_order", "satmedmf_options", "oz_phys_2015", "h2o_phys",
+                 "gfs_photochem_precision"):
         expected_run.pop(name)
 
     neutral = {"surface_energy_diag": False, "cycling": False,
@@ -665,8 +669,8 @@ def test_no_scheme_whitelist_restates_the_scheme_set():
         ("core/moist.py", 'if name == "qv" and (export_advective_forcing or (WRF_EXACT and cfg.cu_physics in (3, 6))):'),
         # shcu_physics, not cu_physics (the pattern matches the suffix): the
         # shallow-cumulus selector's own range and its moist requirement.
-        ("config.py", "if type(cfg.shcu_physics) is not int or cfg.shcu_physics not in (0, 1, 2, 3, 4, 5):"),
-        ("config.py", "if cfg.shcu_physics in (3, 4, 5) and not cfg.moist:"),
+        ("config.py", "if type(cfg.shcu_physics) is not int or cfg.shcu_physics not in (0, 1, 2, 3, 4, 5, 6):"),
+        ("config.py", "if cfg.shcu_physics in (3, 4, 5, 6) and not cfg.moist:"),
         # The KF device lookup table is priced only for the schemes that load it.
         ("core/preflight.py", "if cfg.cu_physics in (1, 10):  # kf.py:174, WRF Registry r-flagged"),
     }

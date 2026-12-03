@@ -740,7 +740,11 @@ def test_island_smaller_than_a_source_cell_takes_the_fractional_land_state():
     degree cell leaves metgrid with no land donor at all and every land
     target of a domain that RESOLVES the island takes METGRID.TBL
     fill_missing: 0 K skin, 285 K soil, 1.0 soil moisture.  The
-    second-chance pass reads the fraction instead.
+    second-chance pass reads the fraction instead, for the skin. Soil takes
+    no fractional donor (an ECMWF cell at fraction <= 0.5 carries the ocean's
+    soil state: ARCO ERA5 top-layer soil water 0.0000 at the median of every
+    bin up to 0.3); its land targets are named no-source-land and the soil
+    initializer builds the island column.
     """
     import cupy as cp
 
@@ -766,11 +770,11 @@ def test_island_smaller_than_a_source_cell_takes_the_fractional_land_state():
     # surface preprocessor accepts (its 170..400 K guard).
     assert not np.any(got_skin == 0.0)
     assert np.all(got_skin > 170.0) and np.all(got_skin < 400.0)
-    assert np.all(got_st[target_land] > 285.0)
-    assert np.all(got_sm[target_land] > 0.02)
-    # ... and the masked-out side is untouched METGRID.TBL fill_missing.
-    assert np.all(got_st[~target_land] == 285.0)
-    assert np.all(got_sm[~target_land] == 1.0)
+    # Soil: WPS's answer (fill_missing) on every cell, the land targets named
+    # for the island column.
+    np.testing.assert_array_equal(result.soil_no_source_land, target_land)
+    assert np.all(got_st == 285.0)
+    assert np.all(got_sm == 1.0)
 
     # The recovered values are the fractional cells' own land state, read
     # through the unchanged WPS chain.

@@ -74,7 +74,7 @@ extern "C" __global__ void uh_layers_update(
     const float* __restrict__ vort, const long long vstride,
     const float* __restrict__ w, const long long wstride,
     const float* __restrict__ z, const long long zstride,
-    const float* __restrict__ area, float* __restrict__ acc)
+    const float* __restrict__ area, const float* __restrict__ cyc, float* __restrict__ acc)
 {
     const int c = blockDim.x * blockIdx.x + threadIdx.x;
     if (c >= n) return;
@@ -94,7 +94,7 @@ extern "C" __global__ void uh_layers_update(
             s += kite[ix] * vort[(long long)k * vstride + ix / degree];
         }
         const float wm = 0.5f * (w[(long long)k * wstride + c] + w[(long long)(k + 1) * wstride + c]);
-        const float h = fmaxf(wm, 0.0f) * fmaxf(s / a, 0.0f);
+        const float h = fmaxf(wm, 0.0f) * fmaxf(cyc[c] * (s / a), 0.0f);   // cyclonic vorticity, either hemisphere
         #pragma unroll
         for (int b = 0; b < 4; b++) {
             const float zb = fmaxf(zl, bot[b]), zt = fminf(zu, top[b]);
@@ -173,7 +173,7 @@ class UpdraftHelicityLayers:
     def __init__(self, cp: Any, *, cells_on_vertex: np.ndarray, kite_areas_on_vertex: np.ndarray,
                  area_cell: np.ndarray, n_cells: int, n_out: int | None = None,
                  names: tuple[str, ...] = NAMES, vertices_on_cell: np.ndarray | None = None,
-                 n_edges_on_cell: np.ndarray | None = None) -> None:
+                 n_edges_on_cell: np.ndarray | None = None, lat_cell: np.ndarray | None = None) -> None:
         cov = np.asarray(cells_on_vertex)
         kite = np.asarray(kite_areas_on_vertex, dtype=np.float32)
         if cov.ndim != 2 or kite.shape != cov.shape:
@@ -190,6 +190,17 @@ class UpdraftHelicityLayers:
         self.entries = cp.asarray(entries)
         self.kite = cp.asarray(np.ascontiguousarray(kite.ravel()))
         self.area = cp.asarray(np.ascontiguousarray(np.asarray(area_cell, dtype=np.float32)[:self.n]))
+        # The sign that makes a cell's cyclonic vorticity positive: +1 north of the equator, -1 south of it.
+        # THE BREAKAGE THIS PREVENTS (render-anywhere item 14, the Cape, 22 Nov 2026): MPAS's formula floors the
+        # vorticity at zero, so a southern-hemisphere supercell (clockwise, negative vorticity) wrote 0 UH in every
+        # layer and showed nothing on any UH map. North of the equator the factor is exactly 1, so those words are
+        # unchanged bit for bit. Without latitudes (an old caller) every cell keeps the northern sign.
+        sign = np.ones(self.n, dtype=np.float32)
+        if lat_cell is not None:
+            lat = np.asarray(lat_cell, dtype=np.float64).reshape(-1)[:self.n]
+            sign[:lat.size] = np.where(lat < 0.0, np.float32(-1.0), np.float32(1.0))
+        self.cyclonic = cp.asarray(sign)
+        self.hemisphere_signed = lat_cell is not None
         self.acc = cp.zeros((len(BANDS), self.n_out), dtype=cp.float32)
         self._kernel = cp.RawKernel(_SOURCE, "uh_layers_update")
         self._zgrid = None
@@ -244,7 +255,7 @@ class UpdraftHelicityLayers:
             np.int32(self.n), np.int32(nl), np.int32(self.degree),
             self.offsets, self.entries, self.kite,
             vort, np.int64(vort.shape[1]), w, np.int64(w.shape[1]), z, np.int64(z.shape[1]),
-            self.area, self.acc))
+            self.area, self.cyclonic, self.acc))
         self.updates += 1
 
     def take(self) -> dict[str, np.ndarray]:
@@ -268,7 +279,9 @@ class UpdraftHelicityLayers:
 
     def receipt(self) -> dict[str, Any]:
         return {"fields": list(self.names), "updates": self.updates, "frames": self.frames,
-                "cells": self.n, "kernel": "uh_layers_update, one launch per step", "error": self.error}
+                "cells": self.n, "kernel": "uh_layers_update, one launch per step", "error": self.error,
+                "sign": "cyclonic (vorticity times the sign of latitude)" if self.hemisphere_signed
+                        else "northern (no latitudes given)"}
 
 
 def _zero_based(index: np.ndarray, limit: int) -> np.ndarray:
@@ -321,8 +334,12 @@ def _attach_mpas(diagnostics: Any, output: Any, *, halo: Any = None) -> dict[str
     cov = cp.asnumpy(mesh["cellsOnVertex"]).T.astype(np.int64) - 1
     kite = cp.asnumpy(mesh["kiteAreasOnVertex"]).T
     area = cp.asnumpy(mesh["areaCell"]).reshape(-1)[:n_solve]
+    try:
+        lat = cp.asnumpy(mesh["latCell"]).reshape(-1)[:n_solve]
+    except (KeyError, TypeError, AttributeError):
+        lat = None
     layers = UpdraftHelicityLayers(cp, cells_on_vertex=cov, kite_areas_on_vertex=kite, area_cell=area,
-                                   n_cells=n_solve, n_out=n_cells, names=names)
+                                   n_cells=n_solve, n_out=n_cells, names=names, lat_cell=lat)
     original = diagnostics._update_convective
 
     def update_convective_and_layers():
@@ -353,6 +370,19 @@ def _attach_mpas(diagnostics: Any, output: Any, *, halo: Any = None) -> dict[str
     return {"enabled": True, **layers.receipt()}
 
 
+def _host_lat(mesh: Any) -> np.ndarray | None:
+    value = _mesh_member(mesh, "latCell")
+    if value is None:
+        return None
+    try:
+        import cupy as cp
+        if isinstance(value, cp.ndarray):
+            return cp.asnumpy(value)
+    except ImportError:
+        pass
+    return np.asarray(value)
+
+
 def _mesh_member(mesh: Any, name: str) -> Any:
     arrays = getattr(mesh, "arrays", None)
     if isinstance(arrays, Mapping) and name in arrays:
@@ -380,7 +410,8 @@ def for_arwen(cp: Any, mesh: Any, *, n_cells: int, n_out: int | None = None) -> 
         return UpdraftHelicityLayers(cp, cells_on_vertex=cov,
                                      kite_areas_on_vertex=np.asarray(_mesh_member(mesh, "kiteAreasOnVertex")),
                                      area_cell=np.asarray(_mesh_member(mesh, "areaCell")), n_cells=n_cells,
-                                     n_out=n_out, names=names, vertices_on_cell=voc, n_edges_on_cell=count)
+                                     n_out=n_out, names=names, vertices_on_cell=voc, n_edges_on_cell=count,
+                                     lat_cell=_host_lat(mesh))
     except Exception as error:  # noqa: BLE001 -- an optional diagnostic never stops the forecast
         print(f"uh_layers: not armed ({type(error).__name__}: {error}); the forecast goes on without the UH layers",
               file=sys.stderr, flush=True)

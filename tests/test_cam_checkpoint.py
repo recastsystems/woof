@@ -46,7 +46,10 @@ def test_checkpoint_rejects_state_for_an_absent_component():
 
 
 def test_member_namespace_accepts_only_validated_radiation_payload():
-    source=live();driver=SimpleNamespace(radiation_callable=source)
+    # Every PhysicsDriver allocates pbl_tendencies at construction; the member
+    # validator reads its held tracer bank (ed51439d8a), empty here.
+    source=live();driver=SimpleNamespace(radiation_callable=source,
+                                         pbl_tendencies=SimpleNamespace(extra_scalars={}))
     state=SimpleNamespace(p=np.empty((48,1,2),np.float32))
     payload=restart._radiation_owned_manifest(driver)
     restart._validate_member_namespaces(payload,state,driver,'owned.npz',restart.RESTART_FORMAT_VERSION)

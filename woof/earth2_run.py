@@ -103,7 +103,11 @@ def model_declaration(name: str | None) -> tuple[str, dict]:
 
 
 def resolve_model(name: str | None) -> tuple[str, dict]:
-    model_id, row = model_declaration(name)
+    return _admitted_model(*model_declaration(name))
+
+
+def _admitted_model(model_id: str, row: dict) -> tuple[str, dict]:
+    """One declared model row, through the licence and runtime gates."""
     from woof.earth2_licensing import require_licence
     require_licence(model_id, row)
     if not row.get("profile"):
@@ -741,7 +745,16 @@ def validate_member(source, member):
         return [validate_noise(member)]
     members = members_from_flag(member)
     if source != "earth2":
-        _, row = resolve_model(source)
+        # The row the registry materialized from its own model table: a
+        # family row whose table is not this module's packaged one was
+        # refused as "choose a model row" (tests/test_ensemble_family_
+        # sources.py).  Packaged rows carry the same dict either way.
+        from woof.source_adapters import get_source_adapter
+        adapter = get_source_adapter(source)
+        if adapter.model_key is not None and adapter.model_row is not None:
+            _, row = _admitted_model(adapter.model_key, adapter.model_row)
+        else:
+            _, row = resolve_model(source)
         if len(members) > 1 and not row.get("stochastic", row.get("ensemble", row.get("members", {}).get("kind") in ("native_noise", "native_ensemble", "perturbation"))):
             raise ValueError("the selected row declares no stochastic ensemble")
     return members

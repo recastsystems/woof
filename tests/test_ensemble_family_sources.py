@@ -58,8 +58,11 @@ def test_cli_choices_follow_registry_and_aliases(capsys):
 def test_parameterized_route_is_generic_table_data(tmp_path, monkeypatch):
     from woof import source_adapters as registry
     table = tmp_path / 'models.json'
+    # A complete row: its weights' licence class is part of the row the
+    # acquisition owner admits (woof.earth2_licensing.require_licence).
     table.write_text(json.dumps({'models': {'example': {
         'aliases': ['other'], 'profile': 'earth2-pl13-q-netcdf-v1', 'step_hours': 3,
+        'licence_class': 'permissive',
     }}}))
     row = replace(get_source_adapter('earth2'), source_id='synthetic', aliases=(), model_table=str(table))
     monkeypatch.setattr(registry, '_ADAPTERS', (*registry.source_adapters(), row))
@@ -163,8 +166,10 @@ def test_owner_receives_parameterized_family_and_global_seed_context(monkeypatch
         return [None]  # a deterministic test owner; production owner owns noise grammar
     monkeypatch.setattr(w, 'selection_owner', lambda adapter: SimpleNamespace(ensemble_members=members))
     w.source_population('earth2-fcn3', START, members=18, base_seed=333, index_offset=18)
+    # The owner also hears the cycle it is asked about (c9418f89a4: ERA5's
+    # owner selects hourly analyses by it).
     assert seen == [{'provider': None, 'source': 'earth2-fcn3', 'members': 18,
-                     'base_seed': 333, 'index_offset': 18}]
+                     'base_seed': 333, 'index_offset': 18, 'cycle': START}]
 
 
 def _config(tmp_path, sources):

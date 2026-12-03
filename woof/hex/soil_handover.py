@@ -35,6 +35,11 @@ def node_bounds(depths):
     return np.r_[0., .5*(z[:-1]+z[1:]), z[-1]]
 
 
+#: Below this a soil value is the WPS missing value (-1e30): the export found no land donor for that node (open water
+#: beyond its soil reach). The RRFS packaged road writes it at every node of such a water column.
+WPS_MISSING_BELOW = -1.0e20
+
+
 def remap_column(temperature, moisture, source_depths, source_bounds,
                  target_depths=RUC_DEPTHS_M):
     """Level-major columns; identity when depths AND support match.
@@ -46,6 +51,13 @@ def remap_column(temperature, moisture, source_depths, source_bounds,
     inventory convention introduces no unobserved deep water. The same scaling
     applies if a target is shallower. Zero-water columns remain zero. No floor
     or clipping is applied here. The receipt reports the scaling range.
+
+    A column missing (the WPS -1e30) at every node of both fields is open water the source gave no soil for: it is
+    handed over missing, as the four-layer road hands it, and the worker's land mask never reads it. A column missing
+    at some nodes, or in one field only, is still refused. THE BREAKAGE THIS PREVENTS (hex start sweep, 25 Nov 2026):
+    every hrrrv5 zoom globe from RRFS (the rrfs-gfs blend, whose RRFS cut carries the nine RUC nodes) stopped at
+    "soil handover: nonpositive soil temperature or negative soil water" on the -1e30 of 328,975 water nodes (oceans
+    and the Great Lakes), whatever the cycle; a region from RRFS with nine nodes stops the same way.
     """
     t, q = np.asarray(temperature), np.asarray(moisture)
     z, b, target = (np.asarray(x, dtype=np.float64) for x in
@@ -58,13 +70,24 @@ def remap_column(temperature, moisture, source_depths, source_bounds,
         raise ValueError("invalid soil source depths/control volumes")
     if t.shape != q.shape or t.shape[0] != len(z) or not np.isfinite(t).all() or not np.isfinite(q).all():
         raise ValueError("soil fields and depths disagree or contain missing values")
-    if np.any(t <= 0) or np.any(q < 0):
+    missing_t, missing_q = t < WPS_MISSING_BELOW, q < WPS_MISSING_BELOW
+    open_water = missing_t.all(axis=0) & missing_q.all(axis=0)
+    if np.any((missing_t.any(axis=0) | missing_q.any(axis=0)) & ~open_water):
+        raise ValueError("soil column partly missing: a node, or one of temperature and water, has no value")
+    if np.any(t[:, ~open_water] <= 0) or np.any(q[:, ~open_water] < 0):
         raise ValueError("nonpositive soil temperature or negative soil water")
+    missing_columns = int(np.count_nonzero(open_water))
+    if missing_columns:
+        # Remap with a neutral column in their place, then hand them back missing.
+        t, q = np.where(open_water, 1., t), np.where(open_water, 0., q)
     common = dict(source_depths_m=z.tolist(), source_bounds_m=b.tolist(),
                   target_depths_m=target.tolist(), target_bounds_m=tb.tolist())
     if np.array_equal(z, target) and np.array_equal(b, tb):
-        return t.copy(), q.copy(), dict(path="native-nodes", **common,
-                                       max_water_error_m=0., column_scale_range=[1., 1.])
+        out_t, out_q = t.copy(), q.copy()
+        if missing_columns:
+            out_t[:, open_water], out_q[:, open_water] = np.asarray(temperature)[:, open_water], np.asarray(moisture)[:, open_water]
+        return out_t, out_q, dict(path="native-nodes", **common, missing_columns=missing_columns,
+                                  max_water_error_m=0., column_scale_range=[1., 1.])
     tf, qf = t.reshape(len(z), -1).astype(np.float64), q.reshape(len(z), -1).astype(np.float64)
     hi = np.clip(np.searchsorted(z, target, side="right"), 1, len(z)-1)
     a = np.clip((target-z[hi-1])/(z[hi]-z[hi-1]), 0., 1.)
@@ -81,8 +104,11 @@ def remap_column(temperature, moisture, source_depths, source_bounds,
     oq *= scale
     error = float(np.max(np.abs(np.diff(tb) @ oq-water)))
     shape = (len(target),)+t.shape[1:]
-    return ot.reshape(shape), oq.reshape(shape), dict(
-        path="conservative-depth-remap", **common, max_water_error_m=error,
+    ot, oq = ot.reshape(shape), oq.reshape(shape)
+    if missing_columns:
+        ot[:, open_water], oq[:, open_water] = -1.0e30, -1.0e30
+    return ot, oq, dict(
+        path="conservative-depth-remap", **common, missing_columns=missing_columns, max_water_error_m=error,
         column_scale_range=[float(scale.min()), float(scale.max())],
         temperature_rule="linear in depth; constant ends",
         water_rule="control-volume overlaps; constant deep extension; column inventory rescale")
@@ -219,9 +245,11 @@ def prepare_soil_met(source, destination, *, target_depths=RUC_DEPTHS_M):
             out.write(_encoded_field(source, selected[names[0][1]], q[k], mn, endian, encoding))
     receipt["rewritten"] = True
     receipt["normalized_met"] = str(destination)
+    land = (q > WPS_MISSING_BELOW).any(axis=0).reshape(-1)   # water columns stay missing and hold no water
     receipt["max_water_error_after_float32_m"] = float(np.max(np.abs(
-        np.diff(node_bounds(target_depths)) @ q.astype(np.float32).reshape(9, -1)
-        - np.diff(bounds) @ np.stack([selected[b].values for _, b in names]).reshape(len(z), -1))))
+        np.diff(node_bounds(target_depths)) @ q.astype(np.float32).reshape(9, -1)[:, land]
+        - np.diff(bounds) @ np.stack([selected[b].values for _, b in names]).reshape(len(z), -1)[:, land]),
+        initial=0.))
     return destination, 9, receipt
 
 

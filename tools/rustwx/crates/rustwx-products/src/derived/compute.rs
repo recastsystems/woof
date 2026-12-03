@@ -339,7 +339,7 @@ where
     // other. Each kernel is rayon-parallel inside, and both sides share the
     // one global pool, so the light kernels fill scheduling gaps instead of
     // serializing behind the parcel physics. Outputs are identical to the
-    // former sequential order, only the wall-clock interleaving changes.
+    // former sequential order — only the wall-clock interleaving changes.
     let (parcels, independent) = rayon::join(
         || -> Result<ParcelOutputs, TaskError> {
             if requirements.sb && requirements.ml && requirements.mu {
@@ -459,7 +459,7 @@ where
     )
 }
 
-/// Fold the kernel outputs into [`DerivedComputedFields`]: the composites
+/// Fold the kernel outputs into [`DerivedComputedFields`] — the composites
 /// (which borrow parcel + wind locals) first, then the moves and unit
 /// conversions. Shared verbatim by the generic single-join path and the
 /// store lane's phased path so the two cannot drift.
@@ -517,7 +517,7 @@ where
     let srh_01km_m2s2 = independent.srh_01km_m2s2;
     let srh_03km_m2s2 = independent.srh_03km_m2s2;
 
-    // Composites first: they borrow the parcel and wind locals. The
+    // Composites first — they borrow the parcel and wind locals. The
     // locals then MOVE into `computed` below; the historical order cloned
     // ~150 MB of grids it was about to move anyway. Same kernels, same
     // call order, same values.
@@ -559,16 +559,17 @@ where
     // the kt conversions apply the same per-element scale as before).
     if let Some(sb) = sb {
         computed.sbcape_jkg = Some(sb.cape_jkg);
-        computed.sbcin_jkg = Some(sb.cin_jkg);
+        // CIN is missing where the parcel has no LFC (rustwx_calc::cin_plane).
+        computed.sbcin_jkg = Some(rustwx_calc::cin_plane(&sb.cin_jkg, &sb.lfc_m));
         computed.sblcl_m = Some(sb.lcl_m);
     }
     if let Some(ml) = ml {
         computed.mlcape_jkg = Some(ml.cape_jkg);
-        computed.mlcin_jkg = Some(ml.cin_jkg);
+        computed.mlcin_jkg = Some(rustwx_calc::cin_plane(&ml.cin_jkg, &ml.lfc_m));
     }
     if let Some(mu) = mu {
         computed.mucape_jkg = Some(mu.cape_jkg);
-        computed.mucin_jkg = Some(mu.cin_jkg);
+        computed.mucin_jkg = Some(rustwx_calc::cin_plane(&mu.cin_jkg, &mu.lfc_m));
     }
     if let Some(values) = shear_01km_ms {
         computed.shear_01km_kt = Some(
@@ -604,11 +605,11 @@ pub(super) struct TakenWindVolumes {
 /// `pressure` and hands them in OWNED; every wind-consuming kernel (the
 /// 0-1/0-6 km shears, the 0-1/0-3 km SRHs, and the 700/850 mb temperature
 /// advections) runs FIRST, then the wind volumes either leave RAM
-/// (`keep_winds = false`, the no-heavy ingest, where nothing downstream
+/// (`keep_winds = false` — the no-heavy ingest, where nothing downstream
 /// reads them; ~1.13 GB off the long parcel window) or come back to the
-/// caller (`keep_winds = true`, the heavy stage still needs them). The
+/// caller (`keep_winds = true` — the heavy stage still needs them). The
 /// remaining kernels then run under the exact `rayon::join` fork of the
-/// generic path, with empty wind slices in `EcapeVolumeInputs`: the
+/// generic path, with empty wind slices in `EcapeVolumeInputs` — the
 /// kernels dispatched there are purely thermodynamic and validate winds
 /// as present-or-absent (see rustwx-calc), so outputs are bit-identical;
 /// `derived::store` pins that equivalence with a synthetic-hour test.

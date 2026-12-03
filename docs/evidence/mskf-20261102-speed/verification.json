@@ -127,7 +127,7 @@
     "original_packets_sha256_identical": true,
     "scope": "128 real native columns, 49 levels, no precipitating columns; 192 nonzero thermal-tendency words",
     "receipt": "evidence/spd-cu11-mskf/replay-strict.json",
-    "archive": "~/weather/data/datasets/paper/wrf-ports/spd-cu11-mskf/cu11-aercu0-step241/MANIFEST.md"
+    "archive": "datasets/paper/wrf-ports/spd-cu11-mskf/cu11-aercu0-step241/MANIFEST.md"
   },
   "forecast": {
     "status": "PASS",

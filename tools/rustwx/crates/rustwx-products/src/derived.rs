@@ -3512,13 +3512,14 @@ pub(crate) struct DerivedLaneStyle {
     pub render_density: rustwx_render::RenderDensity,
     pub legend: rustwx_render::LegendControls,
     pub title: String,
+    pub empty_note: Option<String>,
 }
 
 /// Resolve the production render styling for one derived/heavy store slug
 /// by building a REAL render request over a tiny probe grid through the
-/// exact builders the render lanes run, non-heavy recipes through
+/// exact builders the render lanes run — non-heavy recipes through
 /// [`build_render_artifact_with_contour_mode`] (raster mode, the default),
-/// heavy recipes through [`build_weather_map_request`], and reading the
+/// heavy recipes through [`build_weather_map_request`] — and reading the
 /// styling off the request. Identity with the plot output is therefore by
 /// construction, not by a hand-maintained scale table.
 pub(crate) fn derived_store_variable_style(
@@ -3560,6 +3561,7 @@ pub(crate) fn derived_store_variable_style(
             render_density: request.render_density,
             legend: request.legend,
             title: recipe.title().to_string(),
+            empty_note: request.empty_note,
         });
     }
 
@@ -3592,6 +3594,7 @@ pub(crate) fn derived_store_variable_style(
         render_density: artifact.request.render_density,
         legend: artifact.request.legend,
         title: recipe.title().to_string(),
+        empty_note: artifact.request.empty_note,
     })
 }
 

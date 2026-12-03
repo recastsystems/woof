@@ -157,6 +157,17 @@ def resolve_start_hour(start_hour, *, source: str, moment: datetime,
             "forecast leads (its registry row declares max_forecast_hour = 0), "
             "so every time in it is an analysis at its own valid time and there "
             "is no lead to begin at; name the time you want with --cycle")
+    if start_hour == 0:
+        # A route that publishes no f000 (the GEFSv12 reforecast,
+        # first_lead = 3) opens at its first published lead, as a bare
+        # [fetch] table of it does (woof.fetch.validate_fetch_hints); the
+        # plan states the lead it begins at.  Asking f000 refused every
+        # setup of such a source, with a remedy naming flags this door
+        # does not take.
+        from woof.fetch_routes import route_for, route_ids
+
+        if adapter.source_id in route_ids():
+            start_hour = route_for(adapter.source_id).first_lead
     horizon = forecast_horizon(adapter.source_id, moment)
     if horizon is not None and start_hour + hours > horizon:
         # The lead AND the window, against the horizon this cycle declares:

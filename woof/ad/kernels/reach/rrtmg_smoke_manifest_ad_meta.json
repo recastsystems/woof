@@ -1,0 +1,19 @@
+{
+  "source": "gpuwm/core/kernels/rrtmg_smoke_manifest.cu",
+  "source_sha256": "9e8ea5fb2e2c9ae01c82fd4f9ad98d47ca9b0589c3567a03e217f4a942c13396",
+  "scalar_type": "float",
+  "kernels": [
+    {
+      "name": "rrtmg_smoke_time_blend",
+      "tl_name": "rrtmg_smoke_time_blend_tl",
+      "ad_name": "rrtmg_smoke_time_blend_ad",
+      "args": [
+        {"name": "count", "type": "long", "role": "passive_scalar"},
+        {"name": "fraction", "type": "float", "role": "passive_scalar"},
+        {"name": "left", "type": "float", "role": "in", "array_id": 0},
+        {"name": "right", "type": "float", "role": "in", "array_id": 1},
+        {"name": "output", "type": "float", "role": "out"}
+      ]
+    }
+  ]
+}

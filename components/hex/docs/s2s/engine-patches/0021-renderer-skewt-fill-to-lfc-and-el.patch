@@ -1,0 +1,236 @@
+diff --git a/tools/rustwx/vendor/sharppyrs/src/skewt.rs b/tools/rustwx/vendor/sharppyrs/src/skewt.rs
+index 80dbe1de..c5dc541e 100644
+--- a/tools/rustwx/vendor/sharppyrs/src/skewt.rs
++++ b/tools/rustwx/vendor/sharppyrs/src/skewt.rs
+@@ -1192,6 +1192,10 @@ impl SkewT<'_> {
+             }
+         };
+ 
++        // The fill is bounded by the parcel's own LFC and EL (the dominant buoyant layer's, as its table numbers
++        // are): CIN from the start to the LFC, CAPE from the LFC to the EL, nothing above the EL and nothing at all
++        // for a parcel with no LFC. Breakpoints at the LFC and EL keep the fill's edges on them.
++        let (p_p, p_tv) = with_breaks(&p_p, &p_tv, &[pcl.lfcpres, pcl.elpres]);
+         let n = p_p.len();
+         let mut env_on_parcel = vec![f64::NAN; n];
+         for k in 0..n {
+@@ -1201,48 +1205,25 @@ impl SkewT<'_> {
+             let poly: Vec<Pos2> = pts.iter().map(|(x, y)| g.pt(*x, *y)).collect();
+             fp.add(Shape::convex_polygon(poly, color, Stroke::NONE));
+         };
+-        for k in 0..n - 1 {
+-            if !env_on_parcel[k].is_finite() || !env_on_parcel[k + 1].is_finite() {
+-                continue;
+-            }
+-            let d0 = p_tv[k] - env_on_parcel[k];
+-            let d1 = p_tv[k + 1] - env_on_parcel[k + 1];
+-            if d0 == 0.0 && d1 == 0.0 {
+-                continue;
+-            }
++        for piece in buoyancy_fill_plan(&p_p, &p_tv, &env_on_parcel, pcl.lfcpres, pcl.elpres) {
++            let k = piece.k;
+             let y0 = g.pres_to_pix(p_p[k]);
+             let y1 = g.pres_to_pix(p_p[k + 1]);
+             let xp0 = g.tmpc_to_pix(p_tv[k], p_p[k]);
+             let xp1 = g.tmpc_to_pix(p_tv[k + 1], p_p[k + 1]);
+             let xe0 = g.tmpc_to_pix(env_on_parcel[k], p_p[k]);
+             let xe1 = g.tmpc_to_pix(env_on_parcel[k + 1], p_p[k + 1]);
+-            if d0 * d1 >= 0.0 {
+-                let color = if d0 + d1 > 0.0 {
+-                    st.cape_fill_color
+-                } else {
+-                    st.cin_fill_color
+-                };
+-                fill(&[(xp0, y0), (xp1, y1), (xe1, y1), (xe0, y0)], color);
+-            } else {
+-                let f = d0 / (d0 - d1);
+-                let ym = y0 + f * (y1 - y0);
+-                let xm = xp0 + f * (xp1 - xp0);
+-                fill(
+-                    &[(xp0, y0), (xm, ym), (xe0, y0)],
+-                    if d0 > 0.0 {
+-                        st.cape_fill_color
+-                    } else {
+-                        st.cin_fill_color
+-                    },
+-                );
+-                fill(
+-                    &[(xm, ym), (xp1, y1), (xe1, y1)],
+-                    if d1 > 0.0 {
+-                        st.cape_fill_color
+-                    } else {
+-                        st.cin_fill_color
+-                    },
+-                );
++            let color = if piece.cape { st.cape_fill_color } else { st.cin_fill_color };
++            match piece.part {
++                FillPart::Whole => fill(&[(xp0, y0), (xp1, y1), (xe1, y1), (xe0, y0)], color),
++                FillPart::Lower(f) => {
++                    let (ym, xm) = (y0 + f * (y1 - y0), xp0 + f * (xp1 - xp0));
++                    fill(&[(xp0, y0), (xm, ym), (xe0, y0)], color)
++                }
++                FillPart::Upper(f) => {
++                    let (ym, xm) = (y0 + f * (y1 - y0), xp0 + f * (xp1 - xp0));
++                    fill(&[(xm, ym), (xp1, y1), (xe1, y1)], color)
++                }
+             }
+         }
+     }
+@@ -1450,3 +1431,158 @@ mod surface_window_tests {
+         assert_eq!((low.pmax, low.pmin, low.bltmpc, low.brtmpc), (standard.pmax, standard.pmin, standard.bltmpc, standard.brtmpc));
+     }
+ }
++
++
++/// Which part of a parcel-trace segment a buoyancy fill covers.
++#[derive(Debug, Clone, Copy, PartialEq)]
++pub(crate) enum FillPart {
++    Whole,
++    /// From the segment's lower end to the crossing at this fraction.
++    Lower(f64),
++    /// From the crossing at this fraction to the segment's upper end.
++    Upper(f64),
++}
++
++/// One filled piece of the trace: segment `k` (from `p[k]` up to `p[k + 1]`), its part, CAPE (true) or CIN.
++#[derive(Debug, Clone, Copy, PartialEq)]
++pub(crate) struct FillPiece {
++    pub k: usize,
++    pub part: FillPart,
++    pub cape: bool,
++}
++
++/// The trace with points added at each finite pressure of `at` that falls inside a segment (the parcel's virtual
++/// temperature interpolated in log pressure), so a fill can stop exactly there.
++pub(crate) fn with_breaks(p: &[f64], tv: &[f64], at: &[f64]) -> (Vec<f64>, Vec<f64>) {
++    let mut op = Vec::with_capacity(p.len() + at.len());
++    let mut ot = Vec::with_capacity(p.len() + at.len());
++    for k in 0..p.len() {
++        op.push(p[k]);
++        ot.push(tv[k]);
++        if k + 1 < p.len() {
++            let (a, b) = (p[k], p[k + 1]);
++            let mut inside: Vec<f64> = at.iter().copied().filter(|&x| x.is_finite() && x < a.max(b) && x > a.min(b)).collect();
++            inside.sort_by(|x, y| if a > b { y.total_cmp(x) } else { x.total_cmp(y) });
++            for x in inside {
++                let f = (x.ln() - a.ln()) / (b.ln() - a.ln());
++                op.push(x);
++                ot.push(tv[k] + f * (tv[k + 1] - tv[k]));
++            }
++        }
++    }
++    (op, ot)
++}
++
++/// The pieces of a buoyancy fill (pressures `p` falling up the trace, parcel `tv` and environment `env` on them):
++/// negative area only below the LFC (CIN, the table's definition), positive area only from the LFC to the EL (CAPE),
++/// nothing above the EL, and nothing for a parcel with no LFC. SHARPpy's fill shades the whole trace: it shaded
++/// every stable layer to 100 hPa as "CIN" under a table reading CIN "--".
++pub(crate) fn buoyancy_fill_plan(p: &[f64], tv: &[f64], env: &[f64], lfc: f64, el: f64) -> Vec<FillPiece> {
++    let mut out = Vec::new();
++    if !lfc.is_finite() || p.len() < 2 {
++        return out;
++    }
++    // CAPE (Some(true)), CIN (Some(false)) or nothing (None) allowed over a segment, by its middle pressure.
++    let allowed = |a: f64, b: f64| -> Option<bool> {
++        let mid = 0.5 * (a + b);
++        if mid > lfc {
++            Some(false)
++        } else if !el.is_finite() || mid >= el {
++            Some(true)
++        } else {
++            None
++        }
++    };
++    for k in 0..p.len() - 1 {
++        if !env[k].is_finite() || !env[k + 1].is_finite() {
++            continue;
++        }
++        let Some(want_cape) = allowed(p[k], p[k + 1]) else { continue };
++        let d0 = tv[k] - env[k];
++        let d1 = tv[k + 1] - env[k + 1];
++        if d0 == 0.0 && d1 == 0.0 {
++            continue;
++        }
++        if d0 * d1 >= 0.0 {
++            let cape = d0 + d1 > 0.0;
++            if cape == want_cape {
++                out.push(FillPiece { k, part: FillPart::Whole, cape });
++            }
++        } else {
++            let f = d0 / (d0 - d1);
++            if (d0 > 0.0) == want_cape {
++                out.push(FillPiece { k, part: FillPart::Lower(f), cape: d0 > 0.0 });
++            }
++            if (d1 > 0.0) == want_cape {
++                out.push(FillPiece { k, part: FillPart::Upper(f), cape: d1 > 0.0 });
++            }
++        }
++    }
++    out
++}
++
++#[cfg(test)]
++mod fill_tests {
++    use super::*;
++
++    fn env_at(x: f64) -> f64 {
++        20.0 - (1000.0 - x) * 0.09
++    }
++
++    fn trace() -> (Vec<f64>, Vec<f64>) {
++        // A parcel colder than its environment to 800 hPa, warmer from 800 to 300, colder above.
++        let p: Vec<f64> = (0..=18).map(|k| 1000.0 - 50.0 * k as f64).collect();
++        let tv: Vec<f64> = p
++            .iter()
++            .map(|&x| {
++                let e = env_at(x);
++                if x > 800.0 {
++                    e - 2.0
++                } else if x > 300.0 {
++                    e + 3.0
++                } else {
++                    e - 4.0
++                }
++            })
++            .collect();
++        (p, tv)
++    }
++
++    /// A parcel with no LFC has no fill (before, the whole negative trace up to 100 hPa was shaded as CIN).
++    #[test]
++    fn no_lfc_no_fill() {
++        let (p, tv) = trace();
++        let env: Vec<f64> = p.iter().map(|&x| env_at(x)).collect();
++        assert!(buoyancy_fill_plan(&p, &tv, &env, f64::NAN, f64::NAN).is_empty());
++    }
++
++    /// CIN only under the LFC, CAPE only from the LFC to the EL, nothing above the EL.
++    #[test]
++    fn fill_stays_between_start_lfc_and_el() {
++        let (p, tv) = trace();
++        let (lfc, el) = (825.0, 325.0);
++        let (p, tv) = with_breaks(&p, &tv, &[lfc, el]);
++        let env: Vec<f64> = p.iter().map(|&x| env_at(x)).collect();
++        let plan = buoyancy_fill_plan(&p, &tv, &env, lfc, el);
++        assert!(plan.iter().any(|x| x.cape) && plan.iter().any(|x| !x.cape));
++        for piece in &plan {
++            let mid = 0.5 * (p[piece.k] + p[piece.k + 1]);
++            if piece.cape {
++                assert!(mid <= lfc && mid >= el, "CAPE at {mid}");
++            } else {
++                assert!(mid > lfc, "CIN at {mid}");
++            }
++        }
++        // The stable air above the EL (325 to 100 hPa) is not shaded.
++        assert!(plan.iter().all(|x| 0.5 * (p[x.k] + p[x.k + 1]) >= el));
++    }
++
++    #[test]
++    fn breaks_land_on_the_lfc_and_el() {
++        let p = vec![1000.0, 900.0, 700.0];
++        let tv = vec![20.0, 15.0, 5.0];
++        let (bp, bt) = with_breaks(&p, &tv, &[850.0, 750.0, f64::NAN]);
++        assert_eq!(bp, vec![1000.0, 900.0, 850.0, 750.0, 700.0]);
++        assert!(bt[2] < 15.0 && bt[2] > 5.0 && bt[3] < bt[2]);
++    }
++}

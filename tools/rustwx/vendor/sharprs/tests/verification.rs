@@ -7,12 +7,12 @@
 //!
 //! **Sounding inventory:**
 //!
-//! 1. **Classic supercell**: high CAPE, strong deep-layer shear, backed
+//! 1. **Classic supercell** — high CAPE, strong deep-layer shear, backed
 //!    surface winds veering with height (Great Plains-style).
-//! 2. **Weak / null case**: stable atmosphere, no CAPE, weak winds.
-//! 3. **Elevated convection**: surface inversion with elevated instability.
-//! 4. **Tropical**: high moisture, moderate CAPE, weak shear.
-//! 5. **Fire weather**: hot, dry, windy, low RH.
+//! 2. **Weak / null case** — stable atmosphere, no CAPE, weak winds.
+//! 3. **Elevated convection** — surface inversion with elevated instability.
+//! 4. **Tropical** — high moisture, moderate CAPE, weak shear.
+//! 5. **Fire weather** — hot, dry, windy, low RH.
 //!
 //! Each sounding encodes pressure (hPa), height (m MSL), temperature (C),
 //! dewpoint (C), wind direction (deg), and wind speed (kt).

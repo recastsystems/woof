@@ -885,6 +885,7 @@ fn render_style_name(style: RenderStyle) -> &'static str {
         RenderStyle::WeatherVisibility => "weather_visibility",
         RenderStyle::WeatherRadarReflectivity => "weather_radar_reflectivity",
         RenderStyle::WeatherSatellite => "weather_satellite",
+        RenderStyle::WeatherOlr => "weather_olr",
         RenderStyle::WeatherLightning => "weather_lightning",
         RenderStyle::WeatherVorticity => "weather_vorticity",
         RenderStyle::WeatherStp => "weather_stp",

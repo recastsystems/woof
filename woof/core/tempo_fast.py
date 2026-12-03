@@ -151,13 +151,15 @@ __device__ void unpack_impl(T* const* fields, const int* which, int nwhich, int 
                  w.graupel_liquid_equiv_precip, w.frz_rain_precip, w.frozen_fraction,
                  w.max_hail_diameter[1], mh};
   for (int m = 0; m < 8; ++m) sfc[(long long)m * ncol_total + g] = v[m];
-  long long plane = (long long)nz * ncol_total;
-  for (int k = 1; k <= nz; ++k) {
-    long long o = (long long)(k - 1) * ncol_total + g;
-    coldiag[o] = w.refl10cm[k];
-    coldiag[plane + o] = w.re_cloud[k];
-    coldiag[2 * plane + o] = w.re_ice[k];
-    coldiag[3 * plane + o] = w.re_snow[k];
+  if (coldiag != nullptr) {
+    long long plane = (long long)nz * ncol_total;
+    for (int k = 1; k <= nz; ++k) {
+      long long o = (long long)(k - 1) * ncol_total + g;
+      coldiag[o] = w.refl10cm[k];
+      coldiag[plane + o] = w.re_cloud[k];
+      coldiag[2 * plane + o] = w.re_ice[k];
+      coldiag[3 * plane + o] = w.re_snow[k];
+    }
   }
 }
 extern "C" __global__ void tempo_pack_f32(const float* const* f, int nz, int nt, int c0, int n, ColTile* S) { pack_impl<float>(f, nz, nt, c0, n, S); }
@@ -195,6 +197,33 @@ extern "C" __global__ void tempo_unpack_adapter(float* const* f, const int* wh, 
   }
   unpack_impl<float>(f, wh, nw, nz, nt, c0, n, S, W, sfc, cd);
 }
+extern "C" __global__ void tempo_unpack_adapter_direct(float* const* f, const int* wh, int nw,
+        const float* pii, const float* emission, double dt,
+        int nz, int nt, int c0, int n, ColTile* S, const TempoWork* W,
+        double* sfc, float* refl_out, float* effc_out, float* effi_out, float* effs_out) {
+  int c = blockIdx.x * blockDim.x + threadIdx.x;
+  if (c >= n) return;
+  ColTile& s = TEMPO_VIEW(ColTile, &S[c / TEMPO_TILE], c % TEMPO_TILE);
+  // tempo_aerosol_surface_emissions after tempo_run, before float32 storage.
+  if (emission) s.f[13][1] += emission[c0 + c] * (float)dt;
+  for (int k = 1; k <= nz; ++k) {
+    long long o = (long long)(k - 1) * nt + c0 + c;
+    s.f[0][k] /= pii[o];
+    s.f[16][k] *= 1.0e-3f;
+  }
+  unpack_impl<float>(f, wh, nw, nz, nt, c0, n, S, W, sfc, nullptr);
+  if (refl_out || effc_out || effi_out || effs_out) {
+    const TempoWork& w = TEMPO_CVIEW(TempoWork, &W[c / TEMPO_TILE], c % TEMPO_TILE);
+    long long g = (long long)c0 + c;
+    for (int k = 1; k <= nz; ++k) {
+      long long o = (long long)(k - 1) * nt + g;
+      if (refl_out) refl_out[o] = (float)(double)w.refl10cm[k];
+      if (effc_out) effc_out[o] = (float)((double)w.re_cloud[k] * 1.0e6);
+      if (effi_out) effi_out[o] = (float)((double)w.re_ice[k] * 1.0e6);
+      if (effs_out) effs_out[o] = (float)((double)w.re_snow[k] * 1.0e6);
+    }
+  }
+}
 extern "C" __global__ void tempo_adapter_exner(const float* p, float* pii, int n,
                                                float p0, float rcp) {
   int i = blockIdx.x * blockDim.x + threadIdx.x;
@@ -211,10 +240,14 @@ extern "C" __global__ void tempo_columns(const float* blob, TempoCtx C, int ncol
   ColTile& s = TEMPO_VIEW(ColTile, &S[i / TEMPO_TILE], i % TEMPO_TILE);
   TempoWork& W = TEMPO_VIEW(TempoWork, &WT[i / TEMPO_TILE], i % TEMPO_TILE);
   tempo_main_column(P, c, nz, W, TEMPO_COL(s, 4, l), TEMPO_COL(s, 5, l), TEMPO_COL(s, 7, l),
-                    TEMPO_COL(s, 6, l), TEMPO_COL(s, 8, l), TEMPO_COL(s, 9, l), TEMPO_COL(s, 16, l),
-                    TEMPO_COL(s, 10, l), TEMPO_COL(s, 11, l), TEMPO_COL(s, 12, l), TEMPO_COL(s, 15, l),
-                    TEMPO_COL(s, 13, l), TEMPO_COL(s, 14, l), TEMPO_COL(s, 0, l), TEMPO_COL(s, 1, l),
-                    TEMPO_COL(s, 2, l), TEMPO_COL(s, 3, l));
+                    TEMPO_COL(s, 6, l), TEMPO_COL(s, 8, l), TEMPO_COL(s, 9, l),
+                    c.hailaware_flag ? TSP<float>(TEMPO_COL(s, 16, l)) : TSP<float>(nullptr),
+                    TEMPO_COL(s, 10, l), TEMPO_COL(s, 11, l),
+                    c.aerosolaware_flag ? TSP<float>(TEMPO_COL(s, 12, l)) : TSP<float>(nullptr),
+                    c.hailaware_flag ? TSP<float>(TEMPO_COL(s, 15, l)) : TSP<float>(nullptr),
+                    c.aerosolaware_flag ? TSP<float>(TEMPO_COL(s, 13, l)) : TSP<float>(nullptr),
+                    c.aerosolaware_flag ? TSP<float>(TEMPO_COL(s, 14, l)) : TSP<float>(nullptr),
+                    TEMPO_COL(s, 0, l), TEMPO_COL(s, 1, l), TEMPO_COL(s, 2, l), TEMPO_COL(s, 3, l));
   if (qc_bl && fraction_bl)
     tempo_subgrid_cloud_radii(P, c, nz, W, TEMPO_COL(s, 5, l), TEMPO_COL(s, 6, l), TEMPO_COL(s, 7, l),
                              TEMPO_COL(s, 8, l), TEMPO_COL(s, 12, l), TEMPO_COL(s, 2, l),
@@ -248,10 +281,11 @@ extern "C" __global__ void tempo_initial_refl(const float* blob, TempoCtx C,
         nullptr, nullptr, &W.smo2[k], nullptr, nullptr, nullptr, &W.smoz[k]);
     }
   }
-  if (sq > PS(r1) && sn < PS(eps) && sb < PS(eps))
+  if (C.hailaware_flag && sq > PS(r1) && sn < PS(eps) && sb < PS(eps))
     graupel_init(P, nz, W.rho, TEMPO_COL(s, 9, l), TEMPO_COL(s, 15, l), TEMPO_COL(s, 16, l));
-  graupel_check_and_update(P, C, nz, W.rho, W.l_qg, TEMPO_COL(s, 9, l), TEMPO_COL(s, 15, l),
-    TEMPO_COL(s, 16, l), W.rg, W.ng, W.rb, W.idx_bg, W.qgten, W.ngten, W.qbten, W.ilamg, W.mvd_g);
+  graupel_check_and_update(P, C, nz, W.rho, W.l_qg, TEMPO_COL(s, 9, l),
+    C.hailaware_flag ? TSP<float>(TEMPO_COL(s, 15, l)) : TSP<float>(nullptr),
+    C.hailaware_flag ? TSP<float>(TEMPO_COL(s, 16, l)) : TSP<float>(nullptr), W.rg, W.ng, W.rb, W.idx_bg, W.qgten, W.ngten, W.qbten, W.ilamg, W.mvd_g);
   // The initial state carries no split hail: graupel holds it all.
   for (int k = 0; k < TEMPO_NZP; ++k) W.l_qh[k] = false;
   reflectivity_10cm(P, C, nz, C.refl10cm_from_melting_flag, W.temp,
@@ -267,6 +301,132 @@ extern "C" __global__ void tempo_sizes(long long* out) {
   out[2] = sizeof(TempoCtx);
   out[3] = TEMPO_NZ_MAX;
 }
+// Round-3 3-bucket active-column compaction (0 B bit-exact: every column runs
+// the exact same pack/column/unpack arithmetic and writes back to its own global col g).
+extern "C" __global__ void tempo_classify_3bucket(
+    const float* __restrict__ qc, const float* __restrict__ qr,
+    const float* __restrict__ qi, const float* __restrict__ qs,
+    const float* __restrict__ qg, int nz, int ncol,
+    unsigned char* __restrict__ bucket, int* __restrict__ counts) {
+  int c = blockIdx.x * blockDim.x + threadIdx.x;
+  if (c >= ncol) return;
+  bool has_precip = false;
+  bool has_cloud = false;
+  for (int k = 0; k < nz; ++k) {
+    long long o = (long long)k * ncol + c;
+    float r = qr[o], s = qs[o], g = qg[o];
+    if (r > 1.0e-12f || s > 1.0e-12f || g > 1.0e-12f) { has_precip = true; break; }
+    float cl = qc[o], ic = qi[o];
+    if (cl > 1.0e-12f || ic > 1.0e-12f) has_cloud = true;
+  }
+  int b = has_precip ? 0 : (has_cloud ? 1 : 2);
+  bucket[c] = (unsigned char)b;
+  atomicAdd(&counts[b], 1);
+}
+
+extern "C" __global__ void tempo_prefix_3bucket(const int* __restrict__ counts, int* __restrict__ offsets) {
+  if (threadIdx.x == 0 && blockIdx.x == 0) {
+    offsets[0] = 0;
+    offsets[1] = counts[0];
+    offsets[2] = counts[0] + counts[1];
+  }
+}
+
+extern "C" __global__ void tempo_scatter_3bucket(
+    const unsigned char* __restrict__ bucket, int ncol,
+    int* __restrict__ cursors, int* __restrict__ perm) {
+  int c = blockIdx.x * blockDim.x + threadIdx.x;
+  if (c >= ncol) return;
+  int b = (int)bucket[c];
+  int dst = atomicAdd(&cursors[b], 1);
+  perm[dst] = c;
+}
+
+extern "C" __global__ void tempo_pack_adapter_perm(
+    const float* const* fields, const float* pii, const float* emission,
+    double dt, int nz, int nt, int c0, int n, const int* __restrict__ perm, ColTile* S) {
+  int c = blockIdx.x * blockDim.x + threadIdx.x;
+  if (c >= n) return;
+  long long g = (long long)perm[c0 + c];
+  ColTile& s = TEMPO_VIEW(ColTile, &S[c / TEMPO_TILE], c % TEMPO_TILE);
+  for (int j = 0; j < NFLD; ++j) {
+    const float* a = fields[j];
+    s.f[j][0] = 0.0f;
+    for (int k = 1; k <= nz; ++k) s.f[j][k] = a[(long long)(k - 1) * nt + g];
+    for (int k = nz + 1; k < TEMPO_NZP; ++k) s.f[j][k] = 0.0f;
+  }
+  for (int k = 1; k <= nz; ++k) {
+    long long o = (long long)(k - 1) * nt + g;
+    s.f[0][k] *= pii[o];
+    s.f[16][k] *= 1000.0f;
+  }
+  if (emission) s.f[13][1] += emission[g] * (float)dt;
+}
+
+extern "C" __global__ void tempo_columns_perm(
+    const float* blob, TempoCtx C, int ncol, int nz, int first_global_col,
+    const int* __restrict__ perm, ColTile* S, TempoWork* WT,
+    const float* qc_bl, const float* fraction_bl, int nt) {
+  int i = blockIdx.x * blockDim.x + threadIdx.x;
+  if (i >= ncol) return;
+  TempoParams P{reinterpret_cast<const TempoBlob*>(blob)};
+  TempoCtx c = C;
+  ColTile& s = TEMPO_VIEW(ColTile, &S[i / TEMPO_TILE], i % TEMPO_TILE);
+  TempoWork& W = TEMPO_VIEW(TempoWork, &WT[i / TEMPO_TILE], i % TEMPO_TILE);
+  tempo_main_column(P, c, nz, W, TEMPO_COL(s, 4, l), TEMPO_COL(s, 5, l), TEMPO_COL(s, 7, l),
+                    TEMPO_COL(s, 6, l), TEMPO_COL(s, 8, l), TEMPO_COL(s, 9, l),
+                    c.hailaware_flag ? TSP<float>(TEMPO_COL(s, 16, l)) : TSP<float>(nullptr),
+                    TEMPO_COL(s, 10, l), TEMPO_COL(s, 11, l),
+                    c.aerosolaware_flag ? TSP<float>(TEMPO_COL(s, 12, l)) : TSP<float>(nullptr),
+                    c.hailaware_flag ? TSP<float>(TEMPO_COL(s, 15, l)) : TSP<float>(nullptr),
+                    c.aerosolaware_flag ? TSP<float>(TEMPO_COL(s, 13, l)) : TSP<float>(nullptr),
+                    c.aerosolaware_flag ? TSP<float>(TEMPO_COL(s, 14, l)) : TSP<float>(nullptr),
+                    TEMPO_COL(s, 0, l), TEMPO_COL(s, 1, l), TEMPO_COL(s, 2, l), TEMPO_COL(s, 3, l));
+  if (qc_bl && fraction_bl)
+    tempo_subgrid_cloud_radii(P, c, nz, W, TEMPO_COL(s, 5, l), TEMPO_COL(s, 6, l), TEMPO_COL(s, 7, l),
+                             TEMPO_COL(s, 8, l), TEMPO_COL(s, 12, l), TEMPO_COL(s, 2, l),
+                             qc_bl, fraction_bl, nt, perm[first_global_col + i]);
+}
+
+extern "C" __global__ void tempo_unpack_adapter_direct_perm(
+    float* const* fields, const int* which, int nwhich,
+    const float* pii, const float* emission, double dt,
+    int nz, int nt, int c0, int n, const int* __restrict__ perm,
+    ColTile* S, const TempoWork* WT, double* sfc,
+    float* refl_out, float* effc_out, float* effi_out, float* effs_out) {
+  int c = blockIdx.x * blockDim.x + threadIdx.x;
+  if (c >= n) return;
+  long long g = (long long)perm[c0 + c];
+  ColTile& s = TEMPO_VIEW(ColTile, &S[c / TEMPO_TILE], c % TEMPO_TILE);
+  const TempoWork& w = TEMPO_CVIEW(TempoWork, &WT[c / TEMPO_TILE], c % TEMPO_TILE);
+  if (emission) s.f[13][1] += emission[g] * (float)dt;
+  for (int k = 1; k <= nz; ++k) {
+    long long o = (long long)(k - 1) * nt + g;
+    s.f[0][k] /= pii[o];
+    s.f[16][k] *= 1.0e-3f;
+  }
+  for (int m = 0; m < nwhich; ++m) {
+    float* a = fields[m];
+    int j = which[m];
+    for (int k = 1; k <= nz; ++k) a[(long long)(k - 1) * nt + g] = s.f[j][k];
+  }
+  float mh = w.max_hail_diameter[1];
+  for (int k = 2; k <= nz; ++k) mh = w.max_hail_diameter[k] > mh ? w.max_hail_diameter[k] : mh;
+  double v[8] = {w.rain_precip, w.ice_liquid_equiv_precip, w.snow_liquid_equiv_precip,
+                 w.graupel_liquid_equiv_precip, w.frz_rain_precip, w.frozen_fraction,
+                 w.max_hail_diameter[1], mh};
+  for (int m = 0; m < 8; ++m) sfc[(long long)m * nt + g] = v[m];
+  if (refl_out || effc_out || effi_out || effs_out) {
+    for (int k = 1; k <= nz; ++k) {
+      long long o = (long long)(k - 1) * nt + g;
+      if (refl_out) refl_out[o] = (float)(double)w.refl10cm[k];
+      if (effc_out) effc_out[o] = (float)((double)w.re_cloud[k] * 1.0e6);
+      if (effi_out) effi_out[o] = (float)((double)w.re_ice[k] * 1.0e6);
+      if (effs_out) effs_out[o] = (float)((double)w.re_snow[k] * 1.0e6);
+    }
+  }
+}
+
 extern "C" __global__ void tempo_mpas_emission_init(const float* blob,
     const float* nwfa, const double* depth, const double* area, float* emission, int n) {
   int i = blockIdx.x * blockDim.x + threadIdx.x;
@@ -279,10 +439,14 @@ extern "C" __global__ void tempo_mpas_emission_init(const float* blob,
   emission[i] = (float)(e * 0.000196 * (5.0 / dz) * (area[i] / 9.0e6));
 }
 """
-#: Entry points both kernels define (the runtime looks them up by name).
+#: Entry points every TEMPO kernel defines, the mixed column's included (the runtime looks them up by name).
 ENTRY_POINTS = ("tempo_pack_f32", "tempo_pack_f64", "tempo_unpack_f32", "tempo_unpack_f64",
-                "tempo_pack_adapter", "tempo_unpack_adapter", "tempo_adapter_exner", "tempo_columns",
+                "tempo_pack_adapter", "tempo_unpack_adapter",
+                "tempo_adapter_exner", "tempo_columns",
                 "tempo_initial_refl", "tempo_sizes", "tempo_mpas_emission_init")
+#: Entry points this kernel and the binary64 one define and the mixed column does not: the
+#: direct writes of radii and reflectivity (woof.core.tempo never asks the mixed column for them).
+DIRECT_ENTRY_POINTS = ("tempo_unpack_adapter_direct",)
 
 
 _TEND_OLD = """struct TempoTend {
@@ -346,6 +510,28 @@ _ANY_NEW = """TEMPO_HD bool tempo_any(const bool* l, int nz) {
   return a;
 }
 """
+
+# Round-3 0-B dead-store deferral: none of T.* (82 arrays) or W.vt* (11 arrays)
+# are read before `if (!do_micro && !supersaturated) return;`. Moving their
+# zeroing right after that early return saves ~48 KiB of HBM writes per clear column.
+_TEND_ZERO_PRE = """#define TEMPO_TT_ZERO(name) for (int k = 0; k < TEMPO_NZP; ++k) T.name[k] = 0.0;
+  TEMPO_TEND_FIELDS(TEMPO_TT_ZERO)
+#undef TEMPO_TT_ZERO"""
+_VT_ZERO_PRE = """  for (int k = 1; k <= nz1; ++k) {
+    W.vtrr[k] = 0.0; W.vtnr[k] = 0.0; W.vtrs[k] = 0.0; W.vtri[k] = 0.0; W.vtni[k] = 0.0;
+    W.vtrc[k] = 0.0; W.vtnc[k] = 0.0; W.vtrg[k] = 0.0; W.vtng[k] = 0.0; W.vtrh[k] = 0.0;
+  }"""
+_DO_MICRO_GATE = """  if (!do_micro && !supersaturated) return;
+  W.did_micro = 1;"""
+_DO_MICRO_GATE_DEFERRED = """  if (!do_micro && !supersaturated) return;
+  W.did_micro = 1;
+#define TEMPO_TT_ZERO(name) for (int k = 0; k < TEMPO_NZP; ++k) T.name[k] = 0.0;
+  TEMPO_TEND_FIELDS(TEMPO_TT_ZERO)
+#undef TEMPO_TT_ZERO
+  for (int k = 1; k <= nz1; ++k) {
+    W.vtrr[k] = 0.0; W.vtnr[k] = 0.0; W.vtrs[k] = 0.0; W.vtri[k] = 0.0; W.vtni[k] = 0.0;
+    W.vtrc[k] = 0.0; W.vtnc[k] = 0.0; W.vtrg[k] = 0.0; W.vtng[k] = 0.0; W.vtrh[k] = 0.0;
+  }"""
 #: A column-array declaration (parameter or local): ``[const] double|bool|int * name``.
 _POINTER = re.compile(r"\b(const\s+)?(double|bool|int)\s*\*\s*(\w+)")
 
@@ -357,9 +543,17 @@ def _tile_structs(text: str, name: str) -> str:
             raise ValueError("TEMPO fast: TempoTend struct not found once (header drift)")
         text = text.replace(_TEND_OLD, _TEND_NEW)
     if name == "tempo_column.cuh":
+        import os as _os
         if text.count(_ANY_OLD) != 1:
             raise ValueError("TEMPO fast: tempo_any not found once (header drift)")
         text = text.replace(_ANY_OLD, _ANY_NEW)
+        if _os.environ.get("WOOF_TEMPO_DEFER_ZERO", "1").strip() != "0":
+            if (text.count(_TEND_ZERO_PRE) != 1 or text.count(_VT_ZERO_PRE) != 1
+                    or text.count(_DO_MICRO_GATE) != 1):
+                raise ValueError("TEMPO fast: defer-zero anchors drifted in tempo_column.cuh")
+            text = text.replace(_TEND_ZERO_PRE, "// deferred past !do_micro && !supersaturated", 1)
+            text = text.replace(_VT_ZERO_PRE, "// deferred past !do_micro && !supersaturated", 1)
+            text = text.replace(_DO_MICRO_GATE, _DO_MICRO_GATE_DEFERRED, 1)
         if text.count(_WORK_HEAD) != 1 or text.count(_WORK_MEMBERS) != 1:
             raise ValueError("TEMPO fast: TempoWork struct not found once (header drift)")
         a = text.index(_WORK_HEAD)

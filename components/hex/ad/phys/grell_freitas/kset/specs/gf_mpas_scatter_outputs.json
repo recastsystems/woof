@@ -1,0 +1,1899 @@
+{
+ "kernel": "gf_mpas_scatter_outputs",
+ "engine": "hex",
+ "file": "tree/src/hexcore/mpasphys/gf_mpas_v842.py (cuda_source)",
+ "route": "generated: forward _SCHEME_SOURCE re-typed over GF_AF (TL) / GF_AR (taped reverse) by tree/ad/phys/grell_freitas/gen/gen_gf.py",
+ "mode": "exact executed-branch linearisation along the recorded path",
+ "forward_source_sha256": "3a216a4836c44480135e37c30c18929817a142891dbf31e9f510555da9553b52",
+ "upstream_pin_sha256": "b63086afc7f7213d1ec04de13a2b4a77dde718167c22304a030741da05fb5baf",
+ "license_notice": "Apache-2.0 (derivative wrapper); upstream MPAS-Model v8.4.2 physics_wrf/module_cu_gf.mpas.F under the WRF public-domain notice and MPAS-Model (LANS/UCAR) notice (see tree/NOTICE sections 1 and 3).",
+ "precision": "partials and accumulations in binary64 from binary32 primal words, rounded once on store (+0.0)",
+ "primal": "trajectory = pre-launch primal state; entries never write primal words",
+ "tape": null,
+ "args": [
+  {
+   "name": "n",
+   "dtype": "i32",
+   "pointer_depth": 0,
+   "role": "const",
+   "field_id": 0,
+   "shape": "[]",
+   "active": false,
+   "inactive_reason": "launch scalar",
+   "overwrite": "none",
+   "alias_group": null,
+   "weight": "none"
+  },
+  {
+   "name": "nz",
+   "dtype": "i32",
+   "pointer_depth": 0,
+   "role": "const",
+   "field_id": 0,
+   "shape": "[]",
+   "active": false,
+   "inactive_reason": "launch scalar",
+   "overwrite": "none",
+   "alias_group": null,
+   "weight": "none"
+  },
+  {
+   "name": "rthcuten_s",
+   "dtype": "f32",
+   "pointer_depth": 1,
+   "role": "in",
+   "field_id": 1,
+   "shape": "[n*nz]",
+   "active": true,
+   "inactive_reason": null,
+   "overwrite": "none",
+   "alias_group": null,
+   "weight": "none"
+  },
+  {
+   "name": "rthcuten_sk",
+   "dtype": "i64",
+   "pointer_depth": 0,
+   "role": "const",
+   "field_id": 0,
+   "shape": "[]",
+   "active": false,
+   "inactive_reason": "source level stride",
+   "overwrite": "none",
+   "alias_group": null,
+   "weight": "none"
+  },
+  {
+   "name": "rthcuten_sc",
+   "dtype": "i64",
+   "pointer_depth": 0,
+   "role": "const",
+   "field_id": 0,
+   "shape": "[]",
+   "active": false,
+   "inactive_reason": "source column stride",
+   "overwrite": "none",
+   "alias_group": null,
+   "weight": "none"
+  },
+  {
+   "name": "rthcuten_d",
+   "dtype": "f32",
+   "pointer_depth": 1,
+   "role": "out",
+   "field_id": 2,
+   "shape": "[n*nz]",
+   "active": true,
+   "inactive_reason": null,
+   "overwrite": "full",
+   "alias_group": null,
+   "weight": "none"
+  },
+  {
+   "name": "rthcuten_dk",
+   "dtype": "i64",
+   "pointer_depth": 0,
+   "role": "const",
+   "field_id": 0,
+   "shape": "[]",
+   "active": false,
+   "inactive_reason": "dest level stride",
+   "overwrite": "none",
+   "alias_group": null,
+   "weight": "none"
+  },
+  {
+   "name": "rthcuten_dc",
+   "dtype": "i64",
+   "pointer_depth": 0,
+   "role": "const",
+   "field_id": 0,
+   "shape": "[]",
+   "active": false,
+   "inactive_reason": "dest column stride",
+   "overwrite": "none",
+   "alias_group": null,
+   "weight": "none"
+  },
+  {
+   "name": "rqvcuten_s",
+   "dtype": "f32",
+   "pointer_depth": 1,
+   "role": "in",
+   "field_id": 3,
+   "shape": "[n*nz]",
+   "active": true,
+   "inactive_reason": null,
+   "overwrite": "none",
+   "alias_group": null,
+   "weight": "none"
+  },
+  {
+   "name": "rqvcuten_sk",
+   "dtype": "i64",
+   "pointer_depth": 0,
+   "role": "const",
+   "field_id": 0,
+   "shape": "[]",
+   "active": false,
+   "inactive_reason": "source level stride",
+   "overwrite": "none",
+   "alias_group": null,
+   "weight": "none"
+  },
+  {
+   "name": "rqvcuten_sc",
+   "dtype": "i64",
+   "pointer_depth": 0,
+   "role": "const",
+   "field_id": 0,
+   "shape": "[]",
+   "active": false,
+   "inactive_reason": "source column stride",
+   "overwrite": "none",
+   "alias_group": null,
+   "weight": "none"
+  },
+  {
+   "name": "rqvcuten_d",
+   "dtype": "f32",
+   "pointer_depth": 1,
+   "role": "out",
+   "field_id": 4,
+   "shape": "[n*nz]",
+   "active": true,
+   "inactive_reason": null,
+   "overwrite": "full",
+   "alias_group": null,
+   "weight": "none"
+  },
+  {
+   "name": "rqvcuten_dk",
+   "dtype": "i64",
+   "pointer_depth": 0,
+   "role": "const",
+   "field_id": 0,
+   "shape": "[]",
+   "active": false,
+   "inactive_reason": "dest level stride",
+   "overwrite": "none",
+   "alias_group": null,
+   "weight": "none"
+  },
+  {
+   "name": "rqvcuten_dc",
+   "dtype": "i64",
+   "pointer_depth": 0,
+   "role": "const",
+   "field_id": 0,
+   "shape": "[]",
+   "active": false,
+   "inactive_reason": "dest column stride",
+   "overwrite": "none",
+   "alias_group": null,
+   "weight": "none"
+  },
+  {
+   "name": "rqccuten_s",
+   "dtype": "f32",
+   "pointer_depth": 1,
+   "role": "in",
+   "field_id": 5,
+   "shape": "[n*nz]",
+   "active": true,
+   "inactive_reason": null,
+   "overwrite": "none",
+   "alias_group": null,
+   "weight": "none"
+  },
+  {
+   "name": "rqccuten_sk",
+   "dtype": "i64",
+   "pointer_depth": 0,
+   "role": "const",
+   "field_id": 0,
+   "shape": "[]",
+   "active": false,
+   "inactive_reason": "source level stride",
+   "overwrite": "none",
+   "alias_group": null,
+   "weight": "none"
+  },
+  {
+   "name": "rqccuten_sc",
+   "dtype": "i64",
+   "pointer_depth": 0,
+   "role": "const",
+   "field_id": 0,
+   "shape": "[]",
+   "active": false,
+   "inactive_reason": "source column stride",
+   "overwrite": "none",
+   "alias_group": null,
+   "weight": "none"
+  },
+  {
+   "name": "rqccuten_d",
+   "dtype": "f32",
+   "pointer_depth": 1,
+   "role": "out",
+   "field_id": 6,
+   "shape": "[n*nz]",
+   "active": true,
+   "inactive_reason": null,
+   "overwrite": "full",
+   "alias_group": null,
+   "weight": "none"
+  },
+  {
+   "name": "rqccuten_dk",
+   "dtype": "i64",
+   "pointer_depth": 0,
+   "role": "const",
+   "field_id": 0,
+   "shape": "[]",
+   "active": false,
+   "inactive_reason": "dest level stride",
+   "overwrite": "none",
+   "alias_group": null,
+   "weight": "none"
+  },
+  {
+   "name": "rqccuten_dc",
+   "dtype": "i64",
+   "pointer_depth": 0,
+   "role": "const",
+   "field_id": 0,
+   "shape": "[]",
+   "active": false,
+   "inactive_reason": "dest column stride",
+   "overwrite": "none",
+   "alias_group": null,
+   "weight": "none"
+  },
+  {
+   "name": "rqicuten_s",
+   "dtype": "f32",
+   "pointer_depth": 1,
+   "role": "in",
+   "field_id": 7,
+   "shape": "[n*nz]",
+   "active": true,
+   "inactive_reason": null,
+   "overwrite": "none",
+   "alias_group": null,
+   "weight": "none"
+  },
+  {
+   "name": "rqicuten_sk",
+   "dtype": "i64",
+   "pointer_depth": 0,
+   "role": "const",
+   "field_id": 0,
+   "shape": "[]",
+   "active": false,
+   "inactive_reason": "source level stride",
+   "overwrite": "none",
+   "alias_group": null,
+   "weight": "none"
+  },
+  {
+   "name": "rqicuten_sc",
+   "dtype": "i64",
+   "pointer_depth": 0,
+   "role": "const",
+   "field_id": 0,
+   "shape": "[]",
+   "active": false,
+   "inactive_reason": "source column stride",
+   "overwrite": "none",
+   "alias_group": null,
+   "weight": "none"
+  },
+  {
+   "name": "rqicuten_d",
+   "dtype": "f32",
+   "pointer_depth": 1,
+   "role": "out",
+   "field_id": 8,
+   "shape": "[n*nz]",
+   "active": true,
+   "inactive_reason": null,
+   "overwrite": "full",
+   "alias_group": null,
+   "weight": "none"
+  },
+  {
+   "name": "rqicuten_dk",
+   "dtype": "i64",
+   "pointer_depth": 0,
+   "role": "const",
+   "field_id": 0,
+   "shape": "[]",
+   "active": false,
+   "inactive_reason": "dest level stride",
+   "overwrite": "none",
+   "alias_group": null,
+   "weight": "none"
+  },
+  {
+   "name": "rqicuten_dc",
+   "dtype": "i64",
+   "pointer_depth": 0,
+   "role": "const",
+   "field_id": 0,
+   "shape": "[]",
+   "active": false,
+   "inactive_reason": "dest column stride",
+   "overwrite": "none",
+   "alias_group": null,
+   "weight": "none"
+  },
+  {
+   "name": "qc_cu_s",
+   "dtype": "f32",
+   "pointer_depth": 1,
+   "role": "in",
+   "field_id": 9,
+   "shape": "[n*nz]",
+   "active": true,
+   "inactive_reason": null,
+   "overwrite": "none",
+   "alias_group": null,
+   "weight": "none"
+  },
+  {
+   "name": "qc_cu_sk",
+   "dtype": "i64",
+   "pointer_depth": 0,
+   "role": "const",
+   "field_id": 0,
+   "shape": "[]",
+   "active": false,
+   "inactive_reason": "source level stride",
+   "overwrite": "none",
+   "alias_group": null,
+   "weight": "none"
+  },
+  {
+   "name": "qc_cu_sc",
+   "dtype": "i64",
+   "pointer_depth": 0,
+   "role": "const",
+   "field_id": 0,
+   "shape": "[]",
+   "active": false,
+   "inactive_reason": "source column stride",
+   "overwrite": "none",
+   "alias_group": null,
+   "weight": "none"
+  },
+  {
+   "name": "qc_cu_d",
+   "dtype": "f32",
+   "pointer_depth": 1,
+   "role": "out",
+   "field_id": 10,
+   "shape": "[n*nz]",
+   "active": true,
+   "inactive_reason": null,
+   "overwrite": "full",
+   "alias_group": null,
+   "weight": "none"
+  },
+  {
+   "name": "qc_cu_dk",
+   "dtype": "i64",
+   "pointer_depth": 0,
+   "role": "const",
+   "field_id": 0,
+   "shape": "[]",
+   "active": false,
+   "inactive_reason": "dest level stride",
+   "overwrite": "none",
+   "alias_group": null,
+   "weight": "none"
+  },
+  {
+   "name": "qc_cu_dc",
+   "dtype": "i64",
+   "pointer_depth": 0,
+   "role": "const",
+   "field_id": 0,
+   "shape": "[]",
+   "active": false,
+   "inactive_reason": "dest column stride",
+   "overwrite": "none",
+   "alias_group": null,
+   "weight": "none"
+  },
+  {
+   "name": "qi_cu_s",
+   "dtype": "f32",
+   "pointer_depth": 1,
+   "role": "in",
+   "field_id": 11,
+   "shape": "[n*nz]",
+   "active": true,
+   "inactive_reason": null,
+   "overwrite": "none",
+   "alias_group": null,
+   "weight": "none"
+  },
+  {
+   "name": "qi_cu_sk",
+   "dtype": "i64",
+   "pointer_depth": 0,
+   "role": "const",
+   "field_id": 0,
+   "shape": "[]",
+   "active": false,
+   "inactive_reason": "source level stride",
+   "overwrite": "none",
+   "alias_group": null,
+   "weight": "none"
+  },
+  {
+   "name": "qi_cu_sc",
+   "dtype": "i64",
+   "pointer_depth": 0,
+   "role": "const",
+   "field_id": 0,
+   "shape": "[]",
+   "active": false,
+   "inactive_reason": "source column stride",
+   "overwrite": "none",
+   "alias_group": null,
+   "weight": "none"
+  },
+  {
+   "name": "qi_cu_d",
+   "dtype": "f32",
+   "pointer_depth": 1,
+   "role": "out",
+   "field_id": 12,
+   "shape": "[n*nz]",
+   "active": true,
+   "inactive_reason": null,
+   "overwrite": "full",
+   "alias_group": null,
+   "weight": "none"
+  },
+  {
+   "name": "qi_cu_dk",
+   "dtype": "i64",
+   "pointer_depth": 0,
+   "role": "const",
+   "field_id": 0,
+   "shape": "[]",
+   "active": false,
+   "inactive_reason": "dest level stride",
+   "overwrite": "none",
+   "alias_group": null,
+   "weight": "none"
+  },
+  {
+   "name": "qi_cu_dc",
+   "dtype": "i64",
+   "pointer_depth": 0,
+   "role": "const",
+   "field_id": 0,
+   "shape": "[]",
+   "active": false,
+   "inactive_reason": "dest column stride",
+   "overwrite": "none",
+   "alias_group": null,
+   "weight": "none"
+  },
+  {
+   "name": "cutop_s",
+   "dtype": "f32",
+   "pointer_depth": 1,
+   "role": "in",
+   "field_id": 13,
+   "shape": "[n]",
+   "active": true,
+   "inactive_reason": null,
+   "overwrite": "none",
+   "alias_group": null,
+   "weight": "none"
+  },
+  {
+   "name": "cutop_sc",
+   "dtype": "i64",
+   "pointer_depth": 0,
+   "role": "const",
+   "field_id": 0,
+   "shape": "[]",
+   "active": false,
+   "inactive_reason": "source column stride",
+   "overwrite": "none",
+   "alias_group": null,
+   "weight": "none"
+  },
+  {
+   "name": "cutop_d",
+   "dtype": "f32",
+   "pointer_depth": 1,
+   "role": "out",
+   "field_id": 14,
+   "shape": "[n]",
+   "active": true,
+   "inactive_reason": null,
+   "overwrite": "full",
+   "alias_group": null,
+   "weight": "none"
+  },
+  {
+   "name": "cutop_dc",
+   "dtype": "i64",
+   "pointer_depth": 0,
+   "role": "const",
+   "field_id": 0,
+   "shape": "[]",
+   "active": false,
+   "inactive_reason": "dest column stride",
+   "overwrite": "none",
+   "alias_group": null,
+   "weight": "none"
+  },
+  {
+   "name": "cubot_s",
+   "dtype": "f32",
+   "pointer_depth": 1,
+   "role": "in",
+   "field_id": 15,
+   "shape": "[n]",
+   "active": true,
+   "inactive_reason": null,
+   "overwrite": "none",
+   "alias_group": null,
+   "weight": "none"
+  },
+  {
+   "name": "cubot_sc",
+   "dtype": "i64",
+   "pointer_depth": 0,
+   "role": "const",
+   "field_id": 0,
+   "shape": "[]",
+   "active": false,
+   "inactive_reason": "source column stride",
+   "overwrite": "none",
+   "alias_group": null,
+   "weight": "none"
+  },
+  {
+   "name": "cubot_d",
+   "dtype": "f32",
+   "pointer_depth": 1,
+   "role": "out",
+   "field_id": 16,
+   "shape": "[n]",
+   "active": true,
+   "inactive_reason": null,
+   "overwrite": "full",
+   "alias_group": null,
+   "weight": "none"
+  },
+  {
+   "name": "cubot_dc",
+   "dtype": "i64",
+   "pointer_depth": 0,
+   "role": "const",
+   "field_id": 0,
+   "shape": "[]",
+   "active": false,
+   "inactive_reason": "dest column stride",
+   "overwrite": "none",
+   "alias_group": null,
+   "weight": "none"
+  },
+  {
+   "name": "xmb_total_s",
+   "dtype": "f32",
+   "pointer_depth": 1,
+   "role": "in",
+   "field_id": 17,
+   "shape": "[n]",
+   "active": true,
+   "inactive_reason": null,
+   "overwrite": "none",
+   "alias_group": null,
+   "weight": "none"
+  },
+  {
+   "name": "xmb_total_sc",
+   "dtype": "i64",
+   "pointer_depth": 0,
+   "role": "const",
+   "field_id": 0,
+   "shape": "[]",
+   "active": false,
+   "inactive_reason": "source column stride",
+   "overwrite": "none",
+   "alias_group": null,
+   "weight": "none"
+  },
+  {
+   "name": "xmb_total_d",
+   "dtype": "f32",
+   "pointer_depth": 1,
+   "role": "out",
+   "field_id": 18,
+   "shape": "[n]",
+   "active": true,
+   "inactive_reason": null,
+   "overwrite": "full",
+   "alias_group": null,
+   "weight": "none"
+  },
+  {
+   "name": "xmb_total_dc",
+   "dtype": "i64",
+   "pointer_depth": 0,
+   "role": "const",
+   "field_id": 0,
+   "shape": "[]",
+   "active": false,
+   "inactive_reason": "dest column stride",
+   "overwrite": "none",
+   "alias_group": null,
+   "weight": "none"
+  },
+  {
+   "name": "xmb_shallow_s",
+   "dtype": "f32",
+   "pointer_depth": 1,
+   "role": "in",
+   "field_id": 19,
+   "shape": "[n]",
+   "active": true,
+   "inactive_reason": null,
+   "overwrite": "none",
+   "alias_group": null,
+   "weight": "none"
+  },
+  {
+   "name": "xmb_shallow_sc",
+   "dtype": "i64",
+   "pointer_depth": 0,
+   "role": "const",
+   "field_id": 0,
+   "shape": "[]",
+   "active": false,
+   "inactive_reason": "source column stride",
+   "overwrite": "none",
+   "alias_group": null,
+   "weight": "none"
+  },
+  {
+   "name": "xmb_shallow_d",
+   "dtype": "f32",
+   "pointer_depth": 1,
+   "role": "out",
+   "field_id": 20,
+   "shape": "[n]",
+   "active": true,
+   "inactive_reason": null,
+   "overwrite": "full",
+   "alias_group": null,
+   "weight": "none"
+  },
+  {
+   "name": "xmb_shallow_dc",
+   "dtype": "i64",
+   "pointer_depth": 0,
+   "role": "const",
+   "field_id": 0,
+   "shape": "[]",
+   "active": false,
+   "inactive_reason": "dest column stride",
+   "overwrite": "none",
+   "alias_group": null,
+   "weight": "none"
+  },
+  {
+   "name": "raincv_s",
+   "dtype": "f32",
+   "pointer_depth": 1,
+   "role": "in",
+   "field_id": 21,
+   "shape": "[n]",
+   "active": true,
+   "inactive_reason": null,
+   "overwrite": "none",
+   "alias_group": null,
+   "weight": "none"
+  },
+  {
+   "name": "raincv_sc",
+   "dtype": "i64",
+   "pointer_depth": 0,
+   "role": "const",
+   "field_id": 0,
+   "shape": "[]",
+   "active": false,
+   "inactive_reason": "source column stride",
+   "overwrite": "none",
+   "alias_group": null,
+   "weight": "none"
+  },
+  {
+   "name": "raincv_d",
+   "dtype": "f32",
+   "pointer_depth": 1,
+   "role": "out",
+   "field_id": 22,
+   "shape": "[n]",
+   "active": true,
+   "inactive_reason": null,
+   "overwrite": "full",
+   "alias_group": null,
+   "weight": "none"
+  },
+  {
+   "name": "raincv_dc",
+   "dtype": "i64",
+   "pointer_depth": 0,
+   "role": "const",
+   "field_id": 0,
+   "shape": "[]",
+   "active": false,
+   "inactive_reason": "dest column stride",
+   "overwrite": "none",
+   "alias_group": null,
+   "weight": "none"
+  },
+  {
+   "name": "cuprec_s",
+   "dtype": "f32",
+   "pointer_depth": 1,
+   "role": "in",
+   "field_id": 23,
+   "shape": "[n]",
+   "active": true,
+   "inactive_reason": null,
+   "overwrite": "none",
+   "alias_group": null,
+   "weight": "none"
+  },
+  {
+   "name": "cuprec_sc",
+   "dtype": "i64",
+   "pointer_depth": 0,
+   "role": "const",
+   "field_id": 0,
+   "shape": "[]",
+   "active": false,
+   "inactive_reason": "source column stride",
+   "overwrite": "none",
+   "alias_group": null,
+   "weight": "none"
+  },
+  {
+   "name": "cuprec_d",
+   "dtype": "f32",
+   "pointer_depth": 1,
+   "role": "out",
+   "field_id": 24,
+   "shape": "[n]",
+   "active": true,
+   "inactive_reason": null,
+   "overwrite": "full",
+   "alias_group": null,
+   "weight": "none"
+  },
+  {
+   "name": "cuprec_dc",
+   "dtype": "i64",
+   "pointer_depth": 0,
+   "role": "const",
+   "field_id": 0,
+   "shape": "[]",
+   "active": false,
+   "inactive_reason": "dest column stride",
+   "overwrite": "none",
+   "alias_group": null,
+   "weight": "none"
+  },
+  {
+   "name": "k22_shallow_s",
+   "dtype": "i32",
+   "pointer_depth": 1,
+   "role": "in",
+   "field_id": 0,
+   "shape": "[n]",
+   "active": false,
+   "inactive_reason": "integer shallow convection diagnostic",
+   "overwrite": "none",
+   "alias_group": null,
+   "weight": "none"
+  },
+  {
+   "name": "k22_shallow_sc",
+   "dtype": "i64",
+   "pointer_depth": 0,
+   "role": "const",
+   "field_id": 0,
+   "shape": "[]",
+   "active": false,
+   "inactive_reason": "source column stride",
+   "overwrite": "none",
+   "alias_group": null,
+   "weight": "none"
+  },
+  {
+   "name": "k22_shallow_d",
+   "dtype": "i32",
+   "pointer_depth": 1,
+   "role": "out",
+   "field_id": 0,
+   "shape": "[n]",
+   "active": false,
+   "inactive_reason": "integer shallow convection diagnostic",
+   "overwrite": "none",
+   "alias_group": null,
+   "weight": "none"
+  },
+  {
+   "name": "k22_shallow_dc",
+   "dtype": "i64",
+   "pointer_depth": 0,
+   "role": "const",
+   "field_id": 0,
+   "shape": "[]",
+   "active": false,
+   "inactive_reason": "dest column stride",
+   "overwrite": "none",
+   "alias_group": null,
+   "weight": "none"
+  },
+  {
+   "name": "kbcon_shallow_s",
+   "dtype": "i32",
+   "pointer_depth": 1,
+   "role": "in",
+   "field_id": 0,
+   "shape": "[n]",
+   "active": false,
+   "inactive_reason": "integer shallow convection diagnostic",
+   "overwrite": "none",
+   "alias_group": null,
+   "weight": "none"
+  },
+  {
+   "name": "kbcon_shallow_sc",
+   "dtype": "i64",
+   "pointer_depth": 0,
+   "role": "const",
+   "field_id": 0,
+   "shape": "[]",
+   "active": false,
+   "inactive_reason": "source column stride",
+   "overwrite": "none",
+   "alias_group": null,
+   "weight": "none"
+  },
+  {
+   "name": "kbcon_shallow_d",
+   "dtype": "i32",
+   "pointer_depth": 1,
+   "role": "out",
+   "field_id": 0,
+   "shape": "[n]",
+   "active": false,
+   "inactive_reason": "integer shallow convection diagnostic",
+   "overwrite": "none",
+   "alias_group": null,
+   "weight": "none"
+  },
+  {
+   "name": "kbcon_shallow_dc",
+   "dtype": "i64",
+   "pointer_depth": 0,
+   "role": "const",
+   "field_id": 0,
+   "shape": "[]",
+   "active": false,
+   "inactive_reason": "dest column stride",
+   "overwrite": "none",
+   "alias_group": null,
+   "weight": "none"
+  },
+  {
+   "name": "ktop_shallow_s",
+   "dtype": "i32",
+   "pointer_depth": 1,
+   "role": "in",
+   "field_id": 0,
+   "shape": "[n]",
+   "active": false,
+   "inactive_reason": "integer shallow convection diagnostic",
+   "overwrite": "none",
+   "alias_group": null,
+   "weight": "none"
+  },
+  {
+   "name": "ktop_shallow_sc",
+   "dtype": "i64",
+   "pointer_depth": 0,
+   "role": "const",
+   "field_id": 0,
+   "shape": "[]",
+   "active": false,
+   "inactive_reason": "source column stride",
+   "overwrite": "none",
+   "alias_group": null,
+   "weight": "none"
+  },
+  {
+   "name": "ktop_shallow_d",
+   "dtype": "i32",
+   "pointer_depth": 1,
+   "role": "out",
+   "field_id": 0,
+   "shape": "[n]",
+   "active": false,
+   "inactive_reason": "integer shallow convection diagnostic",
+   "overwrite": "none",
+   "alias_group": null,
+   "weight": "none"
+  },
+  {
+   "name": "ktop_shallow_dc",
+   "dtype": "i64",
+   "pointer_depth": 0,
+   "role": "const",
+   "field_id": 0,
+   "shape": "[]",
+   "active": false,
+   "inactive_reason": "dest column stride",
+   "overwrite": "none",
+   "alias_group": null,
+   "weight": "none"
+  }
+ ],
+ "branches": [],
+ "launch_abi": {
+  "schema": "ad.entry/v1",
+  "launch_order": {
+   "tl": [
+    "tl"
+   ],
+   "ad": [
+    "ad"
+   ]
+  },
+  "entries": {
+   "tl": {
+    "function": "gf_mpas_scatter_outputs__tl",
+    "geometry": "forward",
+    "args": [
+     {
+      "bind": "scalar",
+      "arg": "n"
+     },
+     {
+      "bind": "scalar",
+      "arg": "nz"
+     },
+     {
+      "bind": "primal",
+      "arg": "rthcuten_s"
+     },
+     {
+      "bind": "scalar",
+      "arg": "rthcuten_sk"
+     },
+     {
+      "bind": "scalar",
+      "arg": "rthcuten_sc"
+     },
+     {
+      "bind": "primal",
+      "arg": "rthcuten_d"
+     },
+     {
+      "bind": "scalar",
+      "arg": "rthcuten_dk"
+     },
+     {
+      "bind": "scalar",
+      "arg": "rthcuten_dc"
+     },
+     {
+      "bind": "primal",
+      "arg": "rqvcuten_s"
+     },
+     {
+      "bind": "scalar",
+      "arg": "rqvcuten_sk"
+     },
+     {
+      "bind": "scalar",
+      "arg": "rqvcuten_sc"
+     },
+     {
+      "bind": "primal",
+      "arg": "rqvcuten_d"
+     },
+     {
+      "bind": "scalar",
+      "arg": "rqvcuten_dk"
+     },
+     {
+      "bind": "scalar",
+      "arg": "rqvcuten_dc"
+     },
+     {
+      "bind": "primal",
+      "arg": "rqccuten_s"
+     },
+     {
+      "bind": "scalar",
+      "arg": "rqccuten_sk"
+     },
+     {
+      "bind": "scalar",
+      "arg": "rqccuten_sc"
+     },
+     {
+      "bind": "primal",
+      "arg": "rqccuten_d"
+     },
+     {
+      "bind": "scalar",
+      "arg": "rqccuten_dk"
+     },
+     {
+      "bind": "scalar",
+      "arg": "rqccuten_dc"
+     },
+     {
+      "bind": "primal",
+      "arg": "rqicuten_s"
+     },
+     {
+      "bind": "scalar",
+      "arg": "rqicuten_sk"
+     },
+     {
+      "bind": "scalar",
+      "arg": "rqicuten_sc"
+     },
+     {
+      "bind": "primal",
+      "arg": "rqicuten_d"
+     },
+     {
+      "bind": "scalar",
+      "arg": "rqicuten_dk"
+     },
+     {
+      "bind": "scalar",
+      "arg": "rqicuten_dc"
+     },
+     {
+      "bind": "primal",
+      "arg": "qc_cu_s"
+     },
+     {
+      "bind": "scalar",
+      "arg": "qc_cu_sk"
+     },
+     {
+      "bind": "scalar",
+      "arg": "qc_cu_sc"
+     },
+     {
+      "bind": "primal",
+      "arg": "qc_cu_d"
+     },
+     {
+      "bind": "scalar",
+      "arg": "qc_cu_dk"
+     },
+     {
+      "bind": "scalar",
+      "arg": "qc_cu_dc"
+     },
+     {
+      "bind": "primal",
+      "arg": "qi_cu_s"
+     },
+     {
+      "bind": "scalar",
+      "arg": "qi_cu_sk"
+     },
+     {
+      "bind": "scalar",
+      "arg": "qi_cu_sc"
+     },
+     {
+      "bind": "primal",
+      "arg": "qi_cu_d"
+     },
+     {
+      "bind": "scalar",
+      "arg": "qi_cu_dk"
+     },
+     {
+      "bind": "scalar",
+      "arg": "qi_cu_dc"
+     },
+     {
+      "bind": "primal",
+      "arg": "cutop_s"
+     },
+     {
+      "bind": "scalar",
+      "arg": "cutop_sc"
+     },
+     {
+      "bind": "primal",
+      "arg": "cutop_d"
+     },
+     {
+      "bind": "scalar",
+      "arg": "cutop_dc"
+     },
+     {
+      "bind": "primal",
+      "arg": "cubot_s"
+     },
+     {
+      "bind": "scalar",
+      "arg": "cubot_sc"
+     },
+     {
+      "bind": "primal",
+      "arg": "cubot_d"
+     },
+     {
+      "bind": "scalar",
+      "arg": "cubot_dc"
+     },
+     {
+      "bind": "primal",
+      "arg": "xmb_total_s"
+     },
+     {
+      "bind": "scalar",
+      "arg": "xmb_total_sc"
+     },
+     {
+      "bind": "primal",
+      "arg": "xmb_total_d"
+     },
+     {
+      "bind": "scalar",
+      "arg": "xmb_total_dc"
+     },
+     {
+      "bind": "primal",
+      "arg": "xmb_shallow_s"
+     },
+     {
+      "bind": "scalar",
+      "arg": "xmb_shallow_sc"
+     },
+     {
+      "bind": "primal",
+      "arg": "xmb_shallow_d"
+     },
+     {
+      "bind": "scalar",
+      "arg": "xmb_shallow_dc"
+     },
+     {
+      "bind": "primal",
+      "arg": "raincv_s"
+     },
+     {
+      "bind": "scalar",
+      "arg": "raincv_sc"
+     },
+     {
+      "bind": "primal",
+      "arg": "raincv_d"
+     },
+     {
+      "bind": "scalar",
+      "arg": "raincv_dc"
+     },
+     {
+      "bind": "primal",
+      "arg": "cuprec_s"
+     },
+     {
+      "bind": "scalar",
+      "arg": "cuprec_sc"
+     },
+     {
+      "bind": "primal",
+      "arg": "cuprec_d"
+     },
+     {
+      "bind": "scalar",
+      "arg": "cuprec_dc"
+     },
+     {
+      "bind": "primal",
+      "arg": "k22_shallow_s"
+     },
+     {
+      "bind": "scalar",
+      "arg": "k22_shallow_sc"
+     },
+     {
+      "bind": "primal",
+      "arg": "k22_shallow_d"
+     },
+     {
+      "bind": "scalar",
+      "arg": "k22_shallow_dc"
+     },
+     {
+      "bind": "primal",
+      "arg": "kbcon_shallow_s"
+     },
+     {
+      "bind": "scalar",
+      "arg": "kbcon_shallow_sc"
+     },
+     {
+      "bind": "primal",
+      "arg": "kbcon_shallow_d"
+     },
+     {
+      "bind": "scalar",
+      "arg": "kbcon_shallow_dc"
+     },
+     {
+      "bind": "primal",
+      "arg": "ktop_shallow_s"
+     },
+     {
+      "bind": "scalar",
+      "arg": "ktop_shallow_sc"
+     },
+     {
+      "bind": "primal",
+      "arg": "ktop_shallow_d"
+     },
+     {
+      "bind": "scalar",
+      "arg": "ktop_shallow_dc"
+     },
+     {
+      "bind": "tangent",
+      "field_id": 1,
+      "io": "in",
+      "arg": "rthcuten_s"
+     },
+     {
+      "bind": "tangent",
+      "field_id": 2,
+      "io": "out",
+      "arg": "rthcuten_d"
+     },
+     {
+      "bind": "tangent",
+      "field_id": 3,
+      "io": "in",
+      "arg": "rqvcuten_s"
+     },
+     {
+      "bind": "tangent",
+      "field_id": 4,
+      "io": "out",
+      "arg": "rqvcuten_d"
+     },
+     {
+      "bind": "tangent",
+      "field_id": 5,
+      "io": "in",
+      "arg": "rqccuten_s"
+     },
+     {
+      "bind": "tangent",
+      "field_id": 6,
+      "io": "out",
+      "arg": "rqccuten_d"
+     },
+     {
+      "bind": "tangent",
+      "field_id": 7,
+      "io": "in",
+      "arg": "rqicuten_s"
+     },
+     {
+      "bind": "tangent",
+      "field_id": 8,
+      "io": "out",
+      "arg": "rqicuten_d"
+     },
+     {
+      "bind": "tangent",
+      "field_id": 9,
+      "io": "in",
+      "arg": "qc_cu_s"
+     },
+     {
+      "bind": "tangent",
+      "field_id": 10,
+      "io": "out",
+      "arg": "qc_cu_d"
+     },
+     {
+      "bind": "tangent",
+      "field_id": 11,
+      "io": "in",
+      "arg": "qi_cu_s"
+     },
+     {
+      "bind": "tangent",
+      "field_id": 12,
+      "io": "out",
+      "arg": "qi_cu_d"
+     },
+     {
+      "bind": "tangent",
+      "field_id": 13,
+      "io": "in",
+      "arg": "cutop_s"
+     },
+     {
+      "bind": "tangent",
+      "field_id": 14,
+      "io": "out",
+      "arg": "cutop_d"
+     },
+     {
+      "bind": "tangent",
+      "field_id": 15,
+      "io": "in",
+      "arg": "cubot_s"
+     },
+     {
+      "bind": "tangent",
+      "field_id": 16,
+      "io": "out",
+      "arg": "cubot_d"
+     },
+     {
+      "bind": "tangent",
+      "field_id": 17,
+      "io": "in",
+      "arg": "xmb_total_s"
+     },
+     {
+      "bind": "tangent",
+      "field_id": 18,
+      "io": "out",
+      "arg": "xmb_total_d"
+     },
+     {
+      "bind": "tangent",
+      "field_id": 19,
+      "io": "in",
+      "arg": "xmb_shallow_s"
+     },
+     {
+      "bind": "tangent",
+      "field_id": 20,
+      "io": "out",
+      "arg": "xmb_shallow_d"
+     },
+     {
+      "bind": "tangent",
+      "field_id": 21,
+      "io": "in",
+      "arg": "raincv_s"
+     },
+     {
+      "bind": "tangent",
+      "field_id": 22,
+      "io": "out",
+      "arg": "raincv_d"
+     },
+     {
+      "bind": "tangent",
+      "field_id": 23,
+      "io": "in",
+      "arg": "cuprec_s"
+     },
+     {
+      "bind": "tangent",
+      "field_id": 24,
+      "io": "out",
+      "arg": "cuprec_d"
+     },
+     {
+      "bind": "failure",
+      "slots": 4,
+      "source_ids": [
+       "tree/ad/phys/grell_freitas/gen/gen_gf.py:gf_mpas_scatter_outputs__tl:nonfinite",
+       "tree/ad/phys/grell_freitas/gen/gen_gf.py:gf_mpas_scatter_outputs__tl:tape-capacity"
+      ]
+     }
+    ]
+   },
+   "ad": {
+    "function": "gf_mpas_scatter_outputs__ad",
+    "geometry": "forward",
+    "args": [
+     {
+      "bind": "scalar",
+      "arg": "n"
+     },
+     {
+      "bind": "scalar",
+      "arg": "nz"
+     },
+     {
+      "bind": "primal",
+      "arg": "rthcuten_s"
+     },
+     {
+      "bind": "scalar",
+      "arg": "rthcuten_sk"
+     },
+     {
+      "bind": "scalar",
+      "arg": "rthcuten_sc"
+     },
+     {
+      "bind": "primal",
+      "arg": "rthcuten_d"
+     },
+     {
+      "bind": "scalar",
+      "arg": "rthcuten_dk"
+     },
+     {
+      "bind": "scalar",
+      "arg": "rthcuten_dc"
+     },
+     {
+      "bind": "primal",
+      "arg": "rqvcuten_s"
+     },
+     {
+      "bind": "scalar",
+      "arg": "rqvcuten_sk"
+     },
+     {
+      "bind": "scalar",
+      "arg": "rqvcuten_sc"
+     },
+     {
+      "bind": "primal",
+      "arg": "rqvcuten_d"
+     },
+     {
+      "bind": "scalar",
+      "arg": "rqvcuten_dk"
+     },
+     {
+      "bind": "scalar",
+      "arg": "rqvcuten_dc"
+     },
+     {
+      "bind": "primal",
+      "arg": "rqccuten_s"
+     },
+     {
+      "bind": "scalar",
+      "arg": "rqccuten_sk"
+     },
+     {
+      "bind": "scalar",
+      "arg": "rqccuten_sc"
+     },
+     {
+      "bind": "primal",
+      "arg": "rqccuten_d"
+     },
+     {
+      "bind": "scalar",
+      "arg": "rqccuten_dk"
+     },
+     {
+      "bind": "scalar",
+      "arg": "rqccuten_dc"
+     },
+     {
+      "bind": "primal",
+      "arg": "rqicuten_s"
+     },
+     {
+      "bind": "scalar",
+      "arg": "rqicuten_sk"
+     },
+     {
+      "bind": "scalar",
+      "arg": "rqicuten_sc"
+     },
+     {
+      "bind": "primal",
+      "arg": "rqicuten_d"
+     },
+     {
+      "bind": "scalar",
+      "arg": "rqicuten_dk"
+     },
+     {
+      "bind": "scalar",
+      "arg": "rqicuten_dc"
+     },
+     {
+      "bind": "primal",
+      "arg": "qc_cu_s"
+     },
+     {
+      "bind": "scalar",
+      "arg": "qc_cu_sk"
+     },
+     {
+      "bind": "scalar",
+      "arg": "qc_cu_sc"
+     },
+     {
+      "bind": "primal",
+      "arg": "qc_cu_d"
+     },
+     {
+      "bind": "scalar",
+      "arg": "qc_cu_dk"
+     },
+     {
+      "bind": "scalar",
+      "arg": "qc_cu_dc"
+     },
+     {
+      "bind": "primal",
+      "arg": "qi_cu_s"
+     },
+     {
+      "bind": "scalar",
+      "arg": "qi_cu_sk"
+     },
+     {
+      "bind": "scalar",
+      "arg": "qi_cu_sc"
+     },
+     {
+      "bind": "primal",
+      "arg": "qi_cu_d"
+     },
+     {
+      "bind": "scalar",
+      "arg": "qi_cu_dk"
+     },
+     {
+      "bind": "scalar",
+      "arg": "qi_cu_dc"
+     },
+     {
+      "bind": "primal",
+      "arg": "cutop_s"
+     },
+     {
+      "bind": "scalar",
+      "arg": "cutop_sc"
+     },
+     {
+      "bind": "primal",
+      "arg": "cutop_d"
+     },
+     {
+      "bind": "scalar",
+      "arg": "cutop_dc"
+     },
+     {
+      "bind": "primal",
+      "arg": "cubot_s"
+     },
+     {
+      "bind": "scalar",
+      "arg": "cubot_sc"
+     },
+     {
+      "bind": "primal",
+      "arg": "cubot_d"
+     },
+     {
+      "bind": "scalar",
+      "arg": "cubot_dc"
+     },
+     {
+      "bind": "primal",
+      "arg": "xmb_total_s"
+     },
+     {
+      "bind": "scalar",
+      "arg": "xmb_total_sc"
+     },
+     {
+      "bind": "primal",
+      "arg": "xmb_total_d"
+     },
+     {
+      "bind": "scalar",
+      "arg": "xmb_total_dc"
+     },
+     {
+      "bind": "primal",
+      "arg": "xmb_shallow_s"
+     },
+     {
+      "bind": "scalar",
+      "arg": "xmb_shallow_sc"
+     },
+     {
+      "bind": "primal",
+      "arg": "xmb_shallow_d"
+     },
+     {
+      "bind": "scalar",
+      "arg": "xmb_shallow_dc"
+     },
+     {
+      "bind": "primal",
+      "arg": "raincv_s"
+     },
+     {
+      "bind": "scalar",
+      "arg": "raincv_sc"
+     },
+     {
+      "bind": "primal",
+      "arg": "raincv_d"
+     },
+     {
+      "bind": "scalar",
+      "arg": "raincv_dc"
+     },
+     {
+      "bind": "primal",
+      "arg": "cuprec_s"
+     },
+     {
+      "bind": "scalar",
+      "arg": "cuprec_sc"
+     },
+     {
+      "bind": "primal",
+      "arg": "cuprec_d"
+     },
+     {
+      "bind": "scalar",
+      "arg": "cuprec_dc"
+     },
+     {
+      "bind": "primal",
+      "arg": "k22_shallow_s"
+     },
+     {
+      "bind": "scalar",
+      "arg": "k22_shallow_sc"
+     },
+     {
+      "bind": "primal",
+      "arg": "k22_shallow_d"
+     },
+     {
+      "bind": "scalar",
+      "arg": "k22_shallow_dc"
+     },
+     {
+      "bind": "primal",
+      "arg": "kbcon_shallow_s"
+     },
+     {
+      "bind": "scalar",
+      "arg": "kbcon_shallow_sc"
+     },
+     {
+      "bind": "primal",
+      "arg": "kbcon_shallow_d"
+     },
+     {
+      "bind": "scalar",
+      "arg": "kbcon_shallow_dc"
+     },
+     {
+      "bind": "primal",
+      "arg": "ktop_shallow_s"
+     },
+     {
+      "bind": "scalar",
+      "arg": "ktop_shallow_sc"
+     },
+     {
+      "bind": "primal",
+      "arg": "ktop_shallow_d"
+     },
+     {
+      "bind": "scalar",
+      "arg": "ktop_shallow_dc"
+     },
+     {
+      "bind": "adjoint",
+      "field_id": 1,
+      "io": "accumulate",
+      "arg": "rthcuten_s"
+     },
+     {
+      "bind": "adjoint",
+      "field_id": 2,
+      "io": "inout",
+      "arg": "rthcuten_d"
+     },
+     {
+      "bind": "adjoint",
+      "field_id": 3,
+      "io": "accumulate",
+      "arg": "rqvcuten_s"
+     },
+     {
+      "bind": "adjoint",
+      "field_id": 4,
+      "io": "inout",
+      "arg": "rqvcuten_d"
+     },
+     {
+      "bind": "adjoint",
+      "field_id": 5,
+      "io": "accumulate",
+      "arg": "rqccuten_s"
+     },
+     {
+      "bind": "adjoint",
+      "field_id": 6,
+      "io": "inout",
+      "arg": "rqccuten_d"
+     },
+     {
+      "bind": "adjoint",
+      "field_id": 7,
+      "io": "accumulate",
+      "arg": "rqicuten_s"
+     },
+     {
+      "bind": "adjoint",
+      "field_id": 8,
+      "io": "inout",
+      "arg": "rqicuten_d"
+     },
+     {
+      "bind": "adjoint",
+      "field_id": 9,
+      "io": "accumulate",
+      "arg": "qc_cu_s"
+     },
+     {
+      "bind": "adjoint",
+      "field_id": 10,
+      "io": "inout",
+      "arg": "qc_cu_d"
+     },
+     {
+      "bind": "adjoint",
+      "field_id": 11,
+      "io": "accumulate",
+      "arg": "qi_cu_s"
+     },
+     {
+      "bind": "adjoint",
+      "field_id": 12,
+      "io": "inout",
+      "arg": "qi_cu_d"
+     },
+     {
+      "bind": "adjoint",
+      "field_id": 13,
+      "io": "accumulate",
+      "arg": "cutop_s"
+     },
+     {
+      "bind": "adjoint",
+      "field_id": 14,
+      "io": "inout",
+      "arg": "cutop_d"
+     },
+     {
+      "bind": "adjoint",
+      "field_id": 15,
+      "io": "accumulate",
+      "arg": "cubot_s"
+     },
+     {
+      "bind": "adjoint",
+      "field_id": 16,
+      "io": "inout",
+      "arg": "cubot_d"
+     },
+     {
+      "bind": "adjoint",
+      "field_id": 17,
+      "io": "accumulate",
+      "arg": "xmb_total_s"
+     },
+     {
+      "bind": "adjoint",
+      "field_id": 18,
+      "io": "inout",
+      "arg": "xmb_total_d"
+     },
+     {
+      "bind": "adjoint",
+      "field_id": 19,
+      "io": "accumulate",
+      "arg": "xmb_shallow_s"
+     },
+     {
+      "bind": "adjoint",
+      "field_id": 20,
+      "io": "inout",
+      "arg": "xmb_shallow_d"
+     },
+     {
+      "bind": "adjoint",
+      "field_id": 21,
+      "io": "accumulate",
+      "arg": "raincv_s"
+     },
+     {
+      "bind": "adjoint",
+      "field_id": 22,
+      "io": "inout",
+      "arg": "raincv_d"
+     },
+     {
+      "bind": "adjoint",
+      "field_id": 23,
+      "io": "accumulate",
+      "arg": "cuprec_s"
+     },
+     {
+      "bind": "adjoint",
+      "field_id": 24,
+      "io": "inout",
+      "arg": "cuprec_d"
+     },
+     {
+      "bind": "failure",
+      "slots": 4,
+      "source_ids": [
+       "tree/ad/phys/grell_freitas/gen/gen_gf.py:gf_mpas_scatter_outputs__ad:nonfinite",
+       "tree/ad/phys/grell_freitas/gen/gen_gf.py:gf_mpas_scatter_outputs__ad:tape-capacity"
+      ]
+     }
+    ]
+   }
+  }
+ }
+}

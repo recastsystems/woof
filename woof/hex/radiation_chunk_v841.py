@@ -127,8 +127,10 @@ def widen_radiation_chunk(seam: Any, *, cp: Any) -> dict[str, Any]:
     receipt: dict[str, Any] = {"setting": setting, "applied": False}
     if adapter is not None and type(adapter).__name__ == "RRTMGLegacyRadiation":
         receipt["ozone_interpolation"] = ozone_route()
+    if adapter is not None and type(adapter).__name__ == "RRTMGPRadiation":
+        return _widen_rrtmgp_chunk(seam, adapter, cp=cp)
     if adapter is None or type(adapter).__name__ != "RRTMGLegacyRadiation":
-        receipt["reason"] = "no legacy RRTMG adapter on this seam"
+        receipt["reason"] = "no legacy RRTMG or RRTMGP adapter on this seam"
         return receipt
     if getattr(adapter, "column_chunk", None) is not None:
         receipt["reason"] = "adapter already carries an explicit column_chunk"
@@ -173,4 +175,92 @@ def widen_radiation_chunk(seam: Any, *, cp: Any) -> dict[str, Any]:
         receipt["priced_transient_bytes"] = price(width)
     adapter.column_chunk = int(width)
     receipt.update(applied=True, width=int(width), columns=ncol, levels=nz)
+    return receipt
+
+
+def _rrtmgp_setting() -> str:
+    text = os.environ.get("WOOF_HEX_RRTMGP_CHUNK", "auto").strip().lower()
+    if text in ("auto", "engine"):
+        return text
+    try:
+        value = int(text)
+    except ValueError:
+        value = 0
+    if value < 1:
+        raise ValueError("WOOF_HEX_RRTMGP_CHUNK must be auto, engine or a positive integer")
+    return str(value)
+
+
+def _rrtmgp_transient_bytes(width: int, nlay: int, *, longwave: bool, shortwave: bool) -> int:
+    # Conservative peak per-chunk transient (SW: gas_tau+gas_ssa 2*224*4B + mask 224B + cloud/meta;
+    # LW: gas_tau 256*4B + mask 256B + cloud/vmr/meta).
+    lw_per_col = (nlay + 2) * (256 * 5 + 16 * 12 + 12 * 4 + 64) if longwave else 0
+    sw_per_col = (nlay + 2) * (224 * 9 + 14 * 12 + 10 * 4 + 64) if shortwave else 0
+    return int(width) * max(lw_per_col, sw_per_col, 1)
+
+
+def _widen_rrtmgp_chunk(seam: Any, adapter: Any, *, cp: Any) -> dict[str, Any]:
+    """Widen RRTMGPRadiation.column_chunk (0 B bit-exact when chunk_workspace is None)."""
+    from woof.core.rrtmgp import RRTMGP_INDEX_LIMIT, rrtmgp_above_model_layer_counts
+
+    setting = _rrtmgp_setting()
+    receipt: dict[str, Any] = {"adapter": "RRTMGPRadiation", "setting": setting, "applied": False}
+    if getattr(adapter, "chunk_workspace", None) is not None:
+        receipt["reason"] = "RRTMGP adapter has a pre-allocated chunk_workspace"
+        receipt["width"] = int(adapter.column_chunk)
+        return receipt
+    if setting == "engine":
+        receipt["reason"] = "WOOF_HEX_RRTMGP_CHUNK=engine"
+        receipt["width"] = int(adapter.column_chunk)
+        return receipt
+    identity = getattr(seam, "_identity", {})
+    ncol, nz = int(identity["n_columns"]), int(identity["n_levels"])
+    p_top = float(identity.get("p_top_pa", 5000.0))
+    ul, us = rrtmgp_above_model_layer_counts(p_top)
+    max_nlay = nz + max(int(ul), int(us))
+    max_ngpt = max(256 if getattr(adapter, "longwave", True) else 0,
+                   224 if getattr(adapter, "shortwave", True) else 0, 1)
+    # Hard 32-bit index ceiling (check_index_extent): ncol * (nlay + 1) * ngpt < 2**31
+    idx_cap = ((RRTMGP_INDEX_LIMIT - 1) // ((max_nlay + 1) * max_ngpt)) // QUANTUM * QUANTUM
+    idx_cap = max(QUANTUM, idx_cap)
+    if setting != "auto":
+        width = min(int(setting), idx_cap, ncol)
+    else:
+        total = int(cp.cuda.Device().mem_info[1])
+        capacity = chunk_capacity(total)
+        if capacity < RADIATION_CHUNK_MIN_CARD_BYTES or ncol <= QUANTUM:
+            receipt["reason"] = "card or pool share below wide-chunk floor"
+            receipt["width"] = int(adapter.column_chunk)
+            return receipt
+        budget = int(RADIATION_CHUNK_BUDGET_FRACTION * capacity)
+        top = min(idx_cap, -(-ncol // QUANTUM) * QUANTUM) // QUANTUM
+        low, high = 0, top
+        while low < high:
+            mid = (low + high + 1) // 2
+            if _rrtmgp_transient_bytes(
+                mid * QUANTUM, max_nlay,
+                longwave=bool(getattr(adapter, "longwave", True)),
+                shortwave=bool(getattr(adapter, "shortwave", True)),
+            ) <= budget:
+                low = mid
+            else:
+                high = mid - 1
+        width = max(int(adapter.column_chunk), min(low * QUANTUM, idx_cap, ncol))
+        receipt.update(
+            card_bytes=total,
+            chunk_capacity_bytes=capacity,
+            budget_bytes=budget,
+            int32_index_cap=idx_cap,
+            estimated_transient_bytes=_rrtmgp_transient_bytes(
+                width, max_nlay,
+                longwave=bool(getattr(adapter, "longwave", True)),
+                shortwave=bool(getattr(adapter, "shortwave", True)),
+            ),
+        )
+    if width <= int(adapter.column_chunk):
+        receipt["reason"] = "existing column_chunk already >= chosen width"
+        receipt["width"] = int(adapter.column_chunk)
+        return receipt
+    adapter.column_chunk = int(width)
+    receipt.update(applied=True, width=int(width), columns=ncol, levels=nz, max_nlay=max_nlay)
     return receipt

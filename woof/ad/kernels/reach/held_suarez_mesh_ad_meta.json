@@ -1,0 +1,23 @@
+{
+  "source": "gpuwm/core/kernels/held_suarez_mesh.cu",
+  "source_sha256": "b5df451b84d89189cf7dc9dcd1964114da31f8094bce4294c3e8c57fd906c5f3",
+  "scalar_type": "float",
+  "kernels": [
+    {
+      "name": "held_suarez_edge_momentum",
+      "tl_name": "held_suarez_edge_momentum_tl",
+      "ad_name": "held_suarez_edge_momentum_ad",
+      "args": [
+        {"name": "nz", "type": "int", "role": "passive_scalar"},
+        {"name": "nc", "type": "int", "role": "passive_scalar"},
+        {"name": "ne", "type": "int", "role": "passive_scalar"},
+        {"name": "solved", "type": "int", "role": "passive_scalar"},
+        {"name": "cells", "type": "int", "role": "passive_ptr"},
+        {"name": "p", "type": "float", "role": "in", "array_id": 0},
+        {"name": "pb", "type": "float", "role": "in", "array_id": 1},
+        {"name": "ru", "type": "float", "role": "in", "array_id": 2},
+        {"name": "tend", "type": "float", "role": "inout", "array_id": 3}
+      ]
+    }
+  ]
+}

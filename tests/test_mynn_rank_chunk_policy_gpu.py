@@ -32,7 +32,10 @@ def test_rank_widths_match_resident_carriers_for_six_steps(widths):
 
     from woof.core import dycore, streaming
     from woof.core.devices import DeviceOptions
-    from woof.core.mynn_pbl_scratch import mynn_pbl_scratch_shapes
+    from woof.core.mynn_pbl_scratch import (
+        SLOT_GSD41_DIAGNOSTICS, SLOT_ZERO_FACE, mynn_pbl_borrowed_bytes,
+        mynn_pbl_scratch_shapes)
+    from woof.core.transient_block import ALIGN, mynn_borrows
     from tilestream.ranks_gate import config, fixture
 
     cfg = replace(config(256, 192, 12, rung="mynn"),
@@ -55,7 +58,23 @@ def test_rank_widths_match_resident_carriers_for_six_steps(widths):
             width = min(widths[rank], run.sub_cfgs[rank].nx * run.sub_cfgs[rank].ny)
             assert tile._mynn_rank_column_chunk == width
             assert run.devices_report()["mynn_column_chunks"][rank] == width
-            for slot, shape in mynn_pbl_scratch_shapes(width, cfg.nz).items():
+            version = cfg.bl_mynn_version
+            shapes = mynn_pbl_scratch_shapes(width, cfg.nz, bl_mynn_version=version)
+            persistent = shapes
+            if mynn_borrows(tile, version):
+                # A rank with no shared arena borrows MYNN's write-before-read
+                # slots from its transient block for each call
+                # (MynnPblScratch.from_state), so they are not held in
+                # _scratch between steps: the block's high-water mark is
+                # the borrowed layout of this width.  The constant-zero
+                # feeds all view the one zero face slot.
+                _, held = mynn_pbl_borrowed_bytes(width, cfg.nz, bl_mynn_version=version)
+                block = tile.transient_block()
+                assert held - ALIGN < block.high_water <= held <= block.capacity
+                assert block.overflow_bytes == 0
+                persistent = {slot: shapes[slot] for slot in
+                              (SLOT_ZERO_FACE, SLOT_GSD41_DIAGNOSTICS) if slot in shapes}
+            for slot, shape in persistent.items():
                 assert tile._scratch[slot].shape == shape, slot
     finally:
         run.close()

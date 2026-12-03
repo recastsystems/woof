@@ -113,7 +113,8 @@ def _kernel(native_q2=False):
             _NATIVE_Q2_KERNEL = cached
         else:
             _KERNEL = cached
-    return cached
+    from woof.core.launch_observer import observed
+    return observed(cached, "woof.core.noah_sfcdiags", "noah_sfcdiags")
 
 
 def refresh(fields, qv1, *, rd, cp_air, p0, rcp, active_floor,

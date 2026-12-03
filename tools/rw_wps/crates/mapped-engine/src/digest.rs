@@ -5,7 +5,7 @@
 //! Both functions below are transcriptions of `gpuwm.mapped_source`:
 //! `_sha256` over file bytes, and `_array_sha256` over an array's dtype
 //! string, its shape rendered as Python's `json.dumps` renders a tuple
-//! (`"[2, 3]"`: note the space after the comma, which is `json.dumps`'s
+//! (`"[2, 3]"` — note the space after the comma, which is `json.dumps`'s
 //! DEFAULT separator, not the compact one used for the grid fingerprint),
 //! and the contiguous little-endian payload.  A missing space there would
 //! produce a different hash for every field in every receipt.

@@ -190,16 +190,16 @@ mod tests {
     fn within_radius_search() {
         let db = StationLookup::from_entries(sample_stations());
 
-        // 50 km around Atlanta: should only get KATL
+        // 50 km around Atlanta — should only get KATL
         let results = db.within_radius(33.75, -84.39, 50.0);
         assert_eq!(results.len(), 1);
         assert_eq!(results[0].id, "KATL");
 
-        // Very large radius: should get all 4
+        // Very large radius — should get all 4
         let results = db.within_radius(40.0, -80.0, 10000.0);
         assert_eq!(results.len(), 4);
 
-        // 0 radius: nothing
+        // 0 radius — nothing
         let results = db.within_radius(33.75, -84.39, 0.001);
         assert!(results.is_empty());
     }
@@ -208,7 +208,7 @@ mod tests {
     fn within_radius_sorted_by_distance() {
         let db = StationLookup::from_entries(sample_stations());
 
-        // Center on JFK: results should be JFK first, then farther away
+        // Center on JFK — results should be JFK first, then farther away
         let results = db.within_radius(40.6, -73.8, 2000.0);
         assert!(!results.is_empty());
         assert_eq!(results[0].id, "KJFK");

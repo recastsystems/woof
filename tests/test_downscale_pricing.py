@@ -398,9 +398,12 @@ _TWO_FIFTY_METRE_CHILD = dict(
 )
 
 #: The card's workspace profile, with an explicit fixture memory budget.
-#: The budget lies between the profile's price and the reference-card price.
+#: The budget lies between the profile's price and the reference-card price:
+#: 15 GiB until HAILCAST's frame left the 250 m child's backing store
+#: (fix/308-memory-leftovers), which brought the two prices to 13.88 and
+#: 14.75 GiB; 14.25 GiB lies between them.
 _CARD_PROFILE_FIELDS = ("NVIDIA GeForce RTX 5070 Ti", 70, 1536, 1024)
-_CARD_BUDGET_GIB = 15.0
+_CARD_BUDGET_GIB = 14.25
 _CARD_FREE_BYTES = int(_CARD_BUDGET_GIB * GIB)
 
 
@@ -438,7 +441,7 @@ def test_the_runner_prices_the_child_on_the_card_whatever_the_tiles_setting(
     """One child, one card, one price, with ``[tiles]`` off or auto.
 
     Without a measured card, the estimator falls back to the 170-SM
-    reference profile.  The fixture's explicit 15 GiB budget admits the
+    reference profile.  The fixture's explicit 14.25 GiB budget admits the
     measured profile and refuses the reference profile, so this checks
     admission as well as the price without depending on a host card's
     current capacity.
@@ -499,8 +502,23 @@ def test_the_runner_prices_the_child_on_the_card_whatever_the_tiles_setting(
     assert off == review.peak_envelope_bytes
     assert review.peak_envelope_bytes < _CARD_BUDGET_GIB * GIB
     # Full Thompson tables are now counted. The former 14 GiB fixture
-    # must refuse this child; 15 GiB still separates the two card prices.
-    assert review.peak_envelope_bytes > 14 * GIB
+    # refused this child by them; 14.25 GiB separates the two card prices.
+    # fix/308-memory-leftovers moved the price by exactly HAILCAST's frame and
+    # workspace: its 7,392 B frame left the stack for a
+    # (7, nz, threads) FP32 slot priced with the 1.13 pool margin, so the
+    # sentinel the tables must clear moves by the same bytes.
+    import math
+    from datetime import datetime
+    from woof.core import hail, preflight as pf
+    from woof.experiment import experiment_from_run_config
+    frames = pf.kernel_local_frame_bytes(
+        experiment_from_run_config(child, datetime(2026, 8, 12)), profile=profile)
+    widest_other = max(v for k, v in frames.items() if k != "hail")
+    frame_left = (profile.reservation_bytes(max(7392, widest_other))
+                  - profile.reservation_bytes(widest_other))
+    workspace = 4 * math.prod(hail.workspace_shape(child.nz, child.nx * child.ny))
+    assert review.peak_envelope_bytes > (
+        14 * GIB - frame_left + math.ceil(1.13 * workspace))
 
     # The card was read on both settings, before the decision, and the
     # runner's record names it, off included: this block is what

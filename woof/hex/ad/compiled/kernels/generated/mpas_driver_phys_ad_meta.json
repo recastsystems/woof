@@ -1,0 +1,100 @@
+{
+  "source": "mpas_driver_phys_src.cu",
+  "scalar_type": "float",
+  "kernels": [
+    {
+      "name": "moist_cell_coefficients_v841_f32",
+      "tl_name": "moist_cell_coefficients_v841_f32_tl",
+      "ad_name": "moist_cell_coefficients_v841_f32_ad",
+      "args": [
+        {"name": "nlev", "type": "int", "role": "passive_scalar"},
+        {"name": "ncells", "type": "int", "role": "passive_scalar"},
+        {"name": "nmass", "type": "int", "role": "passive_scalar"},
+        {"name": "scalars", "type": "float", "role": "in", "array_id": 0},
+        {"name": "qtot", "type": "float", "role": "out"},
+        {"name": "cqw", "type": "float", "role": "out"},
+        {"name": "invalid", "type": "int", "role": "passive_ptr"}
+      ]
+    },
+    {
+      "name": "moist_edge_coefficients_v841_f32",
+      "tl_name": "moist_edge_coefficients_v841_f32_tl",
+      "ad_name": "moist_edge_coefficients_v841_f32_ad",
+      "args": [
+        {"name": "nlev", "type": "int", "role": "passive_scalar"},
+        {"name": "ncells", "type": "int", "role": "passive_scalar"},
+        {"name": "nedges", "type": "int", "role": "passive_scalar"},
+        {"name": "nmass", "type": "int", "role": "passive_scalar"},
+        {"name": "cells_on_edge", "type": "int", "role": "passive_ptr"},
+        {"name": "scalars", "type": "float", "role": "in", "array_id": 0},
+        {"name": "cqu", "type": "float", "role": "out"},
+        {"name": "invalid", "type": "int", "role": "passive_ptr"}
+      ]
+    },
+    {
+      "name": "moist_dpdz_v841_f32",
+      "tl_name": "moist_dpdz_v841_f32_tl",
+      "ad_name": "moist_dpdz_v841_f32_ad",
+      "args": [
+        {"name": "nlev", "type": "int", "role": "passive_scalar"},
+        {"name": "ncells", "type": "int", "role": "passive_scalar"},
+        {"name": "gravity", "type": "float", "role": "passive_scalar"},
+        {"name": "rho_base", "type": "float", "role": "in", "array_id": 0},
+        {"name": "density_perturbation", "type": "float", "role": "in", "array_id": 1},
+        {"name": "qtot", "type": "float", "role": "in", "array_id": 2},
+        {"name": "dpdz", "type": "float", "role": "out"},
+        {"name": "invalid", "type": "int", "role": "passive_ptr"}
+      ]
+    },
+    {
+      "name": "euler_w_moist_v841_f32",
+      "tl_name": "euler_w_moist_v841_f32_tl",
+      "ad_name": "euler_w_moist_v841_f32_ad",
+      "args": [
+        {"name": "nlev", "type": "int", "role": "passive_scalar"},
+        {"name": "ncells", "type": "int", "role": "passive_scalar"},
+        {"name": "pressure_p", "type": "float", "role": "in", "array_id": 0},
+        {"name": "dpdz", "type": "float", "role": "in", "array_id": 1},
+        {"name": "cqw", "type": "float", "role": "in", "array_id": 2},
+        {"name": "rdzu", "type": "float", "role": "in", "array_id": 3},
+        {"name": "fzm", "type": "float", "role": "in", "array_id": 4},
+        {"name": "fzp", "type": "float", "role": "in", "array_id": 5},
+        {"name": "has_mixing", "type": "int", "role": "passive_scalar"},
+        {"name": "mixing", "type": "float", "role": "in", "array_id": 6},
+        {"name": "result", "type": "float", "role": "out"},
+        {"name": "invalid", "type": "int", "role": "passive_ptr"}
+      ]
+    },
+    {
+      "name": "modified_theta_dynamics_rate_v841_f32",
+      "tl_name": "modified_theta_dynamics_rate_v841_f32_tl",
+      "ad_name": "modified_theta_dynamics_rate_v841_f32_ad",
+      "args": [
+        {"name": "nlev", "type": "int", "role": "passive_scalar"},
+        {"name": "ncells", "type": "int", "role": "passive_scalar"},
+        {"name": "tend_rtheta", "type": "float", "role": "in", "array_id": 0},
+        {"name": "tend_rho", "type": "float", "role": "in", "array_id": 1},
+        {"name": "rho", "type": "float", "role": "in", "array_id": 2},
+        {"name": "theta_m", "type": "float", "role": "in", "array_id": 3},
+        {"name": "result", "type": "float", "role": "out"},
+        {"name": "invalid", "type": "int", "role": "passive_ptr"}
+      ]
+    },
+    {
+      "name": "gf_dry_theta_dynamics_rate_v841_f32",
+      "tl_name": "gf_dry_theta_dynamics_rate_v841_f32_tl",
+      "ad_name": "gf_dry_theta_dynamics_rate_v841_f32_ad",
+      "args": [
+        {"name": "nlev", "type": "int", "role": "passive_scalar"},
+        {"name": "ncells", "type": "int", "role": "passive_scalar"},
+        {"name": "rvord", "type": "float", "role": "passive_scalar"},
+        {"name": "modified_rate", "type": "float", "role": "in", "array_id": 0},
+        {"name": "theta_m", "type": "float", "role": "in", "array_id": 1},
+        {"name": "qv", "type": "float", "role": "in", "array_id": 2},
+        {"name": "rthdynten", "type": "float", "role": "out"},
+        {"name": "rqvdynten", "type": "float", "role": "out"},
+        {"name": "invalid", "type": "int", "role": "passive_ptr"}
+      ]
+    }
+  ]
+}

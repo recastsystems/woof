@@ -1,6 +1,7 @@
 # Replaces: test_standalone_native_smoke_forecast_annotation_still_guards_staging (now test_standalone_forecast_supervisor_annotation_still_guards_staging).
 from __future__ import annotations
 
+import errno
 import hashlib
 import io
 import json
@@ -2024,6 +2025,84 @@ def test_bridge_identity_translates_noexec_probe_error(tmp_path, monkeypatch):
     )
     with pytest.raises(RuntimeError, match="temporary filesystem may be mounted noexec"):
         bridge_identity(bridge, "grib2_inventory")
+
+
+def _busy(*_args, **_kwargs):
+    raise OSError(errno.ETXTBSY, "Text file busy")
+
+
+def test_bridge_identity_waits_out_a_busy_frozen_copy(tmp_path, monkeypatch):
+    # bridge-probe-busy: a child another member's thread forked held the
+    # copy's write descriptor, execve said ETXTBSY, and a whole 20-member
+    # mapped-source ensemble stopped at one member's preparation (exit 78).
+    bridge = tmp_path / "grib2_inventory"
+    _fake_executable_bridge(bridge, _BRIDGE_ABI_MARKERS["grib2_inventory"])
+    calls = []
+
+    def run(argv, **_kwargs):
+        calls.append(argv)
+        if len(calls) < 3:
+            _busy()
+        return SimpleNamespace(
+            returncode=2, stdout="",
+            stderr="usage: grib2_inventory INPUT.grib2 [--decode]")
+
+    import time
+
+    monkeypatch.setattr("woof.native_wrf_distribution.subprocess.run", run)
+    monkeypatch.setattr(time, "sleep", lambda _seconds: None)
+    identity = bridge_identity(bridge, "grib2_inventory")
+    assert identity["no_arg_returncode"] == 2
+    assert len(calls) == 3
+
+
+def test_bridge_identity_names_a_copy_that_stays_busy(tmp_path, monkeypatch):
+    bridge = tmp_path / "grib2_inventory"
+    _fake_executable_bridge(bridge, _BRIDGE_ABI_MARKERS["grib2_inventory"])
+    monkeypatch.setattr("woof.native_wrf_distribution.subprocess.run", _busy)
+    monkeypatch.setattr("woof.native_wrf_distribution._PROBE_BUSY_SECONDS",
+                        0.05, raising=False)
+    with pytest.raises(RuntimeError, match="stayed busy") as refused:
+        bridge_identity(bridge, "grib2_inventory")
+    assert "noexec" not in str(refused.value)
+
+
+def test_concurrent_callers_probe_the_same_bytes_once(tmp_path, monkeypatch):
+    import threading
+
+    bridge = tmp_path / "grib2_inventory"
+    _fake_executable_bridge(bridge, _BRIDGE_ABI_MARKERS["grib2_inventory"])
+    calls = []
+
+    def run(argv, **_kwargs):
+        calls.append(argv)
+        return SimpleNamespace(
+            returncode=2, stdout="",
+            stderr="usage: grib2_inventory INPUT.grib2 [--decode]")
+
+    monkeypatch.setattr("woof.native_wrf_distribution.subprocess.run", run)
+    barrier = threading.Barrier(20)
+    receipts, errors = [], []
+
+    def member():
+        barrier.wait()
+        try:
+            receipts.append(bridge_identity(bridge, "grib2_inventory"))
+        except Exception as error:  # noqa: BLE001 - collected for the assert
+            errors.append(error)
+
+    threads = [threading.Thread(target=member) for _ in range(20)]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join()
+    assert not errors
+    assert len(calls) == 1
+    assert len(receipts) == 20 and all(r == receipts[0] for r in receipts)
+    # Other bytes are other bytes: they are probed again.
+    _fake_executable_bridge(bridge, _BRIDGE_ABI_MARKERS["grib2_inventory"] + b"v2")
+    bridge_identity(bridge, "grib2_inventory")
+    assert len(calls) == 2
 
 
 def test_gfs_provenance_prefers_bound_distribution_manifest(tmp_path, monkeypatch):

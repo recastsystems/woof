@@ -21,3 +21,8 @@ Modifications: translated from Fortran to C++/CUDA for WOOF; all
 parameters and lookup tables are read from a flat float64 blob; Fortran
 optional arguments became nullable pointers; the module SAVE flag
 first_call_main is supplied by the caller.
+In check_over_depletion and the below-freezing rain-snow collection, the
+default "closed" limiters scale every part of a collection a limiter cuts
+(TempoCtx rain_snow_closed_flag); upstream scales one part only and creates
+water.  rain_snow_closed_flag = 0 (tempo_rain_snow_limiter = "upstream",
+the strict-numerics default) runs the code as upstream wrote it.

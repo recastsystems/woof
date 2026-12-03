@@ -8,8 +8,8 @@ import pytest
 from woof.domain_wizard import render_config
 from woof.experiment import build_experiment_from_config_tables
 from woof.namelist_import import import_namelists
-from test_audit_parent_generic_bytes import assert_old_bytes, controls
-from test_tolerance_parent_generic_bytes import without_recipe_generation
+from test_audit_parent_generic_bytes import (
+    assert_old_bytes, assert_old_recipe_bytes, controls)
 
 
 VEG_AUDIT_PARENT = "1077c6e8abe502aab59de103d7e6d70dbb8588a1"
@@ -58,6 +58,7 @@ def test_generic_vegetation_recipe_bytes_match_original_parent(source):
         case_data=None, profile=recipe["profile"],
     )
     assert set(SWITCHES).isdisjoint(tomllib.loads(emitted)["shared"])
-    assert_old_bytes(VEG_AUDIT_PARENT, pins, "recipe/" + source,
-                     without_recipe_generation(source, emitted))
+    # The parent's bytes plus exactly the lines a recipe gained since,
+    # the source row's fork generation included (the audit-parent rule).
+    assert_old_recipe_bytes(VEG_AUDIT_PARENT, pins, source, emitted)
     assert_generic_runtime_off(emitted)

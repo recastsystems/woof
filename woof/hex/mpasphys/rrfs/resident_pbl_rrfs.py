@@ -362,7 +362,14 @@ class ResidentMynnEdmfSlot:
         pack, tile, unpack = self.plans
         W, facade = self.whole, self.facade
         # Arrays outside the provider's cores: the facade's own whole allocation (tail or host authority).
+        from ...turbo_controls import fwd_speed_enabled as _fwd_pbl_copy
+        _fast_pbl_copy = _fwd_pbl_copy()
         for name in self.generic:
+            if _fast_pbl_copy:
+                _owned = facade.device_owned.get(name)
+                if _owned is not None and facade._view(name)[1] is None:
+                    W[name][...] = _owned
+                    continue
             whole, _ = facade.get_variable(name)
             W[name][...] = cp.asarray(whole)
         pack()

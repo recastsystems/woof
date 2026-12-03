@@ -275,18 +275,40 @@ impl Drop for Slab {
 fn chunk_extents(inner: &[u64], elem: usize) -> Vec<u64> {
     let rank = inner.len();
     let mut chunk: Vec<u64> = inner.iter().map(|&d| d.max(1)).collect();
-    if rank < 2 {
-        return chunk;
+    if rank >= 2 {
+        let lead: u64 = chunk[..rank - 2].iter().product();
+        let (ny, nx) = (chunk[rank - 2], chunk[rank - 1]);
+        let mut tile = 1024u64;
+        while tile > 32 && lead * tile.min(ny) * tile.min(nx) * elem as u64 > CHUNK_TARGET_BYTES {
+            tile /= 2;
+        }
+        chunk[rank - 2] = tile.min(ny);
+        chunk[rank - 1] = tile.min(nx);
     }
-    let lead: u64 = chunk[..rank - 2].iter().product();
-    let (ny, nx) = (chunk[rank - 2], chunk[rank - 1]);
-    let mut tile = 1024u64;
-    while tile > 32 && lead * tile.min(ny) * tile.min(nx) * elem as u64 > CHUNK_TARGET_BYTES {
-        tile /= 2;
-    }
-    chunk[rank - 2] = tile.min(ny);
-    chunk[rank - 1] = tile.min(nx);
+    bound_leading_axes(&mut chunk, elem);
     chunk
+}
+
+/// Split the axes the tiles never touch (every axis of a 1-D variable, the leading axes of a larger one), outermost
+/// first, until a chunk holds at most `CHUNK_TARGET_BYTES`. A chunk already within it keeps its extents, so every
+/// frame whose chunks fit (every ArWen frame, the MPAS route up to x1.163842) is the same bytes as before.
+///
+/// THE BREAKAGE THIS PREVENTS (North America 3 km hrrrv5, 13.45 M cells, 30 Nov 2026): the ozone climatology
+/// `ozmixm` (nCells, nOznLevels, nMonths) kept its leading axis whole, so its two chunks were 20.7 GB each: one
+/// thread gathered, shuffled and deflated each (three copies of 20.7 GB in memory at once) and the stored chunk
+/// passed HDF5's 4 GiB chunk limit, so the frame could not be written or read. A 1-D variable (every surface field of
+/// a history frame, (Time, nCells)) was one chunk of 54 MB there (161 MB on nEdges), deflated on one thread.
+fn bound_leading_axes(chunk: &mut [u64], elem: usize) {
+    let rank = chunk.len();
+    let leading = if rank >= 2 { rank - 2 } else { rank };
+    for axis in 0..leading {
+        let bytes = chunk.iter().product::<u64>() * elem as u64;
+        if bytes <= CHUNK_TARGET_BYTES {
+            return;
+        }
+        let rest = (bytes / chunk[axis]).max(1);
+        chunk[axis] = (CHUNK_TARGET_BYTES / rest).clamp(1, chunk[axis]);
+    }
 }
 
 /// Gather the chunk at `origin` (non-record coordinates) out of a row-major
@@ -1167,6 +1189,72 @@ mod tests {
         assert_eq!(chunk_extents(&[714, 1164], 4), vec![714, 1024]);
         assert_eq!(chunk_extents(&[19], 1), vec![19]);
         assert_eq!(chunk_extents(&[], 4), Vec::<u64>::new());
+    }
+
+    /// Chunks that already fit keep their extents (the frames written so far are the same bytes); an axis the tiles
+    /// never shrink is split until a chunk fits (bound_leading_axes names what broke).
+    #[test]
+    fn no_chunk_passes_the_target() {
+        // Unchanged: ArWen and the MPAS route's 3-D fields, 1-D fields up to 4 MiB.
+        assert_eq!(chunk_extents(&[13_450_000, 60], 4), vec![1024, 60]);
+        assert_eq!(chunk_extents(&[40_350_000, 20], 4), vec![1024, 20]);
+        assert_eq!(chunk_extents(&[655_362], 4), vec![655_362]);
+        assert_eq!(chunk_extents(&[1 << 20], 4), vec![1 << 20]);
+        // Split: the NA 3 km ozone climatology (was 13.45 M x 32 x 12, 20.7 GB a chunk) and its 1-D fields.
+        assert_eq!(chunk_extents(&[13_450_000, 59, 12], 4), vec![2730, 32, 12]);
+        assert_eq!(chunk_extents(&[13_450_000], 4), vec![1 << 20]);
+        assert_eq!(chunk_extents(&[40_350_000], 8), vec![1 << 19]);
+        assert_eq!(chunk_extents(&[163_842, 59, 12], 4), vec![2730, 32, 12]);
+        for shape in [vec![13_450_000u64, 59, 12], vec![40_350_000], vec![7, 900_000, 33, 33], vec![3, 5]] {
+            for elem in [1usize, 4, 8] {
+                let chunk = chunk_extents(&shape, elem);
+                assert!(chunk.iter().product::<u64>() * elem as u64 <= CHUNK_TARGET_BYTES, "{shape:?} {elem}");
+                assert!(chunk.iter().zip(&shape).all(|(c, d)| *c >= 1 && c <= d), "{shape:?} {elem}");
+            }
+        }
+    }
+
+    /// A variable whose leading axis is split reads back word for word through netCDF-C where ncdump is installed
+    /// (the chunk index of a split leading axis, the padded last chunk), and the same frame is the same bytes again.
+    #[test]
+    fn a_split_leading_axis_round_trips() {
+        let write = |tag: usize| -> (std::path::PathBuf, Vec<u8>) {
+            let mut schema = Schema::new(NcFormat::Cdf5);
+            let cells = schema.def_dim("nCells", 300_001, false).unwrap();
+            let levels = schema.def_dim("nOznLevels", 5, false).unwrap();
+            let months = schema.def_dim("nMonths", 3, false).unwrap();
+            let time = schema.def_dim("Time", 0, true).unwrap();
+            let oz = schema.def_var("ozmixm", NcType::Float, &[cells, levels, months]).unwrap();
+            let t2 = schema.def_var("t2m", NcType::Float, &[time, cells]).unwrap();
+            let mut path = std::env::temp_dir();
+            path.push(format!("gpuwm-nc4-split-{}-{tag}.nc", std::process::id()));
+            let mut writer = Nc4Writer::create(&path, schema, Nc4Options::default()).unwrap();
+            let oz_words: Vec<u8> = (0..300_001 * 15).flat_map(|i: usize| (i as f32 * 0.5).to_ne_bytes()).collect();
+            let t2_words: Vec<u8> = (0..300_001).flat_map(|i: usize| (250.0f32 + (i % 997) as f32).to_ne_bytes()).collect();
+            writer.write_var(oz, NcType::Float, &oz_words).unwrap();
+            writer.write_record(0, t2, NcType::Float, &t2_words).unwrap();
+            writer.finish().unwrap();
+            let bytes = std::fs::read(&path).unwrap();
+            (path, bytes)
+        };
+        // With a 4 MiB target the 300,001 x 5 x 3 floats (18 MB) take 5 chunks of 69,905 cells.
+        assert_eq!(chunk_extents(&[300_001, 5, 3], 4), vec![69_905, 5, 3]);
+        let (path, first) = write(0);
+        let (again, second) = write(1);
+        assert!(first == second, "the same frame is not the same bytes");
+        std::fs::remove_file(&again).ok();
+        if let Ok(out) = std::process::Command::new("ncdump").args(["-v", "ozmixm", "-p", "9"]).arg(&path).output() {
+            assert!(out.status.success(), "ncdump refused the frame: {}", String::from_utf8_lossy(&out.stderr));
+            let text = String::from_utf8_lossy(&out.stdout);
+            let data = text.split("ozmixm =").nth(1).expect("ozmixm data");
+            let values: Vec<f32> = data
+                .split(|c: char| c == ',' || c == ';' || c.is_whitespace())
+                .filter_map(|w| w.trim().parse::<f32>().ok())
+                .collect();
+            assert_eq!(values.len(), 300_001 * 15);
+            assert!(values.iter().enumerate().all(|(i, v)| *v == i as f32 * 0.5));
+        }
+        std::fs::remove_file(&path).ok();
     }
 
     #[test]

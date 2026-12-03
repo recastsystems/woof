@@ -198,11 +198,11 @@ pub struct Profile {
     pub tmpc: Vec<f64>,
     /// Dewpoint (C).
     pub dwpc: Vec<f64>,
-    /// Virtual temperature (C), precomputed from tmpc and dwpc.
+    /// Virtual temperature (C) — precomputed from tmpc and dwpc.
     pub vtmp: Vec<f64>,
-    /// Theta-e (C), precomputed.
+    /// Theta-e (C) — precomputed.
     pub thetae: Vec<f64>,
-    /// Wetbulb temperature (C), precomputed.
+    /// Wetbulb temperature (C) — precomputed.
     pub wetbulb: Vec<f64>,
     /// Index of the surface level in the arrays.
     pub sfc: usize,
@@ -539,7 +539,7 @@ pub enum ParcelType {
     UserDefined { pres: f64, tmpc: f64, dwpc: f64 },
 }
 
-/// Lifted Parcel Layer values: the starting conditions for a lifted parcel.
+/// Lifted Parcel Layer values — the starting conditions for a lifted parcel.
 #[derive(Debug, Clone, Copy)]
 pub struct LiftedParcelLevel {
     pub pres: f64,
@@ -654,9 +654,9 @@ pub struct ParcelResult {
     pub tmpc: f64,
     /// Parcel starting dewpoint (C).
     pub dwpc: f64,
-    /// CAPE (J/kg), total positive buoyancy area.
+    /// CAPE (J/kg) — total positive buoyancy area.
     pub bplus: f64,
-    /// CIN (J/kg), total negative buoyancy below 500 hPa (negative value).
+    /// CIN (J/kg) — total negative buoyancy below 500 hPa (negative value).
     pub bminus: f64,
     /// LCL pressure (hPa).
     pub lclpres: f64,
@@ -715,6 +715,15 @@ pub struct ParcelResult {
     pub ttrace: Vec<f64>,
 }
 
+impl ParcelResult {
+    /// CIN as a composite index takes it. A parcel with no LFC has CAPE 0 and CIN missing; every composite that
+    /// weighs CIN also weighs that parcel's CAPE, so it is 0 whatever the CIN term, and the CIN term is given 0 there
+    /// (the value such parcels printed before CIN became missing) so the composite reads 0, not missing.
+    pub fn composite_cin(&self) -> f64 {
+        if self.bminus.is_nan() && self.bplus == 0.0 { 0.0 } else { self.bminus }
+    }
+}
+
 impl Default for ParcelResult {
     fn default() -> Self {
         ParcelResult {
@@ -760,7 +769,7 @@ impl Default for ParcelResult {
 }
 
 // =========================================================================
-// LCL: Lifted Condensation Level
+// LCL — Lifted Condensation Level
 // =========================================================================
 
 /// Compute the Lifted Condensation Level for a parcel.
@@ -786,7 +795,7 @@ pub fn buoyancy(prof: &Profile, pcl_pres: f64, pcl_tmpc: f64, pcl_dwpc: f64, p: 
     // Lift the parcel to p
     let (lcl_p, lcl_t) = drylift(pcl_pres, pcl_tmpc, pcl_dwpc);
     let tp = if p >= lcl_p {
-        // Below LCL: dry adiabatic, theta constant, use dry parcel virtmp
+        // Below LCL: dry adiabatic — theta constant, use dry parcel virtmp
         let th = theta(pcl_pres, pcl_tmpc, 1000.0);
         let t_at_p = theta(1000.0, th, p);
         virtemp(p, t_at_p, temp_at_mixrat(mixratio(pcl_pres, pcl_dwpc), p))
@@ -799,12 +808,109 @@ pub fn buoyancy(prof: &Profile, pcl_pres: f64, pcl_tmpc: f64, pcl_dwpc: f64, p: 
 }
 
 // =========================================================================
-// cape: fast CAPE/CIN (stripped-down parcelx for iterative use)
+// Buoyant layers: one definition of CAPE, CIN, LFC and EL for parcelx and cape()
+// =========================================================================
+
+/// One positively buoyant layer of a lifted parcel: its LFC and EL, its positive area and the negative area from the
+/// parcel's start up to its LFC.
+#[derive(Clone, Copy, Debug)]
+struct BuoyantLayer {
+    lfcpres: f64,
+    lfchght: f64,
+    elpres: f64,
+    elhght: f64,
+    /// Positive area of this layer (J/kg).
+    cape: f64,
+    /// Negative area from the parcel's start to this layer's LFC (J/kg, <= 0).
+    cin: f64,
+    /// The running positive total before this layer began.
+    totp0: f64,
+}
+
+/// The positive layers of one ascent, in the order the parcel meets them.
+///
+/// The parcel's CAPE, CIN, LFC and EL are those of its DOMINANT layer, the one holding the most positive area, as a
+/// pair: CAPE is that layer's positive area, the LFC and EL are its bottom and top, and CIN is the negative area from
+/// the parcel's start to that LFC (AMS glossary: the work needed to lift the parcel to its LFC). A parcel with no
+/// positive layer has no LFC: CAPE 0 and CIN missing (NaN). SHARPpy instead sums every positive layer into CAPE and
+/// every negative layer below 500 hPa into CIN, the stable air above a shallow cloud's EL included; that once printed
+/// CIN -1392 J/kg for a parcel with 3 J/kg of CAPE.
+#[derive(Default)]
+struct BuoyantLayers {
+    done: Vec<BuoyantLayer>,
+    open: Option<BuoyantLayer>,
+}
+
+impl BuoyantLayers {
+    /// The parcel turns positively buoyant at (pres, hght); `totp_before` is the positive total before the segment
+    /// where it does, `neg_below` the negative total below it. A second LFC without an EL in between continues the
+    /// open layer.
+    fn lfc(&mut self, pres: f64, hght: f64, totp_before: f64, neg_below: f64) {
+        if self.open.is_none() {
+            self.open = Some(BuoyantLayer {
+                lfcpres: pres,
+                lfchght: hght,
+                elpres: f64::NAN,
+                elhght: f64::NAN,
+                cape: 0.0,
+                cin: neg_below,
+                totp0: totp_before,
+            });
+        }
+    }
+
+    /// The open layer ends at (pres, hght) with the running positive total `totp`.
+    fn el(&mut self, pres: f64, hght: f64, totp: f64) {
+        if let Some(mut layer) = self.open.take() {
+            layer.elpres = pres;
+            layer.elhght = hght;
+            layer.cape = totp - layer.totp0;
+            self.done.push(layer);
+        }
+    }
+
+    /// The dominant layer (a layer still open at the top of the ascent ends there); the lowest of equals.
+    fn dominant(mut self, top_pres: f64, top_hght: f64, totp: f64) -> Option<BuoyantLayer> {
+        self.el(top_pres, top_hght, totp);
+        let mut best: Option<BuoyantLayer> = None;
+        for layer in self.done {
+            if best.is_none_or(|b| layer.cape > b.cape) {
+                best = Some(layer);
+            }
+        }
+        best
+    }
+}
+
+/// Write the dominant layer (or its absence) into the parcel's CAPE, CIN, LFC and EL.
+fn set_dominant_layer(pcl: &mut ParcelResult, dominant: Option<BuoyantLayer>) {
+    match dominant {
+        Some(layer) => {
+            pcl.bplus = layer.cape;
+            pcl.bminus = layer.cin;
+            pcl.lfcpres = layer.lfcpres;
+            pcl.lfchght = layer.lfchght;
+            pcl.elpres = layer.elpres;
+            pcl.elhght = layer.elhght;
+        }
+        None => {
+            pcl.bplus = 0.0;
+            pcl.bminus = f64::NAN;
+            pcl.lfcpres = f64::NAN;
+            pcl.lfchght = f64::NAN;
+            pcl.elpres = f64::NAN;
+            pcl.elhght = f64::NAN;
+        }
+    }
+}
+
+// =========================================================================
+// cape — fast CAPE/CIN (stripped-down parcelx for iterative use)
 // =========================================================================
 
 /// Fast CAPE/CIN calculator.
 ///
-/// This is the Rust equivalent of SHARPpy's `cape()` function: a stripped-
+/// This is the Rust equivalent of SHARPpy's `cape()` function — a stripped-
 /// down version of `parcelx()` that only computes CAPE and CIN.  It is
 /// designed for use in iterative routines (effective_inflow_layer,
 /// convective_temp, etc.) where the full parcel trace is not needed.
@@ -845,6 +951,9 @@ pub fn cape(
     // --- Sub-LCL (dry adiabatic) CIN integration ---
     let mut totp = 0.0_f64;
     let mut totn = 0.0_f64;
+    // Every negative layer met so far (no 500 hPa limit), and the positive layers (see `BuoyantLayers`).
+    let mut negall = 0.0_f64;
+    let mut layers = BuoyantLayers::default();
 
     // Lift parcel dry-adiabatically to LCL
     let (lcl_pres, lcl_temp) = drylift(pres, tmpc, dwpc);
@@ -879,6 +988,7 @@ pub fn cape(
                 let lyre = G * (prev_tdef + tdef) / 2.0 * (h - prev_h);
                 if lyre < 0.0 {
                     totn += lyre;
+                    negall += lyre;
                 }
             }
             prev_tdef = tdef;
@@ -915,6 +1025,8 @@ pub fn cape(
     if (pbot - lcl_pres).abs() > 0.01 {
         tp1 = wetlift(lcl_pres, lcl_temp, pbot);
     }
+    let mut lyrlast: f64;
+    let mut lyre_prev = 0.0_f64;
 
     for i in lptr..prof.nlevels() {
         if prof.tmpc[i].is_nan() {
@@ -928,11 +1040,23 @@ pub fn cape(
         let tdef1 = (virtemp(pe1, tp1, tp1) - te1) / ctok(te1);
         let tdef2 = (virtemp(pe2, tp2, tp2) - te2) / ctok(te2);
         let lyre = G * (tdef1 + tdef2) / 2.0 * (h2 - h1);
+        lyrlast = lyre_prev;
+        lyre_prev = lyre;
 
         if lyre > 0.0 {
             totp += lyre;
         } else if pe2 > 500.0 {
             totn += lyre;
+        }
+        if lyre < 0.0 {
+            negall += lyre;
+        }
+        // parcelx's LFC and EL tests, at this segment's bottom.
+        if lyre >= 0.0 && lyrlast <= 0.0 {
+            layers.lfc(pe1, to_agl(prof, h1), totp - lyre.max(0.0), negall - lyre.min(0.0));
+        }
+        if lyre <= 0.0 && lyrlast >= 0.0 {
+            layers.el(pe1, to_agl(prof, h1), totp);
         }
 
         pe1 = pe2;
@@ -977,12 +1101,15 @@ pub fn cape(
         pcl.bplus = totp;
         pcl.bminus = totn;
     }
+    // CAPE and CIN of the dominant buoyant layer, as parcelx gives them (`BuoyantLayers`): the effective inflow
+    // layer's CAPE and CIN tests see the numbers the parcel table prints.
+    set_dominant_layer(&mut pcl, layers.dominant(pe1, to_agl(prof, h1), totp));
 
     pcl
 }
 
 // =========================================================================
-// parcelx: full parcel trace with all derived parameters
+// parcelx — full parcel trace with all derived parameters
 // =========================================================================
 
 /// Full parcel trace computation.
@@ -993,10 +1120,10 @@ pub fn cape(
 /// and the full parcel trace.
 ///
 /// # Arguments
-/// * `prof`, the sounding profile
-/// * `lpl`, the lifted parcel level (from `define_parcel`)
-/// * `pbot`, optional bottom of integration layer (default: surface)
-/// * `ptop`, optional top of integration layer (default: top of sounding)
+/// * `prof` — the sounding profile
+/// * `lpl` — the lifted parcel level (from `define_parcel`)
+/// * `pbot` — optional bottom of integration layer (default: surface)
+/// * `ptop` — optional top of integration layer (default: top of sounding)
 pub fn parcelx(
     prof: &Profile,
     lpl: &LiftedParcelLevel,
@@ -1029,6 +1156,10 @@ pub fn parcelx(
     let mut totp = 0.0_f64;
     let mut totn = 0.0_f64;
     let mut tote = 0.0_f64;
+    // Every negative layer met so far (no 500 hPa limit), and the positive layers: the parcel's CAPE, CIN, LFC and
+    // EL are its dominant layer's (`BuoyantLayers`, applied at the end of this function).
+    let mut negall = 0.0_f64;
+    let mut layers = BuoyantLayers::default();
 
     // --- Begin with the mixing layer ---
     let pe1_init = pbot;
@@ -1072,6 +1203,7 @@ pub fn parcelx(
                 let lyre = G * (prev_tdef + tdef) / 2.0 * (h - prev_h);
                 if lyre < 0.0 {
                     totn += lyre;
+                    negall += lyre;
                 }
             }
             prev_tdef = tdef;
@@ -1144,6 +1276,9 @@ pub fn parcelx(
             totp += lyre;
         } else if pe2 > 500.0 {
             totn += lyre;
+        }
+        if lyre < 0.0 {
+            negall += lyre;
         }
 
         // Max lifted index
@@ -1362,6 +1497,7 @@ pub fn parcelx(
 
         // --- LFC possibility ---
         if lyre >= 0.0 && lyrlast <= 0.0 {
+            let mut lfc_now = false;
             let tp3 = tp1;
             let pe3 = pelast;
             let wl = wetlift(pe1, tp3, pe3);
@@ -1372,6 +1508,7 @@ pub fn parcelx(
                 pcl.elpres = f64::NAN;
                 pcl.elhght = f64::NAN;
                 pcl.mplpres = f64::NAN;
+                lfc_now = true;
             } else {
                 // Search downward in 5 hPa steps for exact crossing
                 let mut pe3s = pe3;
@@ -1393,6 +1530,7 @@ pub fn parcelx(
                         pcl.elpres = f64::NAN;
                         pcl.elhght = f64::NAN;
                         pcl.mplpres = f64::NAN;
+                        lfc_now = true;
                         break;
                     }
                     pe3s -= 5.0;
@@ -1402,6 +1540,9 @@ pub fn parcelx(
             if !pcl.lfcpres.is_nan() && pcl.lfcpres >= pcl.lclpres {
                 pcl.lfcpres = pcl.lclpres;
                 pcl.lfchght = pcl.lclhght;
+            }
+            if lfc_now {
+                layers.lfc(pcl.lfcpres, pcl.lfchght, totp - lyre.max(0.0), negall - lyre.min(0.0));
             }
         }
 
@@ -1424,6 +1565,7 @@ pub fn parcelx(
             pcl.mplpres = f64::NAN;
             pcl.limax = -li_max;
             pcl.limaxpres = li_maxpres;
+            layers.el(pcl.elpres, pcl.elhght, totp);
         }
 
         // --- MPL possibility ---
@@ -1477,9 +1619,11 @@ pub fn parcelx(
     if pcl.bminus.is_nan() {
         pcl.bminus = totn;
     }
-    if pcl.bplus.floor() == 0.0 {
-        pcl.bminus = 0.0;
-    }
+    // CAPE, CIN, LFC and EL of the dominant buoyant layer, as a pair (`BuoyantLayers`). SHARPpy's parcelx sums every
+    // negative layer below 500 hPa into CIN, above the EL too, which gave a shallow cloud free from 830 m and stopped
+    // at 1.4 km a CIN of -773 J/kg; and it zeroes CIN when CAPE rounds to 0. Now a parcel with no LFC has CIN missing.
+    let top = prof.top;
+    set_dominant_layer(&mut pcl, layers.dominant(prof.pres[top], to_agl(prof, prof.hght[top]), totp));
 
     // Minimum buoyancy below 500 hPa (Trier et al. 2014)
     let mut bmin_val = f64::INFINITY;
@@ -1505,7 +1649,7 @@ pub fn parcelx(
 }
 
 // =========================================================================
-// LFC: Level of Free Convection
+// LFC — Level of Free Convection
 // =========================================================================
 
 /// Compute the Level of Free Convection for a parcel.
@@ -1518,7 +1662,7 @@ pub fn lfc(prof: &Profile, lpl: &LiftedParcelLevel) -> (f64, f64) {
 }
 
 // =========================================================================
-// EL: Equilibrium Level
+// EL — Equilibrium Level
 // =========================================================================
 
 /// Compute the Equilibrium Level for a parcel.
@@ -1531,7 +1675,7 @@ pub fn el(prof: &Profile, lpl: &LiftedParcelLevel) -> (f64, f64) {
 }
 
 // =========================================================================
-// CIN: Convective Inhibition
+// CIN — Convective Inhibition
 // =========================================================================
 
 /// Compute the Convective Inhibition (CIN, J/kg) for a parcel.
@@ -1544,7 +1688,7 @@ pub fn cin(prof: &Profile, lpl: &LiftedParcelLevel) -> f64 {
 }
 
 // =========================================================================
-// DCAPE: Downdraft CAPE
+// DCAPE — Downdraft CAPE
 // =========================================================================
 
 /// Downdraft CAPE result.
@@ -1680,10 +1824,10 @@ pub fn dcape(prof: &Profile) -> DcapeResult {
 /// inflow layer is found.
 ///
 /// # Arguments
-/// * `prof`, sounding profile
-/// * `ecape`, minimum CAPE threshold (J/kg), default 100
-/// * `ecinh`, maximum CIN threshold (J/kg, negative), default -250
-/// * `mupcl`, optional pre-computed most-unstable parcel result
+/// * `prof` — sounding profile
+/// * `ecape` — minimum CAPE threshold (J/kg), default 100
+/// * `ecinh` — maximum CIN threshold (J/kg, negative), default -250
+/// * `mupcl` — optional pre-computed most-unstable parcel result
 pub fn effective_inflow_layer(
     prof: &Profile,
     ecape: f64,
@@ -1901,6 +2045,118 @@ mod tests {
             "MU CAPE should be positive, got {}",
             pcl.bplus
         );
+    }
+
+    /// A shallow cloud under a warm, dry layer: the parcel is free from just above its LCL, stops at the inversion near
+    /// 825 hPa, and is far colder than its surroundings from there to 500 hPa. Its CIN is the work needed to lift it to
+    /// its LFC (AMS glossary), a few J/kg here, not the negative area above its EL (which once came to hundreds of J/kg:
+    /// a Gulf of Mexico column of the 20 km globe showed CIN -773 J/kg with its LFC at its LCL, 830 m up).
+    #[test]
+    fn test_parcelx_cin_is_below_the_lfc() {
+        let pres: Vec<f64> = vec![
+            1010.0, 1000.0, 975.0, 950.0, 925.0, 900.0, 875.0, 850.0, 825.0, 800.0, 750.0, 700.0, 650.0,
+            600.0, 550.0, 500.0, 400.0, 300.0, 200.0, 100.0,
+        ];
+        let hght: Vec<f64> = pres.iter().map(|p| 8400.0 * (1013.0_f64 / p).ln()).collect();
+        let tmpc: Vec<f64> = vec![
+            26.0, 25.2, 23.4, 21.8, 20.2, 18.6, 17.0, 15.4, 20.0, 21.0, 19.0, 16.0, 13.0, 9.5, 5.5, 1.0,
+            -8.0, -21.0, -42.0, -58.0,
+        ];
+        let dwpc: Vec<f64> = vec![
+            24.0, 23.5, 22.5, 21.3, 19.9, 18.4, 16.8, 15.2, 0.0, -5.0, -10.0, -14.0, -18.0, -22.0, -26.0,
+            -30.0, -40.0, -50.0, -70.0, -85.0,
+        ];
+        let prof = Profile::new(pres, hght, tmpc, dwpc, 0);
+        let lpl = define_parcel(&prof, ParcelType::Surface);
+        let pcl = parcelx(&prof, &lpl, None, None);
+        eprintln!(
+            "CAPE {} CIN {} LCL {} LFC {} EL {} hPa",
+            pcl.bplus, pcl.bminus, pcl.lclpres, pcl.lfcpres, pcl.elpres
+        );
+        assert!(pcl.bplus > 1.0, "a shallow cloud has some CAPE, got {}", pcl.bplus);
+        assert!(pcl.lfcpres > 900.0, "LFC near the LCL, got {} hPa", pcl.lfcpres);
+        assert!(pcl.elpres > 700.0, "EL at the inversion, got {} hPa", pcl.elpres);
+        assert!(
+            pcl.bminus > -30.0 && pcl.bminus <= 0.0,
+            "CIN is the negative area below the LFC, got {} J/kg (LFC {} hPa, EL {} hPa)",
+            pcl.bminus,
+            pcl.lfcpres,
+            pcl.elpres
+        );
+    }
+
+    /// The fast `cape()` (the effective inflow layer's CIN test) gives the same CIN as parcelx for the shallow cloud
+    /// above: the negative area below the LFC, not the stable air above the EL (-307 J/kg before).
+    #[test]
+    fn test_cape_fast_cin_is_below_the_lfc() {
+        let pres: Vec<f64> = vec![
+            1010.0, 1000.0, 975.0, 950.0, 925.0, 900.0, 875.0, 850.0, 825.0, 800.0, 750.0, 700.0, 650.0,
+            600.0, 550.0, 500.0, 400.0, 300.0, 200.0, 100.0,
+        ];
+        let hght: Vec<f64> = pres.iter().map(|p| 8400.0 * (1013.0_f64 / p).ln()).collect();
+        let tmpc: Vec<f64> = vec![
+            26.0, 25.2, 23.4, 21.8, 20.2, 18.6, 17.0, 15.4, 20.0, 21.0, 19.0, 16.0, 13.0, 9.5, 5.5, 1.0,
+            -8.0, -21.0, -42.0, -58.0,
+        ];
+        let dwpc: Vec<f64> = vec![
+            24.0, 23.5, 22.5, 21.3, 19.9, 18.4, 16.8, 15.2, 0.0, -5.0, -10.0, -14.0, -18.0, -22.0, -26.0,
+            -30.0, -40.0, -50.0, -70.0, -85.0,
+        ];
+        let prof = Profile::new(pres, hght, tmpc, dwpc, 0);
+        let lpl = define_parcel(&prof, ParcelType::Surface);
+        let fast = cape(&prof, &lpl, None, None);
+        let full = parcelx(&prof, &lpl, None, None);
+        assert!(fast.bplus > 1.0, "a shallow cloud has some CAPE, got {}", fast.bplus);
+        assert!(
+            fast.bminus > -30.0 && fast.bminus <= 0.0,
+            "cape() CIN is the negative area below the LFC, got {} J/kg",
+            fast.bminus
+        );
+        assert!((fast.bminus - full.bminus).abs() < 5.0, "cape() {} and parcelx() {} CIN", fast.bminus, full.bminus);
+    }
+
+    /// A shallow cloud with a thin buoyant layer near 300 hPa: the shallow layer is the parcel's (its CIN is about
+    /// 0, not the stable air under the thin layer); a thin layer under a cap below a deep layer: the deep layer is the
+    /// parcel's and its CIN counts the cap. No positive layer: CIN missing.
+    #[test]
+    fn test_cape_cin_lfc_el_are_the_dominant_layers() {
+        let lift = |c: (&[f64], &[f64], &[f64])| {
+            let (p, t, td) = c;
+            let hght: Vec<f64> = p.iter().map(|p| 8400.0 * (1013.0_f64 / p).ln()).collect();
+            let prof = Profile::new(p.to_vec(), hght, t.to_vec(), td.to_vec(), 0);
+            let lpl = define_parcel(&prof, ParcelType::Surface);
+            (parcelx(&prof, &lpl, None, None), cape(&prof, &lpl, None, None))
+        };
+        /// The columns rw-wrfbatch's tests/cin_dominant_layer.rs lifts through wrf-core: ground row first, heights
+        /// 8400 ln(1013/p) m.
+        const SHALLOW_WITH_BLIP: (&[f64], &[f64], &[f64]) = (
+            &[1010.0, 1000.0, 975.0, 950.0, 925.0, 900.0, 875.0, 850.0, 825.0, 800.0, 750.0, 700.0, 650.0, 600.0, 550.0, 500.0, 400.0, 300.0, 200.0, 100.0],
+            &[26.0, 25.2, 23.4, 21.8, 20.2, 18.6, 17.0, 15.4, 20.0, 21.0, 19.0, 16.0, 13.0, 9.5, 5.5, 1.0, -8.0, -28.0, -42.0, -58.0],
+            &[24.0, 23.5, 22.5, 21.3, 19.9, 18.4, 16.8, 15.2, 0.0, -5.0, -10.0, -14.0, -18.0, -22.0, -26.0, -30.0, -40.0, -50.0, -70.0, -85.0],
+        );
+        const THIN_UNDER_CAP: (&[f64], &[f64], &[f64]) = (
+            &[1000.0, 975.0, 950.0, 925.0, 900.0, 875.0, 850.0, 825.0, 800.0, 750.0, 700.0, 650.0, 600.0, 550.0, 500.0, 400.0, 300.0, 250.0, 200.0, 150.0, 100.0],
+            &[26.0, 24.0, 21.6, 20.0, 18.6, 21.0, 23.0, 21.5, 19.0, 14.5, 10.0, 6.0, 1.5, -3.5, -9.0, -21.5, -37.0, -46.5, -55.0, -60.0, -65.0],
+            &[22.0, 21.5, 21.0, 19.8, 18.4, 5.0, 0.0, -2.0, -4.0, -8.0, -12.0, -16.0, -20.0, -25.0, -30.0, -40.0, -50.0, -55.0, -65.0, -70.0, -75.0],
+        );
+        let (full, fast) = lift(SHALLOW_WITH_BLIP);
+        assert!(full.lfchght < 1000.0 && full.elhght < 3000.0, "shallow layer: LFC {} EL {}", full.lfchght, full.elhght);
+        assert!(full.bminus > -30.0 && full.bminus <= 0.0, "shallow CIN {}", full.bminus);
+        assert!((fast.bminus - full.bminus).abs() < 5.0 && (fast.bplus - full.bplus).abs() < 5.0);
+        let (full, fast) = lift(THIN_UNDER_CAP);
+        assert!(full.lfchght > 2000.0 && full.bminus < -50.0 && full.bplus > 1500.0, "deep: LFC {} CIN {} CAPE {}", full.lfchght, full.bminus, full.bplus);
+        assert!((fast.bminus - full.bminus).abs() < 10.0, "cape() {} parcelx() {}", fast.bminus, full.bminus);
+        let p = vec![1000.0, 950.0, 900.0, 850.0, 800.0, 700.0, 600.0, 500.0, 400.0, 300.0, 200.0, 100.0];
+        let hght: Vec<f64> = p.iter().map(|p: &f64| 8400.0 * (1013.0_f64 / p).ln()).collect();
+        let t = vec![5.0, 4.0, 5.0, 6.0, 4.0, -2.0, -9.0, -17.0, -27.0, -40.0, -52.0, -60.0];
+        let td = vec![-10.0, -12.0, -20.0, -25.0, -28.0, -32.0, -38.0, -45.0, -55.0, -60.0, -70.0, -80.0];
+        let prof = Profile::new(p, hght, t, td, 0);
+        let lpl = define_parcel(&prof, ParcelType::Surface);
+        let none = parcelx(&prof, &lpl, None, None);
+        assert_eq!(none.bplus, 0.0);
+        assert!(none.bminus.is_nan() && none.lfchght.is_nan() && none.elhght.is_nan(), "no LFC: CIN {}", none.bminus);
+        assert!(cape(&prof, &lpl, None, None).bminus.is_nan());
+        assert_eq!(none.composite_cin(), 0.0);
     }
 
     #[test]

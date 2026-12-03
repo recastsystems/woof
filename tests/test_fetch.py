@@ -104,6 +104,14 @@ def _fixture_hosts_answer_offline(monkeypatch, request):
         return real_connect(self, address)
 
     monkeypatch.setattr(socket.socket, "connect", connect)
+    # The Rust backbone is its own process, outside this socket guard:
+    # tests/conftest.py (_rust_backbone_kept_off_the_network) refuses it.
+    # Every HRRR fetch also takes its runtime surface records (VEGFRA)
+    # through that backbone, and nine HRRR tests here that stubbed only
+    # the atmosphere and soil transports asked the AWS archive for them;
+    # each fetch meets the synthetic surface transport instead (a test that
+    # inspects the requests installs its own, which replaces this one).
+    _install_runtime_surface_inputs(monkeypatch)
 
 
 # ---------------------------------------------------------------------------
@@ -439,6 +447,45 @@ def test_latest_refuses_an_undeclared_source_by_naming_the_absence():
     assert "ERA5" not in text and "reanalysis" not in text
 
 
+#: One value each declared source-parameter pattern admits, for the gate
+#: below; a new pattern fails it until a sample is written here.
+_PARAMETER_SAMPLES = {"[0-9]{2}[a-z]": "13l"}
+
+
+def _required_route_parameters(source):
+    """``[(KEY, pattern)]`` the route's objects need and declare no default for."""
+
+    from woof import fetch_routes
+
+    if source not in fetch_routes.route_ids():
+        return []
+    declared = fetch_routes.route_for(source).parameters or {}
+    return [(key, row.get("pattern", r"[A-Za-z0-9_-]+"))
+            for key, row in declared.items() if row.get("default") is None]
+
+
+def _first_published_lead(source):
+    from woof import fetch_routes
+
+    if source not in fetch_routes.route_ids():
+        return 0
+    return fetch_routes.route_for(source).first_lead
+
+
+def _eras_outside(source, now):
+    """Whether no dated publication era of the route is open at ``now``:
+    an archive that ended before it, or a product that began after it."""
+
+    from woof import fetch_routes
+
+    if source not in fetch_routes.route_ids():
+        return False
+    eras = fetch_routes.route_for(source).publication_eras
+    return bool(eras) and all(
+        (era.valid_until is not None and era.valid_until <= now)
+        or era.valid_from > now for era in eras)
+
+
 def test_every_registered_source_resolves_latest_or_says_what_it_lacks():
     """THE GATE THAT PREVENTS THE NEXT TRIO.
 
@@ -456,10 +503,41 @@ def test_every_registered_source_resolves_latest_or_says_what_it_lacks():
     resolved, refused = [], []
     for adapter in source_adapters():
         source = adapter.source_id
+        required = _required_route_parameters(source)
+        # A route that publishes no f000 (the GEFSv12 reforecast) is asked
+        # from its first published lead, as its own refusal's remedy says.
+        first = _first_published_lead(source)
         try:
             cycle = fetch.resolve_latest_cycle(
-                source, 0, now=now, probe=lambda url: True)
+                source, first, start_hour=first, now=now,
+                probe=lambda url: True)
         except ValueError as refusal:
+            if required:
+                # A route whose objects are named by a parameter with no
+                # default (HAFS's storm id) is refused by naming it, a
+                # sentence derived from the row, and resolves once it is
+                # given a value its declared pattern admits.
+                key, pattern = required[0]
+                assert f"--source-parameters requires {key}=VALUE" in str(refusal), (
+                    f"{source} was refused by something other than its row")
+                given = ",".join(f"{name}={_PARAMETER_SAMPLES[value]}"
+                                 for name, value in required)
+                cycle = fetch.resolve_latest_cycle(
+                    source, first, start_hour=first, now=now,
+                    probe=lambda url: True, source_parameters=given)
+                assert cycle <= now
+                resolved.append(source)
+                continue
+            if _eras_outside(source, now):
+                # A dated route with no era open at `now` -- an archive that
+                # ended (the GEFS v11 archives end in 2020) or a product that
+                # began later (ECMWF's 0.1 degree set, 2026-10-20) -- has no
+                # layout for the cycle, and says so from its own era rows.
+                assert ("no publication era" in str(refusal)
+                        or "this cycle predates it" in str(refusal)), (
+                    f"{source} was refused by something other than its row")
+                refused.append(source)
+                continue
             assert cycle_grid_for(source) is None, (
                 f"{source} declares a cycle grid but latest refused it")
             assert "declares when that source initializes" in str(refusal), (
@@ -2766,14 +2844,14 @@ def test_cli_fetch_hrrr_transport_and_wait_contracts(tmp_path, capsys):
         err = capsys.readouterr().err
         assert needle in err and "Traceback" not in err
 
-    # --transport names a rung of the endpoint ladder, and the GFS
-    # container sources have one -- but only their whole-object
-    # transport walks it.  The grib-filter crop is a CGI service on one
-    # host, so there is no rung to name.
-    refused("--mode full-file",
+    # --transport names a rung of the endpoint ladder.  The GFS crop takes
+    # its grib-filter records by the .idx on the AWS archive too since
+    # 4b7931a3fa, so s3 is a rung it names; a host the ladder does not
+    # carry is refused by name before anything moves.
+    refused("--source gfs publishes on nomads, s3",
             ["fetch", "--source", "gfs", "--cycle", "2026-07-28T06",
              "--hours", "6", "--area", "30,-100,40,-90",
-             "--out", str(tmp_path), "--transport", "s3"])
+             "--out", str(tmp_path), "--transport", "aws"])
     # --wait-for is the as-posted spelling for every source (A136 L2),
     # and --wait-timeout-minutes the as-posted window cap, so what is
     # refused is a wait budget beside --whole-cycle, which waits for nothing.

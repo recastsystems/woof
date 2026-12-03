@@ -12,6 +12,7 @@ use sharprs::params::cape::ParcelResult;
 use sharprs::thermo;
 
 use crate::barbs::draw_barb;
+use crate::labels::{Label, LabelBook, measure};
 use crate::profile::{ParcelType, Profile};
 use crate::utils::{int2str, m2ft, qc};
 
@@ -330,6 +331,16 @@ impl Geom {
     }
 }
 
+/// The value at the foot of a trace (deg C) and where that foot is
+/// (widget-local px), with the trace's colour: what its surface label says.
+#[derive(Clone, Copy)]
+struct SurfaceValue {
+    value: f64,
+    x: f64,
+    y: f64,
+    color: Color32,
+}
+
 /// Fonts sized from the widget height like the Qt original (pt -> px at the
 /// standard 96-dpi factor 4/3).
 struct Fonts {
@@ -379,9 +390,12 @@ impl Widget for SkewT<'_> {
         let g = Geom::new(rect);
         let fonts = Fonts::new(g.hgt, &self.style);
         let painter = ui.painter_at(rect);
+        // Every label of this picture is placed through one book, so none
+        // is written on another (see `crate::labels`).
+        let mut book = LabelBook::new();
 
-        self.draw_background(&painter, &g, &fonts);
-        self.draw_data(&painter, &g, &fonts);
+        self.draw_background(&painter, &g, &fonts, &mut book);
+        self.draw_data(&painter, &g, &fonts, &mut book);
         if self.cursor_readout
             && let Some(pos) = response.hover_pos()
             && let Some(pres) = hover_pressure(rect, pos)
@@ -401,7 +415,7 @@ impl SkewT<'_> {
     // ------------------------------------------------------------------
     // Background pass (port of backgroundSkewT.plotBackground)
     // ------------------------------------------------------------------
-    fn draw_background(&self, painter: &Painter, g: &Geom, fonts: &Fonts) {
+    fn draw_background(&self, painter: &Painter, g: &Geom, fonts: &Fonts, book: &mut LabelBook) {
         let st = &self.style;
         painter.rect_filled(g.rect, 0.0, st.bg_color);
 
@@ -454,23 +468,27 @@ impl SkewT<'_> {
             let x2 = g.tmpc_to_pix(t2, 600.0);
             let y2 = g.pres_to_pix(600.0);
             let text = int2str(w);
-            let galley = painter.layout_no_wrap(text.clone(), fonts.in_plot.clone(), st.mixr_color);
-            let (tw, th) = (galley.size().x as f64 + 4.0, galley.size().y as f64);
-            gp.rect_filled(
-                g.local_rect(x2 - tw / 2.0, y2 - th, tw, th),
-                0.0,
-                st.bg_color,
-            );
             gp.line_segment(
                 [g.pt(x1, y1), g.pt(x2, y2)],
                 Stroke::new(1.0, st.mixr_color),
             );
-            gp.text(
-                g.pt(x2, y2),
-                Align2::CENTER_BOTTOM,
-                text,
-                fonts.in_plot.clone(),
-                st.mixr_color,
+            // Its value on the line's top end, on the plot's own ground. In
+            // a small frame the lines end closer together than their values
+            // are wide ("10 14 18 22" ran into one word): a value that would
+            // lie on the one before it is left out, and its line stays.
+            book.put(
+                &gp,
+                plot_clip,
+                Label {
+                    pos: g.pt(x2, y2),
+                    anchor: Align2::CENTER_BOTTOM,
+                    text: &text,
+                    font: &fonts.in_plot,
+                    color: st.mixr_color,
+                    slides: &[],
+                    must: false,
+                    backing: Some((st.bg_color, Vec2::new(4.0, 0.0))),
+                },
             );
         }
 
@@ -490,31 +508,25 @@ impl SkewT<'_> {
                     [g.pt(g.lpad, y), g.pt(g.brx, y)],
                     Stroke::new(1.0, st.fg_color),
                 );
-                painter.text(
-                    g.pt(g.lpad - 3.0, y),
-                    Align2::RIGHT_CENTER,
-                    int2str(p),
-                    fonts.label_bold.clone(),
-                    st.fg_color,
+                book.put(
+                    painter,
+                    Rect::EVERYTHING,
+                    Label {
+                        pos: g.pt(g.lpad - 3.0, y),
+                        anchor: Align2::RIGHT_CENTER,
+                        text: &int2str(p),
+                        font: &fonts.label_bold,
+                        color: st.fg_color,
+                        slides: &[],
+                        must: true,
+                        backing: None,
+                    },
                 );
             }
         }
 
-        // Isotherm labels along the bottom.
-        let mut t = g.bltmpc;
-        while t <= g.brtmpc + 1e-9 {
-            let x = g.tmpc_to_pix(t, g.pmax);
-            if x >= g.lpad && x <= g.wid {
-                painter.text(
-                    g.pt(x, g.bry + 2.0),
-                    Align2::CENTER_TOP,
-                    int2str(t),
-                    fonts.label_bold.clone(),
-                    st.fg_color,
-                );
-            }
-            t += g.dt;
-        }
+        // The isotherm labels along the bottom are written after the
+        // surface values that stand in the same band (`draw_isotherm_labels`).
 
         // Minor isobar ticks.
         let mut p = g.pmax;
@@ -537,7 +549,7 @@ impl SkewT<'_> {
     // ------------------------------------------------------------------
     // Data pass (port of plotSkewT.plotData + the overlay wrappers)
     // ------------------------------------------------------------------
-    fn draw_data(&self, painter: &Painter, g: &Geom, fonts: &Fonts) {
+    fn draw_data(&self, painter: &Painter, g: &Geom, fonts: &Fonts, book: &mut LabelBook) {
         let st = &self.style;
         let prof = self.prof;
         let pcl = prof.parcel(self.parcel);
@@ -548,65 +560,62 @@ impl SkewT<'_> {
 
         self.draw_titles(painter, g, fonts);
 
+        // The words of the picture are placed in the order of what a reader
+        // looks for first; each later one keeps clear of those before it.
+        // The omega scale's three words have one place (above its rails).
+        if self.plot_omega_on() {
+            self.draw_omega_header(&dp, g, fonts, book);
+        }
+
         // Wetbulb, temperature, virtual temperature traces.
-        self.draw_trace(
+        let wetbulb = self.draw_trace(
             &dp,
-            painter,
             g,
-            fonts,
             &prof.inner.wetbulb,
             &prof.inner.pres,
             st.wetbulb_color,
             1.0,
             false,
-            true,
         );
-        self.draw_trace(
+        let temp = self.draw_trace(
             &dp,
-            painter,
             g,
-            fonts,
             &prof.inner.tmpc,
             &prof.inner.pres,
             st.temp_color,
             3.0,
             false,
-            true,
         );
         self.draw_trace(
             &dp,
-            painter,
             g,
-            fonts,
             &prof.inner.vtmp,
             &prof.inner.pres,
             st.temp_color,
             1.0,
             true,
-            false,
         );
 
-        // Max lapse rate + significant temperature levels.
-        self.draw_max_lapse_rate_layer(&dp, painter, g, fonts);
-        self.draw_temp_levels(&dp, g, fonts, pcl);
-
         // Dewpoint trace.
-        self.draw_trace(
+        let dewp = self.draw_trace(
             &dp,
-            painter,
             g,
-            fonts,
             &prof.inner.dwpc,
             &prof.inner.pres,
             st.dewp_color,
             3.0,
             false,
-            true,
         );
+
+        // The surface values under the traces (temperature, dewpoint, then
+        // wetbulb where there is room), and after them the axis numbers that
+        // share their band.
+        self.draw_surface_values(painter, g, fonts, book, temp, dewp, wetbulb);
+        self.draw_isotherm_labels(painter, g, fonts, book);
 
         // Height markers.
         for h in [0.0, 1000.0, 3000.0, 6000.0, 9000.0, 12000.0, 15000.0] {
-            self.draw_height(&dp, g, fonts, h);
+            self.draw_height(&dp, g, fonts, book, h);
         }
 
         // Parcel + downdraft parcel traces.
@@ -619,8 +628,11 @@ impl SkewT<'_> {
             st.downdraft_color,
         );
 
-        // LCL / LFC / EL markers.
-        self.draw_parcel_levels(&dp, g, fonts, pcl);
+        // LCL / LFC / EL markers, then the significant temperature levels
+        // and the max lapse rate layer that stand beside them.
+        self.draw_parcel_levels(&dp, g, fonts, book, pcl);
+        self.draw_temp_levels(&dp, g, fonts, book, pcl);
+        self.draw_max_lapse_rate_layer(&dp, painter, g, fonts, book);
 
         // Wind barbs (clip extended by bpad at the bottom like the original).
         let barb_clip =
@@ -629,11 +641,11 @@ impl SkewT<'_> {
         self.draw_barbs(&bp, g);
 
         // Effective inflow layer.
-        self.draw_effective_layer(&dp, g, fonts);
+        self.draw_effective_layer(&dp, g, fonts, book);
 
         // Omega profile.
         if self.plot_omega_on() {
-            self.draw_omega_profile(&dp, g, fonts);
+            self.draw_omega_profile(&dp, g);
         }
 
         // CAPE/CIN buoyancy fill (attached wrapper pass; clip starts at rpad).
@@ -642,7 +654,154 @@ impl SkewT<'_> {
         self.draw_cape_fill(&fp, g, pcl);
 
         // HGZ overlay (boundaries + label only).
-        self.draw_hgz(painter, g, fonts);
+        self.draw_hgz(painter, g, fonts, book);
+    }
+
+    /// The omega scale's name and its two ends, above its rails: "OMEGA" on
+    /// one row and "+10" and "-10" under it, each on its own side of the
+    /// middle rail. The scale is a twelfth of the plot wide and its rails
+    /// start a twentieth of the plot under the top, so the three words are
+    /// set as large as that room holds and no larger than the other labels.
+    /// THE BREAKAGE THIS PREVENTS: the three were set at fixed offsets
+    /// (11 px apart) in the full label size, and on a phone's skew-T
+    /// "OMEGA" lay on "+10" and "-10", which lay on each other.
+    fn draw_omega_header(&self, dp: &Painter, g: &Geom, fonts: &Fonts, book: &mut LabelBook) {
+        let st = &self.style;
+        let x_m10 = g.tmpc_to_pix(-41.0, 1000.0);
+        let x_p10 = g.tmpc_to_pix(-49.0, 1000.0);
+        let xc = (x_m10 + x_p10) / 2.0;
+        let y2 = g.pres_to_pix(111.0);
+        let room = Vec2::new(
+            (2.0 * (xc - g.lpad - 7.0)).max(24.0) as f32,
+            (y2 - g.tpad - 4.0).max(12.0) as f32,
+        );
+        let mut font = fonts.esrh.clone();
+        let name = measure(dp, "OMEGA", &font);
+        let ends = 2.0 * measure(dp, "+10", &font).x.max(measure(dp, "-10", &font).x) + 6.0;
+        let fit = (room.x / name.x.max(ends))
+            .min(room.y / (2.0 * name.y))
+            .clamp(0.4, 1.0);
+        font.size *= fit;
+        let row = measure(dp, "OMEGA", &font).y as f64;
+        let within = dp.clip_rect();
+        for (text, anchor, x) in [
+            ("+10", Align2::RIGHT_BOTTOM, xc - 3.0),
+            ("-10", Align2::LEFT_BOTTOM, xc + 3.0),
+        ] {
+            book.put(
+                dp,
+                within,
+                Label {
+                    pos: g.pt(x, y2 - 2.0),
+                    anchor,
+                    text,
+                    font: &font,
+                    color: st.omega_frame_color,
+                    slides: &[],
+                    must: true,
+                    backing: None,
+                },
+            );
+        }
+        book.put(
+            dp,
+            within,
+            Label {
+                pos: g.pt(xc, y2 - 2.0 - row),
+                anchor: Align2::CENTER_BOTTOM,
+                text: "OMEGA",
+                font: &font,
+                color: st.omega_frame_color,
+                slides: &[],
+                must: true,
+                backing: None,
+            },
+        );
+    }
+
+    /// The surface temperature, dewpoint and wetbulb (Fahrenheit, like the
+    /// original config), each under the foot of its trace. Temperature and
+    /// dewpoint are always written, moved apart sideways when their feet are
+    /// close (the warmer to the right); the wetbulb between them is written
+    /// only where it has a place of its own.
+    /// THE BREAKAGE THIS PREVENTS: three numbers written on each other under
+    /// a saturated surface layer.
+    #[allow(clippy::too_many_arguments)]
+    fn draw_surface_values(
+        &self,
+        painter: &Painter,
+        g: &Geom,
+        fonts: &Fonts,
+        book: &mut LabelBook,
+        temp: Option<SurfaceValue>,
+        dewp: Option<SurfaceValue>,
+        wetbulb: Option<SurfaceValue>,
+    ) {
+        let st = &self.style;
+        let ladder = |dir: f32, w: f32| -> Vec<Vec2> {
+            let mut out = Vec::new();
+            for k in 1..=6 {
+                out.push(Vec2::new(dir * 0.5 * w * k as f32, 0.0));
+            }
+            for k in 1..=6 {
+                out.push(Vec2::new(-dir * 0.5 * w * k as f32, 0.0));
+            }
+            out
+        };
+        for (value, dir, must) in [(temp, 1.0, true), (dewp, -1.0, true), (wetbulb, 0.0, false)] {
+            let Some(v) = value else { continue };
+            // Surface units default: Fahrenheit (like the original config).
+            let text = int2str(thermo::ctof(v.value));
+            let w = measure(painter, &text, &fonts.env_trace).x + 4.0;
+            // The wetbulb lies between the other two: it has its own place
+            // under its trace or none (beside them it would read as one of them).
+            let slides = if must { ladder(dir, w) } else { Vec::new() };
+            // Unclipped, like the original (setClipping(False)).
+            book.put(
+                painter,
+                Rect::EVERYTHING,
+                Label {
+                    pos: g.pt(v.x, v.y + 5.0),
+                    anchor: Align2::CENTER_TOP,
+                    text: &text,
+                    font: &fonts.env_trace,
+                    color: v.color,
+                    slides: &slides,
+                    must,
+                    backing: Some((st.bg_color, Vec2::new(2.0, 1.0))),
+                },
+            );
+        }
+    }
+
+    /// Isotherm labels along the bottom. One that a surface value stands on
+    /// is left out: the value is what is read there, and the axis keeps its
+    /// other numbers.
+    /// THE BREAKAGE THIS PREVENTS: the surface temperature written across
+    /// the axis numbers under it ("15" on "-10", "25" on "0").
+    fn draw_isotherm_labels(&self, painter: &Painter, g: &Geom, fonts: &Fonts, book: &mut LabelBook) {
+        let st = &self.style;
+        let mut t = g.bltmpc;
+        while t <= g.brtmpc + 1e-9 {
+            let x = g.tmpc_to_pix(t, g.pmax);
+            if x >= g.lpad && x <= g.wid {
+                book.put(
+                    painter,
+                    Rect::EVERYTHING,
+                    Label {
+                        pos: g.pt(x, g.bry + 2.0),
+                        anchor: Align2::CENTER_TOP,
+                        text: &int2str(t),
+                        font: &fonts.label_bold,
+                        color: st.fg_color,
+                        slides: &[],
+                        must: false,
+                        backing: None,
+                    },
+                );
+            }
+            t += g.dt;
+        }
     }
 
     fn draw_titles(&self, painter: &Painter, g: &Geom, fonts: &Fonts) {
@@ -705,21 +864,19 @@ impl SkewT<'_> {
         let _ = fonts.title_height;
     }
 
+    /// Draw one trace. Returns the value at its foot and where that is, for
+    /// the label under it (`draw_surface_values`).
     #[allow(clippy::too_many_arguments)]
     fn draw_trace(
         &self,
         dp: &Painter,
-        painter: &Painter,
         g: &Geom,
-        fonts: &Fonts,
         data: &[f64],
         pres: &[f64],
         color: Color32,
         width: f32,
         dashed: bool,
-        label: bool,
-    ) {
-        let st = &self.style;
+    ) -> Option<SurfaceValue> {
         let mut pts: Vec<Pos2> = Vec::new();
         let mut first: Option<(f64, f64)> = None;
         for i in 0..data.len().min(pres.len()) {
@@ -733,7 +890,7 @@ impl SkewT<'_> {
             }
         }
         if pts.len() < 2 {
-            return;
+            return None;
         }
         let stroke = Stroke::new(width, color);
         if dashed {
@@ -742,33 +899,14 @@ impl SkewT<'_> {
             dp.add(Shape::line(pts.clone(), stroke));
         }
 
-        if label {
-            if let Some((val, x0)) = first {
-                let y0 = g.pres_to_pix(
-                    pres.iter()
-                        .cloned()
-                        .find(|p| p.is_finite())
-                        .unwrap_or(1000.0),
-                );
-                // Surface units default: Fahrenheit (like the original config).
-                let text = int2str(thermo::ctof(val));
-                let galley = painter.layout_no_wrap(text.clone(), fonts.env_trace.clone(), color);
-                let (tw, th) = (galley.size().x as f64 + 4.0, galley.size().y as f64 + 2.0);
-                // Unclipped, like the original (setClipping(False)).
-                painter.rect_filled(
-                    g.local_rect(x0 - tw / 2.0, y0 + 4.0, tw, th),
-                    0.0,
-                    st.bg_color,
-                );
-                painter.text(
-                    g.pt(x0, y0 + 4.0 + th / 2.0),
-                    Align2::CENTER_CENTER,
-                    text,
-                    fonts.env_trace.clone(),
-                    color,
-                );
-            }
-        }
+        let (value, x) = first?;
+        let y = g.pres_to_pix(
+            pres.iter()
+                .cloned()
+                .find(|p| p.is_finite())
+                .unwrap_or(1000.0),
+        );
+        Some(SurfaceValue { value, x, y, color })
     }
 
     fn draw_virtual_parcel_trace(
@@ -796,7 +934,11 @@ impl SkewT<'_> {
         }
     }
 
-    fn draw_height(&self, dp: &Painter, g: &Geom, fonts: &Fonts, h: f64) {
+    /// A height marker: its tick on the left edge and "3 km" beside it. Where
+    /// that place is taken (the omega scale's words at the top, another
+    /// marker's name, the plot's bottom edge under "0 km") the name goes a
+    /// row up or down, or to the right of the omega scale.
+    fn draw_height(&self, dp: &Painter, g: &Geom, fonts: &Fonts, book: &mut LabelBook, h: f64) {
         let st = &self.style;
         let prof = self.prof;
         let sfc = prof.inner.interp_hght(prof.inner.pres[prof.inner.sfc]);
@@ -809,20 +951,104 @@ impl SkewT<'_> {
             [g.pt(g.lpad, y1), g.pt(g.lpad + 10.0, y1)],
             Stroke::new(1.0, st.hgt_color),
         );
-        dp.text(
-            g.pt(g.lpad + 15.0, y1),
-            Align2::LEFT_CENTER,
-            format!("{} km", int2str(h / 1000.0)),
-            fonts.hght.clone(),
-            st.hgt_color,
+        let text = format!("{} km", int2str(h / 1000.0));
+        let size = measure(dp, &text, &fonts.hght);
+        let past_omega = if self.plot_omega_on() {
+            (g.tmpc_to_pix(-41.0, 1000.0) + 6.0 - (g.lpad + 15.0)).max(0.0) as f32
+        } else {
+            0.0
+        };
+        let slides = [
+            Vec2::new(0.0, -size.y * 0.5),
+            Vec2::new(0.0, size.y * 0.5),
+            Vec2::new(0.0, -size.y),
+            Vec2::new(0.0, size.y),
+            Vec2::new(past_omega, 0.0),
+            Vec2::new(past_omega, -size.y),
+            Vec2::new(past_omega, size.y),
+            Vec2::new(0.0, 2.0 * size.y),
+            Vec2::new(0.0, -2.0 * size.y),
+        ];
+        book.put(
+            dp,
+            dp.clip_rect(),
+            Label {
+                pos: g.pt(g.lpad + 15.0, y1),
+                anchor: Align2::LEFT_CENTER,
+                text: &text,
+                font: &fonts.hght,
+                color: st.hgt_color,
+                slides: &slides,
+                must: true,
+                backing: None,
+            },
         );
     }
 
-    fn draw_parcel_levels(&self, dp: &Painter, g: &Geom, fonts: &Fonts, pcl: &ParcelResult) {
+    /// The name of a level marked by a short tick in the right-hand column
+    /// (LCL, LFC, EL; "0 C=8853'"): on its own side of the tick, else on the
+    /// other side, else to the left of the tick level with it, else a row
+    /// further off.
+    /// THE BREAKAGE THIS PREVENTS: levels close together in pressure with
+    /// their names on each other ("LCL" on "0 C=8853'", "LFC" on "LCL").
+    #[allow(clippy::too_many_arguments)]
+    fn tick_label(
+        &self,
+        dp: &Painter,
+        g: &Geom,
+        fonts: &Fonts,
+        book: &mut LabelBook,
+        text: &str,
+        color: Color32,
+        (x0, x1, y): (f64, f64, f64),
+        above: bool,
+    ) {
+        let size = measure(dp, text, &fonts.hght);
+        let within = dp.clip_rect();
+        // Centred on the tick where that fits the plot; a longer name ends
+        // at the plot's right edge.
+        let xc = ((x0 + x1) / 2.0) as f32 + g.rect.min.x;
+        let left = (xc - size.x / 2.0).min(within.max.x - 2.0 - size.x);
+        let gap = 3.0;
+        let tick_y = g.rect.min.y + y as f32;
+        let own = if above { tick_y - gap - size.y } else { tick_y + gap };
+        let other = if above { tick_y + gap } else { tick_y - gap - size.y };
+        // To the left of the tick, level with it.
+        let beside = Vec2::new(
+            (g.rect.min.x + x0 as f32 - 4.0 - size.x) - left,
+            (tick_y - size.y / 2.0) - own,
+        );
+        let away = if above { -1.0 } else { 1.0 };
+        let slides = [
+            Vec2::new(0.0, other - own),
+            beside,
+            Vec2::new(0.0, away * (size.y + 1.0)),
+            Vec2::new(0.0, (other - own) - away * (size.y + 1.0)),
+            Vec2::new(beside.x, beside.y - size.y - 1.0),
+            Vec2::new(beside.x, beside.y + size.y + 1.0),
+            Vec2::new(0.0, away * 2.0 * (size.y + 1.0)),
+            Vec2::new(0.0, (other - own) - away * 2.0 * (size.y + 1.0)),
+        ];
+        book.put(
+            dp,
+            within,
+            Label {
+                pos: Pos2::new(left, own),
+                anchor: Align2::LEFT_TOP,
+                text,
+                font: &fonts.hght,
+                color,
+                slides: &slides,
+                must: true,
+                backing: None,
+            },
+        );
+    }
+
+    fn draw_parcel_levels(&self, dp: &Painter, g: &Geom, fonts: &Fonts, book: &mut LabelBook, pcl: &ParcelResult) {
         let st = &self.style;
         let x0 = g.tmpc_to_pix(37.0, 1000.0);
         let x1 = g.tmpc_to_pix(41.0, 1000.0);
-        let xc = (x0 + x1) / 2.0;
         // LCL
         if qc(pcl.lclpres) {
             let y = g.pres_to_pix(pcl.lclpres);
@@ -830,13 +1056,7 @@ impl SkewT<'_> {
                 [g.pt(x0, y), g.pt(x1, y)],
                 Stroke::new(2.0, st.lcl_mkr_color),
             );
-            dp.text(
-                g.pt(xc, y + 8.0),
-                Align2::CENTER_CENTER,
-                "LCL",
-                fonts.hght.clone(),
-                st.lcl_mkr_color,
-            );
+            self.tick_label(dp, g, fonts, book, "LCL", st.lcl_mkr_color, (x0, x1, y), false);
         }
         // LFC
         if qc(pcl.lfcpres) {
@@ -845,13 +1065,7 @@ impl SkewT<'_> {
                 [g.pt(x0, y), g.pt(x1, y)],
                 Stroke::new(2.0, st.lfc_mkr_color),
             );
-            dp.text(
-                g.pt(xc, y - 6.0),
-                Align2::CENTER_CENTER,
-                "LFC",
-                fonts.hght.clone(),
-                st.lfc_mkr_color,
-            );
+            self.tick_label(dp, g, fonts, book, "LFC", st.lfc_mkr_color, (x0, x1, y), true);
         }
         // EL
         if qc(pcl.elpres) && pcl.elpres != pcl.lclpres {
@@ -860,17 +1074,11 @@ impl SkewT<'_> {
                 [g.pt(x0, y), g.pt(x1, y)],
                 Stroke::new(2.0, st.el_mkr_color),
             );
-            dp.text(
-                g.pt(xc, y - 6.0),
-                Align2::CENTER_CENTER,
-                "EL",
-                fonts.hght.clone(),
-                st.el_mkr_color,
-            );
+            self.tick_label(dp, g, fonts, book, "EL", st.el_mkr_color, (x0, x1, y), true);
         }
     }
 
-    fn draw_temp_levels(&self, dp: &Painter, g: &Geom, fonts: &Fonts, pcl: &ParcelResult) {
+    fn draw_temp_levels(&self, dp: &Painter, g: &Geom, fonts: &Fonts, book: &mut LabelBook, pcl: &ParcelResult) {
         let st = &self.style;
         let x0 = g.tmpc_to_pix(37.0, 1000.0);
         let x1 = g.tmpc_to_pix(41.0, 1000.0);
@@ -888,17 +1096,12 @@ impl SkewT<'_> {
                 [g.pt(x0, y), g.pt(x1, y)],
                 Stroke::new(2.0, st.sig_temp_level_color),
             );
-            dp.text(
-                g.pt(x0, y - 12.0),
-                Align2::LEFT_TOP,
-                format!("{}={}'", label, int2str(m2ft(h))),
-                fonts.hght.clone(),
-                st.sig_temp_level_color,
-            );
+            let text = format!("{}={}'", label, int2str(m2ft(h)));
+            self.tick_label(dp, g, fonts, book, &text, st.sig_temp_level_color, (x0, x1, y), true);
         }
     }
 
-    fn draw_max_lapse_rate_layer(&self, dp: &Painter, painter: &Painter, g: &Geom, fonts: &Fonts) {
+    fn draw_max_lapse_rate_layer(&self, dp: &Painter, painter: &Painter, g: &Geom, fonts: &Fonts, book: &mut LabelBook) {
         let st = &self.style;
         let prof = self.prof;
         let (lr, pbot, ptop) = prof.max_lapse_rate_2_6;
@@ -911,11 +1114,6 @@ impl SkewT<'_> {
         );
         let y1 = g.pres_to_pix(pbot);
         let y2 = g.pres_to_pix(ptop);
-        dp.rect_filled(
-            g.local_rect(x1 - 15.0, y2 - fonts.esrh_height, 50.0, fonts.esrh_height),
-            0.0,
-            st.bg_color,
-        );
         let color = if lr >= 8.0 {
             st.alert_colors[5]
         } else if lr >= 7.0 {
@@ -929,17 +1127,34 @@ impl SkewT<'_> {
         dp.line_segment([g.pt(x1 - 10.0, y1), g.pt(x1 + 10.0, y1)], stroke);
         dp.line_segment([g.pt(x1 - 10.0, y2), g.pt(x1 + 10.0, y2)], stroke);
         dp.line_segment([g.pt(x1, y1), g.pt(x1, y2)], stroke);
-        // Text drawn unclipped in the original.
-        painter.text(
-            g.pt(x1 - 15.0, y2 - fonts.esrh_height),
-            Align2::LEFT_TOP,
-            format!("{} C/km", crate::utils::float2str(lr, 1)),
-            fonts.esrh.clone(),
-            color,
+        // Text drawn unclipped in the original. It stands on the bracket's
+        // top, on the plot's own ground; where another label has that place
+        // it goes a row up, or to the left of the bracket.
+        let text = format!("{} C/km", crate::utils::float2str(lr, 1));
+        let size = measure(painter, &text, &fonts.esrh);
+        let slides = [
+            Vec2::new(0.0, -(size.y + 1.0)),
+            Vec2::new(-(size.x + 8.0), size.y),
+            Vec2::new(-(size.x + 8.0), 0.0),
+            Vec2::new(0.0, -2.0 * (size.y + 1.0)),
+        ];
+        book.put(
+            painter,
+            Rect::EVERYTHING,
+            Label {
+                pos: g.pt(x1 - 15.0, y2 - 2.0),
+                anchor: Align2::LEFT_BOTTOM,
+                text: &text,
+                font: &fonts.esrh,
+                color,
+                slides: &slides,
+                must: true,
+                backing: Some((st.bg_color, Vec2::new(2.0, 0.0))),
+            },
         );
     }
 
-    fn draw_effective_layer(&self, dp: &Painter, g: &Geom, fonts: &Fonts) {
+    fn draw_effective_layer(&self, dp: &Painter, g: &Geom, fonts: &Fonts, book: &mut LabelBook) {
         let st = &self.style;
         let prof = self.prof;
         let (pbot, ptop) = (prof.ebottom, prof.etop);
@@ -958,34 +1173,75 @@ impl SkewT<'_> {
             format!("{}m", int2str(prof.inner.interp_hght(pbot) - sfc))
         };
         let text_top = format!("{}m", int2str(prof.inner.interp_hght(ptop) - sfc));
-        dp.rect_filled(g.local_rect(x2, y1 + 4.0, 25.0, eh), 0.0, st.bg_color);
-        dp.rect_filled(g.local_rect(x2, y2 - eh, 50.0, eh), 0.0, st.bg_color);
-        dp.rect_filled(g.local_rect(x1 - 15.0, y2 - eh, 50.0, eh), 0.0, st.bg_color);
         let stroke = Stroke::new(2.0, st.eff_layer_color);
         let len = 15.0;
         dp.line_segment([g.pt(x1 - len, y1), g.pt(x1 + len, y1)], stroke);
         dp.line_segment([g.pt(x1 - len, y2), g.pt(x1 + len, y2)], stroke);
         dp.line_segment([g.pt(x1, y1), g.pt(x1, y2)], stroke);
-        dp.text(
-            g.pt(x2, y1 + 4.0),
-            Align2::LEFT_TOP,
-            text_bot,
-            fonts.esrh.clone(),
-            st.eff_layer_color,
+        // The layer's storm-relative helicity on its top, the heights of its
+        // top and bottom to the left of it: each on the plot's own ground,
+        // and a row further off where the place is taken (the heights were
+        // set 13 degrees left of the bracket, less than their own width in
+        // a small frame, and lay on the helicity).
+        let _ = (eh, x2);
+        let within = dp.clip_rect();
+        let backing = Some((st.bg_color, Vec2::new(2.0, 0.0)));
+        let esrh = format!("{} m2s2", int2str(prof.right_esrh));
+        let row = measure(dp, &esrh, &fonts.esrh).y + 1.0;
+        book.put(
+            dp,
+            within,
+            Label {
+                pos: g.pt(x1 - 15.0, y2 - 2.0),
+                anchor: Align2::LEFT_BOTTOM,
+                text: &esrh,
+                font: &fonts.esrh,
+                color: st.eff_layer_color,
+                slides: &[Vec2::new(0.0, -row), Vec2::new(0.0, -2.0 * row)],
+                must: true,
+                backing,
+            },
         );
-        dp.text(
-            g.pt(x2, y2 - eh),
-            Align2::LEFT_TOP,
-            text_top,
-            fonts.esrh.clone(),
-            st.eff_layer_color,
+        // The heights end where the bracket begins.
+        let up = [
+            Vec2::new(0.0, -row),
+            Vec2::new(0.0, -2.0 * row),
+            Vec2::new(0.0, row + 4.0),
+            Vec2::new(0.0, -3.0 * row),
+        ];
+        book.put(
+            dp,
+            within,
+            Label {
+                pos: g.pt(x1 - len - 4.0, y2 - 2.0),
+                anchor: Align2::RIGHT_BOTTOM,
+                text: &text_top,
+                font: &fonts.esrh,
+                color: st.eff_layer_color,
+                slides: &up,
+                must: true,
+                backing,
+            },
         );
-        dp.text(
-            g.pt(x1 - 15.0, y2 - eh),
-            Align2::LEFT_TOP,
-            format!("{} m2s2", int2str(prof.right_esrh)),
-            fonts.esrh.clone(),
-            st.eff_layer_color,
+        let down = [
+            Vec2::new(0.0, row),
+            Vec2::new(0.0, 2.0 * row),
+            Vec2::new(0.0, -(row + 4.0)),
+            Vec2::new(0.0, 3.0 * row),
+        ];
+        book.put(
+            dp,
+            within,
+            Label {
+                pos: g.pt(x1 - len - 4.0, y1 + 3.0),
+                anchor: Align2::RIGHT_TOP,
+                text: &text_bot,
+                font: &fonts.esrh,
+                color: st.eff_layer_color,
+                slides: &down,
+                must: true,
+                backing,
+            },
         );
     }
 
@@ -1028,7 +1284,7 @@ impl SkewT<'_> {
         }
     }
 
-    fn draw_omega_profile(&self, dp: &Painter, g: &Geom, fonts: &Fonts) {
+    fn draw_omega_profile(&self, dp: &Painter, g: &Geom) {
         let st = &self.style;
         let prof = self.prof;
         let plus10 = -49.0;
@@ -1054,27 +1310,7 @@ impl SkewT<'_> {
             }
         }
         dp.line_segment([g.pt(x1_0, y1), g.pt(x1_0, y2)], frame);
-        dp.text(
-            g.pt((x1_10 + x1_m10) / 2.0, y2 - 16.0),
-            Align2::CENTER_CENTER,
-            "OMEGA",
-            fonts.esrh.clone(),
-            st.omega_frame_color,
-        );
-        dp.text(
-            g.pt(x1_m10, y2 - 5.0),
-            Align2::CENTER_CENTER,
-            "-10",
-            fonts.esrh.clone(),
-            st.omega_frame_color,
-        );
-        dp.text(
-            g.pt(x1_10, y2 - 5.0),
-            Align2::CENTER_CENTER,
-            "+10",
-            fonts.esrh.clone(),
-            st.omega_frame_color,
-        );
+        // Its name and the names of its two ends: `draw_omega_header`.
 
         for i in 0..prof.inner.omeg.len() {
             if !qc(prof.inner.omeg[i])
@@ -1208,7 +1444,7 @@ impl SkewT<'_> {
 
     /// HGZ overlay: dashed boundaries at the -10/-30 C isotherm levels plus
     /// the "HGZ" label (fill suppressed, matching the mounted configuration).
-    fn draw_hgz(&self, painter: &Painter, g: &Geom, fonts: &Fonts) {
+    fn draw_hgz(&self, painter: &Painter, g: &Geom, fonts: &Fonts, book: &mut LabelBook) {
         let st = &self.style;
         let prof = self.prof;
         let p_warm =
@@ -1247,18 +1483,32 @@ impl SkewT<'_> {
             4.0,
             2.0,
         ));
-        hp.text(
-            g.pt(left + 4.0, top + 2.0),
-            Align2::LEFT_TOP,
-            "HGZ",
-            fonts.hgz.clone(),
-            st.hgz_edge_color,
+        // Inside the zone's top left corner; along its top edge to the right
+        // where a height marker or another label has that corner.
+        let size = measure(&hp, "HGZ", &fonts.hgz);
+        let slides: Vec<Vec2> = (1..=8)
+            .map(|k| Vec2::new(k as f32 * (size.x + 10.0), 0.0))
+            .chain([Vec2::new(0.0, size.y + 2.0)])
+            .collect();
+        book.put(
+            &hp,
+            rect,
+            Label {
+                pos: g.pt(left + 4.0, top + 2.0),
+                anchor: Align2::LEFT_TOP,
+                text: "HGZ",
+                font: &fonts.hgz,
+                color: st.hgz_edge_color,
+                slides: &slides,
+                must: false,
+                backing: None,
+            },
         );
     }
 }
 
 /// The pressure (hPa) under `pos` when it lies inside the plot area of a
-/// skew-T drawn into `rect`: shared by the widget's own readout and by
+/// skew-T drawn into `rect` — shared by the widget's own readout and by
 /// [`crate::SoundingView`]'s linked hodograph cursor.
 pub(crate) fn hover_pressure(rect: Rect, pos: Pos2) -> Option<f64> {
     let g = Geom::new(rect);

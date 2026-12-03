@@ -1,0 +1,45 @@
+{
+  "source": "gpuwm/core/kernels/idealscmsfclay.cu",
+  "source_sha256": "211b53f43b85ab74daf5f8931779a12ca2a59371101a7f95de6cb833f4da5d47",
+  "scalar_type": "float",
+  "kernels": [
+    {
+      "name": "ideal_scm_advance",
+      "tl_name": "ideal_scm_advance_tl",
+      "ad_name": "ideal_scm_advance_ad",
+      "args": [
+        {"name": "heat", "type": "float", "role": "inout", "array_id": 0},
+        {"name": "latent", "type": "float", "role": "inout", "array_id": 1},
+        {"name": "skin", "type": "float", "role": "inout", "array_id": 2},
+        {"name": "heat_rate", "type": "float", "role": "in", "array_id": 3},
+        {"name": "latent_rate", "type": "float", "role": "in", "array_id": 4},
+        {"name": "skin_rate", "type": "float", "role": "in", "array_id": 5},
+        {"name": "dt", "type": "float", "role": "passive_scalar"}
+      ]
+    },
+    {
+      "name": "ideal_scm_surface",
+      "tl_name": "ideal_scm_surface_tl",
+      "ad_name": "ideal_scm_surface_ad",
+      "args": [
+        {"name": "n", "type": "int", "role": "passive_scalar"},
+        {"name": "th", "type": "float", "role": "in", "array_id": 0},
+        {"name": "pi", "type": "float", "role": "in", "array_id": 1},
+        {"name": "rho", "type": "float", "role": "in", "array_id": 2},
+        {"name": "mavail", "type": "float", "role": "in", "array_id": 3},
+        {"name": "heat", "type": "float", "role": "in", "array_id": 4},
+        {"name": "latent", "type": "float", "role": "in", "array_id": 5},
+        {"name": "skin", "type": "float", "role": "in", "array_id": 6},
+        {"name": "cp", "type": "float", "role": "passive_scalar"},
+        {"name": "xlv", "type": "float", "role": "passive_scalar"},
+        {"name": "hfx", "type": "float", "role": "inout", "array_id": 7},
+        {"name": "lh", "type": "float", "role": "inout", "array_id": 8},
+        {"name": "qfx", "type": "float", "role": "out"},
+        {"name": "tsk", "type": "float", "role": "inout", "array_id": 9},
+        {"name": "flhc", "type": "float", "role": "inout", "array_id": 10},
+        {"name": "exch", "type": "float", "role": "inout", "array_id": 11},
+        {"name": "flqc", "type": "float", "role": "out"}
+      ]
+    }
+  ]
+}

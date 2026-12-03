@@ -1,0 +1,25 @@
+{
+  "source": "gpuwm/core/kernels/upper_wind_limiter.cu",
+  "source_sha256": "8b3208d53826688a69566b1bbe71a5ffa6a492b918d0bf77d9e59c9077f40286",
+  "scalar_type": "float",
+  "kernels": [
+    {
+      "name": "upper_wind_limiter",
+      "tl_name": "upper_wind_limiter_tl",
+      "ad_name": "upper_wind_limiter_ad",
+      "args": [
+        {"name": "u", "type": "float", "role": "inout", "array_id": 0},
+        {"name": "v", "type": "float", "role": "inout", "array_id": 1},
+        {"name": "php", "type": "float", "role": "in", "array_id": 2},
+        {"name": "phb", "type": "float", "role": "in", "array_id": 3},
+        {"name": "dts", "type": "float", "role": "passive_scalar"},
+        {"name": "hdepth", "type": "float", "role": "passive_scalar"},
+        {"name": "base3d", "type": "int", "role": "passive_scalar"},
+        {"name": "zone", "type": "int", "role": "passive_scalar"},
+        {"name": "nz", "type": "int", "role": "passive_scalar"},
+        {"name": "ny", "type": "int", "role": "passive_scalar"},
+        {"name": "nx", "type": "int", "role": "passive_scalar"}
+      ]
+    }
+  ]
+}

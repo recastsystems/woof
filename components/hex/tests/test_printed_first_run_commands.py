@@ -27,6 +27,12 @@ FIRST_RUN_PAGES = (
     "docs/differentiable/FIRST-HOUR.md",
     "docs/differentiable/README.md",
 )
+#: Every manual page is read as printed too, though not every one prints a door command.
+#: THE BREAKAGE (hex 0.6.2, manual section 11.10 typed in a clean container, 2026-11-21): the Grell-Freitas region
+#: command had no --work-dir, and the door stopped at once, "the following arguments are required: --work-dir".
+#: Only the four first-run pages were read, so the manual's later sections were never checked.
+MANUAL_PAGES = tuple(sorted(path.relative_to(ROOT).as_posix() for path in (ROOT / "docs/manual").glob("*.md")
+                            if path.relative_to(ROOT).as_posix() not in FIRST_RUN_PAGES))
 FENCE = re.compile(r"^```(sh|bash)\s*\n(.*?)^```", re.S | re.M)
 
 
@@ -54,7 +60,7 @@ def _all_pages():
     return [ROOT / "README.md", *sorted((ROOT / "docs").rglob("*.md"))]
 
 
-@pytest.mark.parametrize("page", FIRST_RUN_PAGES)
+@pytest.mark.parametrize("page", FIRST_RUN_PAGES + MANUAL_PAGES)
 def test_every_printed_door_command_parses(page):
     from woof.hex.cli import build_parser, join_negative_coordinates
 
@@ -62,15 +68,15 @@ def test_every_printed_door_command_parses(page):
     for _, tokens in _commands(ROOT / page):
         if tokens[:len(DOOR)] != DOOR or len(tokens) <= len(DOOR) or tokens[len(DOOR)].startswith("-"):
             continue
-        if any("..." in token for token in tokens):
-            continue  # a shape, not a command (the page says so beside it)
+        if any("..." in token or token.startswith("<") for token in tokens):
+            continue  # a shape, not a command (the page says so beside it, or names a <placeholder>)
         argv = join_negative_coordinates(tokens[len(DOOR):])
         try:
             build_parser(argv[0]).parse_args(argv)
         except SystemExit as stop:
             assert stop.code == 0, f"{page}: the door refuses its own printed command: {' '.join(tokens)}"
         checked += 1
-    assert checked, f"{page} prints no woof hex command"
+    assert checked or page in MANUAL_PAGES, f"{page} prints no woof hex command"
 
 
 INLINE_PIP = re.compile(r"`(pip [^`\n]+)`")

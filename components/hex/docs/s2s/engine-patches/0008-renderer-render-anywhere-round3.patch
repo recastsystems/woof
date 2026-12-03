@@ -1,0 +1,1501 @@
+diff --git a/tools/rustwx/crates/rustwx-products/src/direct/projection.rs b/tools/rustwx/crates/rustwx-products/src/direct/projection.rs
+index 0f7921ca..76417cc4 100644
+--- a/tools/rustwx/crates/rustwx-products/src/direct/projection.rs
++++ b/tools/rustwx/crates/rustwx-products/src/direct/projection.rs
+@@ -742,6 +742,9 @@ pub(super) fn presentation_projection_for_bounds(
+     }
+ 
+     match native_projection {
++        Some(GridProjection::Geographic) if tropical_latlon_grid_wants_mercator(bounds) => {
++            Some(regional_mercator_presentation_projection(bounds))
++        }
+         Some(GridProjection::Geographic) | None => {
+             Some(regional_latlon_presentation_projection(bounds, variant))
+         }
+@@ -749,6 +752,28 @@ pub(super) fn presentation_projection_for_bounds(
+     }
+ }
+ 
++/// Within this many degrees of the equator a regional window is converted on a latitude-longitude grid, because a
++/// Lambert cone degenerates there (rw-mpas `MESH_FOCUS_MIN_LAMBERT_LATITUDE_DEG`).
++pub(super) const TROPICAL_LATLON_GRID_LATITUDE_DEG: f64 = 10.0;
++
++/// Whether a regional latitude-longitude source grid is drawn on Mercator: when its box crosses the equator or its
++/// centre lies within [`TROPICAL_LATLON_GRID_LATITUDE_DEG`] of it, the latitudes the converter lays such a grid on.
++/// Mercator keeps the grid's edges (meridians and parallels) straight and square to the frame.
++///
++/// THE BREAKAGE THIS PREVENTS (render-anywhere item 9, the Maritime Continent view, 4,400 x 3,000 km about 2.5 N,
++/// 22 Nov 2026): the converted grid was latitude-longitude (11 S to 16 N, 90 to 130 E) and the map a Lambert cone
++/// with standard parallels at 6.5 S and 11.5 N, so the grid's west and east meridians leaned inside the frame from
++/// the top to about the equator: a white strip there, outlined in black as the edge of the data. Any longitude,
++/// either hemisphere: the rule reads only the box's latitudes.
++pub(super) fn tropical_latlon_grid_wants_mercator(bounds: (f64, f64, f64, f64)) -> bool {
++    if is_global_scale_domain(bounds) {
++        return false;
++    }
++    let (south, north) = (bounds.2.min(bounds.3), bounds.2.max(bounds.3));
++    let centre = 0.5 * (south + north);
++    (south < 0.0 && north > 0.0) || centre.abs() < TROPICAL_LATLON_GRID_LATITUDE_DEG
++}
++
+ fn regional_latlon_presentation_projection(
+     bounds: (f64, f64, f64, f64),
+     variant: ProjectionPresentationVariant,
+@@ -1062,6 +1087,33 @@ fn straight_western_presentation_projection(
+     regional_mercator_presentation_projection(bounds)
+ }
+ 
++#[cfg(test)]
++mod tropical_latlon_tests {
++    use super::*;
++
++    /// render-anywhere item 9 (the Maritime Continent view, 22 Nov 2026): a latitude-longitude grid about the equator
++    /// was drawn on a Lambert cone, its edges leaning inside the frame.
++    #[test]
++    fn a_tropical_latlon_grid_is_drawn_on_mercator_and_a_midlatitude_one_is_not() {
++        let maritime = (90.17, 129.83, -11.0, 16.0);
++        let sabah = (115.2, 118.6, 4.8, 7.4);
++        let fiji = (176.0, 181.5, -20.0, -15.0);
++        let colorado = (-109.0, -102.0, 37.0, 41.0);
++        for bounds in [maritime, sabah] {
++            assert!(tropical_latlon_grid_wants_mercator(bounds), "{bounds:?}");
++            let projection = presentation_projection_for_bounds(
++                Some(&GridProjection::Geographic),
++                bounds,
++                ProjectionPresentationVariant::Adaptive,
++            );
++            assert!(matches!(projection, Some(rustwx_render::ProjectionSpec::Mercator { .. })), "{projection:?}");
++        }
++        for bounds in [fiji, colorado] {
++            assert!(!tropical_latlon_grid_wants_mercator(bounds), "{bounds:?}");
++        }
++    }
++}
++
+ #[cfg(test)]
+ mod tests {
+     #[test]
+diff --git a/tools/rustwx/crates/rustwx-products/src/plot_design.rs b/tools/rustwx/crates/rustwx-products/src/plot_design.rs
+index 61c5d442..f727cd90 100644
+--- a/tools/rustwx/crates/rustwx-products/src/plot_design.rs
++++ b/tools/rustwx/crates/rustwx-products/src/plot_design.rs
+@@ -1162,16 +1162,60 @@ fn snowfall_cm_scale() -> DiscreteColorScale {
+     scale
+ }
+ 
++/// The warm half of the metric 2 m temperature ladder: (degrees C, colour), from 10 C (where it meets the
++/// Fahrenheit ladder's 50 F anchor) to 50 C, a new hue every 3 to 4 degrees: pale yellow, gold, amber, orange,
++/// red-orange, red, crimson, magenta, purple, orchid.
++///
++/// THE BREAKAGE THIS PREVENTS (render-anywhere item 52, Fiji, Sabah and Riau, 22 Nov 2026): on the Fahrenheit ladder
++/// 70 to 90 F (21 to 32 C) runs dark red to dull pink in two shades, so a tropical 2 m temperature map was one
++/// maroon field where only dashed isotherms carried the contrast between sea, coast and hills. Most people outside
++/// the United States live in that range half the year. The ladder stays FIXED (one colour for one temperature on
++/// every map, never stretched to a map's own range); below 10 C it is the Fahrenheit ladder's, band for band, and US
++/// maps keep their ladder byte for byte.
++const METRIC_WARM_TEMPERATURE: &[(f64, [u8; 3])] = &[
++    (10.0, [0xf8, 0xee, 0xa2]),
++    (14.0, [0xf7, 0xd6, 0x6e]),
++    (18.0, [0xf5, 0xc0, 0x3f]),
++    (22.0, [0xef, 0x8f, 0x2a]),
++    (25.0, [0xe0, 0x60, 0x2a]),
++    (28.0, [0xc9, 0x3a, 0x2c]),
++    (31.0, [0xa3, 0x19, 0x2f]),
++    (34.0, [0x7c, 0x14, 0x62]),
++    (37.0, [0x8a, 0x3a, 0xa0]),
++    (40.0, [0xb6, 0x5c, 0xbc]),
++    (45.0, [0xe0, 0xa0, 0xe6]),
++    (50.0, [0xf6, 0xdc, 0xf8]),
++];
++
++/// The metric warm ladder's colour at `celsius` (at or above 10 C), linear between its anchors.
++fn metric_warm_temperature_color(celsius: f64) -> Color {
++    let anchors = METRIC_WARM_TEMPERATURE;
++    let last = anchors.len() - 1;
++    let mut i = 0;
++    while i + 1 < last && celsius > anchors[i + 1].0 {
++        i += 1;
++    }
++    let (c0, a) = anchors[i];
++    let (c1, b) = anchors[i + 1];
++    let t = ((celsius - c0) / (c1 - c0)).clamp(0.0, 1.0);
++    let mix = |x: u8, y: u8| (x as f64 + (y as f64 - x as f64) * t).round() as u8;
++    Color::rgba(mix(a[0], b[0]), mix(a[1], b[1]), mix(a[2], b[2]), 255)
++}
++
+ /// 2 m temperature in degrees C (metric maps), -50..50 C in half-degree
+-/// bands.  Each band wears the colour the Fahrenheit ladder gives the same
+-/// temperature, so a metric map and a US map of one field look the same.
++/// bands.  Below 10 C each band wears the colour the Fahrenheit ladder gives
++/// the same temperature; from 10 C up it takes METRIC_WARM_TEMPERATURE.
+ fn surface_temperature_celsius_scale() -> DiscreteColorScale {
+     let fahrenheit = temperature_palette_cropped_f(Some((-60.0, 120.0)), 180);
+     let levels = range_step(-50.0, 50.1, 0.5);
+     let colors = levels
+         .windows(2)
+         .map(|band| {
+-            let f = (band[0] + band[1]) * 0.5 * 9.0 / 5.0 + 32.0;
++            let mid = (band[0] + band[1]) * 0.5;
++            if mid >= METRIC_WARM_TEMPERATURE[0].0 {
++                return metric_warm_temperature_color(mid);
++            }
++            let f = mid * 9.0 / 5.0 + 32.0;
+             fahrenheit[((f + 60.0).floor().max(0.0) as usize).min(fahrenheit.len() - 1)]
+         })
+         .collect();
+@@ -2148,6 +2192,54 @@ mod render_anywhere_tests {
+         assert_eq!(UnitSystem::resolve(Some("metric"), None, (-123.0, -121.0, 37.0, 39.0)), UnitSystem::Metric);
+     }
+ 
++    /// render-anywhere item 52 (Fiji, Sabah and Riau, 22 Nov 2026): a tropical 2 m temperature map was one maroon
++    /// field. From 20 to 36 C the metric ladder now passes through at least five hues (30-degree hue sectors), where
++    /// the Fahrenheit ladder's 68 to 97 F spends two; it stays fixed, and joins the Fahrenheit ladder at 10 C.
++    #[test]
++    fn a_warm_metric_temperature_map_spreads_over_distinct_hues() {
++        fn hue_sector(color: &Color) -> Option<i32> {
++            let (r, g, b) = (color.r as f64 / 255.0, color.g as f64 / 255.0, color.b as f64 / 255.0);
++            let (max, min) = (r.max(g).max(b), r.min(g).min(b));
++            if max - min < 0.12 {
++                return None; // greyish: no hue
++            }
++            let h = if max == r {
++                60.0 * (((g - b) / (max - min)).rem_euclid(6.0))
++            } else if max == g {
++                60.0 * ((b - r) / (max - min) + 2.0)
++            } else {
++                60.0 * ((r - g) / (max - min) + 4.0)
++            };
++            Some((h / 30.0).floor() as i32)
++        }
++        let sectors = |scale: &DiscreteColorScale, lo: f64, hi: f64, step: f64| {
++            let mut seen = std::collections::BTreeSet::new();
++            let mut v = lo;
++            while v <= hi {
++                if let Some(s) = hue_sector(&scale.colors[band_of(scale, v).unwrap()]) {
++                    seen.insert(s);
++                }
++                v += step;
++            }
++            seen.len()
++        };
++        let c = scale_for("2m_temperature_10m_winds", UnitSystem::Metric);
++        let f = scale_for("2m_temperature_10m_winds", UnitSystem::Us);
++        let metric = sectors(&c, 20.25, 36.0, 0.5);
++        let us = sectors(&f, 68.5, 96.5, 1.0);
++        assert!(metric >= 5, "metric 20-36 C: {metric} hue sectors");
++        assert!(us <= 3, "the US ladder is unchanged: {us} hue sectors");
++        // Neighbouring whole degrees from 20 to 36 C never share a colour.
++        for whole in 20..36 {
++            let a = c.colors[band_of(&c, whole as f64 + 0.25).unwrap()];
++            let b = c.colors[band_of(&c, whole as f64 + 1.25).unwrap()];
++            assert_ne!(a, b, "{whole} C");
++        }
++        // It meets the Fahrenheit ladder's 50 F anchor at 10 C.
++        let joined = c.colors[band_of(&c, 10.25).unwrap()];
++        assert!((joined.r as i32 - 0xf8).abs() <= 2 && (joined.g as i32 - 0xee).abs() <= 6, "{joined:?}");
++    }
++
+     /// Metric ladders wear the US ladder's colour for the same physical value,
+     /// so two maps of one field compare whichever units they are in.
+     #[test]
+@@ -2156,7 +2248,8 @@ mod render_anywhere_tests {
+         let c = scale_for("2m_temperature_10m_winds", UnitSystem::Metric);
+         assert_eq!(c.colors.len(), c.levels.len() - 1);
+         // Band midpoints, so the Fahrenheit value is the one the band was coloured by.
+-        for celsius in [-39.75, -12.25, 0.25, 14.25, 27.25, 31.75, 45.25] {
++        // Below 10 C; from 10 C up the metric ladder has its own warm half (item 52, its own test).
++        for celsius in [-39.75, -12.25, 0.25, 4.75, 9.25] {
+             let fahrenheit = celsius * 9.0 / 5.0 + 32.0;
+             assert_eq!(
+                 c.colors[band_of(&c, celsius).unwrap()],
+diff --git a/tools/rustwx/crates/rustwx-products/src/viewer.rs b/tools/rustwx/crates/rustwx-products/src/viewer.rs
+index fff9acd8..0395dbb8 100644
+--- a/tools/rustwx/crates/rustwx-products/src/viewer.rs
++++ b/tools/rustwx/crates/rustwx-products/src/viewer.rs
+@@ -78,6 +78,10 @@ pub enum UnitConvert {
+     /// `1e-3 <units>` label.  Chosen from the data's own range, never from
+     /// a variable's name.
+     ScaleByDecade(i32),
++    /// A fraction drawn in per cent: `x * 100` (sea-ice concentration).
++    FractionToPercent,
++    /// Feet drawn in metres: `ft * 0.3048` (the snow level outside the United States).
++    FeetToMetres,
+ }
+ 
+ impl UnitConvert {
+@@ -105,6 +109,8 @@ impl UnitConvert {
+             Self::ScaleByDecade(exponent) => {
+                 (f64::from(value) * 10f64.powi(-exponent)) as f32
+             }
++            Self::FractionToPercent => value * 100.0,
++            Self::FeetToMetres => value * 0.3048,
+         }
+     }
+ 
+@@ -524,6 +530,9 @@ fn curated_headline(name: &str) -> Option<&'static str> {
+         "snownc" => Some("Snow since start, liquid equivalent"),
+         "graupelnc" => Some("Graupel since start, liquid equivalent"),
+         "hailnc" => Some("Hail since start, liquid equivalent"),
++        "sst" => Some("Sea-surface temperature"),
++        "seaice" => Some("Sea-ice concentration (edge at 15 per cent)"),
++        "snow_level_ft" => Some("Snow level guide: wet-bulb 0 C height"),
+         _ => None,
+     }
+ }
+@@ -637,6 +646,10 @@ pub fn curated_style_for_store_variable(
+             canonical(FieldSelector::surface(CanonicalField::TotalPrecipitation))
+         }
+         ("snow_level_ft", "ft") => Some(snow_level_style()),
++        // render-anywhere items 39 and 45: the sea surface on the 2 m temperature ladder (in the map's units), and
++        // the sea-ice concentration in per cent from 15 (the ice edge) to 100.
++        ("sst", "K") => canonical(FieldSelector::height_agl(CanonicalField::Temperature, 2)),
++        ("seaice", _) => Some(sea_ice_concentration_style()),
+         ("terrain", "m") => canonical(FieldSelector::surface(CanonicalField::GeopotentialHeight)),
+         ("wspd10", "m/s") => {
+             canonical(FieldSelector::height_agl(CanonicalField::WindSpeed, 10))
+@@ -1250,6 +1263,32 @@ mod tests {
+         assert!((UnitConvert::CelsiusToFahrenheit.apply(20.0) - 68.0).abs() < 1.0e-4);
+     }
+ 
++    /// render-anywhere items 36, 39 and 45 (22 Nov 2026): sea ice rendered as a generic `[1]` map, the sea surface not at
++    /// all, and the snow level only in feet.
++    #[test]
++    fn sea_ice_sea_surface_and_snow_level_have_their_own_maps_and_units() {
++        let derived = derived_marker("anything");
++        let ice = curated_style_for_store_variable("wrf_seaice", &derived, "1", ModelId::WrfGdex).unwrap();
++        assert_eq!(ice.display_units, "%");
++        assert_eq!(ice.convert, UnitConvert::FractionToPercent);
++        assert!((ice.convert.apply(0.15) - 15.0).abs() < 1e-4);
++        assert!(ice.title.starts_with("Sea-ice concentration"));
++        let sst = curated_style_for_store_variable("wrf_sst", &derived, "K", ModelId::WrfGdex).unwrap();
++        assert_eq!(sst.title, "Sea-surface temperature");
++        let feet = curated_style_for_store_variable("wrf_snow_level_ft", &derived, "ft", ModelId::WrfGdex).unwrap();
++        assert_eq!(feet.display_units, "ft MSL");
++        let metres = {
++            let _metric = crate::plot_design::enter_unit_system(crate::plot_design::UnitSystem::Metric);
++            curated_style_for_store_variable("wrf_snow_level_ft", &derived, "ft", ModelId::WrfGdex).unwrap()
++        };
++        assert_eq!(metres.display_units, "m MSL");
++        // the metric ladder reaches the highest snow lines on Earth
++        if let ColorScale::Discrete(scale) = &metres.scale {
++            assert_eq!(scale.levels.last().copied(), Some(6000.0));
++        }
++        assert!((metres.convert.apply(10_000.0) - 3048.0).abs() < 0.01);
++    }
++
+     /// The WOOF city snow map (`var:wrf_snownc`) headlined
+     /// "wrf_snownc (Total QPF palette)": it reads as the product page
+     /// names it, on the same QPF palette and mm -> in conversion.
+@@ -2160,8 +2199,41 @@ mod category_plane_regression {
+ /// Snow level (wet-bulb 0 C height, ft MSL): 500 ft bins from 2,000 to
+ /// 10,000 ft, purple-blue where snow reaches the plains, through green and
+ /// yellow to red where only the high peaks are cold enough.
++/// Sea-ice concentration, per cent, from the ice edge (15 per cent, where open water ends by the usual convention)
++/// to 100; below 15 per cent is open water and draws nothing. Deep blue at the edge to white for solid pack.
++fn sea_ice_concentration_style() -> StoreVariableStyle {
++    let levels = vec![15.0, 30.0, 45.0, 60.0, 75.0, 90.0, 100.0];
++    let colors: Vec<Color> = [(0x2c, 0x5d, 0x9e), (0x4f, 0x86, 0xc0), (0x7d, 0xac, 0xd8), (0xa9, 0xcc, 0xe8),
++        (0xd2, 0xe5, 0xf4), (0xf7, 0xfb, 0xff)]
++        .iter()
++        .map(|&(r, g, b)| Color::rgba(r, g, b, 255))
++        .collect();
++    let scale = DiscreteColorScale { levels, colors, extend: ExtendMode::Neither, mask_below: Some(15.0) };
++    let mut request = MapRenderRequest::from_core_field(probe_core_field(), ColorScale::Discrete(scale));
++    apply_probe_static_design(&mut request);
++    request.legend.mode = LegendMode::Thresholds;
++    StoreVariableStyle {
++        title: "Sea-ice concentration (edge at 15 per cent)".to_string(),
++        display_units: "%".to_string(),
++        convert: UnitConvert::FractionToPercent,
++        scale: request.scale,
++        colormap_options: filtered_options(request.render_density, request.legend),
++        cbar_tick_step: request.cbar_tick_step,
++        legend_mode: request.legend.mode,
++    }
++}
++
+ fn snow_level_style() -> StoreVariableStyle {
+-    let levels: Vec<f64> = (0..=16).map(|i| 2000.0 + 500.0 * i as f64).collect();
++    // Outside the United States the snow level is drawn in metres (render-anywhere item 36), on the same colours to
++    // 6,000 m, where the world's highest snow lines stand (the Himalaya and the Andes): every 300 m to 3,000 m, then
++    // every 400 to 500 m. The feet ladder (every 500 ft from 2,000 ft) is unchanged.
++    let metric = crate::plot_design::active_unit_system() == crate::plot_design::UnitSystem::Metric;
++    let levels: Vec<f64> = if metric {
++        vec![300.0, 600.0, 900.0, 1200.0, 1500.0, 1800.0, 2100.0, 2400.0, 2700.0, 3000.0, 3400.0, 3800.0, 4200.0,
++             4600.0, 5000.0, 5500.0, 6000.0]
++    } else {
++        (0..=16).map(|i| 2000.0 + 500.0 * i as f64).collect()
++    };
+     let colors: Vec<Color> = [
+         (0x54, 0x27, 0x88), (0x6A, 0x51, 0xA3), (0x3F, 0x4F, 0xBF), (0x21, 0x66, 0xAC),
+         (0x43, 0x93, 0xC3), (0x92, 0xC5, 0xDE), (0x1B, 0x78, 0x37), (0x5A, 0xAE, 0x61),
+@@ -2178,8 +2250,8 @@ fn snow_level_style() -> StoreVariableStyle {
+     request.legend.mode = LegendMode::Thresholds;
+     StoreVariableStyle {
+         title: "Snow level guide: wet-bulb 0 C height".to_string(),
+-        display_units: "ft MSL".to_string(),
+-        convert: UnitConvert::None,
++        display_units: if metric { "m MSL" } else { "ft MSL" }.to_string(),
++        convert: if metric { UnitConvert::FeetToMetres } else { UnitConvert::None },
+         scale: request.scale,
+         colormap_options: filtered_options(request.render_density, request.legend),
+         cbar_tick_step: request.cbar_tick_step,
+diff --git a/tools/rustwx/crates/rusty-weather/src/store_render.rs b/tools/rustwx/crates/rusty-weather/src/store_render.rs
+index 50d264ed..a0f3bc99 100644
+--- a/tools/rustwx/crates/rusty-weather/src/store_render.rs
++++ b/tools/rustwx/crates/rusty-weather/src/store_render.rs
+@@ -400,6 +400,11 @@ pub fn render_generic_store_variable(
+             });
+         }
+     }
++    // Units by place (render-anywhere items 11, 36, 45): a stored plane drawn on a map wears the map's unit system,
++    // as every product map does (rustwx_products::plot_design::UnitSystem::for_bounds).
++    let _units = rustwx_products::plot_design::enter_unit_system(
++        rustwx_products::plot_design::UnitSystem::for_bounds(config.domain.bounds),
++    );
+     // Style resolution ladder: the variable's own production style, then
+     // the curated same-quantity mapping, then the generic full-range ramp.
+     let style =
+diff --git a/tools/rustwx/crates/rw-soundings/src/batch.rs b/tools/rustwx/crates/rw-soundings/src/batch.rs
+index 1aeca9dc..3ca7cf58 100644
+--- a/tools/rustwx/crates/rw-soundings/src/batch.rs
++++ b/tools/rustwx/crates/rw-soundings/src/batch.rs
+@@ -348,6 +348,7 @@ pub fn run(req: Request) -> Res<()> {
+                     brand: brand.clone(),
+                     style: display.style.clone(),
+                     overlay,
++                    metric: display.metric,
+                 };
+                 let (reply, rx) = tokio::sync::oneshot::channel();
+                 tx.send(RenderRequest {
+diff --git a/tools/rustwx/crates/rw-soundings/src/options.rs b/tools/rustwx/crates/rw-soundings/src/options.rs
+index 13ff0dad..16f4930c 100644
+--- a/tools/rustwx/crates/rw-soundings/src/options.rs
++++ b/tools/rustwx/crates/rw-soundings/src/options.rs
+@@ -53,6 +53,19 @@ pub struct DisplayOpts {
+     pub spag_t: bool,
+     pub spag_td: bool,
+     pub spag_alpha: u8,
++    /// Metric readouts (`units`: `metric` or `us`; unset, `RUSTWX_UNITS`, else US), render-anywhere item 50. The site
++    /// passes the run's place units (`modelInfo.placeUnits`).
++    pub metric: bool,
++}
++
++/// The window's unit system: the `units` setting, else the renderer's `RUSTWX_UNITS`, else US customary.
++pub fn metric_setting(q: &Q) -> Res<bool> {
++    let named = qs(q, "units").map(str::to_string).or_else(|| std::env::var("RUSTWX_UNITS").ok());
++    match named.as_deref().map(|s| s.trim().to_ascii_lowercase()).as_deref() {
++        None | Some("") | Some("auto") | Some("us") | Some("imperial") => Ok(false),
++        Some("metric") | Some("si") => Ok(true),
++        Some(other) => Err(format!("units: expected metric or us, got '{other}'")),
++    }
+ }
+ 
+ fn parse_color(s: &str) -> Res<Color32> {
+@@ -298,5 +311,24 @@ pub fn parse_display(q: &Q) -> Res<DisplayOpts> {
+         spag_t: spag.split(',').any(|s| s == "t"),
+         spag_td: spag.split(',').any(|s| s == "td"),
+         spag_alpha: qf(q, "spag_alpha")?.unwrap_or(110.0).clamp(10.0, 255.0) as u8,
++        metric: metric_setting(q)?,
+     })
+ }
++
++
++#[cfg(test)]
++mod metric_setting_tests {
++    use super::*;
++
++    /// render-anywhere item 50 (22 Nov 2026): the click window took no units setting.
++    #[test]
++    fn the_units_setting_chooses_the_readouts() {
++        let mut q = Q::new();
++        q.insert("units".to_string(), "metric".to_string());
++        assert!(metric_setting(&q).unwrap());
++        q.insert("units".to_string(), "us".to_string());
++        assert!(!metric_setting(&q).unwrap());
++        q.insert("units".to_string(), "kelvin".to_string());
++        assert!(metric_setting(&q).is_err());
++    }
++}
+diff --git a/tools/rustwx/crates/rw-soundings/src/render.rs b/tools/rustwx/crates/rw-soundings/src/render.rs
+index 9a44b810..2e408540 100644
+--- a/tools/rustwx/crates/rw-soundings/src/render.rs
++++ b/tools/rustwx/crates/rw-soundings/src/render.rs
+@@ -75,6 +75,8 @@ pub struct SoundingScene {
+     pub style: SkewTStyle,
+     pub patches: NativeDiagnosticPatchBoard,
+     pub overlay: Option<Overlay>,
++    /// Metric readouts (options::DisplayOpts::metric).
++    pub metric: bool,
+ }
+ 
+ pub enum Job {
+@@ -458,7 +460,7 @@ fn draw_job(ui: &mut egui::Ui, job: &Job) {
+     ui.ctx()
+         .layer_painter(egui::LayerId::background())
+         .rect_filled(screen, 0.0, bg);
+-    draw_sounding(ui, s);
++    sharppyrs::with_metric_units(s.metric, || draw_sounding(ui, s));
+ }
+ 
+ fn draw_sounding(ui: &mut egui::Ui, s: &SoundingScene) {
+diff --git a/tools/rustwx/crates/rw-wrfbatch/src/bin/hex_points.rs b/tools/rustwx/crates/rw-wrfbatch/src/bin/hex_points.rs
+index 3cfce818..b888c3c4 100644
+--- a/tools/rustwx/crates/rw-wrfbatch/src/bin/hex_points.rs
++++ b/tools/rustwx/crates/rw-wrfbatch/src/bin/hex_points.rs
+@@ -173,6 +173,130 @@ const GREEN: Rgba = Rgba::new(18, 140, 54);
+ const BLUE: Rgba = Rgba::new(30, 90, 190);
+ const PURPLE: Rgba = Rgba::new(130, 70, 170);
+ 
++// ---------------------------------------------------------------------------
++// Units by place, as the maps beside these pictures (render-anywhere item 50).
++// ---------------------------------------------------------------------------
++
++use rustwx_products::plot_design::{UNITS_ENV, UNITS_PLACE_ENV, UnitSystem};
++
++/// The unit system a point's pictures are drawn in: the maps' rule (`RUSTWX_UNITS` names it; else the run's place,
++/// `RUSTWX_UNITS_PLACE`, which the render door sets so every picture of one run shares one system; else the point's
++/// own place). US customary in the United States, metric everywhere else.
++///
++/// THE BREAKAGE THIS PREVENTS (render-anywhere item 50, 22 Nov 2026): every sounding and meteogram at Suva,
++/// Matroosberg, Singapore, Longyearbyen and Lhasa read F and inches while the maps beside them read C and mm.
++fn point_units(point: &PointSpec) -> UnitSystem {
++    point_units_from(std::env::var(UNITS_ENV).ok().as_deref(), std::env::var(UNITS_PLACE_ENV).ok().as_deref(), point)
++}
++
++fn point_units_from(named: Option<&str>, place: Option<&str>, point: &PointSpec) -> UnitSystem {
++    let place = place.and_then(|text| {
++        let (lat, lon) = text.split_once(',')?;
++        let (lat, lon) = (lat.trim().parse::<f64>().ok()?, lon.trim().parse::<f64>().ok()?);
++        (lat.is_finite() && lon.is_finite() && lat.abs() <= 90.0).then_some((lat, lon))
++    });
++    let place = place.or(Some((point.lat, point.lon)));
++    UnitSystem::resolve(named, place, (point.lon, point.lon, point.lat, point.lat))
++}
++
++/// A temperature in the picture's unit, with the unit's symbol.
++fn temperature_in(c: f64, units: UnitSystem) -> f64 {
++    match units {
++        UnitSystem::Us => c_to_f(c),
++        UnitSystem::Metric => c,
++    }
++}
++
++/// A whole-number reading as the panel prints it: "-0" is printed "0" (Matroosberg's dewpoint read "-0 C").
++fn whole(v: f64) -> String {
++    let r = v.round();
++    if r == 0.0 { "0".to_string() } else { format!("{r:.0}") }
++}
++
++fn temperature_symbol(units: UnitSystem) -> &'static str {
++    match units {
++        UnitSystem::Us => "\u{b0}F",
++        UnitSystem::Metric => "\u{b0}C",
++    }
++}
++
++/// Precipitable water or precipitation (mm) as the picture prints it.
++fn water_text(mm: f64, units: UnitSystem) -> String {
++    match units {
++        UnitSystem::Us => format!("{:.2} in", mm / 25.4),
++        UnitSystem::Metric if mm.abs() < 9.95 => format!("{mm:.1} mm"),
++        UnitSystem::Metric => format!("{mm:.0} mm"),
++    }
++}
++
++/// Ground above this (m) gets surface pressure, not a sea-level pressure reduced through kilometres of rock
++/// (render-anywhere item 33: Everest's panel read MSLP 1,039.5 hPa). The maps leave out isobars above the same height
++/// (`RUSTWX_MSLP_TERRAIN_MASK_M`, engine patch 0007).
++const SEA_LEVEL_PRESSURE_MAX_GROUND_M: f64 = 1500.0;
++
++/// Ground above this (m) with no CAPE gets no storm read-outs: the 0-6 km layer of a summit is the jet stream, and
++/// "storm motion 74 kt" there names no storm (render-anywhere item 33).
++const STORM_READOUT_MAX_GROUND_M: f64 = 3000.0;
++const STORM_READOUT_MIN_CAPE: f64 = 25.0;
++
++fn storm_readouts_apply(terrain_m: f64, mucape: f64) -> bool {
++    !(terrain_m > STORM_READOUT_MAX_GROUND_M && !(mucape >= STORM_READOUT_MIN_CAPE))
++}
++
++/// The skew-T's pressure window for a column whose ground stands at `psfc_hpa`: (bottom, top, left temperature).
++/// The chart is the standard 1050-100 hPa diagram, slid up so its bottom sits just below the ground (the next 50 hPa
++/// at least 30 hPa under it), with the same log-pressure scale and skew, so a summit sounding fills the picture as a
++/// sea-level one does and the isotherms lean the same way (render-anywhere items 33 and 53: Everest's profile filled
++/// only the top 40 per cent of a chart from 1000 hPa).
++fn skewt_window(psfc_hpa: f64) -> (f64, f64, f64) {
++    const BOTTOM: f64 = 1050.0;
++    const TOP: f64 = 100.0;
++    const LEFT: f64 = -40.0;
++    let bottom = if psfc_hpa.is_finite() && psfc_hpa + 30.0 < BOTTOM {
++        (((psfc_hpa + 30.0) / 50.0).ceil() * 50.0).min(BOTTOM)
++    } else {
++        BOTTOM
++    };
++    let ratio = BOTTOM / TOP;
++    // Pixels the chart slides by (out of SKEWT_HEIGHT_PX), and the temperature the skew carries over them.
++    let slide = SKEWT_HEIGHT_PX * (BOTTOM / bottom).ln() / ratio.ln();
++    let left = LEFT - SKEW * slide * SKEWT_SPAN_C / SKEWT_WIDTH_PX;
++    (bottom, bottom / ratio, left)
++}
++
++const SKEWT_HEIGHT_PX: f64 = 910.0;
++const SKEWT_WIDTH_PX: f64 = 820.0;
++const SKEWT_SPAN_C: f64 = 90.0;
++
++/// CAPE of the most unstable parcel: the largest CAPE of any parcel that starts in the lowest 300 hPa above the
++/// column's own ground, the surface parcel included, so it is never below the surface-based CAPE.
++///
++/// THE BREAKAGE THIS PREVENTS (render-anywhere item 8): the parcel was picked by the largest equivalent potential
++/// temperature alone, and on Mount Kinabalu (690 hPa ground) and over the Barents Sea that parcel had no CAPE while
++/// the surface parcel had 52 and 30 J/kg: MUCAPE 0 under SBCAPE 52.
++fn most_unstable_cape(p_hpa: &[f64], t_c: &[f64], td_c: &[f64], agl: &[f64], psfc_hpa: f64, t2_c: f64,
++                      td2_c: f64, sbcape: f64) -> f64 {
++    let mut best = if sbcape.is_finite() { sbcape } else { 0.0 };
++    for k in 0..p_hpa.len() {
++        if !(p_hpa[k] >= psfc_hpa - 300.0) {
++            break;
++        }
++        if k + 2 >= p_hpa.len() || !(t_c[k].is_finite() && td_c[k].is_finite() && agl[k].is_finite()) {
++            continue;
++        }
++        let rest_agl: Vec<f64> = agl[k + 1..].iter().map(|z| z - agl[k]).collect();
++        let (cape, _, _, _) = thermo::cape_cin_core(
++            &p_hpa[k + 1..], &t_c[k + 1..], &td_c[k + 1..], &rest_agl, p_hpa[k], t_c[k], td_c[k].min(t_c[k]),
++            "sb", 100.0, 300.0, None,
++        );
++        if cape.is_finite() && cape > best {
++            best = cape;
++        }
++    }
++    let (mu, _, _, _) = thermo::cape_cin_core(p_hpa, t_c, td_c, agl, psfc_hpa, t2_c, td2_c, "mu", 100.0, 300.0, None);
++    if mu.is_finite() { best.max(mu) } else { best }
++}
++
+ fn dewpoint_c(p_pa: f64, qv: f64) -> f64 {
+     let w = qv.max(1.0e-10);
+     let e_hpa = w * (p_pa / 100.0) / (0.621_97 + w);
+@@ -352,6 +476,7 @@ impl SkewT {
+     }
+ }
+ 
++#[derive(Clone, Copy)]
+ struct SoundingIndices {
+     sbcape: f64,
+     sbcin: f64,
+@@ -476,7 +601,7 @@ fn direction_speed_text(u: f64, v: f64) -> String {
+ }
+ 
+ fn value_text(v: f64, unit: &str) -> String {
+-    if v.is_finite() { format!("{v:.0} {unit}") } else { "n/a".to_string() }
++    if v.is_finite() { format!("{} {unit}", whole(v)) } else { "n/a".to_string() }
+ }
+ 
+ fn sounding_indices(c: &Column, lat: f64) -> SoundingIndices {
+@@ -530,16 +655,21 @@ fn sounding_indices(c: &Column, lat: f64) -> SoundingIndices {
+         )
+     };
+     let (mlcape, mlcin, _, _) = parcel("ml");
+-    let (mucape, _, _, _) = parcel("mu");
++    // Never under the mixed layer's either (Kathmandu f000, engine-again rerun: ML 7 J/kg, MU 0).
++    let mucape = most_unstable_cape(&p_hpa, &t_c, &td_c, &agl, c.psfc_pa / 100.0, t2_c, td2_c, cape)
++        .max(if mlcape.is_finite() { mlcape } else { 0.0 });
+     let wp = wind_profile(c);
+     let nan = (f64::NAN, f64::NAN);
++    let map_profile = map_helicity_profile(c);
+     let (storm_rm, storm_lm) = if wp.z.len() >= 3 && *wp.z.last().unwrap() >= 6000.0 {
+-        thermo::bunkers_storm_motion(&wp.p, &wp.u, &wp.v, &wp.z)
++        let (rm, lm, _) = wrf_core::met::composite::pressure_weighted_bunkers_storm_motion(
++            &map_profile.z, &map_profile.u, &map_profile.v, &map_profile.p,
++        );
++        (rm, lm)
+     } else {
+         (nan, nan)
+     };
+     let storm_is_right = lat >= 0.0;
+-    let storm = if storm_is_right { storm_rm } else { storm_lm };
+     SoundingIndices {
+         sbcape: cape,
+         sbcin: cin,
+@@ -553,14 +683,48 @@ fn sounding_indices(c: &Column, lat: f64) -> SoundingIndices {
+         mlcin,
+         mucape,
+         shear01_kt: bulk_shear_kt(&wp, 1000.0),
+-        srh01: storm_relative_helicity(&wp, 1000.0, storm),
+-        srh03: storm_relative_helicity(&wp, 3000.0, storm),
++        srh01: cyclonic_helicity(&map_profile, 1000.0, storm_is_right, storm_lm),
++        srh03: cyclonic_helicity(&map_profile, 3000.0, storm_is_right, storm_lm),
+         storm_rm,
+         storm_lm,
+         storm_is_right,
+     }
+ }
+ 
++/// The wind profile the maps' helicity is computed from (wrf-core `diag::srh`): the 10 m wind at the ground (0 m)
++/// with the surface pressure, then every model level, heights above ground.
++fn map_helicity_profile(c: &Column) -> WindProfile {
++    let mut w = WindProfile { z: vec![0.0], u: vec![c.u10], v: vec![c.v10], p: vec![c.psfc_pa / 100.0] };
++    for k in 0..c.height_m.len() {
++        if c.u[k].is_finite() && c.v[k].is_finite() && c.pressure_pa[k].is_finite() {
++            w.z.push(c.height_m[k] - c.terrain_m);
++            w.u.push(c.u[k]);
++            w.v.push(c.v[k]);
++            w.p.push(c.pressure_pa[k] / 100.0);
++        }
++    }
++    w
++}
++
++/// Storm-relative helicity, m2/s2, CYCLONIC POSITIVE, exactly as the maps compute it (rw_wrfbatch
++/// `compute_var_cyclonic`): north of the equator about the pressure-weighted Bunkers right mover (wrf-core's grid
++/// path); south of it about the left mover, with the sign turned. NaN when the profile is too short.
++///
++/// THE BREAKAGE THIS PREVENTS (render-anywhere item 14, Matroosberg, 22 Nov 2026): the sounding read -307 m2/s2
++/// (left mover, raw sign) where the map beside it read +100 to +200 (right mover): one place, two numbers.
++fn cyclonic_helicity(w: &WindProfile, depth_m: f64, northern: bool, storm_lm: (f64, f64)) -> f64 {
++    if w.z.len() < 3 || *w.z.last().unwrap() < depth_m {
++        return f64::NAN;
++    }
++    if northern {
++        wrf_core::met::composite::compute_srh_with_pressure(&w.u, &w.v, &w.z, &w.p, 1, 1, w.z.len(), depth_m)[0]
++    } else if storm_lm.0.is_finite() && storm_lm.1.is_finite() {
++        -wrf_core::met::wind::storm_relative_helicity(&w.u, &w.v, &w.z, depth_m, storm_lm.0, storm_lm.1).2
++    } else {
++        f64::NAN
++    }
++}
++
+ /// The hodograph: the wind vector's tip from the surface to 10 km above
+ /// ground, coloured by layer, with the Bunkers storm motions marked.  Rings
+ /// are knots; east is right and north is up, so a southerly wind plots above
+@@ -655,15 +819,21 @@ fn draw_sounding(
+     let (w, h) = (1580u32, 1250u32);
+     let left_w = 1100i32;
+     let mut img = white(w, h);
++    let units = point_units(point);
++    let (p_bot, p_top, t_left) = skewt_window(c.psfc_pa / 100.0);
+     let sk = SkewT {
+         x0: 80.0,
+-        y0: 140.0,
+-        x1: 900.0,
++        y0: 1050.0 - SKEWT_HEIGHT_PX,
++        x1: 80.0 + SKEWT_WIDTH_PX,
+         y1: 1050.0,
+-        p_bot: 1050.0,
+-        p_top: 100.0,
+-        t_left: -40.0,
+-        t_right: 50.0,
++        p_bot,
++        p_top,
++        t_left,
++        t_right: t_left + SKEWT_SPAN_C,
++    };
++    // Pressures from the chart's bottom to its top, `n` steps evenly in log pressure.
++    let ladder = |n: usize| -> Vec<f64> {
++        (0..=n).map(|i| p_bot * (p_top / p_bot).powf(i as f64 / n as f64)).collect()
+     };
+     let rect = sk.rect();
+     let clip = (rect.0 as i32, rect.1 as i32, rect.2 as i32, rect.3 as i32);
+@@ -686,7 +856,10 @@ fn draw_sounding(
+     draw_text(&mut img, &when, 30, 84, SUBTLE, 2);
+ 
+     // Isobars.
+-    for p in [1000.0, 925.0, 850.0, 700.0, 600.0, 500.0, 400.0, 300.0, 250.0, 200.0, 150.0, 100.0] {
++    for p in [1000.0, 925.0, 850.0, 700.0, 600.0, 500.0, 400.0, 300.0, 250.0, 200.0, 150.0, 100.0, 70.0, 50.0, 30.0] {
++        if p > sk.p_bot + 1e-6 || p < sk.p_top - 1e-6 {
++            continue;
++        }
+         let y = sk.y(p);
+         draw_line_aa_width(&mut img, rect.0, y, rect.2, y, GRID, 1);
+         let label = format!("{p:.0}");
+@@ -694,8 +867,8 @@ fn draw_sounding(
+         draw_text(&mut img, &label, rect.0 as i32 - tw - 8, y as i32 - 9, SUBTLE, 2);
+     }
+     // Dry adiabats.
+-    let levels: Vec<f64> = (0..=190).map(|i| 1050.0 - i as f64 * 5.0).collect();
+-    for theta in (240..=460).step_by(10) {
++    let levels: Vec<f64> = ladder(190);
++    for theta in (240..=600).step_by(10) {
+         let pts: Vec<(f64, f64)> = levels
+             .iter()
+             .map(|p| {
+@@ -708,7 +881,8 @@ fn draw_sounding(
+         }
+     }
+     // Moist adiabats (pseudo-adiabats from 1000 hPa).
+-    let up: Vec<f64> = (0..=180).map(|i| 1050.0 - i as f64 * 5.0).collect();
++    // From 1050 hPa up to the chart's top, whatever its bottom: each line is the standard chart's own.
++    let up: Vec<f64> = (0..=220).map(|i| 1050.0 * (sk.p_top / 1050.0).powf(i as f64 / 220.0)).collect();
+     for t0 in (-12..=36).step_by(4) {
+         // start at 1050 hPa with the temperature that gives t0 at 1000
+         let start = thermo::moist_lapse(&[1000.0, 1050.0], t0 as f64)[1];
+@@ -718,12 +892,16 @@ fn draw_sounding(
+             draw_polyline_aa(&mut img, &run, Rgba::new(166, 214, 176), 1);
+         }
+     }
+-    // Mixing-ratio lines below 600 hPa.
+-    for wgkg in [1.0, 2.0, 4.0, 8.0, 12.0, 16.0, 20.0] {
++    // Mixing-ratio lines over the lowest 45 per cent of the chart's log-pressure (below 600 hPa on a sea-level chart).
++    let mix_top = sk.p_bot * (600.0f64 / 1050.0);
++    for wgkg in [0.1, 0.2, 0.5, 1.0, 2.0, 4.0, 8.0, 12.0, 16.0, 20.0] {
++        if wgkg < 1.0 && sk.p_bot > 800.0 {
++            continue;
++        }
+         let w = wgkg / 1000.0;
+         let pts: Vec<(f64, f64)> = (0..=45)
+             .map(|i| {
+-                let p = 1050.0 - i as f64 * 10.0;
++                let p = sk.p_bot - i as f64 * (sk.p_bot - mix_top) / 45.0;
+                 let e = w * p / (0.621_97 + w);
+                 let t = thermo::dewpoint_from_vapor_pressure(e);
+                 (sk.x(t, p), sk.y(p))
+@@ -732,21 +910,22 @@ fn draw_sounding(
+         for run in clip_runs(&pts, rect) {
+             draw_dashed(&mut img, &run, Rgba::new(176, 150, 210), 1, 6.0, 5.0);
+         }
+-        let p = 1040.0;
++        let p = sk.p_bot - 10.0;
+         let e = w * p / (0.621_97 + w);
+         let x = sk.x(thermo::dewpoint_from_vapor_pressure(e), p);
+         if x > rect.0 && x < rect.2 - 10.0 {
+-            draw_text(&mut img, &format!("{wgkg:.0}"), x as i32 - 4, sk.y(p) as i32 - 16, Rgba::new(140, 110, 180), 1);
++            let label = if wgkg < 1.0 { format!("{wgkg:.1}") } else { format!("{wgkg:.0}") };
++            draw_text(&mut img, &label, x as i32 - 4, sk.y(p) as i32 - 16, Rgba::new(140, 110, 180), 1);
+         }
+     }
+     // Isotherms.
+-    for t in (-120..=50).step_by(10) {
+-        let pts = vec![(sk.x(t as f64, 1050.0), sk.y(1050.0)), (sk.x(t as f64, 100.0), sk.y(100.0))];
++    for t in (-160..=60).step_by(10) {
++        let pts = vec![(sk.x(t as f64, sk.p_bot), sk.y(sk.p_bot)), (sk.x(t as f64, sk.p_top), sk.y(sk.p_top))];
+         let color = if t == 0 { Rgba::new(120, 160, 230) } else { GRID };
+         for run in clip_runs(&pts, rect) {
+             draw_polyline_aa(&mut img, &run, color, if t == 0 { 2 } else { 1 });
+         }
+-        let xb = sk.x(t as f64, 1050.0);
++        let xb = sk.x(t as f64, sk.p_bot);
+         if xb >= rect.0 && xb <= rect.2 {
+             let label = format!("{t}");
+             let tw = text_width(&label, 2) as i32;
+@@ -835,14 +1014,22 @@ fn draw_sounding(
+ 
+     // Indices.
+     let y0 = 1120;
++    let t2_c = (idx.t2_f - 32.0) * 5.0 / 9.0;
++    let td2_c = (idx.td2_f - 32.0) * 5.0 / 9.0;
++    let pressure_cell = if c.terrain_m > SEA_LEVEL_PRESSURE_MAX_GROUND_M {
++        ("Surface pressure", format!("{:.0} hPa", c.psfc_pa / 100.0))
++    } else {
++        ("MSLP", format!("{:.1} hPa", idx.mslp_hpa))
++    };
+     let cols = [
+-        ("SBCAPE", format!("{:.0} J/kg", idx.sbcape)),
+-        ("SBCIN", format!("{:.0} J/kg", idx.sbcin)),
++        ("SBCAPE", format!("{} J/kg", whole(idx.sbcape))),
++        ("SBCIN", format!("{} J/kg", whole(idx.sbcin))),
+         ("LCL", format!("{:.0} m AGL", idx.lcl_m)),
+-        ("PW", format!("{:.2} in", idx.pw_mm / 25.4)),
++        ("PW", water_text(idx.pw_mm, units)),
+         ("0-6 km shear", format!("{:.0} kt", idx.shear06_kt)),
+-        ("2 m T / Td", format!("{:.0} / {:.0} \u{b0}F", idx.t2_f, idx.td2_f)),
+-        ("MSLP", format!("{:.1} hPa", idx.mslp_hpa)),
++        ("2 m T / Td", format!("{} / {} {}", whole(temperature_in(t2_c, units)), whole(temperature_in(td2_c, units)),
++                               temperature_symbol(units))),
++        pressure_cell,
+     ];
+     let col_w = (left_w - 60) / 4;
+     for (i, (name, value)) in cols.iter().enumerate() {
+@@ -863,17 +1050,25 @@ fn draw_sounding(
+     // Hodograph and kinematics, right column.
+     let hodo = (1110.0, 140.0, 1550.0, 580.0);
+     let wp = wind_profile(c);
+-    draw_hodograph(&mut img, hodo, &wp, idx);
++    let storms = storm_readouts_apply(c.terrain_m, idx.mucape);
++    let nan = (f64::NAN, f64::NAN);
++    let shown = SoundingIndices {
++        storm_rm: if storms { idx.storm_rm } else { nan },
++        storm_lm: if storms { idx.storm_lm } else { nan },
++        ..*idx
++    };
++    draw_hodograph(&mut img, hodo, &wp, &shown);
+     let mover = if idx.storm_is_right { "right mover" } else { "left mover" };
+-    let storm = if idx.storm_is_right { idx.storm_rm } else { idx.storm_lm };
++    let storm = if idx.storm_is_right { shown.storm_rm } else { shown.storm_lm };
++    let left_out = "none";
+     let table = [
+         ("MLCAPE", value_text(idx.mlcape, "J/kg")),
+         ("MLCIN", value_text(idx.mlcin, "J/kg")),
+         ("MUCAPE", value_text(idx.mucape, "J/kg")),
+         ("0-1 km shear", value_text(idx.shear01_kt, "kt")),
+-        ("0-1 km helicity", value_text(idx.srh01, "m2/s2")),
+-        ("0-3 km helicity", value_text(idx.srh03, "m2/s2")),
+-        ("Storm motion", direction_speed_text(storm.0, storm.1)),
++        ("0-1 km helicity", if storms { value_text(idx.srh01, "m2/s2") } else { left_out.to_string() }),
++        ("0-3 km helicity", if storms { value_text(idx.srh03, "m2/s2") } else { left_out.to_string() }),
++        ("Storm motion", if storms { direction_speed_text(storm.0, storm.1) } else { left_out.to_string() }),
+     ];
+     for (i, (name, value)) in table.iter().enumerate() {
+         let x = hodo.0 as i32 + (i as i32 % 2) * 230;
+@@ -881,7 +1076,11 @@ fn draw_sounding(
+         draw_text(&mut img, name, x, y, SUBTLE, 2);
+         draw_text_bold(&mut img, value, x, y + 20, INK, 3);
+     }
+-    let note = format!("Helicity and storm motion: Bunkers {mover}");
++    let note = if storms {
++        format!("Helicity: Bunkers {mover}, cyclonic positive")
++    } else {
++        format!("No storm read-outs: no CAPE, ground above {STORM_READOUT_MAX_GROUND_M:.0} m")
++    };
+     draw_text(&mut img, &note, hodo.0 as i32, 660 + 4 * 56, SUBTLE, 2);
+     if let Some(parent) = path.parent() {
+         std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+@@ -903,6 +1102,10 @@ struct Series {
+     v10_kt: Vec<f64>,
+     mslp_hpa: Vec<f64>,
+     precip_in: Vec<f64>,
++    /// Surface pressure, hPa: the pressure panel above SEA_LEVEL_PRESSURE_MAX_GROUND_M.
++    psfc_hpa: Vec<f64>,
++    /// The point's model ground, m.
++    terrain_m: f64,
+ }
+ 
+ struct Panel {
+@@ -1022,17 +1225,21 @@ fn draw_meteogram(
+     let tops = [150.0, 430.0, 680.0, 930.0];
+     let heights = [220.0, 190.0, 190.0, 220.0];
+ 
+-    // Temperature / dewpoint.
+-    let all: Vec<f64> = s.t2_f.iter().chain(s.td2_f.iter()).copied().filter(|v| v.is_finite()).collect();
++    // Temperature / dewpoint, in the point's units (render-anywhere item 50).
++    let units = point_units(point);
++    let in_units = |f: &f64| temperature_in((*f - 32.0) * 5.0 / 9.0, units);
++    let t2: Vec<f64> = s.t2_f.iter().map(in_units).collect();
++    let td2: Vec<f64> = s.td2_f.iter().map(in_units).collect();
++    let all: Vec<f64> = t2.iter().chain(td2.iter()).copied().filter(|v| v.is_finite()).collect();
+     let (lo, hi) = padded(
+         all.iter().copied().fold(f64::INFINITY, f64::min),
+         all.iter().copied().fold(f64::NEG_INFINITY, f64::max),
+-        10.0,
++        if units == UnitSystem::Metric { 5.0 } else { 10.0 },
+     );
+     let p = Panel { x0, y0: tops[0], x1, y1: tops[0] + heights[0], lo, hi };
+-    panel_axes(&mut img, &p, "2 m temperature and dewpoint", "\u{b0}F", &xs);
+-    let tl: Vec<(f64, f64)> = xs.iter().zip(s.t2_f.iter()).map(|(x, v)| (*x, p.y(*v))).collect();
+-    let dl: Vec<(f64, f64)> = xs.iter().zip(s.td2_f.iter()).map(|(x, v)| (*x, p.y(*v))).collect();
++    panel_axes(&mut img, &p, "2 m temperature and dewpoint", temperature_symbol(units), &xs);
++    let tl: Vec<(f64, f64)> = xs.iter().zip(t2.iter()).map(|(x, v)| (*x, p.y(*v))).collect();
++    let dl: Vec<(f64, f64)> = xs.iter().zip(td2.iter()).map(|(x, v)| (*x, p.y(*v))).collect();
+     draw_polyline_aa(&mut img, &dl, GREEN, 3);
+     draw_polyline_aa(&mut img, &tl, RED, 3);
+     for (x, y) in tl.iter().chain(dl.iter()) {
+@@ -1056,25 +1263,35 @@ fn draw_meteogram(
+         }
+     }
+ 
+-    // Pressure.
++    // Pressure: sea-level where the ground is low, the ground's own above SEA_LEVEL_PRESSURE_MAX_GROUND_M (item 33).
++    let high_ground = s.terrain_m > SEA_LEVEL_PRESSURE_MAX_GROUND_M;
++    let (pressure, pressure_title) = if high_ground {
++        (&s.psfc_hpa, "Surface pressure (high ground: no sea-level reduction)")
++    } else {
++        (&s.mslp_hpa, "Sea-level pressure (reduced from the surface)")
++    };
+     let (lo, hi) = padded(
+-        s.mslp_hpa.iter().copied().fold(f64::INFINITY, f64::min),
+-        s.mslp_hpa.iter().copied().fold(f64::NEG_INFINITY, f64::max),
++        pressure.iter().copied().fold(f64::INFINITY, f64::min),
++        pressure.iter().copied().fold(f64::NEG_INFINITY, f64::max),
+         8.0,
+     );
+     let p = Panel { x0, y0: tops[2], x1, y1: tops[2] + heights[2], lo, hi };
+-    panel_axes(&mut img, &p, "Sea-level pressure (reduced from the surface)", "hPa", &xs);
+-    let pl: Vec<(f64, f64)> = xs.iter().zip(s.mslp_hpa.iter()).map(|(x, v)| (*x, p.y(*v))).collect();
++    panel_axes(&mut img, &p, pressure_title, "hPa", &xs);
++    let pl: Vec<(f64, f64)> = xs.iter().zip(pressure.iter()).map(|(x, v)| (*x, p.y(*v))).collect();
+     draw_polyline_aa(&mut img, &pl, INK, 3);
+ 
+     // Precipitation: interval bars and running total.
+-    let total_max = s.precip_in.iter().copied().fold(0.0f64, f64::max);
+-    let hi = if total_max < 0.1 { 0.1 } else { total_max * 1.15 };
++    let (precip, precip_unit, precip_floor): (Vec<f64>, &str, f64) = match units {
++        UnitSystem::Us => (s.precip_in.clone(), "in", 0.1),
++        UnitSystem::Metric => (s.precip_in.iter().map(|v| v * 25.4).collect(), "mm", 2.0),
++    };
++    let total_max = precip.iter().copied().fold(0.0f64, f64::max);
++    let hi = if total_max < precip_floor { precip_floor } else { total_max * 1.15 };
+     let step = nice_step(hi, 4.0);
+     let p = Panel { x0, y0: tops[3], x1, y1: tops[3] + heights[3], lo: 0.0, hi: (hi / step).ceil() * step };
+-    panel_axes(&mut img, &p, "Precipitation: per interval (bars) and since init (line)", "in", &xs);
++    panel_axes(&mut img, &p, "Precipitation: per interval (bars) and since init (line)", precip_unit, &xs);
+     for i in 1..xs.len() {
+-        let amount = (s.precip_in[i] - s.precip_in[i - 1]).max(0.0);
++        let amount = (precip[i] - precip[i - 1]).max(0.0);
+         if amount <= 0.0 {
+             continue;
+         }
+@@ -1087,7 +1304,7 @@ fn draw_meteogram(
+         ];
+         fill_polygon(&mut img, &[ring], Rgba::new(70, 150, 90), None);
+     }
+-    let al: Vec<(f64, f64)> = xs.iter().zip(s.precip_in.iter()).map(|(x, v)| (*x, p.y(*v))).collect();
++    let al: Vec<(f64, f64)> = xs.iter().zip(precip.iter()).map(|(x, v)| (*x, p.y(*v))).collect();
+     draw_polyline_aa(&mut img, &al, Rgba::new(20, 90, 50), 3);
+ 
+     // Time axis.
+@@ -1218,6 +1435,8 @@ fn run() -> Result<(), String> {
+             v10_kt: vec![],
+             mslp_hpa: vec![],
+             precip_in: vec![],
++            psfc_hpa: vec![],
++            terrain_m: f64::NAN,
+         })
+         .collect();
+     let mut soundings_json: Vec<String> = Vec::new();
+@@ -1269,6 +1488,8 @@ fn run() -> Result<(), String> {
+             s.wind_kt.push((c.u10 * c.u10 + c.v10 * c.v10).sqrt() * KNOTS);
+             s.mslp_hpa.push(c.mslp_pa() / 100.0);
+             s.precip_in.push(c.precip_mm / 25.4);
++            s.psfc_hpa.push(c.psfc_pa / 100.0);
++            s.terrain_m = c.terrain_m;
+             let whole = (lead_h / args.sounding_every_hours).round() * args.sounding_every_hours;
+             if draw_pictures && (lead_h - whole).abs() < 1e-6 {
+                 let p = &sampler.points[k];
+@@ -1314,7 +1535,7 @@ fn run() -> Result<(), String> {
+                     json_num(idx.storm_rm.1),
+                     json_num(idx.storm_lm.0),
+                     json_num(idx.storm_lm.1),
+-                    if idx.storm_is_right { "bunkers right mover" } else { "bunkers left mover" },
++                    if idx.storm_is_right { "bunkers right mover, cyclonic positive" } else { "bunkers left mover, cyclonic positive (sign turned south of the equator)" },
+                     c.pressure_pa.len()
+                 ));
+             }
+@@ -1338,7 +1559,7 @@ fn run() -> Result<(), String> {
+         let s = &series[k];
+         let list = |v: &[f64]| v.iter().map(|x| json_num(*x)).collect::<Vec<_>>().join(", ");
+         meteograms_json.push(format!(
+-            "{{\"point\": \"{}\", \"name\": \"{}\", \"lat\": {}, \"lon\": {}, \"nearest_km\": {}, \"local_dx_km\": {}, \"png\": \"{}\", \"lead_hours\": [{}], \"t2_f\": [{}], \"td2_f\": [{}], \"wind10_kt\": [{}], \"mslp_hpa\": [{}], \"precip_total_in\": [{}]}}",
++            "{{\"point\": \"{}\", \"name\": \"{}\", \"lat\": {}, \"lon\": {}, \"nearest_km\": {}, \"local_dx_km\": {}, \"png\": \"{}\", \"lead_hours\": [{}], \"t2_f\": [{}], \"td2_f\": [{}], \"wind10_kt\": [{}], \"mslp_hpa\": [{}], \"precip_total_in\": [{}], \"units_drawn\": \"{}\"}}",
+             p.slug(),
+             p.name.replace('"', "'"),
+             p.lat,
+@@ -1351,7 +1572,8 @@ fn run() -> Result<(), String> {
+             list(&s.td2_f),
+             list(&s.wind_kt),
+             list(&s.mslp_hpa),
+-            list(&s.precip_in)
++            list(&s.precip_in),
++            if point_units(p) == UnitSystem::Metric { "metric" } else { "us" }
+         ));
+     }
+     if let Some(path) = &args.json {
+@@ -1414,6 +1636,109 @@ mod tests {
+         assert_eq!(southern, vec![true, true, false]);
+     }
+ 
++    /// render-anywhere item 50 (22 Nov 2026): every sounding and meteogram was in F and inches at Suva, Matroosberg,
++    /// Singapore, Longyearbyen and Lhasa, where the maps beside them read C and mm.
++    #[test]
++    fn soundings_and_meteograms_take_the_units_of_their_place() {
++        let points = parse_points(
++            "Suva@-18.14,178.44;Matroosberg@-33.39,19.68;Longyearbyen@78.22,15.65;Lhasa@29.65,91.13;Denver@39.74,-104.99;Taveuni@-16.84,-179.96",
++        )
++        .unwrap();
++        let units: Vec<UnitSystem> = points.iter().map(|p| point_units_from(None, None, p)).collect();
++        use UnitSystem::{Metric, Us};
++        assert_eq!(units, vec![Metric, Metric, Metric, Metric, Us, Metric]);
++        // The run's place, as the render door names it, wins over the point's own; an explicit choice over both.
++        assert_eq!(point_units_from(None, Some("37.5,-120.5"), &points[0]), Us);
++        assert_eq!(point_units_from(Some("metric"), Some("37.5,-120.5"), &points[4]), Metric);
++        assert_eq!(water_text(25.4, Metric), "25 mm");
++        assert_eq!(water_text(0.34, Metric), "0.3 mm");
++        assert_eq!(water_text(25.4, Us), "1.00 in");
++        assert!((temperature_in(100.0, Us) - 212.0).abs() < 1e-9 && temperature_in(20.0, Metric) == 20.0);
++        assert_eq!(whole(-0.3), "0");
++        assert_eq!(whole(-0.6), "-1");
++    }
++
++    /// render-anywhere items 33 and 53 (22 Nov 2026): the Everest sounding (ground 388 hPa) filled the top 40 per cent
++    /// of a chart that ran from 1050 hPa, its panel read MSLP 1,039.5 hPa and storm motion 74 kt.
++    #[test]
++    fn a_summit_chart_starts_just_below_its_ground_and_keeps_the_standard_geometry() {
++        assert_eq!(skewt_window(1013.0), (1050.0, 100.0, -40.0));
++        assert_eq!(skewt_window(1030.0).0, 1050.0);
++        let (bottom, top, left) = skewt_window(388.0);
++        assert_eq!(bottom, 450.0);
++        assert!((top - 450.0 / 10.5).abs() < 1e-9);
++        // Lhasa (650 hPa ground) and Kinabalu (690 hPa)
++        assert_eq!(skewt_window(650.0).0, 700.0);
++        assert_eq!(skewt_window(690.0).0, 750.0);
++        // The same diagram slid up: a temperature at 450 hPa sits where the standard chart puts it, less the slide.
++        let standard = SkewT { x0: 80.0, y0: 140.0, x1: 900.0, y1: 1050.0, p_bot: 1050.0, p_top: 100.0, t_left: -40.0, t_right: 50.0 };
++        let summit = SkewT { x0: 80.0, y0: 140.0, x1: 900.0, y1: 1050.0, p_bot: bottom, p_top: top, t_left: left, t_right: left + 90.0 };
++        let slide = standard.y(450.0) - summit.y(450.0);
++        for (t, p) in [(-26.0, 450.0), (-50.0, 300.0), (-60.0, 200.0)] {
++            assert!((standard.x(t, p) - summit.x(t, p)).abs() < 1e-6, "{t} C at {p} hPa");
++            assert!(((standard.y(p) - summit.y(p)) - slide).abs() < 1e-6);
++        }
++        // The summit's own -26 C sits inside the chart's bottom.
++        let x = summit.x(-26.0, bottom);
++        assert!(x > 80.0 && x < 900.0);
++    }
++
++    #[test]
++    fn storm_readouts_are_left_out_on_high_ground_with_no_cape() {
++        assert!(!storm_readouts_apply(8000.0, 0.0));
++        assert!(!storm_readouts_apply(3100.0, 8.0));
++        assert!(storm_readouts_apply(3100.0, 400.0));
++        assert!(storm_readouts_apply(10.0, 0.0));
++        assert!(storm_readouts_apply(1500.0, 0.0));
++    }
++
++    /// render-anywhere item 8 (22 Nov 2026): MUCAPE 0 under SBCAPE 52 on Mount Kinabalu, MUCAPE 0 under SBCAPE 30
++    /// over the Barents Sea. The most unstable parcel can never have less CAPE than the surface parcel or the mixed
++    /// layer's.
++    #[test]
++    fn most_unstable_cape_is_never_below_the_surface_or_mixed_layer_cape() {
++        // A family of columns: sea level and mountain ground, moist and dry surface layers, inversions aloft.
++        let mut seed = 0x2545_f491_u64;
++        let mut next = || {
++            seed ^= seed << 13;
++            seed ^= seed >> 7;
++            seed ^= seed << 17;
++            (seed % 10_000) as f64 / 10_000.0
++        };
++        let mut checked = 0;
++        for _ in 0..400 {
++            let psfc = 680.0 + 340.0 * next();
++            let t2 = 5.0 + 25.0 * next();
++            let td2 = t2 - 8.0 * next();
++            let lapse = 5.0 + 4.5 * next();
++            let inversion = 4.0 * next();
++            let mut p = Vec::new();
++            let mut t = Vec::new();
++            let mut td = Vec::new();
++            let mut z = Vec::new();
++            let mut height = 9.0;
++            let mut pres = psfc - 1.0;
++            while pres > 120.0 {
++                let km = height / 1000.0;
++                let bump = if km > 0.4 && km < 1.2 { inversion } else { 0.0 };
++                let temp = t2 - lapse * km + bump;
++                p.push(pres);
++                t.push(temp);
++                td.push(temp - 2.0 - 6.0 * next() - 4.0 * km);
++                z.push(height);
++                height += 120.0 + 260.0 * km;
++                pres = psfc * (-height / 8000.0).exp();
++            }
++            let (sb, _, _, _) = thermo::cape_cin_core(&p, &t, &td, &z, psfc, t2, td2, "sb", 100.0, 300.0, None);
++            let (ml, _, _, _) = thermo::cape_cin_core(&p, &t, &td, &z, psfc, t2, td2, "ml", 100.0, 300.0, None);
++            let mu = most_unstable_cape(&p, &t, &td, &z, psfc, t2, td2, sb);
++            assert!(mu + 1e-6 >= sb, "MU {mu} < SB {sb} (psfc {psfc}, t2 {t2}, td2 {td2})");
++            assert!(mu + 1e-6 >= ml || ml < 1.0, "MU {mu} < ML {ml}");
++            checked += 1;
++        }
++        assert_eq!(checked, 400);
++    }
++
+     #[test]
+     fn a_column_frame_is_in_the_sounding_windows_units_and_shape() {
+         let init = Timestamp::parse("2026-10-23_18:00:00").unwrap();
+diff --git a/tools/rustwx/crates/rw-wrfbatch/src/wrf_process.rs b/tools/rustwx/crates/rw-wrfbatch/src/wrf_process.rs
+index 72d6a19a..cde0997c 100644
+--- a/tools/rustwx/crates/rw-wrfbatch/src/wrf_process.rs
++++ b/tools/rustwx/crates/rw-wrfbatch/src/wrf_process.rs
+@@ -2915,7 +2915,7 @@ fn read_wrf_products(
+                     index + 1,
+                     def.name
+                 ));
+-                match compute_var(file, def.name, timeidx, None) {
++                match compute_var_cyclonic(file, def.name, timeidx) {
+                     Ok(output) => push_derived_output(gk, def.name, output, shape.len()),
+                     Err(err) => gk
+                         .notes
+@@ -4203,6 +4203,102 @@ pub fn compute_var(
+     })
+ }
+ 
++/// Helicity-family diagnostics drawn the CYCLONIC way in either hemisphere (render-anywhere items 14 and 46).
++const CYCLONIC_HELICITY_FAMILY: &[&str] = &["srh1", "srh3", "srh", "ehi", "stp", "stp_fixed"];
++
++/// `compute_var` for every diagnostic, with the helicity family drawn the cyclonic way in either hemisphere: north of
++/// the equator exactly as before (Bunkers right mover), south of it about the Bunkers LEFT mover with the sign turned,
++/// so cyclonic helicity is positive everywhere and the maps' tables (0 up) colour the dangerous kind in both
++/// hemispheres. EHI follows the helicity's sign; the fixed-layer STP is rebuilt from its own four terms with the
++/// cyclonic 0-1 km helicity. A grid with no southern point is computed exactly as before.
++///
++/// THE BREAKAGE THIS PREVENTS (render-anywhere items 14 and 46, the Western Cape, GFS 2026-11-22 12Z): the 0-3 km
++/// helicity map read +100 to +200 m2/s2 around Matroosberg about the right mover, the harmless (anticyclonic) kind
++/// south of the equator, while the sounding there read -307 about the left mover; a southern supercell's helicity
++/// would never be coloured on any SRH, EHI or STP map. Any longitude: the rule reads only each point's latitude.
++pub(crate) fn compute_var_cyclonic(file: &WrfFile, name: &str, timeidx: usize) -> Result<VarOutput, String> {
++    let mut output = compute_var(file, name, timeidx, None)?;
++    if !CYCLONIC_HELICITY_FAMILY.contains(&name) {
++        return Ok(output);
++    }
++    let Ok(lat) = compute_var(file, "lat", timeidx, None) else {
++        return Ok(output);
++    };
++    let cells = lat.data.len();
++    let southern: Vec<usize> = (0..cells).filter(|&ij| lat.data[ij] < 0.0).collect();
++    if southern.is_empty() || output.data.len() != cells {
++        return Ok(output);
++    }
++    let rm = compute_var(file, "bunkers_rm", timeidx, None)?;
++    let lm = compute_var(file, "bunkers_lm", timeidx, None)?;
++    if rm.data.len() != 2 * cells || lm.data.len() != 2 * cells {
++        return Ok(output);
++    }
++    let (mut storm_u, mut storm_v) = (rm.data[..cells].to_vec(), rm.data[cells..].to_vec());
++    for &ij in &southern {
++        storm_u[ij] = lm.data[ij];
++        storm_v[ij] = lm.data[cells + ij];
++    }
++    let left_opts = ComputeOpts {
++        storm_motion: Some(wrf_core::StormMotion::Grid { u: storm_u, v: storm_v }),
++        ..ComputeOpts::default()
++    };
++    let left = |var: &str| -> Result<Vec<f64>, String> {
++        isolate_panics(var, || {
++            getvar(file, var, Some(timeidx), &left_opts)
++                .map(|out| out.data)
++                .map_err(|err| err.to_string())
++        })
++    };
++    match name {
++        "stp" | "stp_fixed" => {
++            let srh1 = left("srh1")?;
++            let cape = compute_var(file, "sbcape", timeidx, None)?.data;
++            let lcl = compute_var(file, "lcl", timeidx, None)?.data;
++            let shear = compute_var(file, "shear_0_6km", timeidx, Some("m/s"))?.data;
++            if [srh1.len(), cape.len(), lcl.len(), shear.len()].iter().any(|n| *n != cells) {
++                return Ok(output);
++            }
++            for &ij in &southern {
++                output.data[ij] = stp_fixed_terms(cape[ij], lcl[ij], -srh1[ij], shear[ij]);
++            }
++        }
++        _ => {
++            let values = left(name)?;
++            if values.len() != cells {
++                return Ok(output);
++            }
++            for &ij in &southern {
++                output.data[ij] = -values[ij];
++            }
++        }
++    }
++    Ok(output)
++}
++
++/// The fixed-layer STP of Thompson et al. (2003), as wrf-core forms it (`diag::severe`): sbCAPE/1500, the LCL term
++/// (1 under 1 km, 0 above 2 km), helicity/150 (never below 0) and the 0-6 km shear term (0 under 12.5 m/s, 1.5 from
++/// 30 m/s).
++fn stp_fixed_terms(cape: f64, lcl: f64, srh: f64, shear: f64) -> f64 {
++    let cape_term = (cape / 1500.0).max(0.0);
++    let lcl_term = if lcl >= 2000.0 {
++        0.0
++    } else if lcl <= 1000.0 {
++        1.0
++    } else {
++        (2000.0 - lcl) / 1000.0
++    };
++    let srh_term = (srh / 150.0).max(0.0);
++    let shear_term = if shear < 12.5 {
++        0.0
++    } else if shear >= 30.0 {
++        1.5
++    } else {
++        shear / 20.0
++    };
++    cape_term * lcl_term * srh_term * shear_term
++}
++
+ /// Run `f`, converting a panic into an `Err` naming `what`, so one failing
+ /// field computation degrades to a per-field note instead of unwinding the
+ /// import worker thread (shared with `local_import`'s volume build, which
+@@ -4623,6 +4719,21 @@ fn now_unix() -> u64 {
+         .unwrap_or(0)
+ }
+ 
++#[cfg(test)]
++mod cyclonic_helicity_tests {
++    use super::*;
++
++    /// render-anywhere items 14 and 46: the fixed STP south of the equator is rebuilt from wrf-core's own terms.
++    #[test]
++    fn the_fixed_stp_terms_are_wrf_cores() {
++        assert!((stp_fixed_terms(1500.0, 900.0, 150.0, 20.0) - 1.0).abs() < 1e-12);
++        assert_eq!(stp_fixed_terms(3000.0, 2100.0, 300.0, 25.0), 0.0);
++        assert_eq!(stp_fixed_terms(3000.0, 800.0, -300.0, 25.0), 0.0);
++        assert!((stp_fixed_terms(3000.0, 1500.0, 300.0, 40.0) - 2.0 * 0.5 * 2.0 * 1.5).abs() < 1e-12);
++        assert!(CYCLONIC_HELICITY_FAMILY.contains(&"srh1") && CYCLONIC_HELICITY_FAMILY.contains(&"stp_fixed"));
++    }
++}
++
+ #[cfg(test)]
+ mod tests {
+     use super::*;
+diff --git a/tools/rustwx/vendor/sharppyrs/src/lib.rs b/tools/rustwx/vendor/sharppyrs/src/lib.rs
+index b92272d6..fe3e87cc 100644
+--- a/tools/rustwx/vendor/sharppyrs/src/lib.rs
++++ b/tools/rustwx/vendor/sharppyrs/src/lib.rs
+@@ -51,6 +51,28 @@ pub const FONT_FAMILY_BOLD: &str = "SpaceGrotesk-Bold";
+ /// Add the bundled Space Grotesk fonts (OFL licensed) to an existing
+ /// [`egui::FontDefinitions`] — use this when your app builds its own font set
+ /// (call it before your own `ctx.set_fonts`).
++thread_local! {
++    static METRIC_UNITS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
++}
++
++/// Draw the window's temperature and water readouts in metric units (degrees C, mm) inside `f`, on this thread;
++/// outside it they are the window's default Fahrenheit and inches.
++///
++/// THE BREAKAGE THIS PREVENTS (render-anywhere item 50, 22 Nov 2026): a click sounding at Suva, the Cape, Singapore,
++/// Longyearbyen or Lhasa read MaxT, ConvT, DownT and the surface temperature in F and PWAT in inches while the maps
++/// beside it read C and mm; the window took no setting, so the site had nothing to pass.
++pub fn with_metric_units<R>(metric: bool, f: impl FnOnce() -> R) -> R {
++    let previous = METRIC_UNITS.with(|cell| cell.replace(metric));
++    let out = f();
++    METRIC_UNITS.with(|cell| cell.set(previous));
++    out
++}
++
++/// Whether this thread is drawing metric readouts ([`with_metric_units`]).
++pub fn metric_units() -> bool {
++    METRIC_UNITS.with(|cell| cell.get())
++}
++
+ pub fn add_fonts(fonts: &mut egui::FontDefinitions) {
+     fonts.font_data.insert(
+         "SpaceGrotesk-Regular".to_owned(),
+diff --git a/tools/rustwx/vendor/sharppyrs/src/panels/index_board.rs b/tools/rustwx/vendor/sharppyrs/src/panels/index_board.rs
+index 34c295d4..6500ec2b 100644
+--- a/tools/rustwx/vendor/sharppyrs/src/panels/index_board.rs
++++ b/tools/rustwx/vendor/sharppyrs/src/panels/index_board.rs
+@@ -288,7 +288,9 @@ fn suf(v: String, s: &str) -> String {
+ 
+ /// Temperature readout (the board's default Fahrenheit units).
+ fn temp_f(v: f64) -> String {
+-    if qc(v) {
++    if qc(v) && crate::metric_units() {
++        format!("{}\u{b0}C", ((v - 32.0) * 5.0 / 9.0).round() as i64)
++    } else if qc(v) {
+         format!("{}\u{b0}F", v.round() as i64)
+     } else {
+         MISS.to_string()
+@@ -297,7 +299,9 @@ fn temp_f(v: f64) -> String {
+ 
+ /// Precipitable water in the default inches units.
+ fn pwat_in(v: f64) -> String {
+-    if qc(v) {
++    if qc(v) && crate::metric_units() {
++        format!("{:.1} mm", v * 25.4)
++    } else if qc(v) {
+         format!("{v:.2} in")
+     } else {
+         MISS.to_string()
+@@ -1992,3 +1996,21 @@ mod mcs_index_colour_tests {
+         assert_eq!(mcs_color(Some(-3.0), None, FG), FG);
+     }
+ }
++
++
++#[cfg(test)]
++mod metric_units_tests {
++    use super::*;
++
++    /// render-anywhere item 50 (22 Nov 2026): the click window read F and inches everywhere.
++    #[test]
++    fn readouts_follow_the_window_units() {
++        assert_eq!(temp_f(50.0), "50\u{b0}F");
++        assert_eq!(pwat_in(1.0), "1.00 in");
++        crate::with_metric_units(true, || {
++            assert_eq!(temp_f(50.0), "10\u{b0}C");
++            assert_eq!(pwat_in(1.0), "25.4 mm");
++        });
++        assert_eq!(temp_f(50.0), "50\u{b0}F");
++    }
++}
+diff --git a/tools/rustwx/vendor/sharppyrs/src/skewt.rs b/tools/rustwx/vendor/sharppyrs/src/skewt.rs
+index 30f9fd6f..80dbe1de 100644
+--- a/tools/rustwx/vendor/sharppyrs/src/skewt.rs
++++ b/tools/rustwx/vendor/sharppyrs/src/skewt.rs
+@@ -264,7 +264,44 @@ struct Geom {
+     yrange: f64,
+ }
+ 
++/// The standard window's bottom and top (hPa) and its bottom-left and bottom-right temperatures (C).
++const STANDARD_PMAX: f64 = 1050.0;
++const STANDARD_PMIN: f64 = 100.0;
++
++/// The window's bottom for a column whose ground stands at `surface_hpa`: the next 50 hPa at least 30 hPa under the
++/// ground, never below the standard 1050 hPa. THE BREAKAGE THIS PREVENTS (render-anywhere items 33 and 53, 22 Nov
++/// 2026): a click sounding on the Tibetan Plateau (ground 500-650 hPa) or a summit (390 hPa) filled only the top of a
++/// chart fixed to run from 1050 hPa, and the site had nothing to pass to change it.
++pub fn window_bottom_for_surface(surface_hpa: f64) -> f64 {
++    if surface_hpa.is_finite() && surface_hpa + 30.0 < STANDARD_PMAX {
++        (((surface_hpa + 30.0) / 50.0).ceil() * 50.0).min(STANDARD_PMAX)
++    } else {
++        STANDARD_PMAX
++    }
++}
++
+ impl Geom {
++    /// The standard chart slid up so its bottom sits just under the column's ground ([`window_bottom_for_surface`]),
++    /// keeping its log-pressure span and skew: the bottom temperatures move by the skew the slide carries, rounded to
++    /// the isotherm step so the labels stay whole tens.
++    fn for_surface(rect: Rect, surface_hpa: f64) -> Geom {
++        let mut g = Geom::new(rect);
++        let pmax = window_bottom_for_surface(surface_hpa);
++        if pmax >= STANDARD_PMAX {
++            return g;
++        }
++        let span = STANDARD_PMAX.ln() - STANDARD_PMIN.ln();
++        let slide = (STANDARD_PMAX.ln() - pmax.ln()) / span;
++        let shift = ((slide * g.yrange) / g.dt).round() * g.dt;
++        g.pmax = pmax;
++        g.pmin = (pmax.ln() - span).exp();
++        g.log_pmax = pmax.ln();
++        g.log_pmin = g.pmin.ln();
++        g.bltmpc -= shift;
++        g.brtmpc -= shift;
++        g
++    }
++
+     fn new(rect: Rect) -> Geom {
+         let w = rect.width() as f64;
+         let h = rect.height() as f64;
+@@ -376,7 +413,7 @@ impl Widget for SkewT<'_> {
+         if !ui.is_rect_visible(rect) || rect.width() < 50.0 || rect.height() < 50.0 {
+             return response;
+         }
+-        let g = Geom::new(rect);
++        let g = Geom::for_surface(rect, surface_pressure(self.prof));
+         let fonts = Fonts::new(g.hgt, &self.style);
+         let painter = ui.painter_at(rect);
+ 
+@@ -384,7 +421,7 @@ impl Widget for SkewT<'_> {
+         self.draw_data(&painter, &g, &fonts);
+         if self.cursor_readout
+             && let Some(pos) = response.hover_pos()
+-            && let Some(pres) = hover_pressure(rect, pos)
++            && let Some(pres) = hover_pressure_for(rect, pos, surface_pressure(self.prof))
+         {
+             self.draw_readout(&painter, &g, pres);
+         }
+@@ -429,9 +466,9 @@ impl SkewT<'_> {
+             t += g.dt;
+         }
+ 
+-        // Dry adiabats.
++        // Dry adiabats (a window slid up for high ground reaches warmer potential temperatures at its top).
+         let mut theta = g.bltmpc;
+-        while theta < 80.0 {
++        while theta < 80.0 + (STANDARD_PMAX - g.pmax) / 2.0 {
+             let mut pts = Vec::new();
+             let mut p = g.pmax;
+             while p >= g.pmin {
+@@ -450,9 +487,11 @@ impl SkewT<'_> {
+             let t1 = thermo::temp_at_mixrat(w, g.pmax);
+             let x1 = g.tmpc_to_pix(t1, g.pmax);
+             let y1 = g.pres_to_pix(g.pmax);
+-            let t2 = thermo::temp_at_mixrat(w, 600.0);
+-            let x2 = g.tmpc_to_pix(t2, 600.0);
+-            let y2 = g.pres_to_pix(600.0);
++            // To 600 hPa on the standard window; as far up the log-pressure span on a window slid up for high ground.
++            let top = 600.0 * g.pmax / STANDARD_PMAX;
++            let t2 = thermo::temp_at_mixrat(w, top);
++            let x2 = g.tmpc_to_pix(t2, top);
++            let y2 = g.pres_to_pix(top);
+             let text = int2str(w);
+             let galley = painter.layout_no_wrap(text.clone(), fonts.in_plot.clone(), st.mixr_color);
+             let (tw, th) = (galley.size().x as f64 + 4.0, galley.size().y as f64);
+@@ -483,7 +522,9 @@ impl SkewT<'_> {
+         painter.line_segment([g.pt(g.lpad, g.bry), g.pt(g.lpad, g.tpad)], border);
+ 
+         // Major isobars + labels.
+-        for p in [1000.0, 850.0, 700.0, 500.0, 300.0, 200.0, 100.0] {
++        let high_ground = [600.0, 400.0, 250.0, 150.0, 70.0, 50.0];
++        let elevated = if g.pmax < STANDARD_PMAX { &high_ground[..] } else { &[] };
++        for p in [1000.0, 850.0, 700.0, 500.0, 300.0, 200.0, 100.0].iter().chain(elevated.iter()).copied() {
+             let y = g.pres_to_pix(p);
+             if y >= g.tpad && y <= g.hgt {
+                 painter.line_segment(
+@@ -750,8 +791,8 @@ impl SkewT<'_> {
+                         .find(|p| p.is_finite())
+                         .unwrap_or(1000.0),
+                 );
+-                // Surface units default: Fahrenheit (like the original config).
+-                let text = int2str(thermo::ctof(val));
++                // Surface units default: Fahrenheit (like the original config); Celsius in a metric window.
++                let text = if crate::metric_units() { int2str(val) } else { int2str(thermo::ctof(val)) };
+                 let galley = painter.layout_no_wrap(text.clone(), fonts.env_trace.clone(), color);
+                 let (tw, th) = (galley.size().x as f64 + 4.0, galley.size().y as f64 + 2.0);
+                 // Unclipped, like the original (setClipping(False)).
+@@ -1261,7 +1302,17 @@ impl SkewT<'_> {
+ /// skew-T drawn into `rect` — shared by the widget's own readout and by
+ /// [`crate::SoundingView`]'s linked hodograph cursor.
+ pub(crate) fn hover_pressure(rect: Rect, pos: Pos2) -> Option<f64> {
+-    let g = Geom::new(rect);
++    hover_pressure_for(rect, pos, f64::NAN)
++}
++
++/// The surface pressure (hPa) of a profile, the bottom of its window.
++pub(crate) fn surface_pressure(prof: &Profile) -> f64 {
++    prof.inner.pres.get(prof.inner.sfc).copied().unwrap_or(f64::NAN)
++}
++
++/// [`hover_pressure`] on the window drawn for a column whose ground is at `surface_hpa`.
++pub(crate) fn hover_pressure_for(rect: Rect, pos: Pos2, surface_hpa: f64) -> Option<f64> {
++    let g = Geom::for_surface(rect, surface_hpa);
+     let x = (pos.x - rect.min.x) as f64;
+     let y = (pos.y - rect.min.y) as f64;
+     if x < g.lpad || x > g.wid + g.rpad || y <= g.tpad || y >= g.bry {
+@@ -1368,3 +1419,34 @@ mod typography_tests {
+         assert_eq!(clean.family, FontFamily::Proportional);
+     }
+ }
++
++
++#[cfg(test)]
++mod surface_window_tests {
++    use super::*;
++
++    /// render-anywhere items 33 and 53 (22 Nov 2026): the click sounding window ran from 1050 hPa wherever the ground
++    /// was.
++    #[test]
++    fn a_high_ground_window_starts_just_under_its_ground_with_the_standard_skew() {
++        assert_eq!(window_bottom_for_surface(1013.0), 1050.0);
++        assert_eq!(window_bottom_for_surface(f64::NAN), 1050.0);
++        assert_eq!(window_bottom_for_surface(388.0), 450.0);
++        assert_eq!(window_bottom_for_surface(650.0), 700.0);
++        let rect = Rect::from_min_size(Pos2::new(0.0, 0.0), Vec2::new(800.0, 800.0));
++        let standard = Geom::new(rect);
++        let summit = Geom::for_surface(rect, 388.0);
++        assert_eq!(summit.pmax, 450.0);
++        assert!(((summit.log_pmax - summit.log_pmin) - (standard.log_pmax - standard.log_pmin)).abs() < 1e-9);
++        // The ground sits inside the bottom of the window, and whole-ten isotherm labels survive.
++        let y = summit.pres_to_pix(388.0);
++        assert!(y < summit.bry && y > summit.tpad);
++        assert_eq!(summit.bltmpc % 10.0, 0.0);
++        // A summit's -26 C reads inside the plot.
++        let x = summit.tmpc_to_pix(-26.0, 388.0);
++        assert!(x > summit.lpad && x < summit.brx, "{x}");
++        // the standard window is unchanged
++        let low = Geom::for_surface(rect, 1013.0);
++        assert_eq!((low.pmax, low.pmin, low.bltmpc, low.brtmpc), (standard.pmax, standard.pmin, standard.bltmpc, standard.brtmpc));
++    }
++}
+diff --git a/tools/rustwx/vendor/sharppyrs/src/window.rs b/tools/rustwx/vendor/sharppyrs/src/window.rs
+index 88acd7ee..e3a56d0c 100644
+--- a/tools/rustwx/vendor/sharppyrs/src/window.rs
++++ b/tools/rustwx/vendor/sharppyrs/src/window.rs
+@@ -1050,7 +1050,7 @@ impl Widget for SoundingView<'_> {
+         if self.interactive
+             && let Some(pos) = response.hover_pos()
+             && skew_rect.contains(pos)
+-            && let Some(pres) = crate::skewt::hover_pressure(skew_rect, pos)
++            && let Some(pres) = crate::skewt::hover_pressure_for(skew_rect, pos, crate::skewt::surface_pressure(self.prof))
+             && let Some(hodo_rect) = hodo_cell
+         {
+             let h_agl = self.prof.inner.to_agl(self.prof.inner.interp_hght(pres));

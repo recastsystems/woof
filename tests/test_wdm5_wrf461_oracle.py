@@ -29,11 +29,23 @@ def _tool(name: str):
     module = importlib.util.module_from_spec(spec)
     # dataclasses resolve their module through sys.modules.
     sys.modules[spec.name] = module
+    # The tool's own `from oracle_io import ...` must bind THIS directory's
+    # module.  Seven oracle directories ship an oracle_io.py, and a test that
+    # imported another one bare (test_gfs_pbl_wrf461_parity) left it in
+    # sys.modules, so in a shared worker compare.py read gfs_pbl's
+    # (ImportError: OUTPUT_LEVEL_FIELDS).  The bare names are set aside while
+    # the tool loads and put back after, so neither test sees the other's.
+    siblings = {path.stem for path in TOOLS.glob("*.py")}
+    saved = {name: sys.modules.pop(name) for name in siblings
+             if name in sys.modules}
     sys.path.insert(0, str(TOOLS))
     try:
         spec.loader.exec_module(module)
     finally:
         sys.path.remove(str(TOOLS))
+        for name in siblings:
+            sys.modules.pop(name, None)
+        sys.modules.update(saved)
     return module
 
 

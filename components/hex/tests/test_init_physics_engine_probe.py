@@ -132,7 +132,7 @@ def test_registry_only_selectors_have_no_table_row_and_need_no_legacy_metadata(m
     registry option id has no suite-table row, and the door stopped with a bare KeyError on it
     (``--physics-suite arwen_mpas_column --physics mp_physics=2``) before the forecast opened."""
     from woof.hex import init_physics
-    from woof.hex.physics_suites import load_table, resolve_physics
+    from woof.hex.physics_suites import PhysicsSelectionRefusal, load_table, resolve_physics
 
     # (WOOF 1.1.7 round 4) resolve_physics plans mp_physics=2 on the engine's column seam, which imports CuPy;
     # test_physics_suites.py skips the same way on a CPU runner
@@ -140,8 +140,20 @@ def test_registry_only_selectors_have_no_table_row_and_need_no_legacy_metadata(m
     options = load_table()["options"]
     assert "lin-mp2" not in options["config_microp_scheme"]
     assert "ssib" not in options["config_lsm_scheme"]
-    selectors = resolve_physics("arwen_mpas_column", {"mp_physics": "2"}).selectors
-    assert selectors["config_microp_scheme"] == "lin-mp2"
+    try:
+        selectors = resolve_physics("arwen_mpas_column", {"mp_physics": "2"}).selectors
+    except PhysicsSelectionRefusal as error:
+        # The selection is planned by the engine's generic column seam, which imports its GPU array module; the
+        # public CPU battery has none and stops there, past the point where the KeyError above was raised.  The
+        # init half below needs the species row that plan registers, so it runs where the seam imports (the GPU
+        # tiers).  THE BREAKAGE (public CI on 0.6.2, both Pythons): this test was red wherever the seam cannot be
+        # imported.
+        if "could not be imported" not in str(error):
+            raise
+        pytest.skip("the engine's column seam is not importable in this environment: resolution handed the "
+                    "registry-only selector to it; the init half needs the species row its plan registers")
+    else:
+        assert selectors["config_microp_scheme"] == "lin-mp2"
     init = _init(tmp_path / "init.nc", scheme="lin-mp2")
     calls = _engine(monkeypatch, tmp_path, NEW_USAGE)
     monkeypatch.setattr(init_physics, "_synthetic_source",

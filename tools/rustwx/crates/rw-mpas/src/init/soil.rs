@@ -48,7 +48,7 @@ mod category_tests {
 /// Which first-guess level seeds the bottom of the augmented soil column.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DeepMoisture {
-    /// `sm_input(nFGSoilLevels)`: the Fortran's own index, which lands on the
+    /// `sm_input(nFGSoilLevels)` — the Fortran's own index, which lands on the
     /// second-deepest first-guess level.  The comparison arm.
     ReproduceFortran,
     /// The deepest first-guess level, which is what the line reads as if it
@@ -90,7 +90,7 @@ pub struct SoilCounts {
     ///
     /// This is the number that decides whether the off-by-one matters at all
     /// on a given first-guess column.  When the deepest first-guess mid-depth
-    /// is at or below 1.50 m (which is the deepest NOAH mid-depth) no layer
+    /// is at or below 1.50 m — which is the deepest NOAH mid-depth — no layer
     /// ever brackets against the anchor and the quirk is unreachable, however
     /// large `deep_moisture_max_difference` looks.
     pub deep_moisture_anchor_reached: usize,
@@ -111,7 +111,7 @@ pub const DEEP_MOISTURE_REPORTING_THRESHOLD: f32 = 1.0e-4;
 pub const LAND_MOISTURE_FLOOR: f32 = 0.001;
 
 /// The consistency pass `init_atm_case_gfs` runs before it hands the soil
-/// column to the physics: the block its own author labelled `MGD CHECK`.
+/// column to the physics — the block its own author labelled `MGD CHECK`.
 ///
 /// It is asymmetric and the asymmetry is deliberate on both sides:
 ///
@@ -124,7 +124,7 @@ pub const LAND_MOISTURE_FLOOR: f32 = 0.001;
 ///
 /// Returning counts rather than logging them is the one change: the numbers
 /// reach the receipt, where a large repair count is legible as the decode-side
-/// finding it is.  Reproducing the repair itself is required, without it the
+/// finding it is.  Reproducing the repair itself is required — without it the
 /// run this port is compared against would not have started.
 /// MPAS v8.4.2 mpas_init_atm_cases.F:4780-4800.
 pub fn first_guess_consistency_pass(
@@ -654,7 +654,7 @@ mod tests {
         // A column whose two deepest levels differ, and which is SHALLOW
         // enough that the 3.0 m anchor is what brackets the deepest NOAH
         // layer.  On a column reaching 1.50 m or deeper the anchor is never
-        // consulted and the quirk cannot move a number: see the test below.
+        // consulted and the quirk cannot move a number — see the test below.
         let st = vec![vec![288.0f32, 287.0, 286.0, 285.5]];
         let sm = vec![vec![0.30f32, 0.28, 0.26, 0.05]];
         let dz = vec![10.0f32, 20.0, 20.0, 20.0];

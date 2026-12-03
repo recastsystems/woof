@@ -255,6 +255,9 @@ tests/test_openbc.py
 tests/test_diff6.py
 tests/test_diff6_boundary_face.py
 tests/test_smag2d.py
+# 3.0.8, experimental GPUWM_SMAG_W_STRESS_CACHE: the W face-deformation route
+# writes wrf_smag_hd_w's words on 16 shape and boundary cases.
+tests/test_smag_w_stress_cache.py
 tests/test_smag3d.py
 tests/test_terrain_dynamics.py
 tests/test_small_step_lateral_wrap.py
@@ -265,6 +268,34 @@ tests/test_periodic_face_identity.py
 # Selected shallow Thompson exports must fit their recorded local-frame
 # ceiling. Prevents pricing unused deep exports or omitting a live frame.
 tests/test_kernel_local_bounds.py
+# 3.0.7: woof.ad self-test (G1-G4, checkpoints, refusals) on woof's coriolis and diffusion kernels.
+tests/test_ad_selftest_gpu.py
+tests/test_ad_compact_gpu.py
+tests/test_ad_store_semantics_gpu.py
+# 3.0.8: woof adjoint-test --kernels --reach (experimental): one offered kernel per physics family.
+tests/test_ad_reach_gpu.py
+# 3.0.8: in-out views are never restrict (the sm_89 fault of 25 Nov 2026).
+tests/test_ad_restrict_gpu.py
+# 3.0.8: a clamp of a NaN gives the generated primal what the compiled forward gives it.
+tests/test_ad_clamp_nan_gpu.py
+# 3.0.8: the regional adjoint's gates through its door (storm32, 1 and 2 steps).
+tests/test_ad_regional_gpu.py
+tests/test_ad_regional_realdomain_gpu.py
+# 3.0.8: --wrfinput DIR on a real 3 km domain (skips unless WOOF_AD_WRFINPUT names a start folder).
+tests/test_ad_regional_wrfinput_gpu.py
+# 3.0.8: the regional adjoint's map-factor handlers on the card.
+tests/test_ad_regional_msf_gpu.py
+# 3.0.8: the PyTorch front (skips where PyTorch is not installed).
+tests/test_ad_torch_gpu.py
+# 3.0.8: SA-TKE-EDMF restarted between two boundary-layer calls continues word for word.
+tests/test_satmedmf_positive_bldt_gpu.py
+# 3.0.8: the Thompson ice-entry blend (default reproduces the captured outputs; the opt-in is continuous).
+tests/test_thompson_ice_entry_blend.py
+# 3.0.8: lake history fields are written only when the lake model runs.
+tests/test_lake_history.py
+# 3.0.8: TEMPO's closed depletion limiters hold water; "auto" is upstream in strict numerics.
+tests/test_tempo_closed_limiter_gpu.py
+tests/test_ad_regional_held_gpu.py
 tests/test_dycore_full.py
 
 # The anisotropic-mixing criterion's stepped half.  Its CPU sibling
@@ -307,6 +338,7 @@ tests/test_dycore_symmetry_relations.py
 # this file is that a red belongs somewhere a leg can see it.
 # ---------------------------------------------------------------------------
 tests/test_acoustic.py
+tests/test_acoustic_graph.py
 tests/test_lateral_bc.py
 tests/test_advection.py
 tests/test_pd_advection.py
@@ -574,6 +606,12 @@ tests/test_ranked_nesting_gpu.py
 # cards, including two ranks on card 1 and noncontiguous physical card sets.
 tests/test_wrfout_device_gpu.py
 
+# 3.0.8 sweep: the card cells of files that were on no list (their CPU cells run on stage1).
+tests/test_da_perturb.py
+tests/test_prepared_trace_gas.py
+tests/test_runtime_store_initialization.py
+tests/test_slab_nest.py
+
 # ---------------------------------------------------------------------------
 # The cumulus reference family occupies shard 2 at the explicit marker.
 # Membership stays separate for reporting; both shards execute on the same
@@ -719,8 +757,13 @@ tests/test_rrtmgp_mcica.py
 # RTE+RRTMGP edge ring and OLR level (2.9.1): Morrison ring columns radiate
 # their own moments, not background radii; OLR is the column-top flux.
 tests/test_rrtmgp_edge_olr.py
+# 3.0.8: a column cut at 45 km heats its top layer as the same layer inside a 66 km column.
+tests/test_rrtmgp_closed_top.py
 tests/test_surface_w_fused.py
 tests/test_face_mass_fused.py
+# 3.0.8, experimental WOOF_STAGE_FACE_FLUX: the fused stage face mass gives the
+# default path's ru, rv and Omega words on every boundary kind and singleton axis.
+tests/test_stage_face_fluxes.py
 tests/test_rk_bookkeeping.py
 tests/test_ruc_constant_cache.py
 tests/test_nest_interp.py
@@ -851,6 +894,12 @@ tests/test_ysu_bep_wrf471_parity.py
 # upstream CCPP oracle file opens no device and runs on the stage-1 leg).
 tests/test_oml_gpu.py
 tests/test_satmedmf_driver.py
+# 3.0.7: launch width never changes a word.
+tests/test_satmedmf_workspace_budget.py
+# 3.0.8: the workspace share per route on a card.
+tests/test_satmedmf_workspace_share.py
+# 3.0.8: the default longwave route past 128 layers.
+tests/test_rrtmgp_layer_ceiling_gpu.py
 # The declared rural-drag divergence of the flag_bep arm: the column test
 # (a non-urban column under BEP against urban off) and its WRF-against-WRF
 # record.
@@ -1325,6 +1374,8 @@ tests/test_lin_wrf461_parity.py
 tests/test_mynn_tke_advection.py
 tests/test_noahmp_snow_age_gpu.py
 tests/test_noahmp_glacier_gpu.py
+tests/test_seaice_class_crossing.py
+tests/test_prognostic_seaice.py
 tests/test_nsas_column_oracle.py
 tests/test_solar_generation_gpu.py
 tests/test_urban480_gpu_oracle.py
@@ -1372,6 +1423,62 @@ tests/test_ntiedtke_column_dx.py
 # rebuilt at a resume continues the unbroken leg bit for bit.  Measured 3 device rows passed on
 # an RTX 4090 (sm_89).
 tests/test_analysis_door_gpu.py
+# 3.0.8: GFS SAS (cu_physics = 94) against WRF v4.6.1 at 0 ULP, and its kernel-manifest row in fast and
+# strict numerics.  On no list, the manifest test pinned strict options and failed in every default process.
+tests/test_sas.py
+# 3.0.8: Morrison (mp 10, 40) REFL_10CM without the melting term: device dry path, default dispatch, exact mode.  Per cut: appended below
+# the shard-2 marker it failed the weekly-family rule, and it is no frozen cumulus oracle.
+tests/test_refl_morrison_melting_switch.py
+
+# SHARD 1z: the gfs_v17 fold's device legs (3.0.8; experimental, opt-in suite gfs_v17).  These files were on
+# no list, so no leg ran them.  The kernels against the pinned ccpp-physics Fortran where the test finds its
+# reference (surface group, sea ice and ocean, NSST, Noah-MP, drag, SAMF deep and shallow, radiation, interstitials after
+# TEMPO, photochemistry), the GFS state and phase order, the shared column scratch arena, the RRTMGP table bound,
+# TEMPO's radiation radii, semi-Lagrangian sedimentation and long-step sub-cycling, and SA-TKE-EDMF's gfs_v17
+# options.  The host members of the files that have them are on stage1_files.txt.
+# tests/test_samf_ccpp.py's six device members carry requires_gpu, not the gpu mark: they are counted by
+# the CPU leg's census and skip there, so this is the leg that runs them.
+tests/test_column_scratch.py
+tests/test_gfs_mp_post.py
+tests/test_gfs_nsst_columns.py
+tests/test_gfs_photochem.py
+tests/test_gfs_physics_order.py
+tests/test_gfs_radiation.py
+tests/test_gfs_radiation_inputs.py
+tests/test_gfs_rrtmgp_tlev_guard.py
+tests/test_gfs_sice_ocean.py
+tests/test_gfs_state.py
+tests/test_gfs_surface.py
+tests/test_gfs_v17_drag.py
+tests/test_noahmp_gfs.py
+tests/test_rrtmgp_table_bound.py
+tests/test_samf_ccpp.py
+tests/test_samf_shallow.py
+tests/test_satmedmf_gfsv17.py
+tests/test_tempo_gfs_default.py
+tests/test_tempo_gfs_radii_gpu.py
+tests/test_tempo_gfs_trace_rain.py
+tests/test_tempo_semi_lagrangian.py
+tests/test_tempo_substep.py
+
+# SHARD 1z2: the gfs_v17 adjoint twins' device legs (3.0.8; experimental, opt-in column door).  On no list
+# before: the Noah-MP, surface-group, SAMF and radiation twins, each against finite differences and by a dot test
+# on the card, and the whole step's twins and hand-over on the real columns of a reference pool
+# (tests/test_ad_gfs_v17_step.py, WOOF_GFS_V17_POOL; those two skip by name on the CPU leg).  The host
+# members of the files that have them are on stage1_files.txt.
+tests/test_ad_gfs_v17_after_microphysics.py
+tests/test_gfs_v17_handover_is_the_hosts.py
+tests/test_ad_gfs_v17_step.py
+tests/test_ad_gfsv17_noahmp_gpu.py
+tests/test_ad_gfsv17_radiation.py
+tests/test_ad_gfsv17_surface.py
+tests/test_ad_samf_twin.py
+# The slot gate on the card (its verdict classes, and a flagged word looked at again in the forward source at
+# higher precision), the drag twin against its binary128 forward, and the Noah-MP slot on real columns.
+tests/test_ad_gfs_v17_check_gates.py
+tests/test_ad_gfs_v17_higher_precision.py
+tests/test_ad_gfsv17_drag_host_probe.py
+tests/test_ad_gfsv17_noahmp_slot_columns.py
 
 # SHARD-2-BEGIN
 tests/test_gf_deep_cuda.py

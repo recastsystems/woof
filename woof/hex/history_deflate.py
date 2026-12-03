@@ -4,28 +4,35 @@ THE SINGLE-THREAD STAGE THIS REMOVES (B4, the 2026-10-16 global operations gap l
 the project rule: no single-CPU path on the critical path): a history
 frame is a netCDF-4 file whose variables carry the shuffle and zlib level-1
 filters, and HDF5 runs that pipeline chunk by chunk on the one thread that
-called it.  A 15 km frame (11.1 GiB) spent 115 s in zlib on one core.
+called it.
 
-WHAT THIS DOES.  ``write_snapshot_netcdf`` is unchanged and still makes every
-netCDF call.  Before it runs, the Rust library ``rust/history-deflate`` is
-handed the frame's arrays and the chunk layout netCDF-C picks for them; its
-worker threads build each chunk exactly as HDF5 will hand it to deflate and
-compress it with the same ``compress2`` HDF5 links.  For the length of the
-frame HDF5's shuffle and deflate entries look chunks up by content and return the
-precomputed bytes; a chunk they do not hold goes to HDF5's own functions.
-So the file is byte for byte the file the single-thread path writes, and a
-wrong guess here costs speed, never bytes.  The receipt row of each frame
-carries the counts (``hits`` precomputed, ``misses`` compressed by HDF5).
+WHAT THIS DOES (version 3, 26 Nov 2026).  :func:`frame` opens an encoder
+session of the Rust library ``rust/history-deflate`` around one
+``write_snapshot_netcdf`` call.  The writer hands each field to the session as
+it reads it, worker threads on every core compress that field's chunks in the
+order they will be written, and the writer thread puts them in the file
+(:mod:`woof.hex.history_encode` says how, and why the file is the same bytes).
+Version 2's content-addressed store, which filled with chunks nobody asked for
+at 15 km L127 (HDF5 then compressed most chunks itself, on one thread), is gone.
 
-Only the background history writer process engages it
-(:mod:`woof.hex.history_writer`): that process does nothing but write frames,
-so no other HDF5 call can meet the swapped entry.
+The session reads no field itself: ``frame`` only binds the codec and the chunk
+layouts, so a caller may hand ``write_snapshot_netcdf`` a lazy mapping whose
+fields arrive one by one.
+
+Only the background history writer processes engage it
+(:mod:`woof.hex.history_writer`, the same-host writer child): those processes
+do nothing but write frames, so no other HDF5 call can meet the swapped filter
+entries.
 
 ``WOOF_HEX_HISTORY_DEFLATE=off`` writes every frame the single-thread way.
-``WOOF_HEX_HISTORY_DEFLATE_THREADS`` sets the worker count (default: half
-the CPUs this process may run on, at least 2 and at most 16), ``..._BUDGET_MIB`` the retained
-precomputed chunk limit (default 2048, minimum 64 MiB). Worker scratch arrays,
-input arrays and HDF5 allocations are additional memory, outside that limit.
+``WOOF_HEX_HISTORY_CODEC`` (``woof.hex.history_compression.history_codec``)
+picks ``deflate`` (default, the same bytes) or ``deflate-fast`` (libdeflate
+level 1: the same values, other bytes); ``deflate-fast`` with no library is
+refused by name, never written the default way.
+``WOOF_HEX_HISTORY_DEFLATE_THREADS`` sets the worker count (default: every
+CPU this process may run on), ``WOOF_HEX_HISTORY_DEFLATE_BUDGET_MIB`` the room
+for built chunks, and ``WOOF_HEX_HISTORY_ENCODER_MIB`` (default 4096) the cap
+on room plus worker scratch (:func:`woof.hex.history_encode.plan`).
 """
 
 from __future__ import annotations
@@ -42,19 +49,16 @@ from typing import Any, Iterator, Mapping
 
 import numpy as np
 
+from . import history_compression, history_encode
+
 ENVIRONMENT = "WOOF_HEX_HISTORY_DEFLATE"
 LIBRARY_ENVIRONMENT = "WOOF_HEX_HISTORY_DEFLATE_LIB"
 THREADS_ENVIRONMENT = "WOOF_HEX_HISTORY_DEFLATE_THREADS"
 BUDGET_ENVIRONMENT = "WOOF_HEX_HISTORY_DEFLATE_BUDGET_MIB"
-MARKER = b"hex-history-deflate-v2"
+MARKER = b"hex-history-deflate-v3"
 LIBRARY_NAME = "libhex_history_deflate.so"
 WRITER = "write_snapshot_netcdf"
-
-
-class _Job(ctypes.Structure):
-    _fields_ = [("src", ctypes.c_void_p), ("levels", ctypes.c_uint64), ("cells", ctypes.c_uint64),
-                ("chunk_cells", ctypes.c_uint64), ("chunk_levels", ctypes.c_uint64),
-                ("level", ctypes.c_int), ("shuffle", ctypes.c_int), ("fill_bits", ctypes.c_uint32)]
+CODECS = {"deflate": 0, "deflate-fast": 1}
 
 
 def enabled() -> bool:
@@ -94,6 +98,8 @@ def _loaded_hdf5() -> str | None:
 class _State:
     library: ctypes.CDLL | None = None
     fault: str | None = None
+    #: the fault is "the library is not built": the one fault that can end inside a process
+    not_built: bool = False
     hdf5: str | None = None
     layouts: dict[tuple, dict[str, Any]] = {}
 
@@ -101,8 +107,16 @@ class _State:
 def prepare() -> dict[str, Any]:
     """Load and bind the library once per process; say why when it cannot be used."""
 
-    if _State.library is not None or _State.fault is not None:
+    if _State.library is not None:
         return status()
+    if _State.fault is not None:
+        # A missing library is looked for again: a source checkout builds the crate after an earlier look.
+        # THE BREAKAGE THIS PREVENTS: one history write before the build cached "not built" for the whole process,
+        # so the 19 tests that build the crate and then ask for the library all stopped on the cached fault.
+        path = library_path() if _State.not_built else None
+        if path is None or not path.is_file():
+            return status()
+        _State.fault, _State.not_built = None, False
     if not enabled():
         _State.fault = f"{ENVIRONMENT}=off"
         return status()
@@ -113,6 +127,7 @@ def prepare() -> dict[str, Any]:
     if path is None or not path.is_file():
         _State.fault = (f"{LIBRARY_NAME} is not built (cargo build --release --manifest-path "
                         "rust/history-deflate/Cargo.toml, or set " + LIBRARY_ENVIRONMENT + ")")
+        _State.not_built = True
         return status()
     try:
         library = ctypes.CDLL(str(path))
@@ -126,9 +141,7 @@ def prepare() -> dict[str, Any]:
         library.hex_hd_init.argtypes = [ctypes.c_char_p, ctypes.c_char_p, ctypes.c_size_t]
         if library.hex_hd_init(hdf5.encode(), error, len(error)) != 0:
             raise OSError(error.value.decode("utf-8", "replace"))
-        library.hex_hd_begin.argtypes = [ctypes.POINTER(_Job), ctypes.c_size_t, ctypes.c_uint,
-                                         ctypes.c_uint64, ctypes.c_char_p, ctypes.c_size_t]
-        library.hex_hd_end.argtypes = [ctypes.c_char_p, ctypes.c_size_t]
+        _bind(library)
     except OSError as error:
         _State.fault = f"{type(error).__name__}: {error}"
         return status()
@@ -136,28 +149,33 @@ def prepare() -> dict[str, Any]:
     return status()
 
 
+def _bind(library: ctypes.CDLL) -> None:
+    p, u64, i64, c = ctypes.c_char_p, ctypes.c_uint64, ctypes.c_int64, ctypes.c_size_t
+    library.hex_he_direct_available.restype = ctypes.c_int
+    library.hex_he_begin.argtypes = [ctypes.c_uint, u64, ctypes.c_uint, ctypes.c_int, p, c]
+    library.hex_he_push.argtypes = [ctypes.POINTER(history_encode.Job), p, c]
+    library.hex_he_push.restype = i64
+    library.hex_he_close_input.argtypes = []
+    library.hex_he_write_direct.argtypes = [u64, u64, u64, i64, p, c]
+    library.hex_he_write_direct_list.argtypes = [u64, ctypes.POINTER(u64), c, i64, p, c]
+    library.hex_he_shadow.argtypes = [ctypes.c_int, ctypes.POINTER(u64), c]
+    library.hex_he_shadow.restype = i64
+    library.hex_he_take_hook.argtypes = [u64, u64, ctypes.POINTER(ctypes.c_void_p), ctypes.POINTER(ctypes.c_size_t),
+                                         ctypes.POINTER(u64), p, c]
+    library.hex_he_release.argtypes = [u64, u64, u64]
+    library.hex_he_drop.argtypes = [u64]
+    library.hex_hd_end.argtypes = [p, c]
+
+
 def status() -> dict[str, Any]:
     return {"engaged": _State.library is not None, "hdf5": _State.hdf5, "why_not": _State.fault,
             "library": str(library_path()) if library_path() else None}
 
 
-def _threads() -> int:
-    explicit = os.environ.get(THREADS_ENVIRONMENT)
-    if explicit:
-        return max(1, int(explicit))
-    try:
-        cpus = len(os.sched_getaffinity(0))
-    except AttributeError:
-        cpus = os.cpu_count() or 2
-    # Chunk construction and shuffle share memory bandwidth with the frame
-    # transpose and hashes. The million-cell replay took 6.23 s with 16
-    # workers versus 7.20/7.30 s with 24, also retaining more in-flight bytes.
-    return min(16, max(2, cpus // 2))
-
-
 def _layout(lengths: Mapping[str, int], dims_list: list[tuple[str, ...]]) -> dict[tuple[str, ...], dict[str, Any]]:
-    """The chunking, filters and fill netCDF-C gives each dimension tuple of the
-    frame, read from a throwaway file defined the way the writer defines it."""
+    """The chunking, filters, fill and chunk cache netCDF-C gives each dimension
+    tuple of the frame, read from a throwaway file defined the way the writer
+    defines it."""
 
     from netCDF4 import Dataset, default_fillvals
 
@@ -175,7 +193,10 @@ def _layout(lengths: Mapping[str, int], dims_list: list[tuple[str, ...]]) -> dic
                 filters = variable.filters() or {}
                 found[dims] = {"chunks": list(chunking) if chunking != "contiguous" else None,
                                "shuffle": bool(filters.get("shuffle")), "zlib": bool(filters.get("zlib")),
-                               "level": int(filters.get("complevel") or 0)}
+                               "level": int(filters.get("complevel") or 0),
+                               "cache": int(variable.get_var_chunk_cache()[0]),
+                               "cache_params": tuple(variable.get_var_chunk_cache()),
+                               "shape": (int(lengths[dims[2]]) if len(dims) == 3 else 0, int(lengths[dims[1]]))}
     fill = int(np.asarray(default_fillvals["f4"], dtype=np.float32).view(np.uint32))
     for value in found.values():
         value["fill_bits"] = fill
@@ -183,85 +204,97 @@ def _layout(lengths: Mapping[str, int], dims_list: list[tuple[str, ...]]) -> dic
     return found
 
 
-def snapshot_jobs(module: Any, snapshot: Mapping[str, Any]) -> list[tuple[str, np.ndarray, int, int, tuple[str, ...]]]:
-    """The deflated variables ``write_snapshot_netcdf`` writes, in its order, with its shape rules."""
-
+def _module_layouts(module: Any) -> dict[tuple[str, ...], dict[str, Any]]:
     cells, levels, edges = int(module.N_CELLS), int(module.N_LEVELS), int(module.N_EDGES)
     interfaces, soil = int(module.N_INTERFACES), int(getattr(module, "N_SOIL_LEVELS", 0) or 0)
-    jobs = []
-    for name, value in sorted(snapshot["arrays"].items()):
-        array = np.asarray(value, dtype=np.float32)
-        if array.shape == (levels, cells):
-            dims, nz, n = ("Time", "nCells", "nVertLevels"), levels, cells
-        elif array.shape == (levels, edges):
-            dims, nz, n = ("Time", "nEdges", "nVertLevels"), levels, edges
-        elif array.shape == (interfaces, cells):
-            dims, nz, n = ("Time", "nCells", "nVertLevelsP1"), interfaces, cells
-        elif soil and array.shape == (soil, cells):
-            dims, nz, n = ("Time", "nCells", "nSoilLevels"), soil, cells
-        elif array.shape == (cells,):
-            dims, nz, n = ("Time", "nCells"), 0, cells
-        else:
-            continue
-        jobs.append((name, np.ascontiguousarray(array), nz, n, dims))
-    return jobs
+    lengths = {"Time": 1, "nCells": cells, "nVertLevels": levels, "nEdges": edges, "nVertLevelsP1": interfaces}
+    dims_list = [("Time", "nCells", "nVertLevels"), ("Time", "nEdges", "nVertLevels"),
+                 ("Time", "nCells", "nVertLevelsP1"), ("Time", "nCells")]
+    if soil:
+        lengths["nSoilLevels"] = soil
+        dims_list.append(("Time", "nCells", "nSoilLevels"))
+    return _layout(lengths, sorted(dims_list))
 
 
 @contextlib.contextmanager
 def frame(function: Any, args: tuple) -> Iterator[dict[str, Any]]:
-    """Around one ``function(path, snapshot, static)`` call: precompute its
-    deflate streams in parallel.  Yields the dict the frame's counts land in."""
+    """Around one ``function(path, snapshot, static)`` call: compress its chunks
+    on every core.  Yields the dict the frame's counts land in (filled when the
+    frame closes; ``encode_stats`` holds the per-variable seconds and bytes)."""
+
+    codec = history_compression.history_codec()
+    if not (os.environ.get(history_compression.CODEC_ENVIRONMENT, "") or "").strip():
+        from . import turbo_controls as _tc
+        if _tc.fast_io_enabled():
+            codec = "deflate-fast"
+    why_not = None
+    if getattr(function, "__name__", "") != WRITER:
+        why_not = f"{getattr(function, '__qualname__', function)!r} is not {WRITER}"
+    elif len(args) < 2 or _State.library is None:
+        why_not = status()["why_not"] or "the encoder library is not bound (history_deflate.prepare)"
+    else:
+        module = sys.modules[function.__module__]
+        if not all(hasattr(module, name) for name in ("N_CELLS", "N_EDGES", "N_LEVELS", "N_INTERFACES")):
+            why_not = "writer has no forecast mesh binding"
+    if why_not is not None:
+        if codec != "deflate":
+            raise RuntimeError(f"history codec {codec!r} needs the parallel encoder, which is not engaged: {why_not}")
+        yield {**status(), "engaged": False, "why_not": why_not}
+        return
+    with encoder(_module_layouts(module), codec) as stats:
+        yield stats
+
+
+@contextlib.contextmanager
+def encoder(layouts: Mapping[tuple, Mapping[str, Any]] | None = None, codec: str | None = None) -> Iterator[dict[str, Any]]:
+    """Open an encoder session: every ``history_chunks.write_variable`` inside it is compressed on every core.
+
+    ``layouts`` (dimension tuple -> chunking, filters, fill and chunk cache, as :func:`_layout` reads them) lets
+    fields be started before their variable is defined; a variable with no layout is started when it is
+    written.  Yields the stats dict, filled when the session closes.
+    """
 
     stats: dict[str, Any] = {}
-    if getattr(function, "__name__", "") != WRITER or len(args) < 2 or _State.library is None:
-        stats.update(status(), engaged=False)
-        if getattr(function, "__name__", "") != WRITER:
-            stats["why_not"] = f"{getattr(function, '__qualname__', function)!r} is not {WRITER}"
-        yield stats
-        return
-    module = sys.modules[function.__module__]
-    if not all(hasattr(module, name) for name in ("N_CELLS", "N_EDGES", "N_LEVELS", "N_INTERFACES")):
-        stats.update(status(), engaged=False, why_not="writer has no forecast mesh binding")
-        yield stats
+    codec = codec or history_compression.history_codec()
+    library = _State.library
+    if library is None:
+        if codec != "deflate":
+            raise RuntimeError(f"history codec {codec!r} needs the parallel encoder: {status()['why_not']}")
+        yield {**status(), "engaged": False}
         return
     started = time.perf_counter()
-    jobs = snapshot_jobs(module, args[1])
-    lengths = {"Time": 1, "nCells": int(module.N_CELLS), "nVertLevels": int(module.N_LEVELS),
-               "nEdges": int(module.N_EDGES), "nVertLevelsP1": int(module.N_INTERFACES)}
-    if int(getattr(module, "N_SOIL_LEVELS", 0) or 0):
-        lengths["nSoilLevels"] = int(module.N_SOIL_LEVELS)
-    layout = _layout(lengths, sorted({dims for *_, dims in jobs}))
-    keep = []
-    table = []
-    for name, array, nz, n, dims in jobs:
-        row = layout[dims]
-        if not row["zlib"] or not row["chunks"]:
-            continue
-        chunks = row["chunks"]
-        table.append(_Job(array.ctypes.data, nz, n, chunks[1], chunks[2] if nz else 1,
-                          row["level"], int(row["shuffle"]), row["fill_bits"]))
-        keep.append(array)
-    if not table:
-        stats.update(status(), engaged=False, why_not="no deflated variable in this frame")
-        yield stats
-        return
-    library = _State.library
+    layouts = dict(layouts or {})
+    largest = max((4 * int(np.prod(row["chunks"])) for row in layouts.values() if row.get("chunks")),
+                  default=64 << 20)
+    threads = int(os.environ.get(THREADS_ENVIRONMENT, "0") or 0) or None
+    budget = int(os.environ.get(BUDGET_ENVIRONMENT, "0") or 0) * 1024 * 1024 or None
+    sizing = history_encode.plan(largest, threads, budget)
     error = ctypes.create_string_buffer(1024)
-    budget = int(os.environ.get(BUDGET_ENVIRONMENT, "2048")) * 1024 * 1024
-    array_type = _Job * len(table)
-    if library.hex_hd_begin(array_type(*table), len(table), _threads(), budget, error, len(error)) != 0:
-        stats.update(status(), engaged=False, why_not=error.value.decode("utf-8", "replace"))
-        yield stats
+    if library.hex_he_begin(sizing["workers"], sizing["budget"], sizing["window"], CODECS[codec],
+                            error, len(error)) != 0:
+        reason = error.value.decode("utf-8", "replace")
+        if codec != "deflate":
+            raise RuntimeError(f"history codec {codec!r}: the encoder did not open: {reason}")
+        yield {**status(), "engaged": False, "why_not": reason}
         return
+    session = history_encode.Session(library, _State.hdf5, layouts, codec, sizing["workers"], sizing["budget"],
+                                     sizing["window"])
+    history_encode._set_active(session)
     stats["setup_seconds"] = round(time.perf_counter() - started, 3)
+    stats["history_codec"] = codec
     try:
         yield stats
     finally:
-        out = ctypes.create_string_buffer(4096)
+        history_encode._set_active(None)
+        session.close()
+        library.hex_he_close_input()
+        out = ctypes.create_string_buffer(1 << 20)
         library.hex_hd_end(out, len(out))
         try:
-            stats.update(json.loads(out.value.decode("utf-8")))
+            ended = json.loads(out.value.decode("utf-8"))
         except ValueError:
-            stats["end"] = out.value.decode("utf-8", "replace")
+            ended = {"end": out.value.decode("utf-8", "replace")}
+        stats["encode_stats"] = session.summary(ended)
+        ended.pop("jobs", None)
+        stats.update(ended)
         stats["engaged"] = True
-        del keep

@@ -66,7 +66,7 @@ irreducible lower bound. Evidence is indexed in the lane report
 [forecast receipt](evidence/retime-20261102/windfarm-summary.json). The new
 pinned GNU 13.3 WRF 4.7.1 real replay has zero differences in 516,840 words;
 its inputs and references are retained under
-`~/weather/data/datasets/paper/wrf-ports/spd-retime-rad-cu/windfarm/`.
+`datasets/paper/wrf-ports/spd-retime-rad-cu/windfarm/`.
 
 ## History and interpretation
 

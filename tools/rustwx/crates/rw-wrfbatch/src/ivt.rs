@@ -3,8 +3,13 @@
 //! over the model column: PSFC to extrapolated top half-level, clipped at 0 Pa.
 //! Interior pressure interfaces are midpoints. The lowest/top values are held
 //! constant to their interfaces. This is model-column IVT, not a 1000-300 hPa
-//! truncation or a claim of transport above the model top. Missing, negative
-//! humidity, nonfinite, or nonmonotone columns produce NaN in all three planes.
+//! truncation or a claim of transport above the model top. Missing, nonfinite,
+//! or nonmonotone columns produce NaN in all three planes. A negative mixing
+//! ratio is taken as none (0), as WRF's own diagnostics clip QVAPOR: a model's
+//! advection leaves small negative vapour near its top, and holding the whole
+//! column missing for it left 4.5 % of a 20 km global run's columns without IVT
+//! (66,870 of 1,472,532 at the first hour, every one negative only in its top
+//! levels), drawn as jagged black holes across the globe.
 use rayon::prelude::*;
 use wrf_core::{WrfFile, ComputeOpts, getvar};
 const G: f64 = 9.80665;
@@ -22,13 +27,14 @@ pub(crate) fn integrate(p: &[f64], r: &[f64], u: &[f64], v: &[f64], ps: &[f64], 
         let mut north = 0.0;
         for k in 0..nz {
             let i = k*cells+c;
-            if !p[i].is_finite() || p[i] <= 0.0 || !r[i].is_finite() || r[i] < 0.0
+            if !p[i].is_finite() || p[i] <= 0.0 || !r[i].is_finite()
                 || !u[i].is_finite() || !v[i].is_finite()
                 || (k > 0 && p[i-cells] <= p[i]) { return invalid; }
+            let r_i = r[i].max(0.0);
             let bottom = if k == 0 { ps[c] } else { (p[i-cells]+p[i])*0.5 };
             let top = if k+1 == nz { (p[i] - (p[i-cells]-p[i])*0.5).max(0.0) }
                       else { (p[i]+p[i+cells])*0.5 };
-            let mass = r[i]/(1.0+r[i]) * (bottom-top)/G;
+            let mass = r_i/(1.0+r_i) * (bottom-top)/G;
             east += mass*u[i]; north += mass*v[i];
         }
         [east.hypot(north) as f32, east as f32, north as f32]
@@ -66,7 +72,20 @@ mod tests {
         for bad in [vec![90000.,95000.],vec![90000.,f64::NAN]] {
             assert!(integrate(&bad,&[0.01;2],&[1.;2],&[0.;2],&[100000.],2,1).unwrap().iter().all(|p|p[0].is_nan()));
         }
-        assert!(integrate(&[90000.,70000.],&[0.01,-0.1],&[1.;2],&[0.;2],&[100000.],2,1).unwrap()[0][0].is_nan());
+        assert!(integrate(&[90000.,70000.],&[0.01,f64::NAN],&[1.;2],&[0.;2],&[100000.],2,1).unwrap()[0][0].is_nan());
+    }
+    /// A column with negative vapour in its top levels (a model's advection leaves it there) is integrated with none
+    /// there, not left missing. Fails before: the column was NaN in all three planes.
+    #[test]
+    fn negative_vapour_aloft_counts_as_none_and_the_column_is_kept() {
+        let p = [90000., 70000., 5000.];
+        let with_negative = integrate(&p,&[0.01,0.004,-2.3e-4],&[3.;3],&[4.;3],&[100000.],3,1).unwrap();
+        let with_none = integrate(&p,&[0.01,0.004,0.0],&[3.;3],&[4.;3],&[100000.],3,1).unwrap();
+        for (a, b) in with_negative.iter().zip(&with_none) {
+            assert!(a[0].is_finite());
+            assert_eq!(a[0], b[0]);
+        }
+        assert!(with_negative[0][0] > 0.0);
     }
     #[test]
     fn parallel_columns_keep_components_and_reject_bad_shape() {

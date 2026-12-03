@@ -40,7 +40,12 @@ def test_noah_default_history_keeps_its_live_soil_runoff_and_energy_fields():
         assert shapes[field.netcdf_name] == ((4,6,8) if key == "smcrel" else (6,8))
         assert SCHEME_OUTPUT_FIELDS[key] == field
     other = produced_history_shapes(replace(cfg,sf_surface_physics=4))
-    assert all(f.netcdf_name not in other for f in NOAH_OUTPUT_FIELDS.values())
+    # Noah-MP writes its own SFROFF/UDROFF, as WRF does (3255e84272); none
+    # of Noah's other fields reaches its history.
+    shared_runoff = {"sfcrunoff", "udrunoff"}
+    assert {NOAH_OUTPUT_FIELDS[k].netcdf_name for k in shared_runoff} <= set(other)
+    assert all(f.netcdf_name not in other for k, f in NOAH_OUTPUT_FIELDS.items()
+               if k not in shared_runoff)
 
 
 def test_relative_soil_moisture_uses_the_soil_axis():

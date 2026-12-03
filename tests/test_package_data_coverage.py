@@ -541,15 +541,11 @@ def test_externalized_assets_match_the_fetch_contract() -> None:
     # What this test is actually about is the size- and license-driven
     # EXCLUDES: every one of them moved to recast-woof-data/MANIFEST.in with the
     # directory it named, and one left behind here would be a rule nobody
-    # is enforcing.  The `exclude` lines that remain name development tests
-    # RELEASE-EXCLUDE.txt already drops from the public tree: the n5s
-    # toolchain test (its campaign harness, tools/n5s/**, is not a package
-    # and never shipped) and the branch-dispositions gate (its ledger,
-    # docs/branch-dispositions.md, is branch bookkeeping of the development
-    # tree), and the three tests that import the 2.8.9 speed-lane bench
-    # harness (tools/bench/**, RELEASE-EXCLUDE'd with them; without the
-    # MANIFEST.in rows the sdist shipped them without the harness they
-    # import).
+    # is enforcing.  The one `exclude` line that remains is the announcement
+    # draft below.  The four development-test excludes that stood here (the
+    # n5s toolchain, branch dispositions and the two bench-harness tests)
+    # went with `prune tests`, which keeps the whole suite out of the sdist
+    # (tests/test_sdist_carries_no_tests.py).
     # Private files are not named here: this file and MANIFEST.in are public,
     # and setup.py drops every RELEASE-EXCLUDE'd file from any sdist or wheel
     # (tests/test_build_drops_release_excluded.py measures it).
@@ -561,10 +557,6 @@ def test_externalized_assets_match_the_fetch_contract() -> None:
     if (REPO_ROOT / "RELEASE-EXCLUDE.txt").is_file():
         root_excludes = [rule for rule in rules if rule.startswith("exclude ")]
         assert root_excludes == [
-            "exclude tests/test_n5s_toolchain.py",
-            "exclude tests/test_branch_dispositions.py",
-            "exclude tests/test_regional_packing_bench.py",
-            "exclude tests/test_timeline_qualification.py",
             # The announcement draft: swept in by `recursive-include docs/public
             # *.md`, and it carries the project's own attribution text, which the
             # packet's attribution gate refuses in a public asset (2.9.2 cut).
@@ -612,8 +604,9 @@ def test_externalized_assets_match_the_fetch_contract() -> None:
     assert {rule for rule in rules if rule.startswith("prune ")} == {
         "prune recast-woof-data", "prune gpuwm-kernels", "prune gpuwm-kernels-startup",
         "prune woof/libexec/bridges", "prune tilestream/skeptic",
-        # 3.0.0 SIZE-01: the native oracle fixtures stay in the repository.
-        "prune tests/data/oracles"}, (
+        # The suite and its data stay in the repository (3.0.0 SIZE-01 for
+        # the oracle fixtures; tests without their conftest, 3.0.8).
+        "prune tests"}, (
         "the root MANIFEST.in's prunes drifted: keep the companion source, "
         "staged platform binaries and development fault-injection probes "
         f"out of the operational source distribution; found {rules}")

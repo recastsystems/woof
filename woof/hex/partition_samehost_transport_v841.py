@@ -101,7 +101,7 @@ def choose_copy_paths(
             paths[src, dst] = (
                 "peer" if both and (copy_policy == "peer" or
                                      copy_policy == "auto" and
-                                     ((links or {}).get((src, dst), {}).get("type") == "xgmi" or
+                                     ((links or {}).get((src, dst), {}).get("type") in ("xgmi", "nvlink") or
                                       not nodes or src in nodes and dst in nodes and nodes[src] == nodes[dst]))
                 else "staged"
             )
@@ -363,7 +363,15 @@ class SameHostTransport:
         if not self._cpu and xp.cuda.runtime.is_hip:
             from woof.hip_runtime import peer_links
             self._links = peer_links(self.devices)
+        elif not self._cpu and copy_policy == "auto" and len(set(self.devices)) > 1:
+            # NVLink pairs copy card to card under auto whatever socket they hang on (woof.hex.samehost_auto).
+            from .samehost_auto import nvlink_pairs
+            buses = {device: xp.cuda.runtime.deviceGetPCIBusId(device) for device in set(self.devices)}
+            self._links = {pair: {"type": "nvlink"} for pair in nvlink_pairs(buses)}
         self.paths = choose_copy_paths(self.devices, self._peer_access, copy_policy, numa_nodes, self._links)
+        if not self._cpu and copy_policy == "auto" and len(set(self.devices)) > 1:
+            from .samehost_auto import describe_thread_paths
+            describe_thread_paths(self.paths, self._links)
         if self.stage_same_device:
             # An explicit diagnostic can exercise both pinned-host DMA legs
             # with two ranks on one physical card. Ordinary routing is intact.

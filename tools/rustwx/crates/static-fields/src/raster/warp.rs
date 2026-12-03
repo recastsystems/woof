@@ -9,7 +9,7 @@
 //!   rasterio-`merge` on the lattice-snapped bounds, the Python
 //!   fallback's own arithmetic.  Then
 //!   first-writer-wins painting in tile list order with nearest
-//!   sampling of each source at the output pixel centre: no
+//!   sampling of each source at the output pixel centre — no
 //!   elevation is invented; coarser latitude bands replicate, and the
 //!   area-average to the model grid is what actually reduces them
 //!   (the `derive_global_terrain_window` contract).  Cells no tile
@@ -23,7 +23,7 @@
 //!   keeps it, so its hole set is a SUBSET of rasterio's (asserted by
 //!   the parity harness on a pinned real-tile seam);
 //! * **area-average warp**: GDAL `Resampling.average`'s own kernel
-//!   shape (GWKAverageOrMode), for every destination cell, the
+//!   shape (GWKAverageOrMode) — for every destination cell, the
 //!   bounding box of its projected TOP-LEFT and BOTTOM-RIGHT corners
 //!   in source pixel space, expanded to whole pixels by
 //!   `floor(min + 1e-10) .. ceil(max - 1e-10)`, and the equal-weight
@@ -37,7 +37,7 @@
 //!   so the harness measures the residual against rasterio on pinned
 //!   footprints and gates on the recorded caps;
 //! * **category fractions**: per-category counting over the same
-//!   corner-box kernel, normalized by the box's valid total: the
+//!   corner-box kernel, normalized by the box's valid total — the
 //!   `_resample_category_array` contract, including the coverage
 //!   discipline (unreached cells are NaN so the caller's coverage
 //!   gates fire exactly as the Python's do; unreached cells with a
@@ -46,7 +46,7 @@
 //!   method names.
 //!
 //! Parallelism: rayon over destination rows; every accumulation is
-//! per-cell in fixed source scan order: bit-stable run to run and
+//! per-cell in fixed source scan order — bit-stable run to run and
 //! equal to the serial result by construction.
 
 use rayon::prelude::*;

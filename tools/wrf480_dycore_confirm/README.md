@@ -27,7 +27,7 @@ the dycore plus moist transport. The non-Kessler moisture variables are dropped 
 wrfinput (`ncks -x -v QGRAUP,QICE,QNICE,QNRAIN,QSNOW`), which native Kessler never reads and
 the WOOF-ArWen door refuses by name.
 
-1. Native WRF 4.8.0 and 4.7.1 strict serial builds (`~/wrf480-port/build/*`, recipe in
+1. Native WRF 4.8.0 and 4.7.1 strict serial builds (`<scratch>/wrf480-port/build/*`, recipe in
    the port's native-reference folder), 10 steps, history every step,
    `namelist.input` here. Compare with `compare_wrfout.py`.
 2. WOOF-ArWen strict (`GPUWM_WRF_EXACT=1`) through the verify-exact door and integrator:

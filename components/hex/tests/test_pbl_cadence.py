@@ -595,6 +595,41 @@ def test_the_driver_receipt_proves_the_cadence_that_ran():
     assert "THEY DISAGREE" in proof["note"]
     assert module._physics_cadence_proof(None, receipts, 720) is None
 
+    # A run whose physics is GFS's group (gfs_v17): every step is due and the engine's ordinary counters stay 0.
+    # THE BREAKAGE THIS PREVENTS: such a receipt read "the engine's own sfclay counter reads 0.  THEY DISAGREE".
+    welded = pbl_cadence.pbl_cadence_decision(dt_seconds=360.0, requested=None)
+    zero = {"cumulus": 0, "cumulus_history": 0, "noah": 0, "radiation": 0, "sfclay": 0, "ysu": 0}
+
+    def group_receipt(step: int, counts: dict) -> dict:
+        return {"step": step, "backend": {"cadence": {"surface_pbl_ran": True, "radiation_ran": step % 10 == 1,
+                                                      "call_counts": dict(counts)}}}
+
+    group = [group_receipt(step, zero) for step in range(1, 61)]
+    proof = module._physics_cadence_proof(welded, group, 60, physics_order="gfs_v17_group")
+    assert proof["surface_pbl_calls_expected"] == 60 and proof["surface_pbl_steps_reported_due"] == 60
+    assert proof["consistent"] is True
+    assert "They agree" in proof["note"] and "it is not compared" in proof["note"]
+    assert "sfclay counter reads" not in proof["note"]
+    # the same receipts of any other suite are still a disagreement: counters at 0 with every step reported due
+    assert module._physics_cadence_proof(welded, group, 60)["consistent"] is False
+    # a step the group reported held is still caught
+    group[30]["backend"]["cadence"]["surface_pbl_ran"] = False
+    assert module._physics_cadence_proof(welded, group, 60, physics_order="gfs_v17_group")["consistent"] is False
+    # an engine that counts the group's calls is compared by that counter
+    counted = [group_receipt(step, {**zero, "gfs_group": step}) for step in range(1, 61)]
+    proof = module._physics_cadence_proof(welded, counted, 60, physics_order="gfs_v17_group")
+    assert proof["consistent"] is True and "gfs_group counter reads 60" in proof["note"]
+    counted[-1]["backend"]["cadence"]["call_counts"]["gfs_group"] = 59
+    assert module._physics_cadence_proof(welded, counted, 60, physics_order="gfs_v17_group")["consistent"] is False
+
+
+def test_the_gfs_v17_row_names_its_physics_order_and_no_other_row_does():
+    from woof.hex.physics_suites import suite_physics_order
+
+    assert suite_physics_order("gfs_v17") == "gfs_v17_group"
+    for name in ("tempo_edmf", "hrrrv5", "convection_permitting", None, "no-such-suite"):
+        assert suite_physics_order(name) is None
+
 
 def test_the_campaign_runner_carries_the_cadence_into_every_arm():
     from pathlib import Path

@@ -2,7 +2,7 @@
 //! maps should: ocean fill + land fill + coastlines/borders, with masked CAPE
 //! data painted on top so the basemap shows through wherever data is zero.
 //!
-//! Local to the render crates: no product/planner code imported.
+//! Local to the render crates — no product/planner code imported.
 use rustwx_render::{
     BasemapStyle, Color, ColorScale, ContourLinePattern, ContourStyle, DiscreteColorScale,
     DomainFrame, ExtendMode, Field2D, GridShape, LambertConformal, LatLonGrid, LegendControls,
@@ -20,7 +20,7 @@ struct GalleryCase {
     description: &'static str,
 }
 
-// CONUS-centered Lambert Conformal Conic: matches HRRR-ish defaults.
+// CONUS-centered Lambert Conformal Conic — matches HRRR-ish defaults.
 const TRUE_LAT_1: f64 = 33.0;
 const TRUE_LAT_2: f64 = 45.0;
 const STAND_LON: f64 = -98.0;
@@ -159,8 +159,8 @@ fn main() {
     ] {
         let mut request = MapRenderRequest::new(field.clone(), cape_scale_masked());
         request.title = Some(match style {
-            BasemapStyle::Filled => "SBECAPE, filled basemap".to_string(),
-            BasemapStyle::White => "SBECAPE, white basemap (NWS-style)".to_string(),
+            BasemapStyle::Filled => "SBECAPE — filled basemap".to_string(),
+            BasemapStyle::White => "SBECAPE — white basemap (NWS-style)".to_string(),
         });
         request.subtitle_left = Some("Synthetic field · Lambert Conformal CONUS".to_string());
         request.subtitle_right = Some("rustwx-render native engine".to_string());
@@ -398,7 +398,7 @@ fn main() {
 }
 
 /// SBECAPE colorscale with mask_below(250) so low-CAPE cells render transparent
-/// and the underlying land fill shows through: matches the reference images'
+/// and the underlying land fill shows through — matches the reference images'
 /// behavior where "no snowfall" or "no precipitation" cells let the basemap show.
 fn cape_scale_masked() -> ColorScale {
     use rustwx_render::weather::WeatherPreset;
@@ -631,7 +631,7 @@ fn project_polygons(
     let layers: Vec<StyledLonLatPolygonLayer> = load_styled_conus_polygons_for(style);
     let mut out = Vec::new();
 
-    // Pad the accept window generously: polygons extend beyond the frame and
+    // Pad the accept window generously — polygons extend beyond the frame and
     // the scanline fill clips to image bounds anyway.
     let pad_x = 0.50 * (extent.x_max - extent.x_min);
     let pad_y = 0.50 * (extent.y_max - extent.y_min);
@@ -735,7 +735,7 @@ fn project_lines(
     overlays
 }
 
-/// Newton iteration back from projected (x, y) to (lat, lon): synthetic-only.
+/// Newton iteration back from projected (x, y) to (lat, lon) — synthetic-only.
 fn inverse_lambert(proj: &LambertConformal, x: f64, y: f64) -> (f64, f64) {
     let mut lat = REF_LAT;
     let mut lon = STAND_LON + (x / 100_000.0);

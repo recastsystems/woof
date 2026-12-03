@@ -150,7 +150,7 @@ icosahedral Goldberg grid at the resolution you ask for and builds the
 matching static in the same run, with no native toolchain anywhere in the
 loop. (This door was not present on the published gpuwm 2.5.2 wheel; it
 arrives with the 2.5.3 bundle, well below the floor this distribution's
-declared `gpuwm>=3.0.0,<3.1` range requires. The commands below were proven from a `woof` checkout.)
+declared `gpuwm>=3.0.8,<3.1` range requires. The commands below were proven from a `woof` checkout.)
 
 **See what a card can hold:**
 

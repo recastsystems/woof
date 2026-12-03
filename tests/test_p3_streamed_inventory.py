@@ -22,9 +22,12 @@ def test_two_category_output_scatters_canonical_ice_diagnostics():
 
 
 def test_solar_split_provenance_survives_the_streamed_checkpoint_boundary():
+    # radiation_callable: every PhysicsDriver carries one (None with no
+    # radiation); the carrier scalars read its adapters' own scalars since
+    # b1f12d2b92.
     driver = SimpleNamespace(call_counts={"radiation": 1},
                              ysu_nan_guard_fires=0, microphysics_updates=2,
-                             _swdd_from_scheme=True)
+                             _swdd_from_scheme=True, radiation_callable=None)
     state = SimpleNamespace(elapsed_seconds=12.0, physics=driver)
     values = physics_inventory.carrier_scalars(state)
     assert values["swdd_from_scheme"] is True

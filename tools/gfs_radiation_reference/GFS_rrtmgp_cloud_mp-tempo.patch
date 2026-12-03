@@ -1,0 +1,26 @@
+--- src/ccpp-physics/physics/Interstitials/UFS_SCM_NEPTUNE/GFS_rrtmgp_cloud_mp.F90	2026-12-01 02:44:30.176283546 +0000
++++ patched/GFS_rrtmgp_cloud_mp.F90	2026-12-01 02:54:29.598032103 +0000
+@@ -223,7 +223,10 @@
+     ! Thompson Microphysics
+     ! ("Explicit" SGS cloud-coupling to the radiation)
+     ! ###################################################################################
+-    if (imp_physics == imp_physics_thompson) then
++    ! gfs_v17 (gpuwm's reference): stock ccpp-physics 8b1a008 has no branch for TEMPO
++    ! (imp_physics 88), so stock RRTMGP+TEMPO sees no clouds. TEMPO is routed through the
++    ! Thompson branch, with the TEMPO effective radii (effrin_*) in place of cmp_reff_Thompson.
++    if (imp_physics == imp_physics_thompson .or. imp_physics == 88) then
+ 
+        ! MYNN-EDMF PBL clouds?
+        if(do_mynnedmf) then
+@@ -249,9 +252,11 @@
+        endif
+ 
+        ! Update particle size using modified mixing-ratios from Thompson.
++       if (imp_physics == imp_physics_thompson) then
+        call cmp_reff_Thompson(nLev, nCol, i_cldliq, i_cldice, i_cldsnow, i_cldice_nc,   &
+             i_cldliq_nc, i_twa, q_lay, p_lay, t_lay, tracer, con_eps, con_rd, ltaerosol,&
+             mraerosol, lsmask,  effrin_cldliq, effrin_cldice, effrin_cldsnow)
++       endif
+        cld_reliq  = effrin_cldliq
+        cld_reice  = effrin_cldice
+        cld_resnow = effrin_cldsnow

@@ -205,8 +205,11 @@ def test_registry_defaults_are_the_literals_in_the_kernels():
         "mynn.czil", "mynn.prandtl", "mynn.cns", "mynn.alp1",
         "mynn.edmf_entrainment", "ruc.z0.tall", "ruc.z0.short", "ruc.rs",
         "boulac.ceps_b", "boulac.ck_b", "boulac.temin", "boulac.th0",
-        "boulac.third", "boulac.ep", "boulac.dthv_min", "boulac.exch_min"}
+        "boulac.third", "boulac.ep", "boulac.dthv_min", "boulac.exch_min",
+        "thompson.ice_entry_blend"}
     for row in rows.values():
+        if row.kind == "kernel-transform":     # structural, no literal to compare
+            continue
         for site in row.sites:
             assert pp._literal_value(site.literal) == pp._float32(row.default)
 

@@ -7,12 +7,12 @@
 //! are specified by the arithmetic, and one is deliberately NOT
 //! reproduced because scipy leaves it unspecified:
 //!
-//! **Reproduced: the metric.**  scipy accumulates the squared distance
+//! **Reproduced — the metric.**  scipy accumulates the squared distance
 //! as `dx*dx + dy*dy + dz*dz` in that dimension order and returns
 //! `sqrt` of it.  Measured bit-identical over 200 000 random unit-sphere
 //! pairs (`golden/gen_regrid_goldens.py`, probe `distance_formula`).
 //!
-//! **Reproduced: the bound.**  scipy squares `distance_upper_bound` and
+//! **Reproduced — the bound.**  scipy squares `distance_upper_bound` and
 //! accepts a candidate on the STRICT predicate `d2 < bound*bound`.  Both
 //! halves matter: comparing `d < bound` instead disagrees with scipy on
 //! points within one ULP of the bound (measured: 2060 disagreements in
@@ -20,7 +20,7 @@
 //! time), and using `<=` disagrees on the exact-equality case (measured:
 //! 300 of 300 exact-equality trials rejected by scipy).
 //!
-//! **NOT reproduced: the tie.**  When two source points are exactly
+//! **NOT reproduced — the tie.**  When two source points are exactly
 //! equidistant, scipy returns whichever the tree traversal reached
 //! first.  Measured over 400 duplicate-source trials it returned the
 //! lowest flat index 232 times and some other tied index 168 times, and

@@ -107,8 +107,7 @@ governor in section 6.5. Moving nests exist for the same envelope reason: a
 low-VRAM card runs a smaller nest that follows the weather at a resolution a
 static nest of the same cost could not reach (section 2.5). The DA demo fits a
 full six-cycle, ten-member nowcast in 16 GB (727 s on a rented RTX 4080; peak
-near 15.9 GB, nearly flat in ensemble size because members advance sequentially)
-[docs/da-nowcast-quickstart.md].
+near 15.9 GB, nearly flat in ensemble size because members advance sequentially).
 
 ## 8.5 The memory gate: one measured envelope
 

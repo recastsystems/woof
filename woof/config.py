@@ -1428,6 +1428,86 @@ class RunConfig:
     #: v3.2.x hail-hyperaware (graupel/hail split), on as upstream and the
     #: RRFS fork have it; read by tempo_version = "v3.2.5" only.
     tempo_hailhyperaware: bool = _config_field(default=True, kw_only=True)
+    #: TEMPO's depletion limiters (woof.core.tempo_runtime.RAIN_SNOW_LIMITERS):
+    #: ``"closed"`` scales every part of a collection a limiter cuts, so a call
+    #: moves water between species without creating any; ``"upstream"`` is
+    #: TEMPO as written (it creates water where a limiter cuts the rain part of
+    #: the below-freezing rain-snow collection); ``"closed-reclosure"``
+    #: (experimental, opt-in) adds a pass that scales a species' losses with
+    #: their partners when a shrunk paired source leaves them above what it
+    #: holds (synthetic hail-aware columns); ``"auto"``, the default, is
+    #: upstream in strict numerics (the exact-match proof mode) and closed
+    #: otherwise.  Both generations.  Keyword-only; echoed only when named.
+    tempo_rain_snow_limiter: str = _config_field(default="auto", kw_only=True)
+    #: Experimental, opt-in, fast numerics only: the arithmetic of the CCPP
+    #: SA-TKE-EDMF column (bl_pbl_physics = 901) and of the GFS SAS column
+    #: (cu_physics = 94).  ``"double"``, the default, is the binary64 column
+    #: (the only one strict numerics runs); ``"single"`` runs the same source
+    #: in binary32 with CUDA's fast exp/log/pow (woof.core.satmedmf_fast,
+    #: woof.core.sas SAS_FAST_F32).  "single" changes the forecast's values;
+    #: it has no comparison against observations.  Keyword-only; echoed only
+    #: when named.
+    satmedmf_precision: str = _config_field(default="double", kw_only=True)
+    #: Experimental, opt-in: which build of the CCPP SA-TKE-EDMF column
+    #: (bl_pbl_physics = 901) runs.  ``"hr4"``, the default, is the pinned
+    #: GFSv17.HR4 transcription with the options every release before this
+    #: one passed (dspheat off, xkzm_h 0.01, xkzm_s 0.2, bl_dnfr 0.13,
+    #: sfc_rlm 1).  ``"gfs_v17"`` is the column as GFS v17 runs it: ccpp-physics
+    #: production/GFS.v17 (afc1d796; its mass-flux area-fraction rescale in
+    #: mfpbltq/mfscuq), read as GFS compiles it (-fdefault-real-8), with GFS
+    #: v17's options (dspheat on, dspfac 1, xkzm_m/h/s 1, bl_upfr 0.13,
+    #: bl_dnfr 0.1, rlmx/elmx 300, sfc_rlm 0, tc_pbl 0).  Keyword-only;
+    #: echoed only when named.
+    satmedmf_options: str = _config_field(default="hr4", kw_only=True)
+    gfs_sas_precision: str = _config_field(default="double", kw_only=True)
+    #: Experimental, opt-in, column route only: GFS v17 photochemistry (woof.core.gfs_photochem,
+    #: ccpp-physics module_ozphys / module_h2ophys).  ``oz_phys_2015`` carries the prognostic ozone
+    #: scalar ``o3mr`` (kg/kg) with the NRL 2015 ozone photochemistry and its monthly forcing;
+    #: ``h2o_phys`` adds NRL stratospheric water-vapour photochemistry.  GFS's own namelist words.
+    #: ``gfs_photochem_precision``: "double" (default, binary64 arithmetic) or "single" (binary32,
+    #: fast numerics only).  All off by default; echoed only when named.
+    oz_phys_2015: bool = _config_field(default=False, kw_only=True)
+    h2o_phys: bool = _config_field(default=False, kw_only=True)
+    gfs_photochem_precision: str = _config_field(default="double", kw_only=True)
+    #: Experimental, opt-in, fast numerics only: TEMPO's arithmetic (mp_physics
+    #: = 900, both generations).  ``"auto"``, the default, is the column each
+    #: generation runs today (v3.2.5 binary32 and v3.0.3 binary64 in fast
+    #: numerics, both binary64 in strict); ``"mixed"`` runs the work area,
+    #: tables and process rates in binary32 and the saturation, condensation,
+    #: snow-moment, gamma, nucleation, autoconversion, reflectivity and
+    #: freezing-rain arithmetic and the surface precipitation totals in binary64
+    #: (woof.core.tempo_mixed).  "mixed" changes the forecast's values; it has no
+    #: comparison against observations.  Keyword-only; echoed only when named.
+    tempo_precision: str = _config_field(default="auto", kw_only=True)
+    #: TEMPO's inner time step in seconds (mp_physics = 900; woof.core.tempo_substep).  A model
+    #: step longer than it calls TEMPO ceil(dt / inner) times at dt / n inside the step, as the GFS
+    #: physics driver's dt_inner and MPAS-A's n_microp do.  Experimental and opt-in: 0, the
+    #: default, is off, one TEMPO call per model step whatever the step, as before (300 s with
+    #: tempo_sedi_semi = 1); a step at or under a given inner step is that same one call.
+    #: Keyword-only; echoed only when above 0.
+    tempo_inner_seconds: float = _config_field(default=0.0, kw_only=True)
+    #: TEMPO's semi-Lagrangian sedimentation (mp_physics = 900; woof.core.tempo_substep; Juang and Hong
+    #: 2010, the GFS sedi_semi, for rain, graupel, hail, snow and ice), experimental and opt-in: 1 turns it
+    #: on, one call per 300 s inner step; -1, the default, and 0 keep the explicit sedimentation and the
+    #: one call per model step (byte-identical to before).  Keyword-only; echoed only when not -1.
+    tempo_sedi_semi: int = _config_field(default=-1, kw_only=True)
+    #: The semi-Lagrangian sub-step's fall-speed Courant limit (the GFS decfl, TEMPO's semi_sedi_factor);
+    #: 0, the default, is TEMPO's 10.  Keyword-only; echoed only when above 0.
+    tempo_decfl: int = _config_field(default=0, kw_only=True)
+    #: One coherent TEMPO configuration a suite names (mp_physics = 900; woof.core.tempo_profile): "" (the
+    #: default) leaves every TEMPO word as set; "gfs_v17" is TEMPO as the GFS v17 physics driver runs it
+    #: (ccpp-physics mp_tempo: not aerosol- or hail-aware, so the scalars are qv qc qr qi qs qg ni nr; TEMPO's
+    #: own semi-Lagrangian sedimentation; the GFS physical constants; the driver's inner-step rule with
+    #: tempo_inner_seconds as dt_inner, 0 = the model step; sr = TEMPO's frozen fraction).  Experimental,
+    #: opt-in.  Keyword-only; echoed only when set.
+    tempo_profile: str = _config_field(default="", kw_only=True)
+    #: The phase-one physics order (woof.core.gfs_physics_order).  "wrf", the default, is
+    #: WRF's process split: every scheme reads the state of the start of the step.  "gfs_v17"
+    #: is GFS v17's time split: radiation, surface, boundary layer and drag read the step start
+    #: and their summed rates advance the state deep convection reads; deep convection's rates
+    #: advance it again for shallow convection.  Experimental, opt-in (hex suite gfs_v17).
+    #: Keyword-only; echoed only when not "wrf".
+    physics_order: str = _config_field(default="wrf", kw_only=True)
     #: Optional directory of generation-specific Thompson table records.
     #: The WRF-folder door supplies its own directory for a known generation.
     #: Appended at None after the TEMPO arms, ahead of the chem block, so
@@ -3000,15 +3080,15 @@ def validate_shallow_cumulus_config(cfg) -> None:
     and refused at run start (tests/test_authority_agreement.py; that walk
     had been ending in an error before it could report them).
     """
-    if type(cfg.shcu_physics) is not int or cfg.shcu_physics not in (0, 1, 2, 3, 4, 5):
-        raise ConfigurationRefused("shcu_physics must be 0 (off), 1 (G3 native no-op), 2 (UW), 3 (GRIMS), 4 (NSCV), or 5 (Deng)")
+    if type(cfg.shcu_physics) is not int or cfg.shcu_physics not in (0, 1, 2, 3, 4, 5, 6):
+        raise ConfigurationRefused("shcu_physics must be 0 (off), 1 (G3 native no-op), 2 (UW), 3 (GRIMS), 4 (NSCV), 5 (Deng), or 6 (GFS v17 SAMF shallow, experimental)")
     from woof.shallow_cumulus import shallow_refusal
     why = shallow_refusal(cfg.shcu_physics, cfg.bl_pbl_physics,
                           cfg.bl_mynn_edmf, cfg.cu_physics,
                           icloud=cfg.icloud, icloud_bl=cfg.icloud_bl)
     if why:
         raise ConfigurationRefused(why)
-    if cfg.shcu_physics in (3, 4, 5) and not cfg.moist:
+    if cfg.shcu_physics in (3, 4, 5, 6) and not cfg.moist:
         raise ConfigurationRefused("shallow convection requires a water-vapour carrier")
     if cfg.shcu_physics == 5 and not cfg.moist_cq:
         raise ConfigurationRefused("Deng requires QC and QR condensate carriers")
@@ -3641,8 +3721,15 @@ CU_SCHEMES = (0, 1, 2, 3, 5, 6, 7, 10, 11, 14, 16, 93, 94, 95, 96, 99)
 
 SAS_CU_PHYSICS = 94
 def cumulus_adaptive_cudt_zero_site(cu_physics: int) -> str | None:
-    """The WRF adaptive-step authority for the KSAS admission rule."""
-    if int(cu_physics) == 14:
+    """The WRF adaptive-step authority for the KSAS and BMJ admission rule.
+
+    WRF resets cudt to 0 under an adaptive step for BMJ, every SAS and
+    Tiedtke (share/module_check_a_mundo.F:2141-2160 in v4.6.1).  The other
+    SAS schemes and Tiedtke carry their own rules here; BMJ forms its
+    adjustment over DTCNVC = DT*STEPCU (module_cu_bmj.F) and so joins
+    KSAS (jacobbieker/woof pull request 278).
+    """
+    if int(cu_physics) in (2, 14):
         return "share/module_check_a_mundo.F:2141-2160"
     return None
 
@@ -8221,8 +8308,11 @@ def validate_run_config(cfg: RunConfig, *, native_fire_ideal: bool = False) -> R
             raise ValueError("CCPP TKE-EDMF requires nz >= 8; shorter columns cannot supply its mass-flux searches")
         if cfg.sf_sfclay_physics not in (1, 91):
             raise ValueError("CCPP TKE-EDMF requires sf_sfclay_physics=1 or 91; its stability closure divides by the fm/fh similarity denominators those layers publish")
-        if cfg.bldt != 0:
-            raise ValueError("CCPP TKE-EDMF requires bldt=0; positive cadence would retain a TKE tendency that the current extra-scalar restart stream does not serialize")
+        # A positive bldt is admitted.  The held TKE and extra-scalar
+        # tendencies ride the composed RK target on non-due steps
+        # (PhysicsDriver._compose_tendencies) and the restart manifest
+        # (woof/io/restart.py _tracer_pbl_manifest), and the column is
+        # integrated over the PBL interval, WRF's DT=dtbl.
     validate_selector_couplings(cfg)
     validate_gbmpbl_config(cfg)
     validate_sase_config(cfg)
@@ -8602,8 +8692,8 @@ def validate_run_config(cfg: RunConfig, *, native_fire_ideal: bool = False) -> R
     if (cumulus_adaptive_cudt_zero_site(cfg.cu_physics) is not None
             and cfg.use_adaptive_time_step and cfg.cudt_minutes != 0.0):
         raise ConfigurationRefused(
-            "cu_physics=14 with use_adaptive_time_step requires cudt_minutes=0: "
-            "WRF resets cudt for KSAS: its closure is formed over dt*stepcu and cannot be held "
+            f"cu_physics={cfg.cu_physics} with use_adaptive_time_step requires cudt_minutes=0: "
+            "WRF resets cudt for KSAS and BMJ: its closure is formed over dt*stepcu and cannot be held "
             "across variable steps (share/module_check_a_mundo.F:2141-2160).")
     if cfg.cu_physics == 6 and cfg.cudt_minutes != 0.0:
         raise ValueError(
@@ -9509,6 +9599,105 @@ def validate_run_config(cfg: RunConfig, *, native_fire_ideal: bool = False) -> R
             "tempo_hailhyperaware = false selects a v3.2.x switch but "
             "tempo_version = \"v3.0.3\" has no hail category to switch off; "
             "it would be recorded and never read")
+    if cfg.tempo_rain_snow_limiter not in ("auto", "closed", "closed-reclosure", "upstream"):
+        raise ValueError(
+            "tempo_rain_snow_limiter must be one of ['auto', 'closed', "
+            f"'closed-reclosure', 'upstream'], got {cfg.tempo_rain_snow_limiter!r}: another name "
+            "would run a limiter nobody selected")
+    if cfg.tempo_rain_snow_limiter != "auto" and cfg.mp_physics != 900:
+        raise ValueError(
+            f"tempo_rain_snow_limiter = {cfg.tempo_rain_snow_limiter!r} selects "
+            f"TEMPO behaviour but mp_physics={cfg.mp_physics} does not execute it")
+    if cfg.tempo_precision not in ("auto", "mixed"):
+        raise ValueError(
+            f"tempo_precision must be one of ['auto', 'mixed'], got {cfg.tempo_precision!r}: "
+            "another name would run a column nobody selected")
+    if cfg.tempo_precision != "auto" and cfg.mp_physics != 900:
+        raise ValueError(
+            f"tempo_precision = {cfg.tempo_precision!r} selects TEMPO's arithmetic but "
+            f"mp_physics={cfg.mp_physics} does not execute it; it would be recorded and never read")
+    from woof.core.gfs_physics_order import ORDERS as _PHYSICS_ORDERS
+    if cfg.physics_order not in _PHYSICS_ORDERS:
+        raise ValueError(
+            f"physics_order must be one of {list(_PHYSICS_ORDERS)}, got {cfg.physics_order!r}: "
+            "another name would run an order nobody selected")
+    _inner = cfg.tempo_inner_seconds
+    if (isinstance(_inner, bool) or not isinstance(_inner, (int, float))
+            or not math.isfinite(float(_inner)) or float(_inner) < 0.0):
+        raise ValueError(
+            f"tempo_inner_seconds must be a finite number of seconds, 0 or more, got {_inner!r}")
+    if float(_inner) > 0.0 and cfg.mp_physics != 900:
+        raise ValueError(
+            f"tempo_inner_seconds = {_inner!r} sets TEMPO's inner step but mp_physics={cfg.mp_physics} "
+            "does not execute TEMPO; it would be recorded and never read")
+    _semi = cfg.tempo_sedi_semi
+    if isinstance(_semi, bool) or not isinstance(_semi, int) or _semi not in (-1, 0, 1):
+        raise ValueError(
+            f"tempo_sedi_semi must be -1 (the default: explicit), 0 (explicit) or 1 (semi-Lagrangian), "
+            f"got {_semi!r}")
+    _decfl = cfg.tempo_decfl
+    if isinstance(_decfl, bool) or not isinstance(_decfl, int) or _decfl < 0:
+        raise ValueError(f"tempo_decfl must be a whole Courant number, 0 (TEMPO's 10) or more, got {_decfl!r}")
+    if (_semi != -1 or _decfl > 0) and cfg.mp_physics != 900:
+        raise ValueError(
+            f"tempo_sedi_semi = {_semi!r} / tempo_decfl = {_decfl!r} set TEMPO's sedimentation but "
+            f"mp_physics={cfg.mp_physics} does not execute TEMPO; it would be recorded and never read")
+    _profile = cfg.tempo_profile
+    if _profile not in ("", "gfs_v17"):
+        raise ValueError(f"tempo_profile must be one of ['', 'gfs_v17'], got {_profile!r}: another name "
+                         "would run a TEMPO configuration nobody selected")
+    if _profile and cfg.mp_physics != 900:
+        raise ValueError(f"tempo_profile = {_profile!r} configures TEMPO but mp_physics={cfg.mp_physics} "
+                         "does not execute TEMPO; it would be recorded and never read")
+    if _profile == "gfs_v17":
+        _ignored = [name for name, value, default in (
+            ("tempo_sedi_semi", _semi, -1), ("tempo_decfl", _decfl, 0),
+            ("tempo_ml_for_bl_nc", cfg.tempo_ml_for_bl_nc, False),
+            ("tempo_precision", cfg.tempo_precision, "auto"),
+            ("tempo_version", cfg.tempo_version, "v3.2.5")) if value != default]
+        if _ignored:
+            raise ValueError(
+                "tempo_profile = 'gfs_v17' fixes TEMPO's sedimentation, aerosol coupling and generation as "
+                "GFS v17 runs them (v3.2.5, TEMPO's own semi-Lagrangian sedimentation, no aerosol); "
+                f"{', '.join(_ignored)} would be recorded and never read")
+    if cfg.satmedmf_options not in ("hr4", "gfs_v17"):
+        raise ValueError(
+            f"satmedmf_options must be one of ['hr4', 'gfs_v17'], got {cfg.satmedmf_options!r}: "
+            "another name would run a column nobody selected")
+    if cfg.satmedmf_options != "hr4" and cfg.bl_pbl_physics != 901:
+        raise ValueError(
+            f"satmedmf_options = {cfg.satmedmf_options!r} selects the SA-TKE-EDMF build of "
+            f"bl_pbl_physics=901 but this run has bl_pbl_physics={cfg.bl_pbl_physics}; it "
+            "would be recorded and never read")
+    for _key, _slot, _value in (("satmedmf_precision", "bl_pbl_physics", 901),
+                                ("gfs_sas_precision", "cu_physics", 94)):
+        if getattr(cfg, _key) not in ("double", "single"):
+            raise ValueError(
+                f"{_key} must be one of ['double', 'single'], got "
+                f"{getattr(cfg, _key)!r}: another name would run a column nobody selected")
+        if getattr(cfg, _key) != "double" and getattr(cfg, _slot) != _value:
+            raise ValueError(
+                f"{_key} = {getattr(cfg, _key)!r} selects the arithmetic of {_slot}={_value} "
+                f"but this run has {_slot}={getattr(cfg, _slot)}; it would be recorded and never read")
+    for _key in ("oz_phys_2015", "h2o_phys"):
+        if not isinstance(getattr(cfg, _key), bool):
+            raise ValueError(
+                f"{_key} must be a boolean, got {getattr(cfg, _key)!r}: a string \"false\" is truthy and "
+                "would switch GFS photochemistry on while the file says off")
+    if cfg.gfs_photochem_precision not in ("double", "single"):
+        raise ValueError(
+            f"gfs_photochem_precision must be one of ['double', 'single'], got "
+            f"{cfg.gfs_photochem_precision!r}: another name would run a column nobody selected")
+    if cfg.gfs_photochem_precision != "double" and not (cfg.oz_phys_2015 or cfg.h2o_phys):
+        raise ValueError(
+            "gfs_photochem_precision = 'single' selects the arithmetic of GFS photochemistry, which "
+            "this run does not carry (oz_phys_2015 and h2o_phys are off); it would be recorded and never read")
+    if cfg.gfs_photochem_precision == "single":
+        from woof.numerics import is_strict as _photochem_strict
+        if _photochem_strict():
+            raise ValueError(
+                "gfs_photochem_precision = 'single' is a fast-numerics option; strict numerics runs the "
+                "binary64 column only")
     for _correct_key in _correct_mode.CORRECTION_KEYS:
         # A string "false" from a hand-built mapping is truthy in Python and
         # would switch the correction ON while the file says off.

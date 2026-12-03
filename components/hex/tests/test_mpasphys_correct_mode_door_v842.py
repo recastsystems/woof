@@ -317,8 +317,8 @@ def test_verify_mpas_runs_exact_when_the_deck_names_no_mode(tmp_path, monkeypatc
     assert argv[:3] == [verifier.sys.executable, "-m", "woof.hex.cli"]
     out = str((tmp_path / "work").resolve() / "hex-output")
     # A proof run draws no detached map products inside the folder it compares (f073a2e1).
-    assert argv[-1] == "--no-products"
-    argv = argv[:-1]
+    assert argv[-2:] == ["--no-products", "--no-store"]   # neither is part of the proof
+    argv = argv[:-2]
     # Every proof names strict kernel numerics (fast is the door default).
     assert argv[-2:] == ["--numerics", "strict"]
     argv = argv[:-2]

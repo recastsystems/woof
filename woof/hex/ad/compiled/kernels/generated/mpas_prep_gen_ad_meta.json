@@ -1,0 +1,68 @@
+{
+  "source": "mpas_prep_gen_src.cu",
+  "scalar_type": "float",
+  "kernels": [
+    {
+      "name": "reconstruct_winds_v841_f32",
+      "tl_name": "reconstruct_winds_v841_f32_tl",
+      "ad_name": "reconstruct_winds_v841_f32_ad",
+      "args": [
+        {"name": "nlev", "type": "int", "role": "passive_scalar"},
+        {"name": "ncells", "type": "int", "role": "passive_scalar"},
+        {"name": "nedges", "type": "int", "role": "passive_scalar"},
+        {"name": "maxedges", "type": "int", "role": "passive_scalar"},
+        {"name": "normal_velocity", "type": "float", "role": "in", "array_id": 0},
+        {"name": "edges_on_cell", "type": "int", "role": "passive_ptr"},
+        {"name": "n_edges_on_cell", "type": "int", "role": "passive_ptr"},
+        {"name": "coeffs_reconstruct", "type": "float", "role": "passive_ptr"},
+        {"name": "lat_cell", "type": "float", "role": "passive_ptr"},
+        {"name": "lon_cell", "type": "float", "role": "passive_ptr"},
+        {"name": "sealed_edges_on_cell", "type": "int", "role": "passive_ptr"},
+        {"name": "sealed_n_edges_on_cell", "type": "int", "role": "passive_ptr"},
+        {"name": "sealed_coeffs_reconstruct", "type": "float", "role": "passive_ptr"},
+        {"name": "sealed_lat_cell", "type": "float", "role": "passive_ptr"},
+        {"name": "sealed_lon_cell", "type": "float", "role": "passive_ptr"},
+        {"name": "x", "type": "float", "role": "out"},
+        {"name": "y", "type": "float", "role": "out"},
+        {"name": "z", "type": "float", "role": "out"},
+        {"name": "u_p", "type": "float", "role": "out"},
+        {"name": "v_p", "type": "float", "role": "out"},
+        {"name": "invalid", "type": "int", "role": "passive_ptr"}
+      ]
+    },
+    {
+      "name": "prep_interfaces_v841_f32",
+      "tl_name": "prep_interfaces_v841_f32_tl",
+      "ad_name": "prep_interfaces_v841_f32_ad",
+      "args": [
+        {"name": "nlev", "type": "int", "role": "passive_scalar"},
+        {"name": "ncells", "type": "int", "role": "passive_scalar"},
+        {"name": "gravity", "type": "float", "role": "passive_scalar"},
+        {"name": "rho_zz", "type": "float", "role": "in", "array_id": 0},
+        {"name": "zz", "type": "float", "role": "in", "array_id": 1},
+        {"name": "qv_p", "type": "float", "role": "in", "array_id": 2},
+        {"name": "pres_p", "type": "float", "role": "in", "array_id": 3},
+        {"name": "t_p", "type": "float", "role": "in", "array_id": 4},
+        {"name": "rho_p", "type": "float", "role": "in", "array_id": 5},
+        {"name": "dz_p", "type": "float", "role": "in", "array_id": 6},
+        {"name": "zgrid", "type": "float", "role": "in", "array_id": 7},
+        {"name": "w", "type": "float", "role": "in", "array_id": 8},
+        {"name": "w_p", "type": "float", "role": "out"},
+        {"name": "z_p", "type": "float", "role": "out"},
+        {"name": "t2_p", "type": "float", "role": "out"},
+        {"name": "pres2_p", "type": "float", "role": "out"},
+        {"name": "pres_hyd_p", "type": "float", "role": "out"},
+        {"name": "pres2_hyd_p", "type": "float", "role": "out"},
+        {"name": "pres_hydd_p", "type": "float", "role": "out"},
+        {"name": "pres2_hydd_p", "type": "float", "role": "out"},
+        {"name": "psfc_p", "type": "float", "role": "out"},
+        {"name": "psfc_hyd_p", "type": "float", "role": "out"},
+        {"name": "psfc_hydd_p", "type": "float", "role": "out"},
+        {"name": "znu_p", "type": "float", "role": "out"},
+        {"name": "znu_hyd_p", "type": "float", "role": "out"},
+        {"name": "plrad", "type": "float", "role": "out"},
+        {"name": "invalid", "type": "int", "role": "passive_ptr"}
+      ]
+    }
+  ]
+}

@@ -13,7 +13,8 @@ from tools.cuda_rounding_check import (floating_signatures, inventory,
                                        capture_compiler_sources, compare_unit,
                                        audit_inventory, inventory_changes,
                                        audit_record, source_units, composed_units,
-                                       operation_units)
+                                       operation_units, raw_module_request,
+                                       updated_baseline, RAW_MODULE_ROUTE_OPTIONS)
 from tools.literal_division_census import Unit
 from tools.cuda_rounding_dataflow import ptx_dataflow_signatures, dataflow_differences
 from tools.cuda_rounding_native import sass_floating_signatures, sass_dataflow_signatures
@@ -162,10 +163,11 @@ def test_debug_line_movement_inside_one_statement_is_not_arithmetic_drift():
 
 def test_inventory_names_every_cuda_file_and_dynamic_compiler_site():
     found = inventory(ROOT)
+    # Recast WOOF: woof/hex is the folded gpuwm-hex, outside the engine's audit (tools.cuda_rounding_check)
     assert {row["file"] for row in found["cuda_files"]} == {
         path.relative_to(ROOT).as_posix()
         for path in (ROOT / "woof").rglob("*")
-        if path.suffix in (".cu", ".cuh")}
+        if path.suffix in (".cu", ".cuh") and path.relative_to(ROOT / "woof").parts[:1] != ("hex",)}
     assert any(row["file"] == "woof/core/kernels/mynn_surface.cu"
                for row in found["cuda_files"])
     assert any(row["file"] == "woof/ensemble/batch_kernel.py"
@@ -206,6 +208,23 @@ def build():
     assert any(row.startswith("python_compiler_files:") for row in changed)
 
 
+def test_compile_site_hashes_are_the_same_on_every_python(tmp_path):
+    """The baseline's site hashes, and the unit keys cut from them, are recorded once and read on whichever
+    interpreter runs the check.  ``ast.dump`` drops empty fields from Python 3.13 on, so the old hash of
+    this factory differed between 3.12 and 3.14 and the binding below failed on 232 unchanged sites.  The
+    values here are the 3.12 ones."""
+    package = tmp_path / "woof"
+    package.mkdir()
+    (package / "new.py").write_text('''
+def build():
+    source = 'extern "C" __global__ void f(float *a) { a[0] = a[0]*2.0f + 1.0f; }'
+    return cp.RawModule(code=source, options=("-std=c++17",))
+''', encoding="utf-8")
+    site = inventory(tmp_path)["compile_sites"][0]
+    assert site["call_sha256"] == "7e6663240264943090f42aef0eb7742eaef1401e2b700415ceabe01a3e1d32ab"
+    assert site["factory_sha256"] == "8f647e8f93899167824e8c30c37d26df54735a72c5c266a97495f88886502f13"
+
+
 def test_every_cuda_source_and_compiler_factory_is_bound_to_the_rounding_audit():
     baseline = json.loads(BASELINE.read_text(encoding="utf-8"))
     changes = inventory_changes(audit_inventory(inventory(ROOT)), baseline["inventory"])
@@ -214,6 +233,111 @@ def test_every_cuda_source_and_compiler_factory_is_bound_to_the_rounding_audit()
         "A new implicit multiply-add choice can change weather words on sm_100 versus sm_120. "
         "Compile both targets, review actual arithmetic, and record unresolved diagnostics explicitly.\n"
         + "\n".join(changes[:20]))
+
+
+def test_gfs_v17_units_are_compiled_as_their_factories_request_them(monkeypatch):
+    """The GFS v17 radiation-input and start kernels compile only as their factories assemble them (no shared
+    preamble, their own REAL defines, the strict header), so the stand-alone sweep names them fragments.
+    Each precision is a composed unit whose source and options are the factory's own RawModule request,
+    seen here independently through CuPy and the kernel manifest the factory records into."""
+    import types
+    import importlib
+    manifest = importlib.import_module("woof.certify.kernel_manifest")  # the package exports a same-named function
+    from woof import gfs_v17_start as start
+    from woof.core import gfs_radiation_inputs as radiation
+
+    units = {unit.key: unit for unit in composed_units(ROOT)}
+    requests, recorded = [], []
+    fake = types.SimpleNamespace(RawModule=lambda code=None, options=(), **_: requests.append((code, tuple(options))))
+    monkeypatch.setattr(radiation, "cp", fake)
+    monkeypatch.setitem(sys.modules, "cupy", fake)
+    monkeypatch.setattr(manifest, "record_module",
+                        lambda key, *, source, options, module=None: recorded.append((source, tuple(options))))
+    expected = {}
+    for label, fast in (("fast", True), ("strict", False)):
+        radiation._module(fast)
+        expected[f"composed:gfs_radiation_inputs[{label}]"] = requests[-1]
+    for precision in ("double", "float"):
+        start._module(precision)
+        expected[f"composed:gfs_v17_start[{precision}]"] = requests[-1]
+    assert recorded == requests  # the manifest names the compile that is made
+    kernels = ROOT / "woof/core/kernels"
+    for key, (source, options) in expected.items():
+        unit = units[key]
+        assert unit.source == source
+        assert unit.options == options + RAW_MODULE_ROUTE_OPTIONS
+        name = key.split(":")[1].split("[")[0]
+        assert (kernels / f"{name}.cu").read_text(encoding="utf-8") in unit.source
+    assert "#define GPUWM_STRICT 1" in units["composed:gfs_radiation_inputs[strict]"].source
+    assert "GPUWM_STRICT" not in units["composed:gfs_radiation_inputs[fast]"].source.split("#ifdef GPUWM_STRICT")[0]
+    assert "-DREAL=double" in units["composed:gfs_radiation_inputs[strict]"].options
+    assert "-DREAL=float" in units["composed:gfs_radiation_inputs[fast]"].options
+    assert "-DGFS_V17_START_REAL=double" in units["composed:gfs_v17_start[double]"].options
+    assert "-DGFS_V17_START_REAL=float" in units["composed:gfs_v17_start[float]"].options
+
+
+def test_factory_request_restores_cupy_and_the_manifest_when_the_factory_raises():
+    import types
+    import importlib
+    manifest = importlib.import_module("woof.certify.kernel_manifest")  # the package exports a same-named function
+
+    holder = types.SimpleNamespace(cp="the module's own")
+    before_import, before_record = sys.modules.get("cupy"), manifest.record_module
+
+    # A factory's own ``import cupy`` reads sys.modules; spelled out here so this CPU module carries
+    # no cupy import for the conftest's device guard.
+    def factory():
+        sys.modules["cupy"].RawModule(code='extern "C" __global__ void f() {}', options=("-std=c++17",))
+        raise ValueError("stop")
+
+    with pytest.raises(ValueError, match="stop"):
+        raw_module_request(factory, cupy_holder=holder)
+    assert holder.cp == "the module's own"
+    assert sys.modules.get("cupy") is before_import
+    assert manifest.record_module is before_record
+
+    def two():
+        sys.modules["cupy"].RawModule(code='extern "C" __global__ void f() {}')
+        sys.modules["cupy"].RawModule(code='extern "C" __global__ void g() {}')
+
+    with pytest.raises(RuntimeError, match="2 RawModule requests"):
+        raw_module_request(two)
+
+
+def _row(source, native_sites):
+    native = {"sha256": "n" + source, "sites": native_sites}
+    return {"source_sha256": source, "errors": {}, "native_errors": {}, "assessment": "static_diagnostic_only",
+            "differences": {"sha256": "p" + source, "sites": {"100": 0}},
+            "dataflow_differences": {"sha256": "d" + source, "sites": {"100": 0}},
+            "native_differences": native, "native_dataflow_differences": native,
+            "options": {"120": ["-arch=compute_120"], "100": ["-arch=compute_100"]}, "coverage": "compiled"}
+
+
+def test_updated_baseline_keeps_unrun_rows_and_the_native_half_only_of_unchanged_sources(monkeypatch):
+    import tools.cuda_rounding_check as check
+
+    previous = {"schema": 1, "architectures": [120, 100], "inventory": {"cuda_files": []},
+                "units": {"kept": _row("k", {"100": 3}), "same": _row("s", {"100": 5}),
+                          "moved": _row("m-old", {"100": 7}), "gone": _row("g", {"100": 1}),
+                          "captured:x": _row("c", {"100": 2})}}
+    run = {"same": _row("s", {}), "moved": _row("m-new", {}), "new": _row("n", {})}
+    monkeypatch.setattr(check, "baseline_manifest", lambda data: {"inventory": {"cuda_files": ["now"]},
+                                                                  "units": {k: dict(v) for k, v in run.items()}})
+    partial = updated_baseline(previous, {"architectures": [120, 100]}, native=False, complete=False)
+    assert partial["inventory"] == {"cuda_files": ["now"]}
+    assert partial["units"]["kept"] == previous["units"]["kept"]
+    assert partial["units"]["same"]["native_differences"] == previous["units"]["same"]["native_differences"]
+    empty = audit_record({"source_sha256": "", "errors": {}, "native_errors": {}, "compiled": {}})["native_differences"]
+    assert partial["units"]["moved"]["source_sha256"] == "m-new"
+    assert partial["units"]["moved"]["native_differences"] == empty
+    assert partial["units"]["new"]["native_dataflow_differences"] == empty
+    assert "gone" in partial["units"]
+    complete = updated_baseline(previous, {"architectures": [120, 100]}, native=False, complete=True)
+    assert set(complete["units"]) == {"same", "moved", "new", "captured:x"}
+    native = updated_baseline(previous, {"architectures": [120, 100]}, native=True, complete=False)
+    assert native["units"]["same"]["native_differences"] == {"sha256": "ns", "sites": {}}
+    with pytest.raises(ValueError, match="target sequence"):
+        updated_baseline(previous, {"architectures": [120, 90]}, native=True, complete=False)
 
 
 def test_actual_source_capture_keeps_options_and_restores_hooks_on_error(tmp_path):

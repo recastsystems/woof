@@ -1,11 +1,11 @@
-//! "Sig Hail Param (SHIP)" box-and-whisker inset: port of the `_ship_chart`
+//! "Sig Hail Param (SHIP)" box-and-whisker inset — port of the `_ship_chart`
 //! block of `sharpmod/viz/index_board.py` (SHARPpy-Reimagined). The two hail
 //! climatology distributions come from `sharppy.databases.inset_data.shipData`
 //! (developed internally by Ryan Jewell, SPC): a "< 2 in" (yellow) and a
 //! ">= 2 in" (red) box-whisker on a 0-5 SHIP scale with dashed horizontal
 //! gridlines, plus the current SHIP value drawn as a full-width marker line
 //! colored by the hail-size class it falls in (red once SHIP >= 1, yellow
-//! below: the same yellow/red scheme as the categories).
+//! below — the same yellow/red scheme as the categories).
 
 use egui::{Align2, Color32, Painter, Rect, Shape, Stroke, StrokeKind, pos2};
 

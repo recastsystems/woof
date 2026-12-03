@@ -50,6 +50,16 @@ def test_the_table_takes_the_hosts_the_flag_takes(source, transport):
          "transport": transport}, source="case.toml")
 
 
+def test_a_gfs_table_pins_the_aws_archive():
+    """GFS on the AWS archive takes its mapped records by the .idx beside
+    each object since 4b7931a3fa (fix/gfs-aws-record-subset), so pinning s3
+    no longer needs --mode full-file."""
+
+    fetch.validate_fetch_hints(
+        {"source": "gfs", "cycle": "2026-08-20T00", "hours": 3,
+         "transport": "s3"}, source="case.toml")
+
+
 def test_an_experiment_naming_a_host_loads(tmp_path):
     # Refused on the head: unknown key(s) ['transport'] in [fetch].
     load_experiment(_hrrr_config(tmp_path, "s3"))
@@ -62,7 +72,8 @@ def test_an_experiment_naming_a_host_loads(tmp_path):
     ({"source": "rap", "transport": "s3"},
      "--transport s3: --source rap publishes on nomads, aws"),
     ({"source": "era5", "transport": "s3"}, "era5 has no host to choose between"),
-    ({"source": "gfs", "transport": "s3"}, "--mode full-file"),
+    ({"source": "gfs", "transport": "aws"},
+     "--transport aws: --source gfs publishes on nomads, s3"),
     ({"source": "hrrr", "transport": 3}, "transport in [fetch] of case.toml must be"),
 ])
 def test_a_host_the_fetch_would_refuse_is_refused_by_name(table, words):

@@ -213,7 +213,10 @@ def test_default_arm_reproduces_the_retained_field_receipt(tmp_path):
 def test_only_strict_compilation_disables_contraction():
     from woof.core.kernels import module_options
     from woof import wrf_exact
-    expected = ("-std=c++17", "--fmad=false") if wrf_exact.ENABLED else ("-std=c++17",)
+    # Both modes keep IEEE division with no FTZ (A146, the port IEEE-division
+    # route, 2fe8903a99); only strict disables contraction.
+    expected = (("-std=c++17", "--fmad=false", "--ftz=false") if wrf_exact.ENABLED
+                else ("-std=c++17", "--ftz=false"))
     assert module_options("ssib") == expected
 
 

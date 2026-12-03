@@ -139,9 +139,12 @@ def test_wrf_door_worker_takes_the_flag():
 def test_benchmark_refuses_a_product_list(tmp_path):
     from woof.wrfinput_forecast import run_wrf_forecast
 
+    # 'all' is a request the catalog admits on any install; a slug it does
+    # not carry ('t2m') is refused first, by the product admission every
+    # WRF-directory launch shares (go_cli.admit_render_products).
     with pytest.raises(ValueError, match="--benchmark draws no products"):
         run_wrf_forecast(tmp_path, tmp_path / "out", benchmark=True,
-                         render_products="t2m", exclusive_gpu=False)
+                         render_products="all", exclusive_gpu=False)
 
 
 def test_wrf_door_forwards_the_flag_to_its_worker_and_skips_the_render():

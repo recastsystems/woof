@@ -1,5 +1,5 @@
 //! Anonymous AWS S3 access to the NOAA GOES open-data buckets over plain
-//! HTTPS: adapted from the old rustwx `satellite/native_sequence.rs` client
+//! HTTPS — adapted from the old rustwx `satellite/native_sequence.rs` client
 //! (the paginated variant with URL encoding and XML unescaping), extended
 //! with `start-after` incremental listing, which is the polling primitive:
 //! keys under a band-specific prefix sort lexicographically by scan start
@@ -113,7 +113,7 @@ pub fn bucket_for_satellite(satellite: &str) -> Result<String, Box<dyn Error>> {
     }
 }
 
-/// `ABI-L2-CMIPC/{year}/{doy:03}/{hour:02}/`, the hour directory prefix.
+/// `ABI-L2-CMIPC/{year}/{doy:03}/{hour:02}/` — the hour directory prefix.
 /// Mesoscale products share one prefix: `CMIPM1`/`CMIPM2` -> `CMIPM`.
 pub fn goes_hour_prefix(product: &str, hour: DateTime<Utc>) -> String {
     let product = goes_s3_prefix_product(product);
@@ -142,7 +142,7 @@ fn goes_s3_prefix_product(product: &str) -> String {
 /// `start-after` listing yields exact incremental diffs.
 ///
 /// `mode` is the ABI scan mode token (6 since 2019; 3 is the contingency
-/// mode): configurable so a mode flip degrades to a config change.
+/// mode) — configurable so a mode flip degrades to a config change.
 pub fn band_hour_prefix(
     abi_product: &str,
     satellite: &GoesSatellite,
@@ -301,8 +301,8 @@ pub struct CachePruneReport {
 
 /// Best-effort sweep of the raw object cache under
 /// `cache_dir/satellite/{bucket}`: every file whose scan start (the
-/// filename `s` token, via [`parse_goes_abi_filename`]) (or modified time
-/// when the name does not parse) is older than `cutoff` is deleted, and
+/// filename `s` token, via [`parse_goes_abi_filename`]) — or modified time
+/// when the name does not parse — is older than `cutoff` is deleted, and
 /// directories left empty are removed (downloads recreate them). The cache
 /// is exempt from the store's `enforce_window`, so without this sweep a
 /// continuous follow grows disk without bound. Individual IO errors skip
@@ -434,7 +434,7 @@ const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 const SEND_REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
 /// Max duration for receiving the response headers.
 const RECV_RESPONSE_TIMEOUT: Duration = Duration::from_secs(60);
-/// Max duration for receiving a response body, generous enough for
+/// Max duration for receiving a response body — generous enough for
 /// full-disk objects on a slow link.
 const RECV_BODY_TIMEOUT: Duration = Duration::from_secs(300);
 

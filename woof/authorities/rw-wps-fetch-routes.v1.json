@@ -9,8 +9,11 @@
       "throttle": {"statuses": [503], "codes": ["SlowDown"], "first_wait_s": 2, "max_wait_s": 60, "budget_s": 600, "why": "ECMWF's AWS mirror answers S3's 503 SlowDown to about half of all requests whatever the object: 24 of 48 one-kilobyte range GETs to four objects at a low rate on 2026-09-30, and an IFS fetch of the 20 Sep 00Z cycle gave up on one file after 5 tries in 30 s while a plain GET of the same object answered 200. SlowDown is the host asking this client to slow down, so each further ask of a file waits a doubling, jittered interval from 2 s up to 60 s, for up to 600 s per file, before the file is refused."}
     },
     "opendata.dwd.de": {
-      "transfer": {"idle_s": 20, "slow_after_s": 6, "slow_below_bytes_per_s": 200000, "fresh_connections": 2, "wide_files_in_flight": 24, "wide_below_bytes_per_s": 1000000, "sample": 10, "sample_min_bytes": 1000000},
-      "why": "DWD's open-data server serves a new ICON cycle slowly on some nights. 2026-11-11 02:00-05:30Z it served the 00Z cycle at a median 3.9 s per 3.3 MB object (0.6-0.7 MB/s per file, single objects up to 54 s at 50-70 kB/s) against 1.3 s (2.5 MB/s) on a normal night, so a WOOF ICON start (236 objects, 732 MB, 10 files in flight) took 132-190 s instead of 35 s. The slowness was per connection, not a limit on this client: a single desktop connection got 67-159 kB/s while ten box connections each got about 700 kB/s. So: a connection that waits 20 s for a byte, or averages under 200 kB/s after 6 s (about the slowest 5 percent of files that night, none on a normal night), asks for the rest of its file by byte range on a fresh connection, at most twice per file, and no byte is fetched twice. And once the last 10 files of at least 1 MB averaged under 1.0 MB/s, up to 24 files move at once: over files of 1 MB and more, normal nights (four ICON starts, 2026-11-11) never went below 1.30 MB/s over any 10 files and slow ones began at 0.46-0.63 MB/s; with the small invariants counted, a normal night's first ten read 1.19 MB/s and widened. Polite by bytes: 24 connections at that night's 0.6-0.7 MB/s draw 14-17 MB/s, less than the 21 MB/s ten connections draw on a normal night, and a fast night keeps ten."
+      "concurrent": 10,
+      "keep_alive": true,
+      "throttle": {"statuses": [429, 503], "codes": [], "first_wait_s": 2, "max_wait_s": 60, "budget_s": 600},
+      "transfer": {"idle_s": 20, "slow_after_s": 6, "slow_below_bytes_per_s": 200000, "fresh_connections": 2, "wide_files_in_flight": 24, "wide_below_bytes_per_s": 1000000, "sample": 10, "sample_min_bytes": 500000},
+      "why": "DWD's open-data server serves a new ICON cycle slowly on some nights. 2026-11-11 02:00-05:30Z it served the 00Z cycle at a median 3.9 s per 3.3 MB object (0.6-0.7 MB/s per file, single objects up to 54 s at 50-70 kB/s) against 1.3 s (2.5 MB/s) on a normal night, so a WOOF ICON start (236 objects, 732 MB, 10 files in flight) took 132-190 s instead of 35 s. The slowness was per connection, not a limit on this client: one connection from one host got 67-159 kB/s while ten connections from another host each got about 700 kB/s. So: a connection that waits 20 s for a byte, or averages under 200 kB/s after 6 s (about the slowest 5 percent of files that night, none on a normal night), asks for the rest of its file by byte range on a fresh connection, at most twice per file, and no byte is fetched twice. And once the last 10 files of at least 1 MB averaged under 1.0 MB/s, up to 24 files move at once: over files of 1 MB and more, normal nights (four ICON starts, 2026-11-11) never went below 1.30 MB/s over any 10 files and slow ones began at 0.46-0.63 MB/s; with the small invariants counted, a normal night's first ten read 1.19 MB/s and widened. Polite by bytes: 24 connections at that night's 0.6-0.7 MB/s draw 14-17 MB/s, less than the 21 MB/s ten connections draw on a normal night, and a fast night keeps ten. Connections, measured on WOOF run_7e63dba1265397ed (26 Nov 2026, ICON-D2 600 x 500 km, 6 h, a us-east-2 box): 4,796 one-message objects of 0.07-0.8 MB, ten in flight, each in its own object-door process on a new TCP and TLS connection; every object paid about 1.2 s before its first useful byte (68 kB in 1.15 s, 650 kB in 1.64 s, fitted 1.23 s + bytes at 1.5 MB/s), so ten connections moved 6 objects and 3.9 MB a second and the fetch was 15.5 of the run's 18 minutes; the widening never fired, because no object reached the 1 MB sample floor. So whole-object GETs stream on kept-alive connections (keep_alive), which pay the TLS set-up once per connection, not once per object, and at most ten of this host's files are in flight on a normal night whatever the box's width row says (concurrent). DWD publishes no connection or rate limit for opendata.dwd.de (its README.txt, the open-data help pages and the legal notice: free, no registration, CC BY 4.0); ten kept-alive connections open fewer connections a minute than ten closed ones did. A 429 or 503 is the host asking for less: each further ask of that file waits a doubling, jittered 2-60 s, for up to 600 s per file (throttle), instead of four asks in 30 s and a failed start. The widening's sample floor is 0.5 MB (was 1 MB): the floor kept out files whose seconds were mostly a new connection's set-up, and kept-alive connections have none to speak of, so ICON-D2's 0.6-0.8 MB model levels now count. Staged run_2431853fe80d0ffb (26 Nov 09:17Z, same shape, kept-alive): the fixed part per object fell from 1.23 s to 0.46 s (smallest object 1.15 s -> 0.32 s), but DWD served each connection at 0.30 MB/s against 1.54 MB/s at 07:44Z (ICON-EU on the same release 119 s against 68 s; from a home test host at 09:32Z a kept-alive object took 2.5 s against 0.25 s at 08:40Z), and with no object over 1 MB the pool stayed at ten. At 0.30 MB/s 24 connections draw about 7 MB/s, a third of what ten draw on a normal night."
     },
     "nomads.ncep.noaa.gov": {
       "concurrent": 2,
@@ -336,18 +339,18 @@
       }
     },
     "icon-global": {
-      "label": "DWD ICON global 13 km native GDT-101, bz2 objects",
-      "measured": "2026-09-15 (catalogue inspection; live decode gate pending)",
+      "label": "DWD ICON global 13 km native GDT-101, plain GRIB2 objects (v1 tree)",
+      "measured": "2026-11-25 (v1 tree: content.log inventory and decoded 25 Nov 12Z objects, byte-identical to the retired tree's after bunzip2)",
       "hosts": [
         {
           "name": "dwd",
-          "base": "https://opendata.dwd.de/weather/nwp/icon/grib",
+          "base": "https://opendata.dwd.de/weather/nwp/v1/m/icon",
           "default": true,
           "retention_hours": 24,
-          "why": "DWD rolling native ICON publisher; no historical archive is claimed"
+          "why": "DWD's v1 open-data tree (https://opendata.dwd.de/weather/nwp/v1/m/<model>/p/<PARAM>[/lvt1/<type>/lv1/<level>]/r/<run>/s/<step>.grib2), the only ICON tree after 2026-11-30 (DWD open-data notice of 2 Sep 2026, repeated 3 and 25 Nov): one plain CCSDS GRIB2 message per object, no bz2. It keeps about one day of runs and there is no archive behind it. Read 2026-11-25 from DWD's content.log and decoded objects of the 25 Nov 12Z run"
         }
       ],
-      "host_note": "Rolling publisher directory, not a historical archive. Publication lag is a conservative planning allowance, not a measured guarantee.",
+      "host_note": "Rolling publisher directory, not a historical archive. The retired /weather/nwp/icon/grib tree served the same GRIB2 bytes bz2-wrapped until 2026-11-30. Publication lag is a conservative planning allowance, not a measured guarantee.",
       "coverage_note": "Global source. Prep selects the regional WPS extent plus halo and rejects pole-containing or more-than-180-degree intermediate windows explicitly.",
       "cycle_hours": [
         0,
@@ -358,7 +361,7 @@
       "publication_lag": [
         {"cycle_hours": null, "hours": 2.64, "per_lead_hours": 0.0045, "late_hours": 0.2, "measured": "2026-09-30 posting watch (each object's own time on the ladder head: directory listings and HEAD, leads HEADed as they posted): 4 cycles 29 Sep 12Z to 30 Sep 06Z: f000 at + 2 h 40 min to 2 h 43 min, f180 at + 3 h 29 min"}
       ],
-      "posting": {"shape": "rolling", "ready_check": "objects", "late_after_minutes": 60, "poll_seconds": 30, "why": "about 116 per-field bz2 objects per lead on opendata.dwd.de, no index, posted in lead order over about 50 min: f000 at + 2 h 40 min, f180 at + 3 h 29 min (29 Sep 12Z to 30 Sep 06Z)"},
+      "posting": {"shape": "rolling", "ready_check": "objects", "late_after_minutes": 60, "poll_seconds": 30, "why": "about 116 per-field GRIB2 objects per lead on opendata.dwd.de (bz2 on the retired tree, plain on v1), no index, posted in lead order over about 50 min: f000 at + 2 h 40 min, f180 at + 3 h 29 min (29 Sep 12Z to 30 Sep 06Z)"},
       "ladders": [
         {
           "cycle_hours": [
@@ -407,6 +410,8 @@
             ],
             "leveltype": "pressure-level",
             "level_format": "%d",
+            "remote_level_type": 100,
+            "remote_levels": ["3000", "5000", "7000", "10000", "15000", "20000", "25000", "30000", "40000", "50000", "60000", "70000", "80000", "85000", "90000", "92500", "95000", "100000"],
             "levels": [
               30,
               50,
@@ -449,6 +454,8 @@
             ],
             "leveltype": "soil-level",
             "level_format": "%d",
+            "remote_level_type": 106,
+            "remote_levels": ["0.0", "0.02", "0.005", "0.06", "0.18", "0.54", "1.62", "4.86", "14.58"],
             "levels": [
               0,
               2,
@@ -467,6 +474,8 @@
             ],
             "leveltype": "soil-level",
             "level_format": "%d",
+            "remote_level_type": 106,
+            "remote_levels": ["0.0", "0.01", "0.03", "0.09", "0.27", "0.81", "2.43", "7.29"],
             "levels": [
               0,
               1,
@@ -506,32 +515,35 @@
           "primary": true,
           "leads": "all",
           "axis": "field",
-          "path": "{HH}/{field_lower}/icon_global_icosahedral_{leveltype}_{YYYYMMDDHH}_{FFF}{LEVEL_SUFFIX}_{FIELD}.grib2.bz2",
+          "path": "p/{FIELD}{RLEVEL_PATH}/r/{YYYY}-{MM}-{DD}T{HH}:00/s/PT{FFF}H00M.grib2",
+          "local": "icon_global_icosahedral_{leveltype}_{YYYYMMDDHH}_{FFF}{LEVEL_SUFFIX}_{FIELD}.grib2",
           "idx_sidecar": null,
-          "magic": "BZh"
+          "magic": "GRIB"
         },
         {
           "role": "invariant",
           "primary": true,
           "leads": "none",
           "axis": "invariant",
-          "path": "{HH}/{field_lower}/icon_global_icosahedral_time-invariant_{YYYYMMDDHH}_{FIELD}.grib2.bz2",
+          "path": "p/{FIELD}/r/{YYYY}-{MM}-{DD}T{HH}:00/s/PT000H00M.grib2",
+          "local": "icon_global_icosahedral_time-invariant_{YYYYMMDDHH}_{FIELD}.grib2",
           "idx_sidecar": null,
-          "magic": "BZh"
+          "magic": "GRIB"
         },
         {
           "role": "geometry",
           "primary": true,
           "leads": "none",
           "axis": "geometry",
-          "path": "{HH}/{field_lower}/icon_global_icosahedral_time-invariant_{YYYYMMDDHH}_{FIELD}.grib2.bz2",
+          "path": "p/{FIELD}/r/{YYYY}-{MM}-{DD}T{HH}:00/s/PT000H00M.grib2",
+          "local": "icon_global_icosahedral_time-invariant_{YYYYMMDDHH}_{FIELD}.grib2",
           "idx_sidecar": null,
-          "magic": "BZh"
+          "magic": "GRIB"
         }
       ],
       "record_subset": {
         "supported": false,
-        "why": "each object is already ONE GRIB2 message after bunzip2 -- the file IS the record, so there is nothing left to subset"
+        "why": "each object is ONE GRIB2 message -- the file IS the record, so there is nothing left to subset"
       },
       "prep": {
         "source": "icon-global",
@@ -2529,22 +2541,22 @@
     },
 
     "icon-eu": {
-      "label": "DWD ICON-EU regular lat-lon, bz2 objects",
-      "measured": "2026-08-17",
+      "label": "DWD ICON-EU 6.5 km native GDT-101 (grid 62), plain GRIB2 objects (v1 tree)",
+      "measured": "2026-11-25",
       "hosts": [
-        {"name": "dwd", "base": "https://opendata.dwd.de/weather/nwp/icon-eu/grib", "default": true, "retention_hours": 24, "why": "DWD's rolling open-data door: each of the eight cycle-hour directories holds that hour's newest run and drops it when the next day's run starts to publish, so a run stays about 24 hours; no archive stands behind it. Measured 2026-09-28 19:21 UTC: every cycle-hour directory listed one run, the 18 UTC one still the previous day's"}
+        {"name": "dwd", "base": "https://opendata.dwd.de/weather/nwp/v1/m/icon-eu", "default": true, "retention_hours": 24, "why": "DWD's v1 open-data tree (https://opendata.dwd.de/weather/nwp/v1/m/<model>/p/<PARAM>[/lvt1/<type>/lv1/<level>]/r/<run>/s/<step>.grib2), the only ICON tree after 2026-11-30 (DWD open-data notice of 2 Sep 2026, repeated 3 and 25 Nov): one plain CCSDS GRIB2 message per object, no bz2. It keeps about one day of runs and there is no archive behind it. Read 2026-11-25 from DWD's content.log and decoded objects of the 25 Nov 12Z run. The regular lat-lon ICON-EU product of the retired /weather/nwp/icon-eu/grib tree is not continued: v1 publishes the native mesh only"}
       ],
-      "host_note": "opendata.dwd.de keeps roughly a rolling day; there is no archive behind this door. Every object is bz2-wrapped and stays that way -- the acquisition codec stages them for the decoder.",
-      "coverage_note": "ICON-EU spans 23.5 W to 62.5 E, 29.5 to 70.5 N. A domain outside that window is refused at prep by the horizontal mapper, which names the offending corner and the window the source covers.",
+      "host_note": "opendata.dwd.de keeps roughly a rolling day; there is no archive behind this door. Since the 6 Oct 2026 domain enlargement ICON-EU runs on native grid 62 (768,608 cells); the v1 tree publishes that mesh only, so the normalization stage remaps it like ICON global.",
+      "coverage_note": "ICON-EU's native grid 62 covers 24.9 to 71.6 N, 25.5 W to 64.0 E at its cell centres, but no lat/lon box: the registry row's coverage window is the largest lat/lon box the published cells fill, less the 0.5-degree normalization halo, and the wizard refuses a domain outside it.",
       "cycle_hours": [0, 3, 6, 9, 12, 15, 18, 21],
       "publication_lag": [
         {"cycle_hours": [0, 6, 12, 18], "hours": 2.65, "per_lead_hours": 0.0072, "late_hours": 0.35, "measured": "2026-09-30 posting watch (each object's own time on the ladder head: directory listings and HEAD, leads HEADed as they posted): 4 cycles 29 Sep 12Z to 30 Sep 06Z: f000 at + 2 h 41 min to 2 h 45 min, f120 at + 3 h 33 min to 3 h 40 min"},
         {"cycle_hours": null, "hours": 2.62, "per_lead_hours": 0.005, "late_hours": 0.2, "measured": "2026-09-30 posting watch (each object's own time on the ladder head: directory listings and HEAD, leads HEADed as they posted): 4 cycles 29 Sep 09Z to 30 Sep 03Z: f000 at + 2 h 40 min to 2 h 44 min, f048 at + 2 h 56 min to 2 h 58 min"}
       ],
-      "posting": {"shape": "rolling", "ready_check": "objects", "late_after_minutes": 60, "poll_seconds": 30, "why": "about 125 per-field bz2 objects per lead on opendata.dwd.de, no index, posted in lead order: f000 at + 2 h 40 min, f120 at + 3 h 33 min"},
+      "posting": {"shape": "rolling", "ready_check": "objects", "late_after_minutes": 60, "poll_seconds": 30, "why": "about 125 per-field GRIB2 objects per lead on opendata.dwd.de, no index, posted in lead order: f000 at + 2 h 40 min, f120 at + 3 h 33 min; the v1 tree posted 25 Nov 12Z from + 2 h 41 min to + 3 h 36 min (content.log)"},
       "ladders": [
         {"cycle_hours": [0, 6, 12, 18], "steps": [[78, 1], [120, 3]]},
-        {"cycle_hours": null, "steps": [[30, 1], [48, 6]]}
+        {"cycle_hours": null, "steps": [[51, 1]]}
       ],
       "default_cadence": 1,
       "layout": "flat",
@@ -2552,16 +2564,25 @@
         "field": [
           {"names": ["FI", "RELHUM", "T", "U", "V"], "leveltype": "pressure-level",
            "level_format": "%d",
-           "levels": [50, 70, 100, 150, 200, 250, 300, 400, 500, 600, 700, 775, 800, 825, 850, 875, 900, 925, 950, 1000]},
+           "levels": [50, 70, 100, 150, 200, 250, 300, 400, 500, 600, 700, 775, 800, 825, 850, 875, 900, 925, 950, 1000],
+           "remote_level_type": 100,
+           "remote_levels": ["5000", "7000", "10000", "15000", "20000", "25000", "30000", "40000", "50000", "60000", "70000", "77500", "80000", "82500", "85000", "87500", "90000", "92500", "95000", "100000"]},
           {"names": ["H_SNOW", "PS", "RELHUM_2M", "T_2M", "T_G", "U_10M", "V_10M", "W_SNOW"],
            "leveltype": "single-level", "levels": null},
           {"names": ["T_SO"], "leveltype": "soil-level", "level_format": "%d",
-           "levels": [0, 2, 5, 6, 18, 54, 162, 486, 1458]},
+           "levels": [0, 2, 5, 6, 18, 54, 162, 486, 1458],
+           "remote_level_type": 106,
+           "remote_levels": ["0.0", "0.02", "0.005", "0.06", "0.18", "0.54", "1.62", "4.86", "14.58"]},
           {"names": ["W_SO"], "leveltype": "soil-level", "level_format": "%d",
-           "levels": [0, 1, 3, 9, 27, 81, 243, 729]}
+           "levels": [0, 1, 3, 9, 27, 81, 243, 729],
+           "remote_level_type": 106,
+           "remote_levels": ["0.0", "0.01", "0.03", "0.09", "0.27", "0.81", "2.43", "7.29"]}
         ],
         "invariant": [
           {"names": ["FR_LAND", "HSURF"], "leveltype": "time-invariant", "levels": null}
+        ],
+        "geometry": [
+          {"names": ["CLAT", "CLON"], "leveltype": "time-invariant", "levels": null}
         ]
       },
       "files": [
@@ -2570,23 +2591,35 @@
           "primary": true,
           "leads": "all",
           "axis": "field",
-          "path": "{HH}/{field_lower}/icon-eu_europe_regular-lat-lon_{leveltype}_{YYYYMMDDHH}_{FFF}{LEVEL_SUFFIX}_{FIELD}.grib2.bz2",
+          "path": "p/{FIELD}{RLEVEL_PATH}/r/{YYYY}-{MM}-{DD}T{HH}:00/s/PT{FFF}H00M.grib2",
+          "local": "icon-eu_europe_icosahedral_{leveltype}_{YYYYMMDDHH}_{FFF}{LEVEL_SUFFIX}_{FIELD}.grib2",
           "idx_sidecar": null,
-          "magic": "BZh"
+          "magic": "GRIB"
         },
         {
           "role": "invariant",
           "primary": true,
           "leads": "none",
           "axis": "invariant",
-          "path": "{HH}/{field_lower}/icon-eu_europe_regular-lat-lon_time-invariant_{YYYYMMDDHH}_{FIELD}.grib2.bz2",
+          "path": "p/{FIELD}/r/{YYYY}-{MM}-{DD}T{HH}:00/s/PT000H00M.grib2",
+          "local": "icon-eu_europe_icosahedral_time-invariant_{YYYYMMDDHH}_{FIELD}.grib2",
           "idx_sidecar": null,
-          "magic": "BZh"
+          "magic": "GRIB"
+        },
+        {
+          "role": "geometry",
+          "primary": true,
+          "leads": "none",
+          "axis": "geometry",
+          "path": "p/{FIELD}/r/{YYYY}-{MM}-{DD}T{HH}:00/s/PT000H00M.grib2",
+          "local": "icon-eu_europe_icosahedral_time-invariant_{YYYYMMDDHH}_{FIELD}.grib2",
+          "idx_sidecar": null,
+          "magic": "GRIB"
         }
       ],
       "record_subset": {
         "supported": false,
-        "why": "each object is already ONE GRIB2 message after bunzip2 -- the file IS the record, so there is nothing left to subset"
+        "why": "each object is ONE GRIB2 message -- the file IS the record, so there is nothing left to subset"
       },
       "prep": {
         "source": "icon-eu",
@@ -2596,18 +2629,18 @@
     },
 
     "icon-d2": {
-      "label": "DWD ICON-D2 2.2 km native GDT-101, bz2 objects",
-      "measured": "2026-09-27",
+      "label": "DWD ICON-D2 2.2 km native GDT-101, plain GRIB2 objects (v1 tree)",
+      "measured": "2026-11-25 (v1 tree: content.log inventory and decoded 25 Nov 12Z objects, byte-identical to the retired tree's after bunzip2)",
       "hosts": [
-        {"name": "dwd", "base": "https://opendata.dwd.de/weather/nwp/icon-d2/grib", "default": true, "retention_hours": 24, "why": "DWD's rolling open-data door: each of the eight cycle-hour directories holds that hour's newest run and drops it when the next day's run starts to publish, so a run stays about 24 hours; no archive stands behind it"}
+        {"name": "dwd", "base": "https://opendata.dwd.de/weather/nwp/v1/m/icon-d2", "default": true, "retention_hours": 24, "why": "DWD's v1 open-data tree (https://opendata.dwd.de/weather/nwp/v1/m/<model>/p/<PARAM>[/lvt1/<type>/lv1/<level>]/r/<run>/s/<step>.grib2), the only ICON tree after 2026-11-30 (DWD open-data notice of 2 Sep 2026, repeated 3 and 25 Nov): one plain CCSDS GRIB2 message per object, no bz2. It keeps about one day of runs and there is no archive behind it. Read 2026-11-25 from DWD's content.log and decoded objects of the 25 Nov 12Z run"}
       ],
-      "host_note": "opendata.dwd.de keeps about one day of ICON-D2 runs; there is no archive behind this door. Every object is bz2-wrapped and stays that way -- the normalization stage stages them for the remapper. Measured 2026-09-27 for all eight cycles: the first objects land 44 minutes after the start, every pressure-level, soil and time-invariant object by 1 h 13 min, every single-level object by 1 h 23 min.",
+      "host_note": "opendata.dwd.de keeps about one day of ICON-D2 runs; there is no archive behind this door. The retired /weather/nwp/icon-d2/grib tree served the same GRIB2 bytes bz2-wrapped until 2026-11-30. Measured 2026-09-27 on that tree for all eight cycles: the first objects land 44 minutes after the start, every pressure-level, soil and time-invariant object by 1 h 13 min, every single-level object by 1 h 23 min.",
       "coverage_note": "ICON-D2's native mesh covers Germany and its neighbours, and DWD masks its 13 km lateral boundary strip in every record. The registry row's coverage window (lat 44.0..57.3, lon 0.0..17.3) is the largest lat/lon box the published cells fill, less the 0.25-degree normalization halo; the wizard refuses a domain outside it.",
       "cycle_hours": [0, 3, 6, 9, 12, 15, 18, 21],
       "publication_lag": [
         {"cycle_hours": null, "hours": 0.73, "per_lead_hours": 0.0097, "late_hours": 0.1, "measured": "2026-09-30 posting watch (each object's own time on the ladder head: directory listings and HEAD, leads HEADed as they posted): 8 cycles 29 Sep 09Z to 30 Sep 06Z: f000 at + 44 min, f048 at + 1 h 12 min to 1 h 14 min"}
       ],
-      "posting": {"shape": "rolling", "ready_check": "objects", "late_after_minutes": 60, "poll_seconds": 30, "why": "about 675 per-field and per-level bz2 objects per lead on opendata.dwd.de, no index, posted in lead order at about 0.6 min per lead: f000 at + 44 min, f048 at + 1 h 12 min to 1 h 14 min (eight cycles)"},
+      "posting": {"shape": "rolling", "ready_check": "objects", "late_after_minutes": 60, "poll_seconds": 30, "why": "about 675 per-field and per-level GRIB2 objects per lead on opendata.dwd.de (bz2 on the retired tree, plain on v1), no index, posted in lead order at about 0.6 min per lead: f000 at + 44 min, f048 at + 1 h 12 min to 1 h 14 min (eight cycles)"},
       "ladders": [
         {"cycle_hours": null, "steps": [[48, 1]]}
       ],
@@ -2616,18 +2649,22 @@
       "axes": {
         "field": [
           {"names": ["p", "t", "u", "v", "qv", "qc", "qi", "qr", "qs", "qg"], "leveltype": "model-level",
-           "level_format": "%d",
+           "level_format": "%d", "remote_level_type": 150,
            "levels": [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 51, 52, 53, 54, 55, 56, 57, 58, 59, 60, 61, 62, 63, 64, 65]},
           {"names": ["h_snow", "ps", "relhum_2m", "t_2m", "t_g", "u_10m", "v_10m", "w_snow"],
            "leveltype": "single-level", "level_literal": "2d"},
           {"names": ["t_so"], "leveltype": "soil-level", "level_format": "%d",
-           "levels": [0, 2, 5, 6, 18, 54, 162, 486, 1458]},
+           "levels": [0, 2, 5, 6, 18, 54, 162, 486, 1458],
+           "remote_level_type": 106,
+           "remote_levels": ["0.0", "0.02", "0.005", "0.06", "0.18", "0.54", "1.62", "4.86", "14.58"]},
           {"names": ["w_so"], "leveltype": "soil-level", "level_format": "%d",
-           "levels": [0, 1, 3, 9, 27, 81, 243, 729]}
+           "levels": [0, 1, 3, 9, 27, 81, 243, 729],
+           "remote_level_type": 106,
+           "remote_levels": ["0.0", "0.01", "0.03", "0.09", "0.27", "0.81", "2.43", "7.29"]}
         ],
         "invariant": [
           {"names": ["fr_ice", "fr_land", "hsurf"], "leveltype": "time-invariant", "level_literal": "0"},
-          {"names": ["hhl"], "leveltype": "time-invariant", "level_format": "%d",
+          {"names": ["hhl"], "leveltype": "time-invariant", "level_format": "%d", "remote_level_type": 150,
            "levels": [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 51, 52, 53, 54, 55, 56, 57, 58, 59, 60, 61, 62, 63, 64, 65, 66]}
         ],
         "geometry": [
@@ -2640,32 +2677,35 @@
           "primary": true,
           "leads": "all",
           "axis": "field",
-          "path": "{HH}/{field_lower}/icon-d2_germany_icosahedral_{leveltype}_{YYYYMMDDHH}_{FFF}{LEVEL_SUFFIX}_{field_lower}.grib2.bz2",
+          "path": "p/{FIELD_UPPER}{RLEVEL_PATH}/r/{YYYY}-{MM}-{DD}T{HH}:00/s/PT{FFF}H00M.grib2",
+          "local": "icon-d2_germany_icosahedral_{leveltype}_{YYYYMMDDHH}_{FFF}{LEVEL_SUFFIX}_{field_lower}.grib2",
           "idx_sidecar": null,
-          "magic": "BZh"
+          "magic": "GRIB"
         },
         {
           "role": "invariant",
           "primary": true,
           "leads": "none",
           "axis": "invariant",
-          "path": "{HH}/{field_lower}/icon-d2_germany_icosahedral_time-invariant_{YYYYMMDDHH}_000{LEVEL_SUFFIX}_{field_lower}.grib2.bz2",
+          "path": "p/{FIELD_UPPER}{RLEVEL_PATH}/r/{YYYY}-{MM}-{DD}T{HH}:00/s/PT000H00M.grib2",
+          "local": "icon-d2_germany_icosahedral_time-invariant_{YYYYMMDDHH}_000{LEVEL_SUFFIX}_{field_lower}.grib2",
           "idx_sidecar": null,
-          "magic": "BZh"
+          "magic": "GRIB"
         },
         {
           "role": "geometry",
           "primary": true,
           "leads": "none",
           "axis": "geometry",
-          "path": "{HH}/{field_lower}/icon-d2_germany_icosahedral_time-invariant_{YYYYMMDDHH}_000{LEVEL_SUFFIX}_{field_lower}.grib2.bz2",
+          "path": "p/{FIELD_UPPER}{RLEVEL_PATH}/r/{YYYY}-{MM}-{DD}T{HH}:00/s/PT000H00M.grib2",
+          "local": "icon-d2_germany_icosahedral_time-invariant_{YYYYMMDDHH}_000{LEVEL_SUFFIX}_{field_lower}.grib2",
           "idx_sidecar": null,
-          "magic": "BZh"
+          "magic": "GRIB"
         }
       ],
       "record_subset": {
         "supported": false,
-        "why": "each object is already ONE GRIB2 message after bunzip2 -- the file IS the record, so there is nothing left to subset"
+        "why": "each object is ONE GRIB2 message -- the file IS the record, so there is nothing left to subset"
       },
       "prep": {
         "source": "icon-d2",

@@ -30,6 +30,24 @@ HAILCAST_KERNELS = {"wrf_39_noaa": "hailcast_columns_wrf39",
 # one its checkpoint integrated (woof.io.restart.resume_hailcast_version), so
 # one forecast never splices two stone models into HAILCAST_RUNMAX.
 GENERATION_ATTR = "_hailcast_version"
+#: The stone model's nz-level column arrays per thread
+#: (``COLUMN_WORKSPACE_ARRAYS`` in both generated headers, checked by
+#: tests/test_hail_diagnostic.py).  They live in the ``hail_column_workspace``
+#: slot, not in the kernel's per-thread local frame: the CUDA driver backs a
+#: local frame for the card's whole resident-thread capacity at the first
+#: launch, and HAILCAST's 7,392 B frame cost 1.55 GiB on an RTX 5090 (170 SMs)
+#: whether or not a single column integrated a stone.  That reservation is
+#: what moved full CONUS HRRR off one 96 GB card when HAILCAST became the
+#: default at dx <= 4 km.
+HAILCAST_WORKSPACE_ARRAYS = 7
+#: Threads one HAILCAST launch runs, each walking every
+#: ``HAILCAST_WORKSPACE_THREADS``-th column with its own workspace slice.
+#: Only columns whose updraft lasted 15 minutes integrate a stone, so a
+#: fixed grid sized well past any card's resident HAILCAST threads keeps
+#: the kernel's throughput and bounds the workspace (7 x nz x 32,768
+#: floats: 43.75 MiB at 50 levels) independently of the domain.
+HAILCAST_WORKSPACE_THREADS = 32768
+HAILCAST_BLOCK = 32
 
 
 def generation(state, cfg):
@@ -82,8 +100,40 @@ def tempo_feeds_gsd_hail(cfg):
     return bool(cfg.gsd_diagnostics) and int(cfg.mp_physics or 0) == 900
 
 def enabled(cfg):
-    return bool(cfg.gsd_diagnostics) or cfg.hailcast_opt == 1 or (cfg.hailcast_opt == -1 and
+    return bool(cfg.gsd_diagnostics) or integrates(cfg)
+
+def integrates(cfg):
+    """Whether this domain integrates HAILCAST's stone model."""
+    return cfg.hailcast_opt == 1 or (cfg.hailcast_opt == -1 and
             cfg.dx <= 4000 and cfg.dy <= 4000 and cfg.mp_physics != 0)
+
+def hailcast_threads(ncol):
+    """Threads (and workspace slices) one HAILCAST launch runs over ``ncol`` columns."""
+    blocks = -(-int(ncol) // HAILCAST_BLOCK)
+    return min(HAILCAST_WORKSPACE_THREADS, blocks * HAILCAST_BLOCK)
+
+def workspace_shape(nz, ncol):
+    return (HAILCAST_WORKSPACE_ARRAYS, int(nz), hailcast_threads(ncol))
+
+def launch_hailcast(version, profiles, ht, dur, outputs, nx, ny, nz, workspace):
+    """One launch of a generation's stone model over every column.
+
+    ``profiles`` are the eleven (nz, ny, nx) inputs in kernel order, ``outputs``
+    the nine planes (five embryos, max, mean, sd, run max), ``workspace`` a
+    float32 array of :func:`workspace_shape` (or larger, C-contiguous).
+    """
+    shape = workspace_shape(nz, int(nx) * int(ny))
+    if (workspace.size < int(np.prod(shape)) or workspace.dtype != np.float32
+            or not workspace.flags.c_contiguous):
+        raise ValueError(f"HAILCAST workspace must hold C-contiguous float32 {shape}, "
+                         f"got {workspace.dtype} {workspace.shape}: a short workspace "
+                         "would let threads write past their column slices")
+    from woof.core.kernels import get_kernel
+    threads = shape[2]
+    get_kernel("hail", HAILCAST_KERNELS[version])(
+        (threads // HAILCAST_BLOCK,), (HAILCAST_BLOCK,),
+        (*profiles, ht, dur, *outputs,
+         np.int32(nx), np.int32(ny), np.int32(nz), workspace))
 
 def scratch_shapes(cfg):
     """Exact persistent and rebuilt diagnostic allocations for memory planning."""
@@ -97,14 +147,14 @@ def scratch_shapes(cfg):
     shapes.update({slot: mass for slot in (
         "hail_zero", "hail_temperature", "hail_height", "hail_density")})
     shapes.update(hail_new_mask=plane, hail_new_duration=plane)
+    if integrates(cfg):
+        shapes["hail_column_workspace"] = workspace_shape(cfg.nz, cfg.ny * cfg.nx)
     return shapes
 
 
 def initialize(state, cfg):
     if not enabled(cfg):
         return
-    if cfg.nz > 256:
-        raise ValueError("HAILCAST column storage supports at most 256 mass levels")
     for slot, shape in scratch_shapes(cfg).items():
         state.scratch(shape, slot)
 
@@ -116,34 +166,34 @@ def update(state, cfg):
     shape=(nz,ny,nx); plane=(ny,nx)
     i32=np.int32; f32=np.float32
     grid=((nx*ny+127)//128,);block=(128,)
-    def scratch(slot, shape=plane):
-        return state.scratch(shape,slot)
-    zero=scratch("hail_zero",shape)
+    # Every slot is a literal at its call so the scratch completeness gate
+    # (tests/test_preflight.py) checks each against the registry.
+    zero=state.scratch(shape,"hail_zero")
     def species(name):
         value=getattr(state,name,None)
         return zero if value is None else value
-    t=scratch("hail_temperature",shape)
-    z=scratch("hail_height",shape)
-    rho=scratch("hail_density",shape)
-    mask=scratch("hail_new_mask")
+    t=state.scratch(shape,"hail_temperature")
+    z=state.scratch(shape,"hail_height")
+    rho=state.scratch(shape,"hail_density")
+    mask=state.scratch(plane,"hail_new_mask")
     get_kernel("hail","hail_prepare")(grid,block,
         (state.total_theta(),state.p,state.alt,species("qv"),
          state.phb,state.php,state.w,t,z,rho,mask,
          i32(nx),i32(ny),i32(nz),i32(state.phb.ndim==1)))
-    dur=scratch("hail_new_duration")
+    dur=state.scratch(plane,"hail_new_duration")
     get_kernel("hail","hail_duration")(grid,block,
-        (mask,scratch("hailcast_wup_mask"),scratch("hailcast_wdur"),dur,
+        (mask,state.scratch(plane,"hailcast_wup_mask"),state.scratch(plane,"hailcast_wdur"),dur,
          i32(nx),i32(ny),f32(cfg.dt),i32(not (cfg.open_x or cfg.specified or cfg.nested)),i32(not (cfg.open_y or cfg.specified or cfg.nested))))
-    scratch("hailcast_wup_mask")[...] = mask
-    scratch("hailcast_wdur")[...] = dur
+    state.scratch(plane,"hailcast_wup_mask")[...] = mask
+    state.scratch(plane,"hailcast_wdur")[...] = dur
     row=psd_parameters(cfg)
     if row is not None and not cfg.gsd_diagnostics and not getattr(state, "_native_nwp_prepared", False):
         ng=row.get("number_g", "ng");nh=row.get("number_h", "nh")
         vg="qvolg";vh="qvolh"
         get_kernel("hail","hail_psd")(grid,block,
             (rho,species("qg"),species(ng),species(vg),species("qh"),
-             species(nh),species(vh),scratch("hail_maxk1"),scratch("hail_max2d"),
-             scratch("hail_maxk1_run"),scratch("hail_max2d_run"),
+             species(nh),species(vh),state.scratch(plane,"hail_maxk1"),state.scratch(plane,"hail_max2d"),
+             state.scratch(plane,"hail_maxk1_run"),state.scratch(plane,"hail_max2d_run"),
              i32(nx),i32(ny),i32(nz),i32(getattr(state,ng,None) is not None),
              i32(getattr(state,vg,None) is not None),i32(getattr(state,nh,None) is not None),
              i32(getattr(state,vh,None) is not None),i32(row.get("thompson",False)),
@@ -153,15 +203,16 @@ def update(state, cfg):
     # WRF haildt is seconds. Cadence uses the clock, no GPU-host scalar copy.
     interval=cfg.haildt
     start=state.elapsed_seconds;end=start+cfg.dt
-    if ((cfg.hailcast_opt == 1 or (cfg.hailcast_opt == -1 and
-            cfg.dx <= 4000 and cfg.dy <= 4000 and cfg.mp_physics != 0)) and
-            (interval<=0 or start==0 or int(end/interval)>int(start/interval))):
-        get_kernel("hail",HAILCAST_KERNELS[generation(state,cfg)])(((nx*ny+31)//32,),(32,),
+    if integrates(cfg) and (interval<=0 or start==0 or int(end/interval)>int(start/interval)):
+        launch_hailcast(generation(state,cfg),
             (t,z,state.p,rho,species("qv"),species("qi"),species("qc"),
-             species("qr"),species("qs"),species("qg"),state.w,state.ht,dur,
-             *(scratch(slot) for slot in EMBRYOS),scratch("hailcast_diam_max"),
-             scratch("hailcast_diam_mean"),scratch("hailcast_diam_std"),
-             scratch("hailcast_runmax"),i32(nx),i32(ny),i32(nz)))
+             species("qr"),species("qs"),species("qg"),state.w),state.ht,dur,
+            (state.scratch(plane,"hailcast_dhail1"),state.scratch(plane,"hailcast_dhail2"),
+             state.scratch(plane,"hailcast_dhail3"),state.scratch(plane,"hailcast_dhail4"),
+             state.scratch(plane,"hailcast_dhail5"),state.scratch(plane,"hailcast_diam_max"),
+             state.scratch(plane,"hailcast_diam_mean"),state.scratch(plane,"hailcast_diam_std"),
+             state.scratch(plane,"hailcast_runmax")),nx,ny,nz,
+            state.scratch(workspace_shape(nz,nx*ny),"hail_column_workspace"))
 def reset_window(state):
     from woof.core.uh_diag import _zero_domain_slot
     existing = getattr(state, "existing_scratch", None)

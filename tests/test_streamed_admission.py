@@ -618,13 +618,24 @@ def test_check_on_a_config_that_does_not_stream_is_byte_identical(
     # 86,139,900 B with the 1.13 pool margin (16,287,726,673 before; the port
     # as first landed priced 289,867,600 B with its 3D pressure, base
     # geopotential and zero copies).
-    assert payload["peak_envelope_bytes"] == 16373866573
-    assert payload["observed_peak_envelope_bytes"] == 16373866573
+    # 939ab982e6 (3.0.8 sweep): the five eclipse planes are priced only when
+    # the run window meets a table eclipse; this case's does not, so
+    # 5 x 550 x 550 x 4 = 6,050,000 B leave the subtotal, 6,836,500 B with
+    # the 1.13 pool margin (16,373,866,573 before).
+    # fix/308-memory-leftovers: HAILCAST's seven level arrays moved from its
+    # 7,392 B per-thread frame into one (7, 49, 32,768) FP32 workspace slot,
+    # so Morrison's 5,120 B is again the widest frame (-593,264,640 B of
+    # reservation) and the workspace is 44,957,696 B, 50,802,197 B with the
+    # 1.13 pool margin (16,367,030,073 before).
+    assert payload["peak_envelope_bytes"] == 15824567630
+    assert payload["observed_peak_envelope_bytes"] == 15824567630
     # HN1's four Morrison number tables (above) move the estimate by the
     # same 19,490,240 B (12,387,917,783 before).
     # paper/conus-suite-exact (2.9.11): msfv_inv moves it by the same 1,369,786 B.
     # The NWP diagnostics (above) move it by the same 86,139,900 B.
-    assert payload["alloc_estimate_bytes"] == 12494917709
+    # The eclipse planes (above) move it by the same -6,836,500 B.
+    # HAILCAST's workspace (above) moves it by the same 50,802,197 B.
+    assert payload["alloc_estimate_bytes"] == 12538883406
     # The reserve's 0.03 retention term follows the estimate: A163 moved
     # it by 0.03 x -212,355,128 = -6,370,653 B.
     # The density addition raises its retention reserve by 2,009,931 B, and
@@ -643,7 +654,12 @@ def test_check_on_a_config_that_does_not_stream_is_byte_identical(
     # = 41,094 B (4,251,171,105 before).
     # The NWP diagnostics raise it by 0.03 x 86,139,900 = 2,584,197 B
     # (4,251,212,199 before).
-    assert payload["reserve_bytes"] == 4253796396
+    # The eclipse planes leaving the estimate lower it by 0.03 x 6,836,500 =
+    # 205,095 B (4,253,796,396 before).
+    # HAILCAST's frame leaving the stack lowers it by 593,264,640 B and its
+    # workspace raises it by 0.03 x 50,802,197 = 1,524,066 B (4,253,591,301
+    # before).
+    assert payload["reserve_bytes"] == 3661850727
     assert payload["budget_bytes"] == _FITS_STREAMED_GIB * GIB
     assert payload["gates"]["alloc_estimate_le_wddm_budget"] is False
     assert rc == 1
@@ -679,9 +695,10 @@ def test_check_on_a_config_that_does_not_stream_is_byte_identical(
             == radiation_modules)
     assert radiation_modules <= set(frames)
     assert frames["rrtmgp_rte"] == 3600
-    # cap-hail (97e9a3ca061): the automatic HAILCAST frame is the widest.
-    assert frames["hail"] == max(frames.values()) == 7392
-    assert frames["morrison"] == 5120
+    # cap-hail (97e9a3ca061) made the automatic HAILCAST frame the widest
+    # (7,392 B) until its column arrays left the stack (fix/308-memory-leftovers).
+    assert frames["hail"] == 112
+    assert frames["morrison"] == max(frames.values()) == 5120
     with monkeypatch.context() as old_accounting:
         # Remove only the newly reachable module accounting, preserving all
         # physics selectors, arrays, workspace prices and admission logic.
@@ -690,7 +707,7 @@ def test_check_on_a_config_that_does_not_stream_is_byte_identical(
         old_frames = preflight.kernel_local_frame_bytes(exp)
         assert old_frames == {name: size for name, size in frames.items()
                               if name not in radiation_modules}
-        assert old_frames["hail"] == max(old_frames.values()) == 7392
+        assert old_frames["morrison"] == max(old_frames.values()) == 5120
         old_estimate = preflight.estimate_experiment(
             exp, vram_gib=None, boundary_species=species)
         old_rc, old_payload = _check(capsys, config, "--budget-gib",
@@ -701,10 +718,10 @@ def test_check_on_a_config_that_does_not_stream_is_byte_identical(
     # change nothing this configuration is charged. The density allocation
     # and its unchanged pool and retention margins remain present in both,
     # as does the priced CLDFRA buffer, and the strict-rim health table.
-    assert old_payload["peak_envelope_bytes"] == 16373866573
-    assert old_payload["observed_peak_envelope_bytes"] == 16373866573
-    assert old_payload["alloc_estimate_bytes"] == 12494917709
-    assert old_payload["reserve_bytes"] == 4253796396
+    assert old_payload["peak_envelope_bytes"] == 15824567630
+    assert old_payload["observed_peak_envelope_bytes"] == 15824567630
+    assert old_payload["alloc_estimate_bytes"] == 12538883406
+    assert old_payload["reserve_bytes"] == 3661850727
     assert old_rc == rc == 1
     assert old_estimate == estimate
     for key in ("peak_envelope_bytes", "observed_peak_envelope_bytes",

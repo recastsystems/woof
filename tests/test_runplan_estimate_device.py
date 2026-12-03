@@ -98,7 +98,7 @@ def test_unmeasured_device_keeps_conservative_workspace_without_cuda(
     assert result["peak_envelope_bytes"] > 0
 
 
-def test_native_plan_prices_declared_fetch_cadence(tmp_path, observed_device):
+def test_native_plan_prices_declared_fetch_cadence(tmp_path, monkeypatch, observed_device):
     path = _case(tmp_path)
     raw = tomllib.loads(path.read_text())
     raw.pop("case_data")
@@ -115,10 +115,21 @@ def test_native_plan_prices_declared_fetch_cadence(tmp_path, observed_device):
     plan = _plan(tmp_path, path, route="prepared")
     _, exp, _ = runplan.resolve_plan(plan, require_inputs=False)
     profile, _ = observed_device
+    # The chained run holds one forcing slot on the card, as `woof check`
+    # and the `woof go` gate price it (d98827dd1d); the cadence is stated.
+    chained = preflight.estimate_experiment(
+        exp, forcing_interval_seconds=3600, forcing_intervals=1,
+        profile=profile, vram_gib=10)
+    result = runplan.estimate_plan(plan)["vram"]
+    assert result["forcing_interval_seconds"] == 3600
+    assert result["retained_forcing_intervals"] == 1
+    assert result["peak_envelope_bytes"] == chained.peak_envelope_bytes
+    # Holding the whole schedule (WOOF_CHAINED_PREP=0, a sealed restore),
+    # the declared cadence is what prices the plan.
+    monkeypatch.setenv("WOOF_CHAINED_PREP", "0")
     expected = preflight.estimate_experiment(
         exp, forcing_interval_seconds=3600, profile=profile, vram_gib=10)
     result = runplan.estimate_plan(plan)["vram"]
-    assert result["forcing_interval_seconds"] == 3600
     assert result["retained_forcing_intervals"] is None
     assert result["peak_envelope_bytes"] == expected.peak_envelope_bytes
 

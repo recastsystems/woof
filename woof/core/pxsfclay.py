@@ -28,7 +28,9 @@ import numpy as np
 from woof.core.physics_inventory import (PX_SFCLAY_INPUTS, PX_SFCLAY_SEA,
                                           PX_SFCLAY_STATE)
 
-MODULE_OPTIONS = ("-std=c++17",)
+# The default compile (woof.core.kernels.module_options): no FTZ, so NVVM
+# keeps IEEE division (A146, the port IEEE-division route).
+MODULE_OPTIONS = ("-std=c++17", "--ftz=false")
 MODULE_KEY = "woof.core.pxsfclay:pxsfclay"
 ASSET_BYTES = 1486
 ASSET_SHA256 = "98383ff4ad9f694dde50b98482778d3abfe9eec155f8061253a4730f49f015fc"

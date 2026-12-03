@@ -1,5 +1,5 @@
 //! PNG export of stored frames and composites, through the ported
-//! production palettes: the quick-look path for validation and loops (the
+//! production palettes — the quick-look path for validation and loops (the
 //! egui viewer texture path consumes the same anchor tables).
 
 use std::error::Error;

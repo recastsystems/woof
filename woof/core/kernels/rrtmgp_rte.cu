@@ -1,3 +1,14 @@
+#ifdef GPUWM_AD_MODE
+struct RteFloat4 { ad_t x, y, z, w; };
+struct RteFloat2 { ad_t x, y; };
+#define RTE_FLOAT4 RteFloat4
+#define RTE_FLOAT2 RteFloat2
+#define RTE_MAKE_FLOAT4(a, b, c, d) RteFloat4{(a), (b), (c), (d)}
+#else
+#define RTE_FLOAT4 float4
+#define RTE_FLOAT2 float2
+#define RTE_MAKE_FLOAT4 make_float4
+#endif
 // RTE longwave no-scattering and shortwave PIFM two-stream solvers.
 // One CUDA thread integrates ONE g-point of one column, over a tile of
 // `gpt_tile` g-points at a time; the fold (in-block, or the companion
@@ -155,10 +166,12 @@ extern "C" __global__ void rrtmgp_lw_noscat(
   float src_up[RRTMGP_MAX_LAYERS];
   const int base = gl * nlev;
   // Each packed column owns a separate buffer on the folding path.
+#ifndef GPUWM_AD_MODE
   extern __shared__ float s_fold[];
   int fold_count = 0;
   float* fold_group = s_fold + (threadIdx.x / gpt_tile)
       * (RTE_FOLD_ROWS * (gpt_tile + 1) + RTE_FOLD_ROWS * 2);
+#endif
 
   // PLANCK, DERIVED HERE: compute_Planck_source evaluated layer by layer
   // through the same device words as the standalone rrtmgp_planck_sources
@@ -186,11 +199,14 @@ extern "C" __global__ void rrtmgp_lw_noscat(
   // Incident flux converted to intensity: incident_flux / (pi * weight),
   // an IEEE quotient (a constant divisor is spelled __fdiv_rn, A146).
   float dnv = __fdiv_rn(incident_flux[col * ngpt + gpt], pi_weight);
+  #ifndef GPUWM_AD_MODE
   if (warp_fold) {
     rte_fold_emit(part_dn, col, nlev, top, dnv, gl, gpt_tile, gpt0,
                   fold_group, fold_count, RTE_FOLD_ROWS, pi_weight,
                   last_tile);
-  } else {
+  } else
+#endif
+  {
     part_dn[(base + top) * ncol + col] = dnv;
   }
   for (int j = 0; j < nlay; ++j) {
@@ -243,11 +259,14 @@ extern "C" __global__ void rrtmgp_lw_noscat(
     }
     dnv = tr * dnv + (top_at_1 ? inc : dec);
     const int dlev = top_at_1 ? lay + 1 : lay;
-    if (warp_fold) {
-      rte_fold_emit(part_dn, col, nlev, dlev, dnv, gl, gpt_tile, gpt0,
+    #ifndef GPUWM_AD_MODE
+  if (warp_fold) {
+    rte_fold_emit(part_dn, col, nlev, dlev, dnv, gl, gpt_tile, gpt0,
                     fold_group, fold_count, RTE_FOLD_ROWS, pi_weight,
                     last_tile, dlev == sfc);
-    } else {
+    } else
+#endif
+    {
       part_dn[(base + dlev) * ncol + col] = dnv;
     }
   }
@@ -265,22 +284,28 @@ extern "C" __global__ void rrtmgp_lw_noscat(
   }
   const float sfc_albedo = 1.0f - sfc_emis[sg];
   float upv = dnv * sfc_albedo + sfc_emis[sg] * sfc_src;
+  #ifndef GPUWM_AD_MODE
   if (warp_fold) {
     rte_fold_emit(part_up, col, nlev, sfc, upv, gl, gpt_tile, gpt0,
                   fold_group, fold_count, RTE_FOLD_ROWS, pi_weight,
                   last_tile);
-  } else {
+  } else
+#endif
+  {
     part_up[(base + sfc) * ncol + col] = upv;
   }
   for (int j = 0; j < nlay; ++j) {
     const int lay = top_at_1 ? nlay - 1 - j : j;
     upv = trans[lay] * upv + src_up[lay];
     const int ulev = top_at_1 ? lay : lay + 1;
-    if (warp_fold) {
-      rte_fold_emit(part_up, col, nlev, ulev, upv, gl, gpt_tile, gpt0,
+    #ifndef GPUWM_AD_MODE
+  if (warp_fold) {
+    rte_fold_emit(part_up, col, nlev, ulev, upv, gl, gpt_tile, gpt0,
                     fold_group, fold_count, RTE_FOLD_ROWS, pi_weight,
                     last_tile, ulev == top);
-    } else {
+    } else
+#endif
+    {
       part_up[(base + ulev) * ncol + col] = upv;
     }
   }
@@ -300,8 +325,8 @@ extern "C" __global__ void rrtmgp_lw_flux_reduce(
   const int col = tid - lev * ncol;
   const float pi_weight = 3.14159265358979323846f * 1.0f;
   const int o = col * nlev + lev;
-  float su = gpt0 == 0 ? 0.0f : flux_up[o];
-  float sd = gpt0 == 0 ? 0.0f : flux_dn[o];
+  float su = gpt0 == 0 ? (float)0.0f : (float)flux_up[o];
+  float sd = gpt0 == 0 ? (float)0.0f : (float)flux_dn[o];
   for (int g = 0; g < ntile; ++g) {
     const int q = (g * nlev + lev) * ncol + col;
     su = su + part_up[q];
@@ -349,16 +374,18 @@ extern "C" __global__ void rrtmgp_sw_2stream(
   // Up, dn and dir rows per level: flush every five levels, so a level's
   // dn row and its paired dir row are always folded together.
   const int flush_rows = 15;
-  float4 optics[RRTMGP_MAX_LAYERS];
+  RTE_FLOAT4 optics[RRTMGP_MAX_LAYERS];
   float direct[RRTMGP_MAX_LAYERS + 1];
-  float2 adding[RRTMGP_MAX_LAYERS + 1];  // x: albedo, y: source
+  RTE_FLOAT2 adding[RRTMGP_MAX_LAYERS + 1];  // x: albedo, y: source
 
   const int spec = col * ngpt + gpt;
   const int base = gl * nlev;
+#ifndef GPUWM_AD_MODE
   extern __shared__ float s_fold[];
   int fold_count = 0;
   float* fold_group = s_fold + (threadIdx.x / gpt_tile)
       * (RTE_FOLD_ROWS * (gpt_tile + 1) + RTE_FOLD_ROWS * 2);
+#endif
   direct[top] = inc_flux[spec] * mu0[col * nlay + top_lay];
   for (int j = 0; j < nlay; ++j) {
     const int lay = top_at_1 ? j : nlay - j - 1;
@@ -428,12 +455,13 @@ extern "C" __global__ void rrtmgp_sw_2stream(
     direct[ilev_out] = tnoscat * direct[ilev_in];
     if (mu0[col * nlay + lay] <= 0.0f)
       src_up_value = src_dn_value = 0.0f;
-    optics[lay] = make_float4(rdif_value, tdif_value,
+    optics[lay] = RTE_MAKE_FLOAT4(rdif_value, tdif_value,
                               src_dn_value, src_up_value);
   }
   const float source_sfc = mu0[col * nlay + sfc_lay] > 0.0f
       ? direct[sfc] * sfc_alb_dir[spec] : 0.0f;
 
+#ifndef GPUWM_AD_MODE
 #define SW_EMIT(LEV, LAST)                                                  \
   if (warp_fold) {                                                          \
     rte_fold_emit(part_up, col, nlev, (LEV), upv, gl, gpt_tile, gpt0,       \
@@ -449,13 +477,19 @@ extern "C" __global__ void rrtmgp_sw_2stream(
     part_dn[(base + (LEV)) * ncol + col] = dnv;                             \
     part_dir[(base + (LEV)) * ncol + col] = direct[(LEV)];                  \
   }
+#else
+#define SW_EMIT(LEV, LAST)                                                  \
+  part_up[(base + (LEV)) * ncol + col] = upv;                               \
+  part_dn[(base + (LEV)) * ncol + col] = dnv;                               \
+  part_dir[(base + (LEV)) * ncol + col] = direct[(LEV)];
+#endif
 
   float dnv, upv;
   if (top_at_1) {
     adding[nlay].x = sfc_alb_dif[spec];
     adding[nlay].y = source_sfc;
     for (int lev = nlay - 1; lev >= 0; --lev) {
-      const float4 coeff = optics[lev];
+      const auto coeff = optics[lev];
       const float dn_ = 1.0f / (1.0f - coeff.x * adding[lev + 1].x);
       adding[lev].x = coeff.x + coeff.y * coeff.y
           * adding[lev + 1].x * dn_;
@@ -467,7 +501,7 @@ extern "C" __global__ void rrtmgp_sw_2stream(
     SW_EMIT(0, false)
     for (int lev = 1; lev < nlev; ++lev) {
       const int lay = lev - 1;
-      const float4 coeff = optics[lay];
+      const auto coeff = optics[lay];
       const float dn_ = 1.0f / (1.0f - coeff.x * adding[lev].x);
       dnv = (coeff.y * dnv + coeff.x * adding[lev].y + coeff.z) * dn_;
       upv = dnv * adding[lev].x + adding[lev].y;
@@ -477,7 +511,7 @@ extern "C" __global__ void rrtmgp_sw_2stream(
     adding[0].x = sfc_alb_dif[spec];
     adding[0].y = source_sfc;
     for (int lev = 0; lev < nlay; ++lev) {
-      const float4 coeff = optics[lev];
+      const auto coeff = optics[lev];
       const float dn_ = 1.0f / (1.0f - coeff.x * adding[lev].x);
       adding[lev + 1].x = coeff.x + coeff.y * coeff.y * adding[lev].x * dn_;
       adding[lev + 1].y = coeff.w + coeff.y * dn_
@@ -487,7 +521,7 @@ extern "C" __global__ void rrtmgp_sw_2stream(
     upv = dnv * adding[nlay].x + adding[nlay].y;
     SW_EMIT(nlay, false)
     for (int lev = nlay - 1; lev >= 0; --lev) {
-      const float4 coeff = optics[lev];
+      const auto coeff = optics[lev];
       const float dn_ = 1.0f / (1.0f - coeff.x * adding[lev].x);
       dnv = (coeff.y * dnv + coeff.x * adding[lev].y + coeff.z) * dn_;
       upv = dnv * adding[lev].x + adding[lev].y;
@@ -508,9 +542,9 @@ extern "C" __global__ void rrtmgp_sw_flux_reduce(
   const int lev = tid / ncol;
   const int col = tid - lev * ncol;
   const int o = col * nlev + lev;
-  float su = gpt0 == 0 ? 0.0f : flux_up[o];
-  float sd = gpt0 == 0 ? 0.0f : flux_dn[o];
-  float sr = gpt0 == 0 ? 0.0f : flux_dir[o];
+  float su = gpt0 == 0 ? (float)0.0f : (float)flux_up[o];
+  float sd = gpt0 == 0 ? (float)0.0f : (float)flux_dn[o];
+  float sr = gpt0 == 0 ? (float)0.0f : (float)flux_dir[o];
   for (int g = 0; g < ntile; ++g) {
     const int q = (g * nlev + lev) * ncol + col;
     su = su + part_up[q];

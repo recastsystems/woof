@@ -487,7 +487,7 @@ pub fn decode_loaded_execution_plan(
 /// Materialize the plan: fetch each unique fetch key once, then decode
 /// surface and pressure bundles. Other bundle types (e.g. NativeAnalysis
 /// at extra forecast hours used by windowed) are surfaced as raw bytes
-/// only: kernels that need them call into `fetched_for` to access the
+/// only — kernels that need them call into `fetched_for` to access the
 /// `FetchedModelFile`.
 ///
 /// The fetch phase runs in parallel across distinct fetch keys, except
@@ -499,7 +499,7 @@ pub fn decode_loaded_execution_plan(
 /// decode on one `BundleFetchKey` / `CanonicalBundleId` is recorded in
 /// `LoadedBundleSet::fetch_failures` / `bundle_failures` and the rest
 /// of the plan still runs. Lane code inspects the returned set and
-/// decides per product whether a missing bundle is fatal: critical on
+/// decides per product whether a missing bundle is fatal — critical on
 /// the windowed lane, where a single 404 on one contributing hour
 /// shouldn't nuke a 24-hour QPF sum when the other 23 hours are fine.
 /// This function only returns `Err` for genuinely unrecoverable

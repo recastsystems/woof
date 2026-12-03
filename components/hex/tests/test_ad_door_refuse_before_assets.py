@@ -63,6 +63,13 @@ def mesh120(monkeypatch, tmp_path):
 
 def test_the_shipped_pins_say_what_they_hold():
     holds = assets.pinned_holds()
+    # another card family's files sit under that family's own prefix and are exactly what its table pack maps to
+    table = d.load_table()
+    for arch, pack in (table.get("arch_packs") or {}).items():
+        family = {h for h in holds if h.startswith(arch + "/")}
+        assert family and family <= set(pack["paths"].values()), arch
+        assert all(any(t.startswith(h) for h in family) for t in pack["paths"].values()), arch
+        holds = {h: v for h, v in holds.items() if h not in family} if isinstance(holds, dict) else             [h for h in holds if h not in family]
     assert set(holds) == {"meshes/x1.40962.grid.nc", "meshes/x1.40962.ugwp_oro_data.nc", "plans/hrrrv5-x1.40962-20230331T12-e4/",
                           "latest/", "rows/hrrrv5-any/", "meshes/q3.96.38278.n40.60w91.30.grid.nc", "meshes/q3.96.38278.n40.60w91.30.ugwp_oro_data.nc",
                           "plans/hrrrv5-q3.96.38278.n40.60w91.30-20230331T18-e240/", "cases/q3.96.38278.n40.60w91.30-20230331T18/",
@@ -70,6 +77,9 @@ def test_the_shipped_pins_say_what_they_hold():
                           # the storm row's optional drag image (its notice and licence beside it) and its next kernel set
                           "latest/aux/ugwp.dad.sm_120.cubin", "latest/aux/ugwp.dad.sm_120.NOTICE.txt",
                           "latest/aux/LICENSE-UGWP-Apache-2.0.txt", "latest/kset/storm-bs5-lean2-astra2-dyn6/",
+                          # 0.7.0: the taped TEMPO image with the boundary-layer subgrid radii, notice and licence beside it
+                          "latest/aux/split2-f08.cubin", "latest/aux/split2-f08.NOTICE.txt",
+                          "latest/aux/split2-f08.LICENSE-Apache-2.0.txt",
                           # 0.6.0: the default route's 3 km set with three double-arithmetic dynamics images
                           "latest/kset/storm-bs5-lean2-astra2-dynE5-sp74-ddr/",
                           # the five images of the storm row's tape-free boundary layer (the closure-live form,

@@ -64,9 +64,42 @@ def test_engine_setting_and_explicit_width(monkeypatch):
 
 def test_other_radiation_schemes_are_untouched(monkeypatch):
     monkeypatch.delenv("WOOF_HEX_RADIATION_CHUNK", raising=False)
-    other = type("RRTMGPRadiation", (), {"column_chunk": None})()
+    other = type("GsfcSwRadiation", (), {"column_chunk": None})()
     receipt = rc.widen_radiation_chunk(_Seam(other), cp=None)
     assert other.column_chunk is None and receipt["applied"] is False
+
+
+def _rrtmgp(chunk=3125):
+    return type("RRTMGPRadiation", (), {"column_chunk": chunk, "chunk_workspace": None,
+                                        "longwave": True, "shortwave": True})()
+
+
+def test_rrtmgp_engine_setting_keeps_the_engine_width(monkeypatch):
+    monkeypatch.setenv("WOOF_HEX_RRTMGP_CHUNK", "engine")
+    adapter = _rrtmgp()
+    receipt = rc.widen_radiation_chunk(_Seam(adapter), cp=None)
+    assert adapter.column_chunk == 3125 and receipt["applied"] is False
+
+
+def test_rrtmgp_forced_width_stays_under_the_32_bit_index_ceiling(monkeypatch):
+    monkeypatch.setenv("WOOF_HEX_RRTMGP_CHUNK", "1000000")
+    adapter = _rrtmgp()
+    receipt = rc.widen_radiation_chunk(_Seam(adapter), cp=None)
+    assert receipt["applied"] is True and adapter.column_chunk == receipt["width"]
+    from woof.core.rrtmgp import RRTMGP_INDEX_LIMIT, rrtmgp_above_model_layer_counts
+    nlay = 55 + max(rrtmgp_above_model_layer_counts(3000.0))
+    assert adapter.column_chunk % rc.QUANTUM == 0
+    assert adapter.column_chunk * (nlay + 1) * 256 < RRTMGP_INDEX_LIMIT
+
+
+def test_rrtmgp_small_card_keeps_the_engine_width(monkeypatch):
+    from types import SimpleNamespace
+    monkeypatch.delenv("WOOF_HEX_RRTMGP_CHUNK", raising=False)
+    monkeypatch.delenv("CARD_QUEUE_MODE", raising=False)
+    cp = SimpleNamespace(cuda=SimpleNamespace(Device=lambda: SimpleNamespace(mem_info=(0, 32 * GIB))))
+    adapter = _rrtmgp()
+    receipt = rc.widen_radiation_chunk(_Seam(adapter), cp=cp)
+    assert adapter.column_chunk == 3125 and receipt["applied"] is False
 
 
 @pytest.mark.parametrize("mode,budget,expected", [

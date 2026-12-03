@@ -754,6 +754,52 @@ end program
     assert all(p.name.endswith('.n0000000001.bin') for p in child)
 
 
+def _observe(command, *, timeout=60):
+    """Run the ptrace observer; on a timeout, fail with the kernel's view of the observer and its tracee.
+
+    THE BREAKAGE (public CI, 8 of 24 tier-1 legs from 0.6.0 to 0.6.2, always the first observer call, never in
+    1,300 runs on two other hosts and an Ubuntu 24.04 emulation of the job): the call was killed at its 10 s
+    limit with nothing said about where it stood.  The limit is a hang guard, not a speed check (a run takes
+    about 10 ms), and a hang now names each process's state, wait channel and current system call."""
+    process = subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+    try:
+        stdout, stderr = process.communicate(timeout=timeout)
+    except subprocess.TimeoutExpired:
+        seen = []
+        pids = [process.pid]
+        try:
+            pids += [int(child) for child in
+                     Path(f"/proc/{process.pid}/task/{process.pid}/children").read_text().split()]
+        except OSError:
+            pass
+        for pid in pids:
+            row = [f"pid {pid}"]
+            for name in ("wchan", "syscall"):
+                try:
+                    row.append(f"{name}={Path(f'/proc/{pid}/{name}').read_text().strip()}")
+                except OSError as error:
+                    row.append(f"{name}=({error.strerror})")
+            try:
+                status = Path(f"/proc/{pid}/status").read_text().splitlines()
+                row += [line for line in status if line.split(":")[0] in ("State", "TracerPid", "SigPnd",
+                                                                           "ShdPnd", "SigBlk")]
+            except OSError:
+                pass
+            seen.append(" ".join(row))
+        process.kill()
+        stdout, stderr = process.communicate()
+        raise AssertionError(f"{command[0]} did not finish in {timeout} s; {'; '.join(seen)}; "
+                             f"stderr {stderr[-400:]!r}")
+    return subprocess.CompletedProcess(command, process.returncode, stdout, stderr)
+
+
+def test_a_hung_observer_is_named_with_its_kernel_state():
+    if not Path("/proc/self/wchan").exists():
+        pytest.skip("no /proc on this platform")
+    with pytest.raises(AssertionError, match=r"did not finish in 0.5 s; pid \d+ wchan=.*State:"):
+        _observe(["sleep", "30"], timeout=0.5)
+
+
 def test_recorded_native_entry_replay_preserves_context_and_adjacent_words(tmp_path):
     """Actual GNU ABI/Rust ptrace replay; malformed source context fails closed."""
     site_support.tools_or_skip("make", "gfortran", "rustc", what="compiling this native-oracle observer")
@@ -792,7 +838,8 @@ fixture: fixture.F90
     original=subprocess.run([str(tmp_path/'fixture')],check=True,capture_output=True,text=True).stdout
     recorded=tmp_path/'recorded'
     observer=[str(tmp_path/'observer'),str(tmp_path/'fixture')]
-    normal=subprocess.run(observer+[str(recorded)],check=True,capture_output=True,text=True,timeout=10)
+    normal=_observe(observer+[str(recorded)])
+    assert normal.returncode==0,normal.stderr
     assert normal.stdout==original
     event=json.loads((recorded/'rank0.jsonl').read_text())
     assert event['ite']==event['itf']==3 and event['its']==1 and event['imid']==1
@@ -804,7 +851,7 @@ fixture: fixture.F90
     (tmp_path/'fixture.F90').write_text(source)
     subprocess.run(_build_command(['make','-j4','fixture']),cwd=tmp_path,check=True,capture_output=True,text=True)
     replayed=tmp_path/'replayed'
-    result=subprocess.run(observer+[str(replayed),'--replay-entries',str(recorded)],capture_output=True,text=True,timeout=10)
+    result=_observe(observer+[str(replayed),'--replay-entries',str(recorded)])
     assert result.returncode==0,result.stderr
     assert result.stdout==original  # Both adjacent sentinel words remain intact.
     assert (replayed/event['file']).read_bytes()==(recorded/event['file']).read_bytes()
@@ -812,7 +859,7 @@ fixture: fixture.F90
     comparison=subprocess.run([str(tmp_path/'observer'),'--compare',str(recorded/event['file']),str(replayed/event['file'].replace('.raw','.original.raw'))],check=True,capture_output=True,text=True)
     assert json.loads(comparison.stdout)['different_zero_tests']==1
     (recorded/'entry-context.tsv').write_text('0 0 1 1 3 2 4\n')
-    refused=subprocess.run(observer+[str(tmp_path/'mismatched'),'--replay-entries',str(recorded)],capture_output=True,text=True,timeout=10)
+    refused=_observe(observer+[str(tmp_path/'mismatched'),'--replay-entries',str(recorded)])
     assert refused.returncode!=0 and 'recorded entry context mismatch' in refused.stderr
     assert not list((tmp_path/'mismatched').glob('*.raw'))
 

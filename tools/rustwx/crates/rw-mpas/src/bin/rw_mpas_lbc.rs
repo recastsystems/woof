@@ -1,4 +1,4 @@
-//! `rw_mpas_lbc`: produce the MPAS v8.4.2 lateral-boundary-condition stream
+//! `rw_mpas_lbc` — produce the MPAS v8.4.2 lateral-boundary-condition stream
 //! from WPS intermediate files, in Rust, with no Fortran in the chain.
 //!
 //! One invocation produces the whole boundary series: per `--interval`, one
@@ -21,7 +21,7 @@
 //! decides everything about where the numbers come from: the reader, the
 //! horizontal sampler, and whether the boundary state is rebuilt from a first
 //! guess or carried across from a parent run's own output.  There is no switch
-//! here that names a model and none that names a route: a cascade level
+//! here that names a model and none that names a route — a cascade level
 //! driving the next one enters exactly the way a newly registered external
 //! model does, as a row.  `rw_mpas_lbc list-sources` prints the registry.
 //!

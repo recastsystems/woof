@@ -11,7 +11,9 @@ from test_restart import _cfg, _shim_state, _fill_setup
 
 
 def test_afwa_checkpoint_preserves_output_and_rebuilds_work(monkeypatch,tmp_path):
-    cfg=_cfg(moist=True,afwa_diag_opt=1,afwa_therm_opt=1,afwa_ptype_opt=1,afwa_radar_opt=1,afwa_vil_opt=1,afwa_vis_opt=1,afwa_icing_opt=1,afwa_buoy_opt=1,mp_physics=16)
+    # Every package on, AFWA severe (2085386361) included: its history and
+    # cross-step state are in afwa.PERSISTENT too.
+    cfg=_cfg(moist=True,afwa_diag_opt=1,afwa_therm_opt=1,afwa_ptype_opt=1,afwa_radar_opt=1,afwa_vil_opt=1,afwa_vis_opt=1,afwa_icing_opt=1,afwa_buoy_opt=1,afwa_severe_opt=1,mp_physics=16)
     src=_shim_state(cfg,monkeypatch);_fill_setup(src)
     expected={}
     for i,name in enumerate(afwa.PERSISTENT):
@@ -29,7 +31,14 @@ def test_afwa_checkpoint_preserves_output_and_rebuilds_work(monkeypatch,tmp_path
 
 def test_native_restart_has_exact_sources():
     from woof.ingest import wrfrst
+    # Two carriers start their window at a native warm start, each by a
+    # named row (wrfrst.SCRATCH_REBUILT): MIDRH_MIN, which WRF initializes
+    # there, and the UP_HELI_MAX running maximum.  Every other one is read.
+    rebuilt={'afwa_midrh_min','up_heli_max'}
     for name in afwa.PERSISTENT:
+        if name in rebuilt:
+            assert wrfrst.scratch_restore_plan(name,0)[0]=='cold'
+            continue
         assert wrfrst.WRFRST_DISPOSITIONS[wrfrst.SCRATCH_SOURCES[name]].kind=='read'
         assert wrfrst.scratch_restore_plan(name,0)==('fill',wrfrst.SCRATCH_SOURCES[name])
     for name in afwa.WORK:

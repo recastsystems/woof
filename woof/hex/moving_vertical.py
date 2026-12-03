@@ -15,6 +15,38 @@ import numpy as np
 #: jacobbieker/woof PR 137).
 MAX_SOURCE_LAYERS = int(np.iinfo(np.uint8).max) + 1
 
+#: The named vertical settings of a height map, as ``HeightConservativeMap`` keywords.
+#:
+#: ``absolute`` (the default of every state transfer onto a new mesh, ``woof.hex.analysis_remap``): target
+#: interfaces are sampled at their own physical heights, a donor lends the air below its ground as its
+#: hydrostatic constant-theta extension (:meth:`HeightConservativeMap.extend_below_ground`, which the caller must
+#: give), and the global totals are reconciled.  ``terrain`` (the previous default, kept by name): each donor
+#: column's ground and top are stretched onto the target's, so a column moved under higher or lower terrain keeps
+#: its old column mass.  ``absolute-local``: absolute heights, each target column keeping its own overlap
+#: integral by changing only its lowest ``domain_support_depth_m``.
+#:
+#: THE BREAKAGE THE DEFAULT PREVENTS (live global storm-following cycle of 22 Nov 2026 on three box sizes, 100-109 hPa
+#: at its worst cell in the Valais Alps; reproduced on a 118,594-cell globe with two 3 km regions over the Alps and
+#: the Himalaya moved 100 km east, GFS 2026-11-22 06Z run 3 h): ``terrain`` left the moved state's surface pressure
+#: 108.6 hPa from its donors' moved hydrostatically to the new ground at the worst cell (Bhutan, ground +805 m),
+#: 7.7 hPa RMS; ``absolute`` leaves 1.9 hPa at the worst cell and 0.07 hPa RMS, dry mass held to 2.4e-11.
+#: ``absolute-local`` pushes a mountain column's displaced mass into its lowest kilometre: 923 hPa at the same
+#: cell.  It is kept for column budgets of tracers, never for mass and pressure.
+HEIGHT_REMAPS = {
+    'absolute': dict(endpoint_alignment=False, domain_reconciliation='global'),
+    'terrain': dict(endpoint_alignment=True, domain_reconciliation='global'),
+    'absolute-local': dict(endpoint_alignment=False, domain_reconciliation='local'),
+}
+DEFAULT_HEIGHT_REMAP = 'absolute'
+
+
+def height_remap_options(name=None):
+    """The ``HeightConservativeMap`` keywords of one named setting (None: the default, ``absolute``)."""
+    name = DEFAULT_HEIGHT_REMAP if name is None else name
+    if name not in HEIGHT_REMAPS:
+        raise ValueError(f'height remap {name!r} is not one of {", ".join(HEIGHT_REMAPS)}')
+    return dict(HEIGHT_REMAPS[name])
+
 
 def _select_backend(backend):
     """Use CUDA by default when visible; CPU is an explicit reference backend.

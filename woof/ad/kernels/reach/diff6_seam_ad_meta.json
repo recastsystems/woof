@@ -1,0 +1,61 @@
+{
+  "source": "gpuwm/core/kernels/diff6_seam.cu",
+  "source_sha256": "90c48b98a08fa87fc1cabfe41cb0ba7c6ef52e74817f4502c08d494ecacfb905",
+  "scalar_type": "real",
+  "kernels": [
+    {
+      "name": "diff6_seam_u",
+      "tl_name": "diff6_seam_u_tl",
+      "ad_name": "diff6_seam_u_ad",
+      "args": [
+        {"name": "f", "type": "real", "role": "in", "array_id": 0},
+        {"name": "tend", "type": "real", "role": "inout", "array_id": 1},
+        {"name": "mut", "type": "real", "role": "in", "array_id": 2},
+        {"name": "c1", "type": "real", "role": "in", "array_id": 3},
+        {"name": "c2", "type": "real", "role": "in", "array_id": 4},
+        {"name": "phb", "type": "real", "role": "in", "array_id": 5},
+        {"name": "msfu", "type": "real", "role": "in", "array_id": 6},
+        {"name": "msfv", "type": "real", "role": "in", "array_id": 7},
+        {"name": "msft", "type": "real", "role": "in", "array_id": 8},
+        {"name": "coef", "type": "real", "role": "passive_scalar"},
+        {"name": "mono", "type": "int", "role": "passive_scalar"},
+        {"name": "slopeopt", "type": "int", "role": "passive_scalar"},
+        {"name": "dzthr_x", "type": "real", "role": "passive_scalar"},
+        {"name": "dzthr_y", "type": "real", "role": "passive_scalar"},
+        {"name": "nlev", "type": "int", "role": "passive_scalar"},
+        {"name": "ny", "type": "int", "role": "passive_scalar"},
+        {"name": "nx", "type": "int", "role": "passive_scalar"},
+        {"name": "h0", "type": "int", "role": "passive_scalar"},
+        {"name": "h1", "type": "int", "role": "passive_scalar"},
+        {"name": "bndc", "type": "int", "role": "passive_scalar"}
+      ]
+    },
+    {
+      "name": "diff6_seam_v",
+      "tl_name": "diff6_seam_v_tl",
+      "ad_name": "diff6_seam_v_ad",
+      "args": [
+        {"name": "f", "type": "real", "role": "in", "array_id": 0},
+        {"name": "tend", "type": "real", "role": "inout", "array_id": 1},
+        {"name": "mut", "type": "real", "role": "in", "array_id": 2},
+        {"name": "c1", "type": "real", "role": "in", "array_id": 3},
+        {"name": "c2", "type": "real", "role": "in", "array_id": 4},
+        {"name": "phb", "type": "real", "role": "in", "array_id": 5},
+        {"name": "msfu", "type": "real", "role": "in", "array_id": 6},
+        {"name": "msfv", "type": "real", "role": "in", "array_id": 7},
+        {"name": "msft", "type": "real", "role": "in", "array_id": 8},
+        {"name": "coef", "type": "real", "role": "passive_scalar"},
+        {"name": "mono", "type": "int", "role": "passive_scalar"},
+        {"name": "slopeopt", "type": "int", "role": "passive_scalar"},
+        {"name": "dzthr_x", "type": "real", "role": "passive_scalar"},
+        {"name": "dzthr_y", "type": "real", "role": "passive_scalar"},
+        {"name": "nlev", "type": "int", "role": "passive_scalar"},
+        {"name": "ny", "type": "int", "role": "passive_scalar"},
+        {"name": "nx", "type": "int", "role": "passive_scalar"},
+        {"name": "h0", "type": "int", "role": "passive_scalar"},
+        {"name": "h1", "type": "int", "role": "passive_scalar"},
+        {"name": "bndc", "type": "int", "role": "passive_scalar"}
+      ]
+    }
+  ]
+}

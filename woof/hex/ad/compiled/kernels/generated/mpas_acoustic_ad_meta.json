@@ -1,0 +1,27 @@
+{
+  "source": "mpas_acoustic_src.cu",
+  "scalar_type": "float",
+  "kernels": [
+    {
+      "name": "tendency_w_to_omega",
+      "tl_name": "tendency_w_to_omega_tl",
+      "ad_name": "tendency_w_to_omega_ad",
+      "args": [
+        {"name": "nlev", "type": "int", "role": "passive_scalar"},
+        {"name": "ncells", "type": "int", "role": "passive_scalar"},
+        {"name": "nedges", "type": "int", "role": "passive_scalar"},
+        {"name": "max_edges", "type": "int", "role": "passive_scalar"},
+        {"name": "n_edges_on_cell", "type": "int", "role": "passive_ptr"},
+        {"name": "edges_on_cell", "type": "int", "role": "passive_ptr"},
+        {"name": "edge_sign_on_cell", "type": "float", "role": "in", "array_id": 0},
+        {"name": "u_tendency", "type": "float", "role": "in", "array_id": 1},
+        {"name": "fzm", "type": "float", "role": "in", "array_id": 2},
+        {"name": "fzp", "type": "float", "role": "in", "array_id": 3},
+        {"name": "zz", "type": "float", "role": "in", "array_id": 4},
+        {"name": "zb", "type": "float", "role": "in", "array_id": 5},
+        {"name": "zb3", "type": "float", "role": "in", "array_id": 6},
+        {"name": "omega_tendency", "type": "float", "role": "inout", "array_id": 7}
+      ]
+    }
+  ]
+}

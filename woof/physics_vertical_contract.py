@@ -281,7 +281,15 @@ ACOUSTIC_VERTICAL_LEVEL_BOUNDS = (1, 256)
 
 RRTMGP_TOA_PRESSURE_PA = 1.005183574463
 WRF_LW_UPPER_DELTA_P_PA = 400.0
-MAX_RRTMGP_LAYERS = 128
+#: RTE+RRTMGP's default route has no fixed layer ceiling: its bound is the
+#: kernels' 32-bit (column, level, g-point) indices within one chunk
+#: (``woof.core.rrtmgp.check_index_extent``), which at the default
+#: 3,125-column chunk and the longwave table's 256 g-points is this many
+#: layers including the above-model cap.  Informational in the preflight
+#: receipt (no column the acoustic core admits reaches it); the solver
+#: refuses a chunk past it.  Bound to the solver's constants by
+#: ``tests/test_physics_vertical_preflight.py::test_the_rrtmgp_receipt_bound_is_the_solvers_index_bound``.
+RRTMGP_DEFAULT_CHUNK_INDEX_BOUND_LAYERS = 2683
 MAX_LEGACY_LONGWAVE_LAYERS = 128
 MAX_LEGACY_SHORTWAVE_LAYERS = None  # runtime-sized workspace; no fixed SW layer ceiling
 
@@ -290,7 +298,11 @@ def rrtmgp_above_model_layer_counts(
         p_top: float, *,
         pressure_floor: float = RRTMGP_TOA_PRESSURE_PA,
 ) -> tuple[int, int]:
-    """Return WRF's RTE+RRTMGP ``(LW, SW)`` cap-layer counts."""
+    """Return WRF's RTE+RRTMGP ``(LW, SW)`` cap-layer counts.
+
+    LW takes at least SW's one closing layer, so a top above 200 Pa's height
+    does not leave the longwave column open (``woof.core.rrtmgp``).
+    """
 
     if (not math.isfinite(p_top) or not math.isfinite(pressure_floor)
             or p_top < 0.0 or pressure_floor <= 0.0):
@@ -299,7 +311,7 @@ def rrtmgp_above_model_layer_counts(
         return 0, 0
     lw = int(np.floor(p_top / WRF_LW_UPPER_DELTA_P_PA + 0.5))
     sw = int(0.5 * p_top >= pressure_floor)
-    return max(0, lw), sw
+    return max(lw, sw), sw
 
 
 def legacy_radiation_layer_counts(
@@ -316,7 +328,12 @@ def legacy_radiation_layer_counts(
         rounded += 1
     elif raw - rounded <= -0.5:
         rounded -= 1
-    return int(nz) + rounded, int(nz) + 1
+    # The runtime keeps one buffer layer above a top under 2 hPa, where the
+    # rounded 4-hPa extension is zero (woof.core.rrtmg_legacy_prep.
+    # compute_lw_nlayers); without it this count ran one short of the
+    # adapter's and a 128-level column under such a top passed the
+    # preflight that the longwave kernel then refused.
+    return int(nz) + max(1, rounded), int(nz) + 1
 
 
 # GFDL Eta owns 81-layer work arrays and 82 interface slots. Larger grids

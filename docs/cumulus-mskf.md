@@ -89,7 +89,7 @@ The [forecast receipt](evidence/retime-20261102/cu11-summary.json) names the
 logs and source commit. Strict replay on the pinned GNU 13.3 WRF 4.7.1
 referee adds 67,904 zero-difference words (42,880 native words plus 25,024
 inactive extensions), whose inputs and references are retained under
-`~/weather/data/datasets/paper/wrf-ports/spd-retime-rad-cu/cu11/`.
+`datasets/paper/wrf-ports/spd-retime-rad-cu/cu11/`.
  Nsight Compute attributes
 55.9 percent of sampled activity to the native momentum/pressure routine,
 including its ten harmonic solves. WRF explicitly declares this routine's

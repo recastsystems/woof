@@ -13,7 +13,7 @@ pub const RUN_PUBLICATION_SCHEMA_VERSION: u32 = 4;
 /// Allocate a 16-hex-digit attempt id that mixes the current process id,
 /// a monotonic counter, and the current wall-clock ns. Collisions across
 /// concurrent invocations of different binaries would require them to
-/// pick the same pid, the same counter value, and the same time:
+/// pick the same pid, the same counter value, and the same time —
 /// extremely unlikely in practice.
 pub fn new_attempt_id() -> String {
     static COUNTER: AtomicU64 = AtomicU64::new(0);
@@ -139,7 +139,7 @@ pub struct RunPublicationManifest {
     #[serde(default = "default_attempt_id")]
     pub attempt_id: String,
     /// Wall-clock start of this attempt. Distinct from [`started_unix_ms`]
-    /// for older schema readers: schema v3 had only a single start time
+    /// for older schema readers — schema v3 had only a single start time
     /// and no attempt identity, so `attempt_started_unix_ms` defaults to
     /// matching `started_unix_ms` during upgrade.
     #[serde(default)]
@@ -360,8 +360,8 @@ pub fn default_run_manifest_path(output_root: &Path, run_slug: &str) -> PathBuf 
 ///
 /// The canonical path returned by [`default_run_manifest_path`] is
 /// overwritten on every rerun and therefore always reflects the latest
-/// attempt. This attempt path, `<slug>_run_manifest.<attempt_id>.json`,
-/// is written exactly once per attempt, so audits can quote a
+/// attempt. This attempt path — `<slug>_run_manifest.<attempt_id>.json`
+/// — is written exactly once per attempt, so audits can quote a
 /// specific run that will not silently change later. Paired with the
 /// `attempt_id` stored inside the manifest body they form the
 /// immutable-attempt contract.
@@ -382,7 +382,7 @@ pub fn publish_run_manifest(
 /// The canonical path is the value passed via `canonical_path`; the
 /// attempt path is derived from `run_slug` + `manifest.attempt_id`. A
 /// run that only calls [`publish_run_manifest`] still gets a readable
-/// manifest, but reruns clobber it in place: this helper is the
+/// manifest, but reruns clobber it in place — this helper is the
 /// supported way to keep per-attempt immutable records.
 pub fn publish_run_manifest_with_attempt(
     canonical_path: &Path,
@@ -557,7 +557,31 @@ pub fn artifact_identity_from_bytes(bytes: &[u8]) -> ArtifactContentIdentity {
 pub fn artifact_identity_from_path(
     path: &Path,
 ) -> Result<ArtifactContentIdentity, Box<dyn std::error::Error>> {
-    Ok(artifact_identity_from_bytes(&fs::read(path)?))
+    match fs::read(path) {
+        Ok(bytes) => Ok(artifact_identity_from_bytes(&bytes)),
+        // A product a second output took in place of its PNG (data tiles under `RW_OUTPUTS=tiles`) has no
+        // picture: it is published with an empty artifact. THE BREAKAGE THIS PREVENTS: the lanes read the PNG back
+        // for its identity, found none, and the batch reported every such product as failed (an earlier version kept
+        // the PNG on in every tile run for that reason alone).
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound && rustwx_render::sink::taken_by_sink(path) => {
+            Ok(artifact_identity_from_bytes(&[]))
+        }
+        Err(err) => Err(err.into()),
+    }
+}
+
+#[cfg(test)]
+mod tiles_only_tests {
+    use super::*;
+
+    #[test]
+    fn a_product_a_sink_took_is_not_a_missing_file() {
+        let path = std::env::temp_dir().join(format!("tiles-only-{}.png", std::process::id()));
+        assert!(artifact_identity_from_path(&path).is_err(), "a missing picture nobody took is still an error");
+        rustwx_render::sink::note_taken(&path);
+        let id = artifact_identity_from_path(&path).expect("taken by the sink");
+        assert_eq!(id.bytes_len, 0);
+    }
 }
 
 pub fn fetch_key(planned_family: &str, request: &ModelRunRequest) -> String {
@@ -587,7 +611,7 @@ pub fn fetch_identity_from_cached_result_with_aliases(
     fetched: &CachedFetchResult,
 ) -> PublishedFetchIdentity {
     // Preserve only the logical aliases that actually differ from the
-    // canonical family, otherwise the aliases list is redundant and we
+    // canonical family — otherwise the aliases list is redundant and we
     // keep the JSON skipped via `skip_serializing_if`.
     planned_family_aliases.retain(|alias| alias != planned_family);
     planned_family_aliases.sort();

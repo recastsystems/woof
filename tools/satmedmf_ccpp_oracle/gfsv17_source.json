@@ -1,0 +1,21 @@
+{
+  "upstream": "https://github.com/ufs-community/ccpp-physics",
+  "commit": "afc1d79697ad0124cb019cde3b92921a7b4c776f",
+  "branch": "production/GFS.v17",
+  "pinned_by": "ufsatm ccf535e71247825de8967b4d7de97b285c984bab (ccpp/physics) <- ufs-weather-model da35799dba8ce7d4f17770baed14d604a2a4f1b9 (UFSATM) <- global-workflow dev/gfs.v17 sorc/ufs_model.fd",
+  "license": "Apache-2.0",
+  "kind_phys": 8,
+  "default_real": 8,
+  "source_sha256": {
+    "LICENSE": "9b5dc915a61e4dd5d5723c989c22a6c6be37cb8d94f1c6b1919693730f2f9d5c",
+    "physics/hooks/machine.F": "bad679d0dd90e55265a0da8bfa4424187756c25acc06861de4af31dfc232e568",
+    "physics/hooks/physcons.F90": "5d9f332803cb42e6691fa7c7fe74f9b13e044a2c0d8dad85c14f1083c3a83c5f",
+    "physics/tools/funcphys.f90": "165cb68039dc38dfa6669a585db28cb9f64a2f4a76925f946a7c78d962d8ae7c",
+    "physics/tools/canopy_utils_mod.f": "713d6ba1afc5e7bb09308370cb3d85aedf43acbd50e23fa596f7dbec4d4a2f75",
+    "physics/PBL/tridi.f": "279f5dddcfcfbe684d4541661d71c044b9f8c0860cfe8e17f370de30ec934eb9",
+    "physics/PBL/mfpbltq.f": "b9acf06550d33df789cd8763af3d3aff2ac89cc823b3cb080df4fe13a575176e",
+    "physics/PBL/SATMEDMF/mfscuq.f": "fbe45dd2fe1d0ed4199102157c129f5f9ff7e3f3093b3898bfffdd47b7c0d7e8",
+    "physics/PBL/SATMEDMF/satmedmfvdifq.F": "42f2c24f7848eb6676ea41c462d3353d4cad7bcfdfb2df3d9505999c23dc9449",
+    "physics/PBL/SATMEDMF/satmedmfvdifq.meta": "880c483ddaae2b8557038bb4b3c4d8ef9b2108e96c58a9a45377ea274109372b"
+  }
+}

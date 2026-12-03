@@ -1072,7 +1072,31 @@ class AnalysisInitialization:
         computed against, so the analysis goes in now, and there is no restart file to record
         in the ledger.  It is refused at any other instant, because a forcing rebuilt part-way
         through a window would be a resume, which the session never is.
+
+        The reads started beside the construction end with the act, whatever its outcome
+        (:meth:`_end_reads`).
         """
+        try:
+            self._act(model=model, nodes=nodes, start_time=start_time, run_seconds=run_seconds,
+                      restart=restart, continuation=continuation)
+        finally:
+            self._end_reads()
+
+    def _end_reads(self) -> None:
+        """Join the reads started beside the construction and let go of what they hold.
+
+        Breakage it prevents: a refused act, or a resume past the analysis instant that never
+        reads the rebuilt background, left its decode of ``background.nc`` running on its own
+        thread after the act returned.  That thread went on starting ``rw_netcdf`` beside
+        whatever came next in the process (the next leg on a leg server, the forecast's steps),
+        and the decoded fields stayed held for the life of the run.  A later act reads the files
+        itself, as it does when no read was started.
+        """
+        reads, self._reads = self._reads, None
+        if reads is not None:
+            reads.wait()
+
+    def _act(self, *, model, nodes, start_time, run_seconds: float, restart, continuation) -> None:
         import numpy as np
 
         from woof.da import iau

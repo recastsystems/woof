@@ -1,6 +1,6 @@
 //! "Psbl Haz. Type" box: the vendored watch-box look (`sharppy/viz/watch.py`:
 //! centered white title, separator, big centered hazard word) driven by the
-//! vendored `sharppy.sharptab.watch_type.possible_watch` decision cascade:
+//! vendored `sharppy.sharptab.watch_type.possible_watch` decision cascade —
 //! the logic behind the reference render's "PDS TOR" readout. Labels and
 //! colors match `watch.py` (`PDS TOR` #ff00ff, `TOR`/`MRGL TOR` #ff0000,
 //! `SVR` #ffff00, `MRGL SVR` #0099cc); only the most severe type is shown.
@@ -48,13 +48,13 @@ fn classify(prof: &Profile, dv: &DerivedParams, style: &SkewTStyle) -> (&'static
     };
     let sfc_lcl = prof.sfcpcl.lclhght;
     let ml_lcl = prof.mlpcl.lclhght;
-    let ml_cin = prof.mlpcl.bminus;
-    let mu_cin = prof.mupcl.bminus;
+    let ml_cin = prof.mlpcl.composite_cin();
+    let mu_cin = prof.mupcl.composite_cin();
     // Surface-based effective layer. The Python compares `ebotm == 0`
     // exactly; our interpolation round-trips through log-pressure and can
     // return ±1e-13 m for a surface-based layer, which silently failed every
     // TOR gate (soundings read SVR instead of PDS TOR/TOR). Compare with a
-    // millimeter tolerance instead: NaN (no effective layer) stays false.
+    // millimeter tolerance instead — NaN (no effective layer) stays false.
     let sfc_based_eff = prof.ebotm.abs() < 1e-3;
     let scp = dv.right_scp;
 

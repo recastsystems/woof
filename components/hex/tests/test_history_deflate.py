@@ -80,27 +80,42 @@ def test_parallel_frames_are_the_single_thread_bytes(tmp_path, library, mesh):
     assert _sha(plain) == _sha(fast)
     assert stats["engaged"] and stats["restored"] and stats["hits"] > 0
     assert stats["shuffle_hits"] > 0
-    # Every matched compressed chunk fits the existing HDF5 allocation.
-    assert stats["inplace_hits"] == stats["hits"] > 0
-    assert stats["hits"] + stats["misses"] >= stats["chunks"] - stats["deferred"] - stats["unused"]
+    # Every chunk of every field came from the encoder: none compressed by HDF5, none left behind.
+    assert stats["hits"] == stats["chunks"] > 0
+    assert stats["misses"] == 0 and stats["unused"] == 0
+    rows = stats["encode_stats"]["variables"]
+    assert set(rows) == set(snapshot["arrays"]) and all(r["bytes_out"] > 0 for r in rows.values())
     # After the frame HDF5's own deflate is back: a third write is the same bytes again.
     again = tmp_path / "again.nc"
     proof.write_snapshot_netcdf(again, snapshot, static)
     assert _sha(again) == _sha(plain)
 
 
-def test_unprepared_shuffle_chunks_use_original_filter(tmp_path, library, mesh):
-    prepared, static = _frame(4, *mesh)
-    actual, _ = _frame(5, *mesh)
-    plain, fast = tmp_path / "unprepared-plain.nc", tmp_path / "unprepared-fast.nc"
-    proof.write_snapshot_netcdf(plain, actual, static)
-    # Precompute different bytes. Neither sampled matches nor missing chunks
-    # may change the fallback pipeline, including its fill-padded edge chunks.
-    with history_deflate.frame(proof.write_snapshot_netcdf, (fast, prepared, static)) as stats:
-        proof.write_snapshot_netcdf(fast, actual, static)
-    assert _sha(plain) == _sha(fast)
+def _plain_netcdf(path, arrays):
+    """netCDF writes that do not go through the encoder (HDF5's own filters do the work)."""
+    from netCDF4 import Dataset
+    with Dataset(path, "w", format="NETCDF4_CLASSIC") as ds:
+        first = next(iter(arrays.values()))
+        ds.createDimension("Time", 1)
+        ds.createDimension("nCells", first.shape[1])
+        ds.createDimension("nVertLevels", first.shape[0])
+        for name, array in sorted(arrays.items()):
+            variable = ds.createVariable(name, "f4", ("Time", "nCells", "nVertLevels"), zlib=True, complevel=1)
+            variable[:] = np.ascontiguousarray(array.T[None])
+
+
+def test_writes_outside_the_encoder_use_the_original_filters(tmp_path, library, mesh):
+    snapshot, _ = _frame(5, *mesh)
+    arrays = {k: snapshot["arrays"][k] for k in ("theta", "noise")}
+    plain, inside = tmp_path / "outside-plain.nc", tmp_path / "outside-inside.nc"
+    _plain_netcdf(plain, arrays)
+    # The filter entries are swapped while the frame is open; chunks they do not hold
+    # (fill-padded edge chunks included) go to HDF5's own shuffle and deflate.
+    with history_deflate.frame(proof.write_snapshot_netcdf, (inside, snapshot, {})) as stats:
+        _plain_netcdf(inside, arrays)
+    assert _sha(plain) == _sha(inside)
     assert stats["restored"] and stats["shuffle_misses"] > 0
-    assert stats["misses"] > 0
+    assert stats["misses"] > 0 and stats["unused"] == 0
 
 
 def test_the_background_writer_engages_it_and_keeps_the_bytes(tmp_path, library, mesh, monkeypatch):
@@ -139,9 +154,10 @@ def test_retained_chunks_respect_budget_while_writer_is_delayed(tmp_path, librar
         time.sleep(1)
         proof.write_snapshot_netcdf(bounded, snapshot, static)
     assert _sha(plain) == _sha(bounded)
-    assert stats["engaged"] and stats["restored"] and stats["hits"] > 0
+    assert stats["engaged"] and stats["restored"] and stats["hits"] == stats["chunks"]
     assert 0 < stats["peak_bytes"] <= 64 * 1024 * 1024
     assert stats["budget_bytes"] == 64 * 1024 * 1024
+    assert stats["unused"] == 0 and stats["misses"] == 0
 
 
 def test_samehost_child_engages_parallel_deflate_and_keeps_file_hash(tmp_path, library, mesh, monkeypatch):
@@ -159,3 +175,31 @@ def test_samehost_child_engages_parallel_deflate_and_keeps_file_hash(tmp_path, l
     stats = records['0']['deflate']
     assert stats['engaged'] and stats['restored'] and stats['hits'] > 0
     assert history_writer.durable_marker(path).is_file()
+
+
+def test_a_library_built_after_the_first_look_is_found(monkeypatch, tmp_path):
+    """THE BREAKAGE THIS PREVENTS: prepare() cached "not built" for the whole process, so a history write made before
+    the crate was built left every later caller without the library (the battery's 19 errors on an install).
+    Needs no build: the second look is shown by the fault changing from "not built" to what the file found is."""
+
+    if not sys.platform.startswith("linux"):
+        pytest.skip("the HDF5 filter-table hook is built for Linux")
+    saved = {name: getattr(history_deflate._State, name) for name in ("library", "fault", "not_built", "hdf5")}
+    try:
+        for name, value in (("library", None), ("fault", None), ("not_built", False), ("hdf5", None)):
+            setattr(history_deflate._State, name, value)
+        monkeypatch.delenv(history_deflate.ENVIRONMENT, raising=False)
+        monkeypatch.setattr(history_deflate, "library_path", lambda: None)
+        first = history_deflate.prepare()
+        assert not first["engaged"] and "is not built" in first["why_not"]
+        assert history_deflate.prepare()["why_not"] == first["why_not"]          # still absent: the same answer
+        late = tmp_path / history_deflate.LIBRARY_NAME
+        late.write_bytes(b"not a shared library")
+        monkeypatch.setattr(history_deflate, "library_path", lambda: late)
+        second = history_deflate.prepare()
+        assert "is not built" not in (second["why_not"] or "")                   # it looked again and read the file
+        assert not second["engaged"] and "OSError" in second["why_not"]
+        assert history_deflate._State.not_built is False                         # another fault is final
+    finally:
+        for name, value in saved.items():
+            setattr(history_deflate._State, name, value)

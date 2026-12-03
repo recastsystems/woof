@@ -1,0 +1,757 @@
+# SPDX-License-Identifier: Apache-2.0
+"""Record a window of the regional engine and run its adjoint.
+
+    from woof.ad import regional
+    regional.attach()                      # first, before any step in this process
+    state, cfg = regional.build_case("storm32")
+    adj = regional.Adjoint(state, cfg)
+    grads = adj.gradient(steps=6, seeds={"thp": w})    # dJ/dx at the window start
+
+The forward that is recorded is the engine's own (``dycore.step``); the
+recorder only watches it.  :meth:`Adjoint.gradient` with ``slots`` set uses a
+checkpoint schedule (``woof.ad.revolve``): it stores ``slots`` copies of the
+whole model state, recomputes the rest, and records one step at a time.  Its
+result equals the recording of the whole window byte for byte (the
+release gates check this), because each step's adjoint is carried to the
+previous one through every array the model state holds, not only the
+prognostic fields.
+"""
+from __future__ import annotations
+
+import importlib
+import math
+
+import numpy as np
+
+from woof.ad.regional import options as _options
+from woof.ad.regional.cases import (StateCheckpointSlot, borrow_pinned_slab, return_pinned_slab,
+                                     roots_by_path as _roots_by_path, snapshot)
+from woof.ad.regional.suite import (CHECKPOINTS, HELD, HELD_PREFIXES, HELD_RADIATION, HELD_SWITCHES,
+                                      RefusedOption, check_config, check_state, held_radiation_steps,
+                                      refuse_held_radiation)
+
+__all__ = ["FAMILIES", "PROGNOSTIC", "attach", "detach", "attached", "load_handlers", "Adjoint",
+           "RefusedOption", "Regularisation", "get_field", "set_field"]
+
+Regularisation = _options.Regularisation
+
+FAMILIES = ("elementwise_glue", "dycore_core", "acoustic_adv", "diff_lbc", "thompson_mp",
+            "pbl_sfclay_noah", "rrtmgp_rad", "les")
+
+ATMOSPHERE = ("u", "v", "w", "thp", "mup", "php", "qv", "qc", "qr", "qi", "qs", "qg", "ni", "nr")
+LAND = ("tslb", "smois", "sh2o", "tsk")
+#: The fields a gradient is reported for (and seeds may name).
+PROGNOSTIC = ATMOSPHERE + LAND
+#: The large-eddy configuration's carrier (km_opt=2), reported where the state has it.
+LES_FIELDS = ("tke",)
+
+_SESSION = {"recorder": None}
+
+
+def get_field(state, name):
+    return getattr(state, name) if name in ATMOSPHERE or name in LES_FIELDS else state.physics.fields[name]
+
+
+def state_fields(state) -> tuple:
+    """The reported fields this state holds (a large-eddy state has no land fields, and tke when km_opt=2)."""
+    out = []
+    for f in PROGNOSTIC + LES_FIELDS:
+        if f in ATMOSPHERE or f in LES_FIELDS:
+            ok = getattr(state, f, None) is not None
+        else:
+            fields = getattr(getattr(state, "physics", None), "fields", None) or {}
+            ok = fields.get(f) is not None
+        if ok:
+            out.append(f)
+    return tuple(out)
+
+
+def set_field(state, name, value):
+    if name in LES_FIELDS:
+        getattr(state, name)[...] = value
+    elif name in ATMOSPHERE:
+        setattr(state, name, value)
+    else:
+        state.physics.fields[name] = value
+
+
+def load_handlers():
+    """(adjoint handlers, tangent-linear handlers, output indices) of every family."""
+    handlers, jvp, out_indices = {}, {}, {}
+    for fam in FAMILIES:
+        mod = importlib.import_module(f"woof.ad.regional.families.{fam}.handlers")
+        handlers.update(getattr(mod, "HANDLERS", {}))
+        for k, fn in getattr(mod, "JVP_HANDLERS", {}).items():
+            if fam == "acoustic_adv":
+                jvp[k] = (lambda _meta, pa, ti, _f=fn: _f(pa, ti))
+            else:
+                jvp[k] = fn
+        for k, idxs in getattr(mod, "OUT_INDICES", {}).items():
+            out_indices[k] = set(idxs)
+    return handlers, jvp, out_indices
+
+
+def constant_arguments() -> dict:
+    """kernel -> argument indices that are constants of the scheme (parameter tables).
+
+    Their derivative is not computed by the adjoint; the per-kernel dot test
+    (G2) leaves them unperturbed on both sides.
+    """
+    out = {}
+    for fam in FAMILIES:
+        mod = importlib.import_module(f"woof.ad.regional.families.{fam}.handlers")
+        for k, idxs in getattr(mod, "CONSTANT_ARGUMENTS", {}).items():
+            out[k] = set(idxs)
+    return out
+
+
+def _loaders_untouched() -> bool:
+    from woof.core import kernels
+    for loader in (kernels.load_module, kernels.load_module_int_defines, kernels.load_module_unflushed,
+                   kernels.load_module_no_ftz, kernels.get_kernel, kernels.get_kernel_int_defines,
+                   kernels.get_kernel_unflushed):
+        info = getattr(loader, "cache_info", None)
+        if callable(info) and info().currsize:
+            return False
+    return True
+
+
+def attach(*, allow_unproven_arch: bool = False):
+    """Attach the recorder to the engine's launch observer and seams (once per process).
+
+    It must come before the first model step of the process: kernel handles an
+    engine module fetched earlier and kept would not be watched, and their
+    launches would have no derivative.  A process that has already loaded
+    kernels is refused, and so is woof's WRF-exact mode (``GPUWM_WRF_EXACT=1``),
+    by name, before anything runs.  So is a card whose architecture the
+    derivative kernels were not proven on (``woof.ad.regional.proven``;
+    ``allow_unproven_arch=True`` runs them anyway, and its checks are then this
+    card's own proof).  A later call returns the recorder already attached.
+    """
+    from woof import wrf_exact
+    from woof.ad.kernels import WRF_EXACT_REFUSAL
+    from woof.ad.regional.recorder import RefusedKernel
+    if wrf_exact.ENABLED:
+        raise RefusedKernel(WRF_EXACT_REFUSAL)
+    if _SESSION["recorder"] is not None:
+        return _SESSION["recorder"]
+    from woof.ad.regional import proven
+    proven.require([f for f in FAMILIES if f not in proven.SEPARATELY_PROVEN],
+                   allow_unproven_arch=allow_unproven_arch)
+    if not _loaders_untouched():
+        raise RuntimeError("woof.ad.regional.attach() must run before the first model step in this "
+                           "process: kernels are already loaded, and handles kept from before would not "
+                           "be watched. Start a new process and attach first.")
+    from woof.ad import observer
+    from woof.core import ad_seams
+    from woof.ad.regional import seams
+    from woof.ad.regional.recorder import Recorder
+    handlers, _jvp, out_indices = load_handlers()
+    rec = Recorder(handlers, out_indices)
+    seams.set_recorder(rec)
+    observer.attach(rec)
+    ad_seams.attach(seams.SeamDispatch())
+    _SESSION["recorder"] = rec
+    return rec
+
+
+def detach():
+    from woof.ad import observer
+    from woof.core import ad_seams
+    from woof.ad.regional import seams
+    observer.detach()
+    ad_seams.detach()
+    seams.set_recorder(None)
+    _SESSION["recorder"] = None
+
+
+def attached():
+    return _SESSION["recorder"]
+
+
+# -- families proven for the configurations that use them ------------------------------------
+#
+# ``attach`` requires every family it loads to be proven on this card (``proven.require``),
+# except the configuration-specific ones (``proven.SEPARATELY_PROVEN``: the large-eddy family),
+# which only a configuration that runs them needs: an LES configuration is refused by name on an
+# architecture ``PROVEN.json`` does not list for ``les``, and the regional suite is not.
+
+def families_for(cfg) -> tuple[str, ...]:
+    """The configuration-specific families a configuration rests on (the large-eddy family, or none)."""
+    from woof.ad.regional import les
+    return ("les",) if les.is_les(cfg) else ()
+
+
+def require_proven_families(cfg, *, allow_unproven_arch: bool = False, families=None) -> str | None:
+    """Refuse, by name, a configuration whose configuration-specific families were not proven on this card.
+
+    ``woof.ad.kernels.require_proven`` against ``proven.proven_on(family)``
+    (``UnprovenArchitecture``); ``allow_unproven_arch=True`` runs it anyway.
+    Returns this card's architecture, or None when no such family applies (no
+    card is asked then).
+    """
+    from woof.ad.kernels import UnprovenArchitecture, require_proven
+    from woof.ad.regional import proven
+    arch = None
+    for fam in (families_for(cfg) if families is None else families):
+        what = ("the large-eddy (LES) configuration of the regional adjoint (family les)" if fam == "les"
+                else f"the regional adjoint's {fam} derivative kernels (woof.ad.regional)")
+        arch = require_proven(what, proven.proven_on(fam), allow_unproven_arch=allow_unproven_arch)
+        # a kernel the record leaves out on this architecture refuses the configurations that launch it
+        if fam == "les" and not allow_unproven_arch:
+            from woof.ad.regional import les
+            left = proven.kernels_not_proven(fam, arch)
+            used = [k for k in les.kernels_for(cfg) if k in left]
+            if used:
+                raise UnprovenArchitecture(
+                    f"{what} with km_opt={int(getattr(cfg, 'km_opt', 0))} launches {', '.join(used)}, which is not "
+                    f"proven on {arch}: {left[used[0]]}. Configurations that do not launch it are proven there; "
+                    f"pass --allow-unproven-arch (allow_unproven_arch=True) to run this one and its checks "
+                    "here anyway.")
+        # and the CUDA major its gates passed under on this architecture, as proven.require asks of every family
+        majors = proven.proven_with(fam, arch)
+        if majors is None or allow_unproven_arch:
+            continue
+        major = proven.nvrtc_major()
+        if major not in majors:
+            raise UnprovenArchitecture(
+                f"{what}: proven on {arch} under CUDA {', '.join(str(m) for m in majors) or 'no major'}; this "
+                f"install compiles its kernels with CUDA {major}'s NVRTC, under which they were never checked on "
+                f"{arch}. Install recast-woof[gpu-cu12] or recast-woof[gpu-cu13] for a proven compiler, or pass "
+                "--allow-unproven-arch (allow_unproven_arch=True) to run it and its checks here anyway.")
+    return arch
+
+
+class Adjoint:
+    """The adjoint of ``steps`` engine steps from ``state`` (which the steps advance).
+
+    ``held_radiation="refuse"`` (the default) stops, by name and before the
+    reverse sweep, a window in which radiation is called and its heating is
+    then held across later steps of the window: the gradient over such a
+    window is off by a few per cent (``suite.refuse_held_radiation``).
+    ``"allow"`` runs it; the release gates use it to measure that window.
+    ``regularisation`` (a :class:`Regularisation`, default None = the exact
+    derivative) sets the experimental derivative-only options of options.py;
+    the recorded forward is the engine's own whatever it holds.
+
+    Graupel (``qg``) is seeded and reported like every other field: the
+    one-step graupel direction that read a steady 2 to 4 % off against finite
+    differences of the float32 engine is the engine's rounding, not a term of
+    the derivative (docs/adjoint.md, "Real map-projected domains").
+
+    Held switches (experimental, opt-in; docs/adjoint.md, "Held switches"):
+    ``pbl_top``, ``cloud_top_mixing``, ``limiters``, ``microphysics`` and
+    ``radiation`` are each ``"exact"`` (the default) or ``"held"``.  A held
+    switch holds that part of the scheme at its value along the recorded
+    forward (``suite.HELD_SWITCHES`` says what each holds): the result is the
+    exact adjoint of an approximate tangent-linear, not the derivative of the
+    engine.  With every switch ``"exact"`` nothing changes.  With
+    ``radiation="held"`` a window that holds radiation heating is not refused,
+    since no derivative of radiation is taken.
+
+    ``checkpoints="host"`` keeps the checkpoint schedule's stored states
+    (``slots``) in host memory the card reads directly, instead of on the card;
+    the gradient is the same byte for byte.
+
+    The large-eddy configuration (``km_opt`` 2 or 3; ``woof.ad.regional.les``,
+    experimental): ``sgs_k``, ``eddy_viscosity``, ``filter6``, ``lowpass`` and
+    ``damping`` are its stabilisers, each ``"exact"`` (off) by default and named
+    in ``info["approximate"]`` when on; they compose with the held switches and
+    ``regularisation``.  With Kessler (``mp_physics=1``) rain water is refused by
+    name as seed and response (``rain_water="refuse"``, the default; ``les.RAIN_WATER_REASON``);
+    ``"allow"`` reports it, and the gates use it.  ``tke`` and ``cloud_water`` are seeded and reported
+    (``"allow"``, the default); ``"refuse"`` refuses that field as seed and
+    leaves it out of the result (``info["refused_responses"]`` gives why).
+    Its derivative kernels were proven on the architectures
+    ``woof/ad/regional/PROVEN.json`` lists for the ``les`` family; on any
+    other card it is refused by name unless ``allow_unproven_arch=True``.
+    """
+
+    def __init__(self, state, cfg, *, held_radiation: str = "refuse",
+                 regularisation: "Regularisation | None" = None,
+                 pbl_top: str = "exact", cloud_top_mixing: str = "exact", limiters: str = "exact",
+                 microphysics: str = "exact", radiation: str = "exact", checkpoints: str = "card",
+                 sgs_k="exact", eddy_viscosity="exact", filter6="exact", lowpass="exact", damping="exact",
+                 tke: str = "allow", cloud_water: str = "allow", rain_water: str = "refuse",
+                 allow_unproven_arch: bool = False):
+        from woof.ad.regional import les
+        if held_radiation not in HELD_RADIATION:
+            raise ValueError(f"held_radiation must be one of {HELD_RADIATION}, not {held_radiation!r}")
+        switches = {"pbl_top": pbl_top, "cloud_top_mixing": cloud_top_mixing, "limiters": limiters,
+                    "microphysics": microphysics, "radiation": radiation}
+        for name, val in switches.items():
+            if val not in HELD:
+                raise ValueError(f"{name} must be one of {HELD}, not {val!r}")
+        if checkpoints not in CHECKPOINTS:
+            raise ValueError(f"checkpoints must be one of {CHECKPOINTS}, not {checkpoints!r}")
+        self.held_radiation = held_radiation
+        self.held = tuple(n for n in HELD_SWITCHES if switches[n] == "held")
+        self.checkpoints = checkpoints
+        self._overrides = _held_handlers(self.held)
+        self._held_prefixes = tuple(p for n in self.held for p in HELD_PREFIXES.get(n, ()))
+        if tke not in les.TKE:
+            raise ValueError(f"tke must be one of {les.TKE}, not {tke!r}")
+        self.tke = tke
+        if cloud_water not in les.CLOUD_WATER:
+            raise ValueError(f"cloud_water must be one of {les.CLOUD_WATER}, not {cloud_water!r}")
+        # only the large-eddy configuration with Thompson refuses cloud water
+        self.cloud_water = cloud_water if (les.is_les(cfg) and int(getattr(cfg, "mp_physics", 0)) == 8) else "allow"
+        if rain_water not in les.RAIN_WATER:
+            raise ValueError(f"rain_water must be one of {les.RAIN_WATER}, not {rain_water!r}")
+        # only the large-eddy configuration with Kessler refuses rain water
+        self.rain_water = rain_water if (les.is_les(cfg) and int(getattr(cfg, "mp_physics", 0)) == 1) else "allow"
+        self.stabilisers = les.Stabilisers.from_options(sgs_k=sgs_k, eddy_viscosity=eddy_viscosity,
+                                                        filter6=filter6, lowpass=lowpass, damping=damping)
+        if les.is_les(cfg):
+            les.check_les_config(cfg)
+        else:
+            check_config(cfg)
+        self.arch = require_proven_families(cfg, allow_unproven_arch=allow_unproven_arch)
+        check_state(state)
+        if self.stabilisers.lowpass > 0.0 and (getattr(cfg, "specified", False) or getattr(cfg, "nested", False)
+                                               or getattr(cfg, "open_x", False) or getattr(cfg, "open_y", False)):
+            raise RefusedOption("lowpass is a periodic spectral filter: on a domain with lateral boundaries it "
+                                "would couple the domain's opposite edges; it is refused there")
+        self.fields = state_fields(state)
+        rec = attached()
+        if rec is None:
+            raise RuntimeError("call woof.ad.regional.attach() first, before the first model step")
+        if regularisation is not None and not isinstance(regularisation, Regularisation):
+            raise TypeError("regularisation must be a woof.ad.regional.Regularisation or None")
+        self.state, self.cfg, self.rec = state, cfg, rec
+        self.regularisation = regularisation or Regularisation()
+        self.info = {}
+        self._called: dict[int, bool] = {}
+
+    def _step(self, state, k: int) -> None:
+        """One engine step (window step ``k``), noting whether it called radiation."""
+        from woof.core import dycore
+        n0 = self.rec.radiation_launches
+        dycore.step(state, self.cfg)
+        if self.rec.active and self.stabilisers.step_filtered:
+            self._record_step_filter(state)
+        self._called[k] = self.rec.radiation_launches > n0
+        called = []
+        while len(called) in self._called:
+            called.append(self._called[len(called)])
+        if self.held_radiation == "refuse" and "radiation" not in self.held:
+            refuse_held_radiation(called)
+
+    def _arm(self, state):
+        """Install this adjoint's handlers and held kernels on the recorder (undone by ``_disarm``).
+
+        The table recorded with is the recorder's, with the held switches'
+        handlers over it, and the large-eddy kernel stabilisers (``sgs_k``,
+        ``eddy_viscosity``, ``filter6``) wrapping that: each composes with the
+        others.  With every option off the recorder's own table is used.
+        """
+        rec = self.rec
+        self._saved = (rec.handlers, rec.held_prefixes, rec.state_roots, rec.hold_radiation_calls)
+        handlers = rec.handlers
+        if self._overrides:
+            handlers = {**handlers, **self._overrides}
+        rec.handlers = self._stabilised(handlers)
+        rec.held_prefixes = self._held_prefixes
+        rec.state_roots = _state_roots(state) if self._held_prefixes else set()
+        rec.hold_radiation_calls = "radiation" in self.held
+
+    def _disarm(self):
+        rec = self.rec
+        rec.handlers, rec.held_prefixes, rec.state_roots, rec.hold_radiation_calls = self._saved
+        rec.held_block = 0
+
+    def _held_info(self) -> dict:
+        if not self.held:
+            return {}
+        return {"held": {n: HELD_SWITCHES[n] for n in self.held},
+                "held_launches": dict(self.rec.held_launches)}
+
+    def _record_step_filter(self, state) -> None:
+        """Record the step stabilisers (``lowpass``, ``damping``) on the cotangents of the step's end state.
+
+        In the reverse sweep it runs before the step's own adjoint, on the
+        cotangent the later steps (or the seed) left on each field.
+        """
+        import cupy as cp
+        from woof.ad.regional import les
+        rec, stab = self.rec, self.stabilisers
+        ny, nx = state.p.shape[-2:]
+        damp = math.exp(-float(self.cfg.dt) / stab.damping) if stab.damping > 0.0 else 1.0
+        arrays = [a for a in (getattr(state, f, None) for f in les.STABILISER_FIELDS) if isinstance(a, cp.ndarray)]
+        for a in arrays:
+            rec.pin(a)
+
+        def _bwd_step_filter():
+            for a in arrays:
+                g = rec.grad_view(a)
+                if g is None:
+                    continue
+                v = les.apply_lowpass(g, stab.lowpass, ny=ny, nx=nx) if stab.lowpass > 0.0 else g
+                if damp != 1.0:
+                    v = v * damp
+                g[...] = v
+        rec.record_custom_op("les::step_filter", _bwd_step_filter)
+
+    def _stabilised(self, handlers: dict) -> dict:
+        """``handlers`` with the large-eddy kernel stabilisers wrapping a copy of it (itself when they are off)."""
+        stab = self.stabilisers
+        if not stab.kernel_wrapped:
+            return handlers
+        from woof.ad.regional.families.les import handlers as les_handlers
+        bwd, _jvp = les_handlers.apply_options(handlers, {}, eddy_viscosity_scale=stab.eddy_viscosity,
+                                               sgs_k_held=stab.sgs_k == "held", filter6_scale=stab.filter6)
+        return bwd
+
+    def _radiation_info(self) -> dict:
+        called = [self._called[k] for k in sorted(self._called)]
+        return {"radiation_called": called, "held_radiation_steps": held_radiation_steps(called)}
+
+    # -- uncheckpointed: record the whole window ----------------------------------------------
+    def _record(self, steps: int):
+        import cupy as cp
+        rec = self.rec
+        rec.close()
+        rec.kernel_counts = {}
+        rec.register_state(self.state)
+        rec.set_const_roots(_static_grid_roots(self.state))
+        start = {f: get_field(self.state, f) for f in self.fields}
+        self._called = {}
+        rec.held_launches = {}
+        self._arm(self.state)
+        rec.active = True
+        try:
+            for k in range(int(steps)):
+                self._step(self.state, k)
+        except RefusedOption:
+            rec.active = False
+            rec.close()
+            raise
+        finally:
+            rec.active = False
+            self._disarm()
+        cp.cuda.Stream.null.synchronize()
+        rec.note_recorded()
+        self.info = {"ops": rec.op_count, "kernels_seen": len(rec.kernel_counts),
+                     "launches_seen": int(sum(rec.kernel_counts.values())), **self._radiation_info(),
+                     **self._held_info()}
+        return start
+
+    def _refuse_checkpoint_memory(self, slots: int) -> None:
+        """Refuse a checkpointed large-eddy window whose slots cannot fit, before it runs (``les.checkpoint_memory``)."""
+        import os
+        import cupy as cp
+        from woof.ad.regional import les
+        from woof.ad.regional.cases import _walk
+        roots = {}
+
+        def visit(path, arr):
+            r = arr
+            while isinstance(r.base, cp.ndarray):
+                r = r.base
+            roots[int(r.data.ptr)] = int(r.nbytes)
+        _walk(self.state, "state", visit, set())
+        on_card = self.checkpoints == "card" and os.environ.get("WOOF_AD_REGIONAL_SLOTS_ON_HOST", "1") == "0"
+        dev = cp.cuda.Device()
+        host = 0
+        try:
+            with open("/proc/meminfo", encoding="ascii") as fh:
+                host = next(int(line.split()[1]) * 1024 for line in fh if line.startswith("MemAvailable"))
+        except (OSError, StopIteration, ValueError):
+            host = 0                     # no /proc/meminfo: the host check is skipped
+        les.refuse_checkpoint_memory(int(self.cfg.nz) * int(self.cfg.ny) * int(self.cfg.nx), sum(roots.values()),
+                                     slots, int(dev.attributes["MultiProcessorCount"]), on_card,
+                                     int(dev.mem_info[1]), host or 2 ** 62)
+
+    def gradient(self, steps: int, seeds: dict, *, slots: int | None = None) -> dict:
+        """dJ/dx at the window start for J = sum over fields of <seeds[f], x_f(end)>.
+
+        ``seeds`` maps prognostic field names to arrays (CuPy or NumPy) of the
+        field's shape.  The state is advanced by ``steps`` steps.  ``slots``
+        (an int) runs the checkpoint schedule with that many stored states.
+        """
+        unknown = sorted(set(seeds) - set(self.fields))
+        if unknown:
+            raise ValueError(f"seeds name fields the adjoint does not report: {unknown}")
+        from woof.ad.regional import les
+        les.refuse_les_seeds(seeds, tke=self.tke, cloud_water=self.cloud_water, rain_water=self.rain_water)
+        if slots is not None and les.is_les(self.cfg):
+            self._refuse_checkpoint_memory(int(slots))
+        self.rec._reset_tape_counters()
+        with _options.use(self.regularisation):
+            if slots is not None:
+                return self._responses(self._gradient_checkpointed(int(steps), seeds, int(slots)))
+            return self._responses(self._gradient_whole(int(steps), seeds))
+
+    def _gradient_whole(self, steps: int, seeds: dict) -> dict:
+        import cupy as cp
+        start = self._record(steps)
+        rec = self.rec
+        for f, w in seeds.items():
+            rec.add_grad(get_field(self.state, f), cp.asarray(w, dtype=cp.float64))
+        rec.reverse()
+        out = {f: rec.grad_view(start[f]).copy() for f in self.fields}
+        rec.close()
+        self.info.update(rec.tape_info())
+        return out
+
+    def _responses(self, grads: dict) -> dict:
+        """The gradients reported, and ``info`` naming what is approximate or refused.
+
+        Only the large-eddy configuration leaves a field out (``les.les_responses``:
+        the TKE carrier, and cloud water with Thompson, unless allowed); on every
+        other configuration the gradients are returned as computed.
+        """
+        from woof.ad.regional import les
+        approx = self.stabilisers.approximate()
+        if approx:
+            self.info["approximate"] = approx
+        refused = les.les_responses(grads, tke=self.tke, cloud_water=self.cloud_water, rain_water=self.rain_water)
+        if refused:
+            self.info["refused_responses"] = refused
+        if self.arch is not None:
+            self.info["card_arch"] = self.arch
+        return grads
+
+    # -- checkpointed: one step recorded at a time ----------------------------------------------
+    def _gradient_checkpointed(self, steps: int, seeds: dict, slots: int) -> dict:
+        import gc
+        import os
+        import cupy as cp
+        from woof.ad import revolve
+
+        rec = self.rec
+        self._called = {}
+        stored_slots: dict[int, StateCheckpointSlot] = {}
+        stored_fallback: dict[int, object] = {}
+        carry_dev: dict[str, cp.ndarray] = {}
+        carry_host_slab = None
+        carry_host_meta: list[tuple[str, int, int, int]] = []
+        carry_on_host = False
+        stage_dev: list = [None]
+        result: dict[str, cp.ndarray] = {}
+        holder = [self.state]
+        end = []        # the state at the window's end: itself (one step) or a slot restored into the state at the end
+        counts = {"advances": 0, "reversals": 0, "stores": 0}
+
+        host = self.checkpoints == "host"
+        # stored states wait in page-locked host memory (with card checkpoints too, unless
+        # WOOF_AD_REGIONAL_SLOTS_ON_HOST=0): a slot is read back only when the schedule restarts from it
+        slots_on_host = host or os.environ.get("WOOF_AD_REGIONAL_SLOTS_ON_HOST", "1") != "0"
+        rec.held_launches = {}
+
+        def save(slot, step):
+            sl = stored_slots.get(slot)
+            if sl is None:
+                sl = StateCheckpointSlot(host=slots_on_host)
+                stored_slots[slot] = sl
+            sl.save(holder[0])
+            stored_fallback.pop(slot, None)
+            counts["stores"] += 1
+
+        def load(slot, step):
+            fb = stored_fallback.get(slot)
+            if fb is not None:
+                holder[0] = None
+                gc.collect()
+                holder[0] = snapshot(fb)
+                return
+            sl = stored_slots[slot]
+            if not sl.restore_into(holder[0]):
+                raise RuntimeError(f"checkpointed adjoint: in-place restore failed for slot {slot} at step {step}")
+
+        def advance(step):
+            if end and holder[0] is end[0]:
+                holder[0] = snapshot(holder[0])
+            self._step(holder[0], step)
+            counts["advances"] += 1
+
+        def reverse(step):
+            nonlocal carry_host_slab, carry_on_host
+            st = holder[0]
+            rec.close()
+            rec.register_state(st)
+            rec.set_const_roots(_static_grid_roots(st))
+            before = _roots_by_path(st)
+            start_fields = {f: get_field(st, f) for f in self.fields}
+            self._arm(st)
+            rec.active = True
+            try:
+                self._step(st, step)
+            except RefusedOption:
+                rec.active = False
+                rec.close()
+                raise
+            finally:
+                rec.active = False
+                self._disarm()
+            rec.note_recorded()
+            if step == steps - 1:
+                if steps > 1:
+                    # later restores are in place, into this same state: the end state waits in a host slot
+                    end_slot = StateCheckpointSlot(host=True)
+                    end_slot.save(st)
+                    end.append(end_slot)
+                else:
+                    end.append(st)
+                for f, w in seeds.items():
+                    rec.add_grad(get_field(st, f), cp.asarray(w, dtype=cp.float64))
+            else:
+                after = _roots_by_path(st)
+                if carry_on_host:
+                    base_ptr = carry_host_slab.ptr
+                    stream_ptr = int(cp.cuda.get_current_stream().ptr)
+                    for path, off, sz, nb in carry_host_meta:
+                        root = after.get(path)
+                        if root is None or root.size != sz:
+                            raise RuntimeError(f"checkpointed adjoint: state array {path} is not carried "
+                                               "the same way across a step")
+                        buf = stage_dev[0]
+                        if buf is None or buf.size < sz:
+                            buf = cp.empty(sz, dtype=cp.float64)
+                            stage_dev[0] = buf
+                        cp.cuda.runtime.memcpyAsync(
+                            int(buf.data.ptr), base_ptr + off, nb,
+                            cp.cuda.runtime.memcpyHostToDevice, stream_ptr,
+                        )
+                        rec.grad_view(root).reshape(-1)[...] += buf[:sz]
+                    carry_host_meta.clear()
+                else:
+                    for path, g in carry_dev.items():
+                        root = after.get(path)
+                        if root is None or root.size != g.size:
+                            raise RuntimeError(f"checkpointed adjoint: state array {path} is not carried "
+                                               "the same way across a step")
+                        # the buffer itself is handed over when this step's root holds no gradient yet
+                        if not rec.adopt_grad(root, g):
+                            rec.grad_view(root).reshape(-1)[...] += g.reshape(-1)
+                    carry_dev.clear()
+            rec.reverse()
+            if step > 0:
+                active = []
+                total = 0
+                for path, root in before.items():
+                    g = rec.grad_flat(root)          # a root that holds no gradient holds zero
+                    if g is None or g.nbytes == 0:
+                        continue
+                    nb = int(g.nbytes)
+                    active.append((path, g, int(g.size), nb))
+                    total += ((nb + 63) // 64) * 64
+                use_host_carry = False
+                if host and total > 0:
+                    free_mem, _ = cp.cuda.runtime.memGetInfo()
+                    pool_free = cp.get_default_memory_pool().free_bytes()
+                    if (free_mem + pool_free) < (total * 3 + (2 << 30)):
+                        use_host_carry = True
+                if use_host_carry:
+                    carry_dev.clear()
+                    carry_host_meta.clear()
+                    if carry_host_slab is None:
+                        carry_host_slab = borrow_pinned_slab()
+                    base_ptr = carry_host_slab.ensure(total)
+                    stream_ptr = int(cp.cuda.get_current_stream().ptr)
+                    off = 0
+                    for path, g, sz, nb in active:
+                        cp.cuda.runtime.memcpyAsync(
+                            base_ptr + off, int(g.data.ptr), nb,
+                            cp.cuda.runtime.memcpyDeviceToHost, stream_ptr,
+                        )
+                        carry_host_meta.append((path, off, sz, nb))
+                        off += ((nb + 63) // 64) * 64
+                    cp.cuda.Stream.null.synchronize()
+                    carry_on_host = True
+                else:
+                    carry_host_meta.clear()
+                    carry_dev.clear()
+                    for path, g, _sz, _nb in active:
+                        carry_dev[path] = g
+                    carry_on_host = False
+            if step == 0:
+                for f in self.fields:
+                    result[f] = rec.grad_view(start_fields[f]).copy()
+            rec.close()
+            counts["reversals"] += 1
+
+        try:
+            actions = revolve.schedule(steps, slots)
+            revolve.run_schedule(actions, save=save, load=load, advance=advance, reverse=reverse)
+            if end and isinstance(end[0], StateCheckpointSlot):
+                if not end[0].restore_into(holder[0]):
+                    raise RuntimeError("checkpointed adjoint: in-place restore of the window's end state failed")
+                end[0] = holder[0]
+        finally:
+            for sl in stored_slots.values():
+                sl.release()
+            stored_slots.clear()
+            for e_ in end:
+                if isinstance(e_, StateCheckpointSlot):
+                    e_.release()
+            return_pinned_slab(carry_host_slab)
+            carry_dev.clear()
+            stage_dev[0] = None
+        self.state = end[0] if end else holder[0]
+        self.info = {"checkpoint_slots": slots, "checkpoints": self.checkpoints, **counts,
+                     "forward_steps_optimal": revolve.optimal_advances(steps, slots), **self._radiation_info(),
+                     **self._held_info(), **rec.tape_info()}
+        return result
+
+_STATIC_GRID_ATTRS = (
+    "msft", "msfu", "msfv", "msfv_inv",
+    "c1f", "c2f", "c3f", "c4f", "c1h", "c2h", "c3h", "c4h",
+    "dc3f", "dc4f", "znw", "znu", "dnw", "rdnw", "dn", "rdn",
+    "fnm", "fnp", "phb", "pb", "alb", "thb", "dphb_resid",
+    "mub2d", "ht", "f", "e", "sina", "cosa",
+)
+
+
+def _static_grid_roots(state) -> set[int]:
+    """Device addresses of immutable grid/metric/base-state arrays on ``state``."""
+    import cupy as cp
+    from woof.ad.regional.recorder import _root_array
+    prog = _state_roots(state)
+    out = set()
+    for name in _STATIC_GRID_ATTRS:
+        a = getattr(state, name, None)
+        if isinstance(a, cp.ndarray):
+            ptr = int(_root_array(a).data.ptr)
+            if ptr not in prog:
+                out.add(ptr)
+    return out
+
+
+def _state_roots(state) -> set[int]:
+    """Device addresses of the root buffers of the model-state fields this state holds (``state_fields``)."""
+    from woof.ad.regional.recorder import _root_array
+    out = set()
+    for f in state_fields(state):
+        a = get_field(state, f)
+        if a is not None:
+            out.add(int(_root_array(a).data.ptr))
+    return out
+
+
+def _held_handlers(held: tuple[str, ...]) -> dict:
+    """The adjoint handlers that replace the exact ones for the held switches in ``held``."""
+    out = {}
+    if "pbl_top" in held or "cloud_top_mixing" in held:
+        from woof.ad.regional.families.pbl_sfclay_noah.handlers import held_handlers
+        out.update(held_handlers(held)[0])
+    if "limiters" in held:
+        from woof.ad.regional.families.acoustic_adv.pd_advection_ad import held_handlers
+        out.update(held_handlers()[0])
+    return out
+
+
+def held_jvp_handlers(held: tuple[str, ...]) -> dict:
+    """The tangent-linear handlers matching ``_held_handlers`` (for the per-kernel dot test)."""
+    out = {}
+    if "pbl_top" in held or "cloud_top_mixing" in held:
+        from woof.ad.regional.families.pbl_sfclay_noah.handlers import held_handlers
+        out.update(held_handlers(held)[1])
+    if "limiters" in held:
+        from woof.ad.regional.families.acoustic_adv.pd_advection_ad import held_handlers
+        out.update({k: (lambda _meta, pa, ti, _f=fn: _f(pa, ti)) for k, fn in held_handlers()[1].items()})
+    return out
+
+
+
+

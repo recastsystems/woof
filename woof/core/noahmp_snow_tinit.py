@@ -60,6 +60,34 @@ def conduction_profile_host(*, isnow, zsnso, tg, tslb1, xice, xice_threshold):
     return out
 
 
+def apply_conduction_profile_on_host(slab, *, xice_threshold: float) -> None:
+    """Overwrite ``slab["tsnoxy"]`` (NumPy) with the conduction profile (choice 2).
+
+    The host arm of the cold start (``WOOF_NOAHMP_HOST_COLD_START=1``) calls
+    this instead of :func:`apply_conduction_profile`. Breakage it prevents: a
+    process that asked for the host authority compiled and launched the CUDA
+    profile kernel anyway, so the host arm needed a device and its snow
+    temperatures came from the other arm. Same per-column arithmetic as the
+    kernel (:func:`conduction_profile_host`).
+    """
+    tsno = slab["tsnoxy"]
+    nsnow = tsno.shape[0]
+    if nsnow != 3:
+        raise ValueError(f"noahmp_snow_tinit=2 expects 3 snow layers, got {nsnow}")
+    isnow, zsnso, tg = slab["isnowxy"], slab["zsnsoxy"], slab["tgxy"]
+    tslb1, xice = slab["tslb"][0], slab["xice"]
+    for j, i in zip(*np.nonzero(isnow < 0)):
+        column = conduction_profile_host(
+            isnow=isnow[j, i], zsnso=zsnso[:, j, i], tg=np.float32(tg[j, i]),
+            tslb1=np.float32(tslb1[j, i]), xice=xice[j, i],
+            xice_threshold=xice_threshold)
+        if column is None:
+            continue
+        for k, value in enumerate(column):
+            if value is not None:
+                tsno[k, j, i] = value
+
+
 _KERNEL = None
 
 

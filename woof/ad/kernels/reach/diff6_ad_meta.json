@@ -1,0 +1,39 @@
+{
+  "source": "gpuwm/core/kernels/diff6.cu",
+  "source_sha256": "be41f8092a63933c6165f67e59f03afaa89bacbd6ffbf1a5ddcef367f38e4bcc",
+  "scalar_type": "real",
+  "kernels": [
+    {
+      "name": "diff6",
+      "tl_name": "diff6_tl",
+      "ad_name": "diff6_ad",
+      "args": [
+        {"name": "f", "type": "real", "role": "in", "array_id": 0},
+        {"name": "tend", "type": "real", "role": "inout", "array_id": 1},
+        {"name": "mut", "type": "real", "role": "in", "array_id": 2},
+        {"name": "c1", "type": "real", "role": "in", "array_id": 3},
+        {"name": "c2", "type": "real", "role": "in", "array_id": 4},
+        {"name": "phb", "type": "real", "role": "in", "array_id": 5},
+        {"name": "msfu", "type": "real", "role": "in", "array_id": 6},
+        {"name": "msfv", "type": "real", "role": "in", "array_id": 7},
+        {"name": "msft", "type": "real", "role": "in", "array_id": 8},
+        {"name": "coef", "type": "real", "role": "passive_scalar"},
+        {"name": "mono", "type": "int", "role": "passive_scalar"},
+        {"name": "slopeopt", "type": "int", "role": "passive_scalar"},
+        {"name": "dzthr_x", "type": "real", "role": "passive_scalar"},
+        {"name": "dzthr_y", "type": "real", "role": "passive_scalar"},
+        {"name": "nlev", "type": "int", "role": "passive_scalar"},
+        {"name": "ny", "type": "int", "role": "passive_scalar"},
+        {"name": "nys", "type": "int", "role": "passive_scalar"},
+        {"name": "nx", "type": "int", "role": "passive_scalar"},
+        {"name": "nxs", "type": "int", "role": "passive_scalar"},
+        {"name": "variant", "type": "int", "role": "passive_scalar"},
+        {"name": "wstag", "type": "int", "role": "passive_scalar"},
+        {"name": "i_lo", "type": "int", "role": "passive_scalar"},
+        {"name": "i_hi", "type": "int", "role": "passive_scalar"},
+        {"name": "j_lo", "type": "int", "role": "passive_scalar"},
+        {"name": "j_hi", "type": "int", "role": "passive_scalar"}
+      ]
+    }
+  ]
+}

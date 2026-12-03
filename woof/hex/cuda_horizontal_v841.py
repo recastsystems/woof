@@ -638,6 +638,50 @@ extern "C" __global__ void pv_apvm_v841_f32(
     }
 }
 
+extern "C" __global__ void pv_apvm_hoist_v841_f32(
+    const float * __restrict__ normal_velocity,
+    const float * __restrict__ tangential_velocity,
+    const float * __restrict__ pv_vertex,
+    const float * __restrict__ pv_cell,
+    const int * __restrict__ vertices_on_edge,
+    const int * __restrict__ cells_on_edge,
+    const float * __restrict__ inv_dc_edge,
+    const float * __restrict__ inv_dv_edge,
+    const float scale,
+    const int nlev, const int ncells, const int nedges, const int nvertices,
+    float * __restrict__ pv_edge,
+    float * __restrict__ grad_pv_normal,
+    float * __restrict__ grad_pv_tangential,
+    const int lpt)
+{
+    const int hex_chunks = (nlev + lpt - 1) / lpt;
+    const int element = blockDim.x * blockIdx.x + threadIdx.x;
+    if (element >= nedges * hex_chunks) return;
+    const int edge = element % nedges;
+    const int hex_k0 = (element / nedges) * lpt;
+    const int hex_k1 = min(nlev, hex_k0 + lpt);
+    const int vertex0 = vertices_on_edge[2 * edge];
+    const int vertex1 = vertices_on_edge[2 * edge + 1];
+    const int cell0 = cells_on_edge[2 * edge];
+    const int cell1 = cells_on_edge[2 * edge + 1];
+    const float idc = inv_dc_edge[edge];
+    const float idv = inv_dv_edge[edge];
+    for (int k = hex_k0; k < hex_k1; ++k) {
+        const int index = lidx_v841(k, edge, nedges);
+        const float grad_t = mpas_mul(mpas_sub(
+            pv_vertex[lidx_v841(k, vertex1, nvertices)],
+            pv_vertex[lidx_v841(k, vertex0, nvertices)]), idv);
+        const float grad_n = mpas_mul(mpas_sub(
+            pv_cell[lidx_v841(k, cell1, ncells)],
+            pv_cell[lidx_v841(k, cell0, ncells)]), idc);
+        if (grad_pv_tangential) grad_pv_tangential[index] = grad_t;
+        if (grad_pv_normal) grad_pv_normal[index] = grad_n;
+        pv_edge[index] = mpas_sub(pv_edge[index], mpas_mul(scale, mpas_add(
+            mpas_mul(tangential_velocity[index], grad_t),
+            mpas_mul(normal_velocity[index], grad_n))));
+    }
+}
+
 extern "C" __global__ void mass_flux_divergence_v841_f32(
     const float *rho_u, const int *edges_on_cell,
     const int *n_edges_on_cell, const int *cells_on_edge,
@@ -1196,28 +1240,31 @@ class CudaHorizontalV841(CudaHorizontal):
                 (pv_cell,),
             )
             scale = np.float32(apvm_upwinding) * np.float32(dt)
-            self._launch_v841(
-                "pv_apvm_v841_f32",
-                self.nlev * self.nedges,
-                (
-                    normal,
-                    tangential,
-                    pv_vertex,
-                    pv_cell,
-                    self.mesh.vertices_on_edge,
-                    self.mesh.cells_on_edge,
-                    self.v841.inv_dc_edge,
-                    self.v841.inv_dv_edge,
-                    scale,
-                    np.int32(self.nlev),
-                    np.int32(self.ncells),
-                    np.int32(self.nedges),
-                    np.int32(self.nvertices),
-                    pv_edge,
-                    grad_normal,
-                    grad_tangential,
-                ),
+            _pv_args = (
+                normal,
+                tangential,
+                pv_vertex,
+                pv_cell,
+                self.mesh.vertices_on_edge,
+                self.mesh.cells_on_edge,
+                self.v841.inv_dc_edge,
+                self.v841.inv_dv_edge,
+                scale,
+                np.int32(self.nlev),
+                np.int32(self.ncells),
+                np.int32(self.nedges),
+                np.int32(self.nvertices),
+                pv_edge,
+                grad_normal,
+                grad_tangential,
             )
+            if (os.environ.get("WOOF_HEX_PV_APVM_HOIST", "0").strip() == "1"
+                    or os.environ.get("WOOF_HEX_FCT_TRACER_HOIST", "0").strip() == "1"):
+                _pv_lpt = 32
+                _pv_chunks = (self.nlev + _pv_lpt - 1) // _pv_lpt
+                self._launch_v841("pv_apvm_hoist_v841_f32", _pv_chunks * self.nedges, (*_pv_args, np.int32(_pv_lpt)))
+            else:
+                self._launch_v841("pv_apvm_v841_f32", self.nlev * self.nedges, _pv_args)
         if not retain:
             # pv_edge is complete; its intermediates leave with this frame.
             pv_vertex = pv_cell = grad_normal = grad_tangential = None

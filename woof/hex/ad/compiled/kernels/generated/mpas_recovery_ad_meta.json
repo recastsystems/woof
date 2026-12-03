@@ -1,0 +1,70 @@
+{
+  "source": "mpas_recovery_src.cu",
+  "scalar_type": "float",
+  "kernels": [
+    {
+      "name": "recover_pressure_f32",
+      "tl_name": "recover_pressure_f32_tl",
+      "ad_name": "recover_pressure_f32_ad",
+      "args": [
+        {"name": "rho", "type": "float", "role": "in", "array_id": 0},
+        {"name": "rtheta", "type": "float", "role": "in", "array_id": 1},
+        {"name": "rho_base", "type": "float", "role": "in", "array_id": 2},
+        {"name": "rtheta_base", "type": "float", "role": "in", "array_id": 3},
+        {"name": "exner_base", "type": "float", "role": "in", "array_id": 4},
+        {"name": "zz", "type": "float", "role": "in", "array_id": 5},
+        {"name": "theta", "type": "float", "role": "out"},
+        {"name": "exner", "type": "float", "role": "out"},
+        {"name": "pressure", "type": "float", "role": "out"},
+        {"name": "rho_p", "type": "float", "role": "out"},
+        {"name": "rtheta_p", "type": "float", "role": "out"},
+        {"name": "pressure_p", "type": "float", "role": "out"},
+        {"name": "rgas", "type": "float", "role": "passive_scalar"},
+        {"name": "cp", "type": "float", "role": "passive_scalar"},
+        {"name": "p0", "type": "float", "role": "passive_scalar"},
+        {"name": "nlev", "type": "int", "role": "passive_scalar"},
+        {"name": "ncells", "type": "int", "role": "passive_scalar"}
+      ]
+    },
+    {
+      "name": "recover_edge_velocity_f32",
+      "tl_name": "recover_edge_velocity_f32_tl",
+      "ad_name": "recover_edge_velocity_f32_ad",
+      "args": [
+        {"name": "rho", "type": "float", "role": "in", "array_id": 0},
+        {"name": "ru", "type": "float", "role": "in", "array_id": 1},
+        {"name": "cells_on_edge", "type": "int", "role": "passive_ptr"},
+        {"name": "u", "type": "float", "role": "out"},
+        {"name": "nlev", "type": "int", "role": "passive_scalar"},
+        {"name": "ncells", "type": "int", "role": "passive_scalar"},
+        {"name": "nedges", "type": "int", "role": "passive_scalar"}
+      ]
+    },
+    {
+      "name": "recover_terrain_w_f32",
+      "tl_name": "recover_terrain_w_f32_tl",
+      "ad_name": "recover_terrain_w_f32_ad",
+      "args": [
+        {"name": "rho", "type": "float", "role": "in", "array_id": 0},
+        {"name": "ru", "type": "float", "role": "in", "array_id": 1},
+        {"name": "rw", "type": "float", "role": "in", "array_id": 2},
+        {"name": "zz", "type": "float", "role": "in", "array_id": 3},
+        {"name": "fzm", "type": "float", "role": "in", "array_id": 4},
+        {"name": "fzp", "type": "float", "role": "in", "array_id": 5},
+        {"name": "edges_on_cell", "type": "int", "role": "passive_ptr"},
+        {"name": "n_edges_on_cell", "type": "int", "role": "passive_ptr"},
+        {"name": "edge_sign_on_cell", "type": "float", "role": "in", "array_id": 6},
+        {"name": "zb_cell", "type": "float", "role": "in", "array_id": 7},
+        {"name": "zb3_cell", "type": "float", "role": "in", "array_id": 8},
+        {"name": "w", "type": "float", "role": "out"},
+        {"name": "nlev", "type": "int", "role": "passive_scalar"},
+        {"name": "ncells", "type": "int", "role": "passive_scalar"},
+        {"name": "nedges", "type": "int", "role": "passive_scalar"},
+        {"name": "max_edges", "type": "int", "role": "passive_scalar"},
+        {"name": "cf1", "type": "float", "role": "passive_scalar"},
+        {"name": "cf2", "type": "float", "role": "passive_scalar"},
+        {"name": "cf3", "type": "float", "role": "passive_scalar"}
+      ]
+    }
+  ]
+}

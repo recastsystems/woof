@@ -32,9 +32,12 @@ def test_namelist_keeps_domain_tke_filter_controls(tmp_path):
     text=INPUT_TEXT.replace('km_opt = 4, 4,','km_opt = 5, 5,').replace(
         'bl_pbl_physics = 11, 11,','bl_pbl_physics = 0, 0,')
     text=text.replace('&dynamics', '&dynamics\n tke_mix2_off=.true.,.false.,\n tke_mix6_off=.false.,.true.,\n tke_adv_opt=1,1,\n sfs_opt=0,0,\n m_opt=0,0,')
-    emitted,_=import_namelists(*_pair(tmp_path,inp=text))
+    emitted,receipt=import_namelists(*_pair(tmp_path,inp=text))
     exp=build_experiment(tomllib.loads(emitted),source='SMS native settings')
-    assert [(d.run.km_opt,d.run.tke_mix2_off,d.run.tke_mix6_off) for d in exp.domains] == [(5,True,False),(5,False,True)]
+    # WRF km_opt = 5 ignores tke_mix2_off (woof/core/km5.py), so the import records it as dropped
+    # and keeps tke_mix6_off, which km_opt = 5 reads, per domain.
+    assert [(d.run.km_opt,d.run.tke_mix2_off,d.run.tke_mix6_off) for d in exp.domains] == [(5,False,False),(5,False,True)]
+    assert 'tke_mix2_off' in str(receipt) and 'tke_mix2_off' not in emitted
 
 
 def test_km5_shared_workspace_matches_priced_backings(monkeypatch):

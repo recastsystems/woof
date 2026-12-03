@@ -1548,14 +1548,7 @@ def read_wrfinput(path: str | Path, *, require_complete: bool = True,
             f"{path} has inactive WRF moisture variable(s) for the active "
             f"physics: {extra_moisture}")
     if require_complete:
-        missing = missing_required_wrfinput(raw, cfg)
-        # The public GSD WRF 3.9 registry marks AL/ALB as restart-only.
-        # Cold start recomputes both before physics; retain the missing
-        # fields rather than inventing file values. Warm input still needs
-        # every carried density word.
-        if ("V3.9" in str(attrs.get("TITLE", ""))
-                and int(attrs.get("FLAG_RESTART", 0)) == 0):
-            missing = [name for name in missing if name not in ("AL", "ALB")]
+        missing = missing_required_wrfinput(raw, cfg, attrs=attrs)
         if missing:
             raise ConfigurationRefused(f"{path} is missing mapped WRF variable(s): {missing}")
     mapped = MAPPED_WRFINPUT & set(raw)
@@ -1571,13 +1564,17 @@ def read_wrfinput(path: str | Path, *, require_complete: bool = True,
         soil_recovery=MappingProxyType(soil_recovery))
 
 
-def missing_required_wrfinput(raw: Mapping[str, np.ndarray], cfg) -> list[str]:
+def missing_required_wrfinput(raw: Mapping[str, np.ndarray], cfg, *,
+                              attrs: Mapping[str, object] | None = None
+                              ) -> list[str]:
     """The names a forecast start needs that ``raw`` does not carry.
 
     The completeness half of :func:`read_wrfinput`, on its own so a caller
     that reads a file without starting from it (an analysis exchange, an
     inventory) can still say what a start would lack.  ``cfg`` selects the
-    moisture inventory as it does for the reader.
+    moisture inventory as it does for the reader; ``attrs``, the file's
+    global attributes, carry the one exemption a file declares itself
+    (below), so a caller that passes them reports what the reader refuses.
     """
     required_moisture, _ = active_moisture_inventory(cfg)
     present_moisture = set(raw) & ALL_MOISTURE_WRFINPUT
@@ -1593,7 +1590,16 @@ def missing_required_wrfinput(raw: Mapping[str, np.ndarray], cfg) -> list[str]:
     missing.extend(sorted(
         name for name, alternatives in ALIASES.items()
         if not any(alias in raw for alias in alternatives)))
+    # The public GSD WRF 3.9 registry marks AL/ALB as restart-only.
+    # Cold start recomputes both before physics; retain the missing
+    # fields rather than inventing file values. Warm input still needs
+    # every carried density word.
+    if (attrs is not None and "V3.9" in str(attrs.get("TITLE", ""))
+            and int(attrs.get("FLAG_RESTART", 0)) == 0):
+        missing = [name for name in missing if name not in ("AL", "ALB")]
     return missing
+
+
 def resolve_map_factors(raw):
     """Select positive native directional aliases when legacy factors are zero.
 
@@ -1902,6 +1908,19 @@ def wrf_start_base_state(raw, hypsometric_opt: int):
         raise ValueError(
             f"hypsometric_opt must be 1 or 2, got {hypsometric_opt}")
     return {'MUB': mub, 'PB': pb, 'T_INIT': t_init, 'ALB': alb, 'PHB': phb}
+
+
+def oml_cold_start_fields(cfg) -> frozenset:
+    """The slab-ocean carriers a cold start takes from OMLINIT, not the file.
+
+    The file's H0ML/HUML/HVML/TMOML reach the ocean initialization as
+    ocean_initial; the cold-start field pass must not copy them back
+    afterwards.  Ported from jacobbieker/woof pull request 450 (Apache-2.0).
+    """
+    if int(getattr(cfg, "sf_ocean_physics", 0) or 0) != 1:
+        return frozenset()
+    from woof.surface_ocean import ocean_fields
+    return frozenset(ocean_fields(cfg))
 
 
 def restore_domain_state(restored: RestoredDomain, cfg, *, scratch_arena=None,
@@ -2233,7 +2252,16 @@ def initialize_wrfinput_physics(state, restored, cfg, *, radiation=None,
     # (woof.ingest.wrfrst.apply_warm_start_physics); the cold-start alias
     # pass would read a restart's staggered PBL carriers as surface inputs.
     warm = getattr(restored, "warm_start", None) is not None
+    oml_initialized = oml_cold_start_fields(cfg)
     for field in (() if warm else driver.fields):
+        if field in oml_initialized:
+            # OMLINIT owns these at start_of_simulation
+            # (module_sf_oml.F:200-230) and has already read the file's
+            # H0ML/HUML/HVML/TMOML as ocean_initial.  real.exe writes
+            # H0ML = TMOML = 0, so copying the file back left a zero initial
+            # depth, which pinned HML at its start value, and no deep-layer
+            # temperature floor.
+            continue
         if int(cfg.bl_pbl_physics) == 10 and field in ("te_temf", "cf3d_temf"):
             # TEMFINIT runs after the input read and replaces these at cold
             # start (module_bl_temf.F:1431-1446), even if real.exe wrote them.

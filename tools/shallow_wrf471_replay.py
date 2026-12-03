@@ -77,7 +77,7 @@ def witness_masks(path, capture, directory):
     return masks
 
 
-def replay(path, witness=None):
+def replay(path, witness=None, convective_cloud=False):
     import cupy as cp
     c = read_capture(path)
     excluded = witness_masks(path,c,witness) if c['row']==4 else {}
@@ -96,8 +96,12 @@ def replay(path, witness=None):
         htop=cp.zeros_like(hbot)
         out = launch_shcu_nscv(**{n:f[n] for n in ('t','qv','qc','qi','p','p8w','pi','rho','u','v','dz8w','w','raincv','xland','hfx','qfx')},
             hpbl=f['pblh'],hbot=hbot,htop=htop,dt=c['dt'],mp_physics=c['mp'],
-            pgcon=.55,f_qc=True,f_qi=True)
+            pgcon=.55,f_qc=True,f_qi=True,convective_cloud=convective_cloud)
         actual = {n:out[n] for n in MASS_OUT[:6]}
+        if convective_cloud:
+            cnvc=cp.asnumpy(out['cnvc']);cnvw=cp.asnumpy(out['cnvw'])
+            cloud=dict(levels_with_cover=int(np.count_nonzero(cnvc)),max_cover=float(cnvc.max()),
+                       max_water=float(cnvw.max()),water_without_cover=int(np.count_nonzero(cnvw[cnvc==0])))
         actual.update(pratesh=out['pratesh'],hbot=hbot,htop=htop)
     elif row == 1:
         actual = {n:cp.zeros_like(cp.asarray(a)) for n,a in c['expected'].items()}
@@ -119,8 +123,9 @@ def replay(path, witness=None):
                         active_native=int(np.count_nonzero(b)),
                         max_abs=float(np.max(np.abs(a-b))),
                         examples=[dict(index=[int(v) for v in idx],gpu=float(a[tuple(idx)]),native=float(b[tuple(idx)]),gpu_word=int(a.view('u4')[tuple(idx)]),native_word=int(b.view('u4')[tuple(idx)])) for idx in np.argwhere(mask)[:5]])
+    extra={} if not convective_cloud or row!=4 else dict(convective_cloud=cloud)
     return dict(capture=str(path),sha256=c['sha256'],row=row,step=c['step'],
-                shape=c['shape'],outputs=results,
+                shape=c['shape'],outputs=results,**extra,
                 words=sum(v['words'] for v in results.values()),
                 differing=sum(v['differing'] for v in results.values()))
 
@@ -128,8 +133,10 @@ def replay(path, witness=None):
 def main():
     p=argparse.ArgumentParser();p.add_argument('captures',nargs='+');p.add_argument('--output',required=True)
     p.add_argument('--witness',type=Path)
+    p.add_argument('--convective-cloud',action='store_true',
+                   help='NSCV rows: also ask for the output-only convective cloud (every compared word must still match)')
     a=p.parse_args()
-    r=[replay(Path(path),a.witness) for path in a.captures]
+    r=[replay(Path(path),a.witness,a.convective_cloud) for path in a.captures]
     Path(a.output).write_text(json.dumps(r,indent=2)+'\n')
     print(json.dumps(dict(captures=len(r),words=sum(v['words'] for v in r),differing=sum(v['differing'] for v in r))))
     return int(any(v['differing'] for v in r))

@@ -143,34 +143,64 @@ def _folder_bytes(root):
     return total
 
 
+#: The fewest box slots a member download is started on when the budget is
+#: split over more downloads than fit at ``DOWNLOAD_MIN_STREAMS`` each.
+DOWNLOAD_SHARE_FLOOR = 2
+
+
 class _DownloadAdmission:
-    """Source downloads run beside the host-RAM preparation slots, bounded by sockets.
+    """Source downloads run beside the host-RAM preparation slots, each on its own share of the box's sockets.
 
     A download holds no host-RAM preparation slot (:class:`_PreparationAdmission`):
-    it is network work.  Its own bound is the box's fetch sockets
+    it is network work.  Its bound is the box's fetch sockets
     (:mod:`woof.fetch_connections`, shared with every woof process on the
-    box): one download always runs; another starts only while the running
-    ones leave at least ``DOWNLOAD_MIN_STREAMS`` box sockets idle (a link the
-    running downloads already fill gains nothing from one more, and a socket
-    starved download only waits on the slot budget), and never more than the
-    cap over ``DOWNLOAD_MIN_STREAMS`` at once.  Waiters start in member order,
-    so the earliest members' inputs arrive first.  The concrete breakage it
-    prevents: a cold 36-member HRRR ensemble (box J, 2026-10-24, 3,286 s) ran
-    each leader's download inside its host-RAM slot (10 at once), so 10 of 20
-    downloads queued behind decodes while the link sat idle.
+    box).  The door's budget is the box cap less the slots kept for the other
+    woof processes (``cap // RESERVE_FRACTION``); each admitted download is
+    assigned an even share of what is unassigned, split over the downloads
+    still to come (``expected`` less those admitted), and its fetch sizes its
+    file pool and chunk streams from that share
+    (``fetch_connections.ASSIGNED_SHARE``, set in the member's own thread by
+    :class:`_MemberStages`), not from a probe of the sockets free at the
+    instant it starts.  A pool is fixed for the life of its fetch, so the floor
+    of a share is the even split of the whole budget over every expected
+    download (``budget // expected``), held between ``DOWNLOAD_SHARE_FLOOR``
+    and ``DOWNLOAD_MIN_STREAMS``: seven ICON members start together on 3-4
+    slots each and end together, rather than six on 4 and the seventh alone on
+    the 4 the first finisher freed.  A larger set (36 HRRR members) runs
+    ``budget // floor`` downloads at once and the rest start in member order
+    as shares free, so the earliest members' inputs arrive first.  One
+    download always runs.  Every transfer still leases its own slots, so the
+    box cap holds whatever is assigned.
+
+    The concrete breakages it prevents: a cold 36-member HRRR ensemble (box J,
+    2026-10-24, 3,286 s) ran each leader's download inside its host-RAM slot
+    (10 at once), so 10 of 20 downloads queued behind decodes while the link
+    sat idle.  And WOOF run_d69fe03b6b76beae (ICON-EU time-lagged x7, 26 Nov
+    2026, 1,754 s of preparation, first map at 2,095 s): downloads started 5 s
+    apart sized their pools from the sockets free at that instant less the
+    reserve, so five of the seven members fetched their 879 DWD objects one at
+    a time (one file worker, the serial transport) while the first members'
+    sockets went idle as soon as they finished.
     """
 
-    def __init__(self, *, clock=None, free_slots=None, cap=None):
+    def __init__(self, *, clock=None, free_slots=None, cap=None, expected=None):
         import threading
         import time as _time
         from woof import fetch_connections
         self._clock = clock or _time.monotonic
         self._free_slots = free_slots or fetch_connections.free_slots
         self.cap = int(cap if cap is not None else fetch_connections.max_connections())
-        self.limit = max(1, self.cap // DOWNLOAD_MIN_STREAMS)
+        self.reserve = self.cap // fetch_connections.RESERVE_FRACTION
+        self.budget = max(1, self.cap - self.reserve)
+        self.expected = None if expected is None else max(1, int(expected))
+        even = DOWNLOAD_MIN_STREAMS if self.expected is None else self.budget // self.expected
+        self.floor = max(1, min(self.budget, max(DOWNLOAD_SHARE_FLOOR, min(DOWNLOAD_MIN_STREAMS, even))))
+        self.limit = max(1, self.budget // self.floor)
         self.running = 0
         self.peak_running = 0
         self.admitted = 0
+        self.assigned = 0
+        self.shares = []
         self._waiting = set()
         self._last_admit = None
         self._first_start = None
@@ -183,33 +213,44 @@ class _DownloadAdmission:
             return True
         if self.running >= self.limit:
             return False
-        if self._clock() - self._last_admit < DOWNLOAD_SETTLE_SECONDS:
-            return False
-        try:
-            return self._free_slots() >= DOWNLOAD_MIN_STREAMS
-        except Exception:  # noqa: BLE001 - an unreadable socket table admits by the cap alone
-            return True
+        return self.budget - self.assigned >= self.floor
+
+    def _share(self):
+        free = self.budget - self.assigned
+        if self.expected is None:
+            # No count of the downloads to come: the unassigned budget over the
+            # downloads that are waiting now, this one among them.
+            coming = max(1, len(self._waiting))
+        else:
+            coming = max(1, self.expected - self.admitted)
+        return max(1, min(free, max(self.floor, free // coming)))
 
     def acquire(self, order):
+        """Wait for this download's turn; returns the box slots it is assigned."""
         with self.condition:
             self._waiting.add(order)
             try:
                 while not (order == min(self._waiting) and self._admissible()):
                     self.condition.wait(timeout=1.0)
+                share = self._share()
             finally:
                 self._waiting.discard(order)
             self.running += 1
             self.admitted += 1
+            self.assigned += share
+            self.shares.append(share)
             self.peak_running = max(self.peak_running, self.running)
             self._last_admit = self._clock()
             if self._first_start is None:
                 self._first_start = self._last_admit
             self.condition.notify_all()
+            return share
 
-    def release(self, folder=None):
+    def release(self, folder=None, share=0):
         moved = 0 if folder is None else _folder_bytes(folder)
         with self.condition:
             self.running -= 1
+            self.assigned -= int(share or 0)
             self.bytes += moved
             self._last_end = self._clock()
             self.condition.notify_all()
@@ -218,11 +259,13 @@ class _DownloadAdmission:
         span = (None if self._first_start is None or self._last_end is None
                 else round(self._last_end - self._first_start, 3))
         return {"box_fetch_connection_cap": self.cap, "most_at_once": self.limit,
-                "min_idle_sockets_to_start_another": DOWNLOAD_MIN_STREAMS,
+                "slots_kept_for_other_processes": self.reserve, "door_slot_budget": self.budget,
+                "expected_downloads": self.expected, "assigned_shares": list(self.shares),
+                "share_floor": self.floor,
                 "downloads": self.admitted, "peak_concurrent": self.peak_running,
                 "folder_bytes": self.bytes, "span_seconds": span,
                 "mean_mib_per_second": (None if not span else round(self.bytes / span / 2**20, 2)),
-                "basis": "outside the host-RAM preparation slots; started while box fetch sockets sit idle"}
+                "basis": "outside the host-RAM preparation slots; each download sized from its assigned even share of the box budget"}
 
 
 class _MemberStages:
@@ -246,6 +289,8 @@ class _MemberStages:
         self.download_held = self.slot_held = False
         self.timings = {}
         self._download_began = None
+        self._share = 0
+        self._share_token = None
 
     def __call__(self, event, fields):
         if event != "stage_started":
@@ -255,11 +300,19 @@ class _MemberStages:
                 if self.leader and not (self.download_held or self.slot_held
                                         or "download_seconds" in self.timings):
                     waited = self._clock()
-                    self.downloads.acquire(self.order)
+                    share = self.downloads.acquire(self.order)
                     self._download_began = self._clock()
                     self.timings["download_admission_wait_seconds"] = round(
                         self._download_began - waited, 3)
                     self.download_held = True
+                    if isinstance(share, int) and not isinstance(share, bool) and share > 0:
+                        # This thread's fetch sizes its pool from the assigned
+                        # share (fetch_connections.process_share), not from the
+                        # sockets free at the instant it starts.
+                        from woof import fetch_connections
+                        self._share = share
+                        self._share_token = fetch_connections.ASSIGNED_SHARE.set(share)
+                        self.timings["download_assigned_slots"] = share
                 return
             self._enter_slot()
 
@@ -267,7 +320,15 @@ class _MemberStages:
         if self.download_held:
             self.download_held = False
             self.timings["download_seconds"] = round(self._clock() - self._download_began, 3)
-            self.downloads.release(self.folder)
+            if self._share_token is not None:
+                from woof import fetch_connections
+                try:
+                    fetch_connections.ASSIGNED_SHARE.reset(self._share_token)
+                except ValueError:  # left from another context: this one must not keep the share
+                    fetch_connections.ASSIGNED_SHARE.set(None)
+                self._share_token = None
+            self.downloads.release(self.folder, share=self._share)
+            self._share = 0
         if self.fetched is not None:
             self.fetched.set()
 
@@ -423,12 +484,24 @@ def _utc(value):
     return trajectory_time(value, refusal=RecipeRefusal)
 
 
-def plan_recipe(request, payload, experiment, *, cycle=None):
+def max_lag_hours_flag(args) -> int | None:
+    """``--max-lag-hours`` as the recipe plan takes it, or None where the door has no such flag."""
+    value = getattr(args, "max_lag_hours", None)
+    return None if value is None else int(value)
+
+
+def plan_recipe(request, payload, experiment, *, cycle=None, max_lag_hours=None):
     """The member plan for this config, without downloading or touching a card.
 
     ``cycle`` asks for the same plan at another base cycle, the window
     moved with it and nothing written: ``--cycle`` with ``--readiness``
     answers for that cycle's member windows without re-timing the config.
+
+    ``max_lag_hours`` is ``--max-lag-hours``: the oldest earlier cycle a
+    time-lagged roster may take (None: build_recipe's default, 24 h).
+    Breakage it prevents: the flag was parsed and dropped on this route, so
+    ``--recipe time-lagged --max-lag-hours 6`` took cycles up to 24 h old
+    and the run did not do what its command line said.
 
     A plain member count (no recipe named) whose plan is refused leads with
     what the request would otherwise have been, N copies of one forecast
@@ -440,7 +513,7 @@ def plan_recipe(request, payload, experiment, *, cycle=None):
     printed member plan said the opposite of what had happened.
     """
     try:
-        return _member_plan(request, payload, experiment, cycle)
+        return _member_plan(request, payload, experiment, cycle, max_lag_hours)
     except RecipeRefusal as refusal:
         from woof.ensemble.member_inputs import needs_member_sources, planned_refusal
         if not needs_member_sources(request):
@@ -448,7 +521,7 @@ def plan_recipe(request, payload, experiment, *, cycle=None):
         raise RecipeRefusal(planned_refusal(request, refusal)) from refusal
 
 
-def _member_plan(request, payload, experiment, cycle):
+def _member_plan(request, payload, experiment, cycle, max_lag_hours=None):
     from woof.ensemble.recipes import SourceTrajectory, build_recipe
 
     fetch = payload.get("fetch")
@@ -486,7 +559,8 @@ def _member_plan(request, payload, experiment, cycle):
                             count=request.members, base_seed=request.base_seed,
                             kind=request.recipe or "auto", trajectories=trajectories,
                              member=None if member is None else str(member),
-                             perturbation=request.perturbation, member_variants=variants)
+                             perturbation=request.perturbation, member_variants=variants,
+                             **({} if max_lag_hours is None else {"max_lag_hours": max_lag_hours}))
         from dataclasses import replace
         return replace(recipe, selection_roster=tuple(request.trajectories))
     except RecipeRefusal:
@@ -1309,7 +1383,7 @@ def run_recipe_ensemble(args, request, *, observer=None, options=None) -> int:
         raise RecipeRefusal(f"{config} does not exist. Next: woof domain --help")
     raw = tomllib.loads(config.read_text(encoding="utf-8-sig"))
     experiment = load_experiment(config)
-    recipe = plan_recipe(request, raw, experiment)
+    recipe = plan_recipe(request, raw, experiment, max_lag_hours=max_lag_hours_flag(args))
     # A selected trajectory roster requests the existing cyclone product path.
     # Retain the ordinary writer histories until maps and tracks consume them.
     from woof.ensemble.cyclone_products import roster_product_request
@@ -1472,7 +1546,9 @@ def run_recipe_ensemble(args, request, *, observer=None, options=None) -> int:
         preparation_started = time.monotonic()
         preparation_started_unix = time.time()
         admission = _PreparationAdmission(workers)
-        download_admission = _DownloadAdmission()
+        # Split the box budget over the members that can download (an upper
+        # bound: members sharing a request, or a ready preparation, fetch nothing).
+        download_admission = _DownloadAdmission(expected=len(plans) or None)
         receipt["preparation_execution"] = {"backend": "independent_member_workers",
             "workers": workers, "available_cpu_workers": cpu_workers,
             "requested_worker_cap": worker_cap,

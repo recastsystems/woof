@@ -6,8 +6,8 @@
 //! attrs) for every file; for raw wrfout the 2D data PLANES and the isobaric
 //! sounding volumes are decoded through `wrf-core`'s single-timestep reader
 //! (netcrust's `hdf5-reader` path burns ~10 s + ~8M minor page faults per
-//! 800×800 plane on compressed 250 m wrfouts: allocation churn, see
-//! docs/wrf-import-large-grids.md, while wrf-core reads the same slice in
+//! 800×800 plane on compressed 250 m wrfouts — allocation churn, see
+//! docs/wrf-import-large-grids.md — while wrf-core reads the same slice in
 //! tens of ms). Plain NetCDF and post-processed climate files stay entirely
 //! on netcrust. Every source time record is mapped from WRF `Times` or a CF
 //! time coordinate to an exact run timeline. Whole-hour runs with an explicit
@@ -1587,7 +1587,7 @@ pub struct LocalImportTask {
 
 /// Worker → UI messages, same shape as `wrf_process::WrfProcessMessage`: the
 /// dock shows the latest `Progress` line while the import runs (on a 250 m
-/// grid the light path is legitimately minutes per file, an anonymous
+/// grid the light path is legitimately minutes per file — an anonymous
 /// spinner reads as a hang), then a single terminal `Done`.
 #[derive(Debug)]
 pub enum LocalImportMessage {
@@ -1604,7 +1604,7 @@ pub struct LocalImportSummary {
     pub hours_written: usize,
     pub variables: Vec<String>,
     /// Per-file degradations that did not fail the import (e.g. isobaric
-    /// sounding volumes unavailable), surfaced in the completion status line.
+    /// sounding volumes unavailable) — surfaced in the completion status line.
     pub notes: Vec<String>,
 }
 
@@ -1691,7 +1691,7 @@ pub fn is_supported_model_file(path: &Path) -> bool {
                 .as_deref(),
             Some("nc" | "nc4" | "cdf")
         )
-        // GRIB Edition 1 (.grb/.grib: ERA-20C / GDEX reanalysis); routed to
+        // GRIB Edition 1 (.grb/.grib — ERA-20C / GDEX reanalysis); routed to
         // `grib_import` below. GRIB2 extensions stay unsupported here.
         || crate::grib_import::is_grib1_file(path)
 }
@@ -3029,7 +3029,7 @@ fn import_paths(
     }
 
     // GRIB1 files carry many timesteps each and decode through grib-core,
-    // not netcrust: the whole selection routes to `grib_import`. Mixed
+    // not netcrust — the whole selection routes to `grib_import`. Mixed
     // selections are refused rather than guessed at: both importers derive
     // exact valid-time hours, but use different source metadata and run
     // identity rules; interleaving them would create an ambiguous run.
@@ -3065,7 +3065,7 @@ fn import_paths(
         // "file 3/10 (wrfout_…): interpolating …" rather than a bare spinner.
         let tag = format!("file {}/{total} ({})", index + 1, display_name(path));
         // One netcrust handle per file: `netcrust::open` eagerly indexes the
-        // NetCDF-4 metadata twice over (NcFile + Hdf5File, ~57 s of
+        // NetCDF-4 metadata twice over (NcFile + Hdf5File — ~57 s of
         // hdf5-reader churn on a 2 GB Enderlin wrfout, measured), so the
         // post-processed gate and the 2D reader below must share it. A file
         // netcrust can't open would have failed `read_wrf_2d_fields` with
@@ -3093,7 +3093,7 @@ fn import_paths(
                 record.display_key()
             );
             // Post-processed climate wrfout (CONUS-I/II, GDEX: derived TK/Z/P, no
-            // raw T/PB) can't go through the raw-wrfout reader, build it directly.
+            // raw T/PB) can't go through the raw-wrfout reader — build it directly.
             // (Bound before the `if let` so the prefixing closure's borrow of
             // `progress` ends before the block uses `progress` again.)
             let postprocessed = try_postprocessed_wrf_shared(
@@ -3126,7 +3126,7 @@ fn import_paths(
                         values: field.values.as_slice(),
                     })
                     .collect::<Vec<_>>();
-                // Raw `wrf_*` planes from the 2-D wrf2d route share that slot,
+                // Raw `wrf_*` planes from the 2-D wrf2d route share that slot —
                 // the same convention the raw-wrfout light import uses (empty on
                 // the 3-D route, so its hours are written exactly as before).
                 derived_refs.extend(raw_2d.iter().map(|field| DerivedFieldInput {
@@ -3180,7 +3180,7 @@ fn import_paths(
             // One wrf-core handle per raw wrfout, shared by the fast 2D plane
             // reads AND the isobaric volume build. `None` (plain NetCDF, or a
             // panic on a pathological header) keeps every 2D read on netcrust
-            // and skips the volumes, exactly the pre-fast-path behavior.
+            // and skips the volumes — exactly the pre-fast-path behavior.
             let mut fields = read_wrf_2d_fields(
                 &nc,
                 path,
@@ -3348,7 +3348,7 @@ fn read_wrf_2d_fields(
 /// The canonical surface-field suite shared by the raw-wrfout 2-D read and
 /// the post-processed 2-D (`wrf2d`) route: direct T2/U10/V10/PSFC/HGT/SLP/
 /// REFD_MAX planes plus the derived 10 m wind speed, 2 m dewpoint /
-/// relative humidity, and total-precipitation fields, each pushed only when
+/// relative humidity, and total-precipitation fields — each pushed only when
 /// its source planes exist in the file. Body moved unchanged from
 /// `read_wrf_2d_fields` (only the borrow spellings changed for the
 /// by-reference parameters).
@@ -3757,7 +3757,7 @@ fn read_raw_wrf_mass_grid_fields(
 ///
 /// The full science import (`wrf_process`) shares this so a plane a USER
 /// added to their WRF Registry reaches the store under the same
-/// `wrf_<sanitized>` name the light import gives it, which is the exact
+/// `wrf_<sanitized>` name the light import gives it — which is the exact
 /// spelling `--products var:<name>` resolves. It needs the predicate
 /// because that route has already computed a large catalog of fields under
 /// their own names and must neither duplicate nor shadow them, and because
@@ -3976,7 +3976,7 @@ fn read_wrf_wind_rotation(
 /// the plane DATA is decoded through wrf-core's single-timestep reader
 /// instead of netcrust's `hdf5-reader` path, which was measured at ~10.3 s
 /// and ~8M minor page faults per 800×800 plane on compressed 250 m wrfouts
-/// (allocation churn: docs/wrf-import-large-grids.md) versus tens of ms
+/// (allocation churn — docs/wrf-import-large-grids.md) versus tens of ms
 /// for wrf-core reading the same slice.
 pub(crate) struct PlaneSource<'a> {
     nc: &'a NcFile,
@@ -4022,7 +4022,7 @@ fn read_first_2d(src: &PlaneSource, name: &str) -> Result<Option<Plane2D>, Impor
     // applies the same tail-plane + f32 narrowing to either. Anything else
     // (no Time dim, rank < 3, unexpected length, wrf-core read error) keeps
     // the legacy netcrust read byte-for-byte. Names the netcrust metadata
-    // listing misses (netcdf-reader index gaps: CONUS-II wrf2d) skip the
+    // listing misses (netcdf-reader index gaps — CONUS-II wrf2d) skip the
     // fast path and fall through to the netcrust read, whose raw-HDF5
     // by-name fallback can still resolve them.
     if let (Some(wrf), Some(var)) = (src.wrf, src.nc.variable(name)) {
@@ -4057,12 +4057,12 @@ fn read_first_2d(src: &PlaneSource, name: &str) -> Result<Option<Plane2D>, Impor
     read_first_2d_netcrust(src.nc, name, src.time_index)
 }
 
-/// Legacy netcrust plane read: the pre-fast-path implementation, kept intact
+/// Legacy netcrust plane read — the pre-fast-path implementation, kept intact
 /// as the fallback for non-wrfout files (and the reference side of the
 /// value-identity fixture test).
 ///
 /// Listing-missed names: netcrust's `netcdf-reader` metadata index can drop
-/// datasets (measured on the real CONUS-II wrf2d file: 5 of 192,
+/// datasets (measured on the real CONUS-II wrf2d file: 5 of 192 —
 /// U10/MUCAPE/SRH03/SWUPT/ACEDIR), so a name absent from the LISTING is
 /// attempted through the selected-record reader, whose by-name HDF5 fallback
 /// supports arbitrary records too. Dense-group internal-node records are now
@@ -4086,7 +4086,7 @@ fn read_first_2d_netcrust(
 /// Build a [`Plane2D`] from the LAST `ny * nx` values of a decoded record,
 /// with the non-finite → NaN f32 narrowing both read paths share. `shape` is
 /// the decoded record's shape (`…, ny, nx`); a leading level dimension means
-/// the deepest plane wins: the tail-of-record convention the netcrust read
+/// the deepest plane wins — the tail-of-record convention the netcrust read
 /// has always used.
 fn plane_from_last_record(
     name: &str,
@@ -4511,7 +4511,7 @@ fn read_iso_volumes(
     progress: &mut dyn FnMut(String),
 ) -> (Vec<IsoVolume>, Option<SurfaceFallback>, Option<String>) {
     let Some(file) = file else {
-        // Plain NetCDF with no WRF 3D state, a 2D-only import, not a note.
+        // Plain NetCDF with no WRF 3D state — a 2D-only import, not a note.
         return (Vec::new(), None, None);
     };
     let cells = file.nx.saturating_mul(file.ny);
@@ -4531,13 +4531,13 @@ fn read_iso_volumes(
         Err(err) => (
             Vec::new(),
             None,
-            Some(format!("isobaric sounding volumes unavailable: {err}")),
+            Some(format!("isobaric sounding volumes unavailable — {err}")),
         ),
     }
 }
 
 /// Add any skew-T surface field the netcrust 2D read did not provide, from the
-/// wrf-core lowest-model-level fallback, so a split `wrf3d` file (which omits
+/// wrf-core lowest-model-level fallback — so a split `wrf3d` file (which omits
 /// `PSFC`) still sounds. Fields already present are kept; planes that don't
 /// match the hour grid are skipped.
 fn fill_missing_surface(fields: &mut ImportedWrfFields, surface: SurfaceFallback) {
@@ -4620,7 +4620,7 @@ pub(crate) fn try_postprocessed_wrf(
     compute_severe: bool,
     progress: &mut dyn FnMut(String),
 ) -> Result<Option<PostprocessedWrfHour>, ImportError> {
-    // If netcrust can't open it at all, it's not our post-processed case,
+    // If netcrust can't open it at all, it's not our post-processed case —
     // let the caller's raw-wrfout path try instead of failing here.
     let Ok(nc) = netcrust::open(path) else {
         return Ok(None);
@@ -4630,8 +4630,8 @@ pub(crate) fn try_postprocessed_wrf(
 
 /// Vertically destagger a `(nz+1) x cells` w-level field to `nz` mass levels
 /// in place (mass level k = mean of staggered levels k and k+1), then
-/// truncate. In-place forward iteration is safe (the write slot k is only
-/// read again by iteration k itself) and avoids allocating a second
+/// truncate. In-place forward iteration is safe — the write slot k is only
+/// read again by iteration k itself — and avoids allocating a second
 /// multi-hundred-MB buffer on CONUS-II grids.
 fn destagger_z_to_mass_levels(
     values: &mut Vec<f64>,
@@ -4692,8 +4692,8 @@ fn postprocessed_interface_stencil(
 
 /// Everything one post-processed hour yields: the synthesized surface 2D
 /// fields, the optional `approx_*` severe/thermo suite (written through the
-/// derived-field slot), the isobaric sounding volumes, and (for the
-/// 2-D-only `wrf2d` route) every mass-grid data plane as a raw `wrf_*`
+/// derived-field slot), the isobaric sounding volumes, and — for the
+/// 2-D-only `wrf2d` route — every mass-grid data plane as a raw `wrf_*`
 /// field (same derived-slot convention as the raw-wrfout light import; the
 /// 3-D route always returns this empty) -- and the notes the import must
 /// carry, such as which heights the isobaric height volume was read from.
@@ -4706,7 +4706,7 @@ pub(crate) type PostprocessedWrfHour = (
 );
 
 /// Post-processed climate-WRF routing rule: TRUE when the `TK` variable is a
-/// single 2-D surface plane, i.e. after dropping one leading record
+/// single 2-D surface plane — i.e. after dropping one leading record
 /// ("Time") dimension, exactly `[ny, nx]` remains. That is the CONUS-II
 /// `wrf2d` surface-archive dialect (every data variable at the lowest model
 /// level / surface, `(Time=1, ny, nx)`). `wrf3d`-style archives carry TK on
@@ -4731,8 +4731,8 @@ fn postproc_tk_is_2d(dim_names: &[&str], shape: &[usize]) -> bool {
 }
 
 /// A `wrf2d`-style data variable for the post-processed 2-D route: a single
-/// plane on the `ny x nx` mass grid (shaped `[Time, ny, nx]`, `[1, ny, nx]`,
-/// or `[ny, nx]`) that is not a coordinate/bookkeeping variable (the raw
+/// plane on the `ny x nx` mass grid — shaped `[Time, ny, nx]`, `[1, ny, nx]`,
+/// or `[ny, nx]` — that is not a coordinate/bookkeeping variable (the raw
 /// wrfout blocklist plus the lat/lon/time axis names the grid reader
 /// consumes). Staggered planes and model-level stacks never match the shape
 /// rule.
@@ -4826,13 +4826,13 @@ fn is_coordinate_axis_name(name: &str) -> bool {
 
 /// Build the store hour for a PURE 2-D post-processed surface archive
 /// (CONUS-II GDEX `wrf2d`: `Time(1)` + ~190 single-plane data variables, no
-/// model-level stacks, owner-reported "bad shape for variable TK" when the
+/// model-level stacks — owner-reported "bad shape for variable TK" when the
 /// 3-D reader claimed one). Yields the canonical surface suite (these files
 /// ship T2/Q2/PSFC/U10/V10/WSPD10MAX) plus EVERY mass-grid data plane as a
 /// raw `wrf_*` field through the same derived-slot store-write convention
 /// the raw-wrfout light import uses, so picker labels and Solar fallback
 /// styles resolve identically. No isobaric volumes and no computed severe
-/// suite: nothing 3-D exists to build them from; the files carry their own
+/// suite — nothing 3-D exists to build them from; the files carry their own
 /// pre-computed severe planes (SBCAPE/MUCAPE/SRH01/…), which land as raw
 /// fields. Memory stays flat: one netcrust f64 record (~16 MB on the
 /// 1419 x 1429 CONUS-II grid) is narrowed to f32 and dropped per plane.
@@ -4860,7 +4860,7 @@ fn postprocessed_wrf2d_hour(
     // The store writer needs at least one extracted 2-D field to carry the
     // hour grid. Real wrf2d archives ship PSFC/T2/U10/…, so this fallback is
     // for pathological surface archives only: lowest-model-level P (always
-    // present, it is part of the post-processed gate) as the
+    // present — it is part of the post-processed gate) as the
     // surface-pressure proxy, the same approximation the 3-D route documents
     // for its parcel state.
     if canonical.is_empty() {
@@ -4961,7 +4961,7 @@ fn postprocessed_wrf2d_hour(
 /// [`try_postprocessed_wrf`] against an already-open netcrust handle, so the
 /// light import's per-file loop pays `netcrust::open`'s eager NetCDF-4
 /// metadata indexing once, not once per stage (~57 s per open on a 2 GB
-/// compressed 250 m wrfout: docs/wrf-import-large-grids.md).
+/// compressed 250 m wrfout — docs/wrf-import-large-grids.md).
 pub(crate) fn try_postprocessed_wrf_shared(
     nc: &NcFile,
     path: &Path,
@@ -4976,7 +4976,7 @@ pub(crate) fn try_postprocessed_wrf_shared(
     let declared_shape = netcdf_grid_shape(nc, path)?;
     GridShape::new(declared_shape.0, declared_shape.1)?;
     // CONUS-II `wrf2d` surface archives pass the TK/Z/P gate too, but carry
-    // every variable as a SINGLE lowest-model-level / surface plane: the 3-D
+    // every variable as a SINGLE lowest-model-level / surface plane — the 3-D
     // reader below would fail on them ("bad shape for variable TK",
     // owner-reported). Route them to the 2-D-only import instead.
     let tk_is_2d = nc
@@ -5008,7 +5008,7 @@ pub(crate) fn try_postprocessed_wrf_shared(
 
     // 3D mass-point state. `read3d` verifies the horizontal shape and returns
     // the level count. `into_values` hands back the decoded buffer without a
-    // copy, each of these is `nz * cells * 8` bytes (hundreds of MB on a
+    // copy — each of these is `nz * cells * 8` bytes (hundreds of MB on a
     // CONUS-II grid), so `values().to_vec()` would double the transient cost.
     let read3d = |name: &str| -> Result<(Vec<f64>, usize), ImportError> {
         let array = read_array_f64_record_or_all(nc, name, time_index)?;
@@ -5239,7 +5239,7 @@ pub(crate) fn try_postprocessed_wrf_shared(
     // and give back `dewpoint_k` (only the iso interpolation needed it)
     // before the parcel lifts start.
     drop(dewpoint_k);
-    // Surface parcel state from the lowest model level: the post-processed
+    // Surface parcel state from the lowest model level — the post-processed
     // files carry no PSFC/T2/Q2 (same approximation as the synthesized 2 m /
     // 10 m fields above). t2 must be captured in Kelvin BEFORE the in-place
     // Celsius conversion; psfc/q2 borrow the lowest-level planes directly.
@@ -5249,7 +5249,7 @@ pub(crate) fn try_postprocessed_wrf_shared(
     }
     // Height MSL -> AGL with the lowest model level as the terrain proxy (no
     // HGT in these files; documented approximation). Walk levels top-down so
-    // the level-0 plane (the terrain itself) is consumed last and zeroes.
+    // the level-0 plane — the terrain itself — is consumed last and zeroes.
     for k in (0..nz).rev() {
         let base = k * cells;
         for cell in 0..cells {
@@ -5379,7 +5379,7 @@ fn destagger_y(
 }
 
 /// Dewpoint (K) from water-vapor mixing ratio (kg/kg) and pressure (Pa), via
-/// vapor pressure and the Bolton inversion: the 3D analog of the 2 m
+/// vapor pressure and the Bolton inversion — the 3D analog of the 2 m
 /// `dewpoint_from_q_psfc` used above.
 fn dewpoint_k_from_q_p(q: f64, p_pa: f64) -> f64 {
     if !q.is_finite() || !p_pa.is_finite() || q <= 0.0 || p_pa <= 0.0 {
@@ -7429,7 +7429,7 @@ mod tests {
     /// Instrumented real-fixture guard for the light import (the "📄 WRF/
     /// NetCDF file…" dock path): runs `import_paths` on the wrfout named by
     /// `RW_LOCAL_IMPORT_FIXTURE`, forwarding every progress line to stderr
-    /// with a timestamp and printing peak RSS (`VmHWM`) at the end, the
+    /// with a timestamp and printing peak RSS (`VmHWM`) at the end — the
     /// before/after measurement harness for the large-grid memory fix
     /// (docs/wrf-import-large-grids.md). Release builds only on large grids.
     #[test]
@@ -7459,7 +7459,7 @@ mod tests {
         assert!(summary.variables.iter().any(|var| var == "dewpoint_2m"));
         assert!(summary.variables.iter().any(|var| var == "wind_speed_10m"));
         // No `apcp` assert: this harness runs against ANY wrfout, and some
-        // (e.g. the Enderlin 250 m d03 outputs) carry no RAINC/RAINNC, the
+        // (e.g. the Enderlin 250 m d03 outputs) carry no RAINC/RAINNC — the
         // variables line above shows what the file actually yielded.
         // Progress must stream per-stage detail, not one line per file: the
         // 2D read, each wrf-core sounding field, interpolation percentages,
@@ -7512,7 +7512,7 @@ mod tests {
         let nc = netcrust::open(&path).expect("netcrust opens the fixture");
         let wrf = WrfFile::open(&path).expect("wrf-core opens the wrfout fixture");
 
-        // Per-plane sweep: every WRF-record-layout variable in the file, a
+        // Per-plane sweep: every WRF-record-layout variable in the file — a
         // superset of the planes the import reads (canonical names, derived
         // inputs, and the raw mass-grid loop all go through read_first_2d).
         let slow = PlaneSource::netcrust_only(&nc, 0);
@@ -7540,7 +7540,7 @@ mod tests {
         }
         assert!(
             compared >= 20,
-            "fixture only exposed {compared} record-layout planes, wrong fixture?"
+            "fixture only exposed {compared} record-layout planes — wrong fixture?"
         );
         assert_eq!(
             fast.wrf_reads.get(),
@@ -7647,7 +7647,7 @@ mod tests {
 
     /// The dock consumes the worker through the message channel: a failing
     /// import must still deliver a terminal `Done(Err)` (never a hang, never
-    /// a bare disconnect), the UI's completion path depends on it.
+    /// a bare disconnect) — the UI's completion path depends on it.
     #[test]
     fn spawn_import_delivers_done_error_for_bad_selection() {
         let task = spawn_import_paths(
@@ -7753,7 +7753,7 @@ mod tests {
     /// slug lands in the store with physically sane values. Every progress
     /// line is timestamped (the `severe suite [..]: done` line carries the
     /// suite's own wall time) and peak RSS prints at the end. `#[ignore]`d:
-    /// needs a multi-GB real file and minutes of parcel lifts, run once on a
+    /// needs a multi-GB real file and minutes of parcel lifts — run once on a
     /// verify node, release build:
     /// `RW_POSTPROC_SEVERE_FIXTURE=/tmp/wrf3d_... cargo test --release
     ///  -p app_ui optional_postproc_severe -- --ignored --nocapture`
@@ -7916,7 +7916,7 @@ pub(crate) enum ImportError {
     Publish(String),
     #[error("GRIB1 import failed: {0}")]
     Grib(String),
-    #[error("selection mixes GRIB1 and WRF/NetCDF files, import them separately")]
+    #[error("selection mixes GRIB1 and WRF/NetCDF files — import them separately")]
     MixedGribSelection,
     #[error("cannot map {variable} to canonical pressure: unsupported units {units:?}")]
     UnsupportedPressureUnits { variable: String, units: String },

@@ -1,8 +1,8 @@
-//! `rw_opera`: ArWen's European radar-composite front door.
+//! `rw_opera` — ArWen's European radar-composite front door.
 //!
 //! Lists, fetches and decodes EUMETNET OPERA composite reflectivity from the
 //! MeteoGate OGC-EDR API, and writes the observed field as a
-//! `gpuwm-obs.obs-grid.v1` pack: the same container, quantity id and units
+//! `gpuwm-obs.obs-grid.v1` pack — the same container, quantity id and units
 //! `rw_mrms` writes, so every consumer downstream of the seam reads a
 //! European frame and a North-American one with one code path.
 //!
@@ -19,16 +19,16 @@
 //! * **Two sentinels, and they mean opposite things.** `/dataset1/data1/what`
 //!   declares `nodata = -9999000` and `undetect = -8888000`. On that frame
 //!   `nodata` covered 49.7 % of cells and `undetect` 46.2 %, with 4.1 %
-//!   carrying a measurement. `nodata` is *no radar coverage*: genuinely
+//!   carrying a measurement. `nodata` is *no radar coverage* — genuinely
 //!   unobserved, and it belongs under the validity mask. `undetect` is *no
-//!   echo*: the network looked and found nothing, which is an observation,
+//!   echo* — the network looked and found nothing, which is an observation,
 //!   and on any given frame it is the single most common true one. Collapsing
 //!   the two would delete every correct negative a skill score is built on.
 //!   This is the same trap `rw_mrms` documents for `-999` versus `-99`, in a
 //!   different archive's spelling.
 //! * **The grid is ellipsoidal LAEA, and it says so.** `/where/projdef`
 //!   carries `+ellps=WGS84`. Inverting it on a sphere displaces the northern
-//!   corners by ~0.2 deg of longitude: about 9 km at 67 N, nine cells on a
+//!   corners by ~0.2 deg of longitude — about 9 km at 67 N, nine cells on a
 //!   1 km grid. The file states its own four corner coordinates, so the
 //!   geometry has an oracle inside it; this bin computes the corners it
 //!   derived and refuses the frame when they disagree with the declared ones
@@ -104,7 +104,7 @@ const MASKED_FILL_DBZ: f64 = -35.0;
 ///
 /// Measured agreement on a live frame was exact to the printed precision at
 /// all four corners (< 1e-9 deg). The spherical inversion this check exists
-/// to catch misses by 2.2e-1 deg. A 1e-4 deg ceiling (about 11 m) is three
+/// to catch misses by 2.2e-1 deg. A 1e-4 deg ceiling — about 11 m — is three
 /// orders of magnitude clear of the noise and three orders inside the error,
 /// so it is a real screen rather than a formality.
 const CORNER_TOLERANCE_DEG: f64 = 1.0e-4;
@@ -124,7 +124,7 @@ const VERIFY_SCHEMA: &str = "gpuwm-obs.opera-verify.v1";
 ///
 /// It names the record contract, not a version: a rebuilt-but-unchanged bin
 /// still matches, and a bin whose records changed shape does not. The
-/// sentinel words are in it deliberately: a build that stopped separating
+/// sentinel words are in it deliberately — a build that stopped separating
 /// no-coverage from no-echo would be a different instrument wearing the same
 /// name, and the bridge must not accept it silently.
 const ABI_MARKER: &str = "gpuwm-obs.opera-fetch.v1\tcollection\twindow\tlinks\tbytes\t\
@@ -775,13 +775,13 @@ const CORNER_NAMES: [&str; 4] = ["LL", "UL", "UR", "LR"];
 // -------------------------------------------------------- the projection
 
 /// Inverse Lambert azimuthal equal-area on an ellipsoid (Snyder, *Map
-/// Projections: A Working Manual*, eqs. 24-30 .. 24-33 with the authalic
+/// Projections — A Working Manual*, eqs. 24-30 .. 24-33 with the authalic
 /// latitude series 3-18).
 ///
 /// The composite declares `+ellps=WGS84`, so this is the inversion the
 /// declaration asks for. It is written out here rather than borrowed because
 /// the spherical form is the one available upstream, and the difference
-/// between them is nine cells at the top of this particular grid: see the
+/// between them is nine cells at the top of this particular grid — see the
 /// module docstring, and [`CORNER_TOLERANCE_DEG`] for the screen that keeps
 /// the distinction accurate instead of merely asserted.
 struct Laea {
@@ -878,8 +878,8 @@ fn projdef_value(projdef: &str, key: &str) -> Option<f64> {
 /// Build the projection the frame declares, and prove it against the frame's
 /// own corner coordinates before any cell is placed with it.
 ///
-/// The four corners in `/where` are the grid's outer edges, index `(0,0)`,
-/// `(0,ny)`, `(nx,ny)`, `(nx,0)` in projected space, not cell centres, and
+/// The four corners in `/where` are the grid's outer edges — index `(0,0)`,
+/// `(0,ny)`, `(nx,ny)`, `(nx,0)` in projected space — not cell centres, and
 /// the check is written against the edges for that reason.
 fn projection_for(meta: &OdimGridMeta) -> Result<(Laea, CornerCheck), Box<dyn Error>> {
     if !meta
@@ -1030,7 +1030,7 @@ fn odim_valid_time(what: &hdf5_reader::group::Group) -> Result<DateTime<Utc>, Bo
     Ok(Utc.from_utc_datetime(&naive))
 }
 
-/// Which of the two sentinels (if either) a raw value is.
+/// Which of the two sentinels — if either — a raw value is.
 ///
 /// ODIM states the sentinels as raw storage values, so the comparison is
 /// against the raw value and not against the calibrated one. The half-unit
@@ -1635,7 +1635,7 @@ mod tests {
     #[test]
     fn corners_that_disagree_with_the_grid_refuse_rather_than_being_averaged() {
         let mut meta = measured_meta();
-        // Nudge one declared corner by a tenth of a degree: about a quarter
+        // Nudge one declared corner by a tenth of a degree — about a quarter
         // of the error a spherical inversion makes, and still far past the
         // ceiling.
         meta.corners[0].0 += 0.1;

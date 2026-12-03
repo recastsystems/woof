@@ -19,11 +19,13 @@ def _site(frame):
     chain = []
     detail = None
     f = frame
-    while f is not None and len(chain) < 3:
+    while f is not None and len(chain) < 4:
         fn = f.f_code.co_filename
         i = fn.find('/hexcore/')
-        if i >= 0:
-            chain.append(f"{fn[i + 9:]}:{f.f_lineno}:{f.f_code.co_name}")
+        j = fn.find('/woof/')
+        if i >= 0 or (j >= 0 and 'site-packages/woof/' in fn):
+            k = i + 9 if i >= 0 else j + 1
+            chain.append(f"{fn[k:]}:{f.f_lineno}:{f.f_code.co_name}")
             if detail is None:
                 try:
                     loc = f.f_locals
@@ -71,7 +73,7 @@ class _Dev:
 class Census:
     def __init__(self, out, step_mib=16):
         self.out = out
-        self.lock = threading.Lock()
+        self.lock = threading.RLock()
         self.dev = collections.defaultdict(_Dev)
         self.step = step_mib << 20
         self.t0 = time.time()

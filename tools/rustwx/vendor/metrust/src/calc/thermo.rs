@@ -1,4 +1,4 @@
-//! Thermodynamic calculations: MetPy-compatible API.
+//! Thermodynamic calculations — MetPy-compatible API.
 //!
 //! This module provides a MetPy-compatible interface to meteorological thermodynamic
 //! functions. Functions that exist in `wx_math::thermo` are re-exported (with name
@@ -31,7 +31,7 @@ pub use wx_math::thermo::saturation_vapor_pressure_with_phase;
 pub use wx_math::thermo::wet_bulb_temperature;
 pub use wx_math::thermo::Phase;
 
-// Re-exports keeping the wx-math original names available: required by calc::mod.rs
+// Re-exports keeping the wx-math original names available — required by calc::mod.rs
 // and by callers that use the internal naming convention.
 pub use wx_math::thermo::cape_cin_core;
 pub use wx_math::thermo::celsius_to_fahrenheit;
@@ -174,7 +174,7 @@ pub fn vapor_pressure(td_c: f64) -> f64 {
 /// Virtual temperature (Celsius) from temperature (C), pressure (hPa), and dewpoint (C).
 ///
 /// Wraps [`wx_math::thermo::virtual_temp`]. Note the argument order matches MetPy:
-/// `(t, p, td)` rather than wx-math's `(t, p, td)`, identical in this case.
+/// `(t, p, td)` rather than wx-math's `(t, p, td)` — identical in this case.
 ///
 /// # Examples
 ///
@@ -272,7 +272,7 @@ pub fn cape_cin(
 }
 
 // ============================================================================
-// New implementations: stability indices not present in wx-math
+// New implementations — stability indices not present in wx-math
 // ============================================================================
 
 /// Showalter Index: lift a parcel from 850 hPa to 500 hPa and compare with environment.
@@ -305,7 +305,7 @@ pub fn showalter_index(p_prof: &[f64], t_prof: &[f64], td_prof: &[f64]) -> f64 {
     let (p_lcl, t_lcl) = wx_math::thermo::drylift(850.0, t850, td850);
 
     let t_parcel_500 = if 500.0 >= p_lcl {
-        // 500 hPa is below or at the LCL: dry adiabat only
+        // 500 hPa is below or at the LCL — dry adiabat only
         let theta_k = (t850 + ZEROCNK) * (1000.0_f64 / 850.0).powf(ROCP);
         theta_k * (500.0_f64 / 1000.0).powf(ROCP) - ZEROCNK
     } else {
@@ -2178,7 +2178,7 @@ mod tests {
 
     #[test]
     fn test_rh_psychrometric_clamped_to_0() {
-        // Very extreme depression: should clamp to 0
+        // Very extreme depression — should clamp to 0
         let rh = relative_humidity_wet_psychrometric(50.0, -10.0, 1013.25);
         assert!(rh >= 0.0, "RH should not go below 0%, got {}", rh);
     }

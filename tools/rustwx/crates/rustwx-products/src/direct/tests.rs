@@ -450,7 +450,7 @@ fn streamline_auto_mode_disables_regular_latlon_grids() {
 ///
 /// The concrete breakage: streamlines had no command-line spelling at all,
 /// so a user could ask for a wind product and had no visible switch for
-/// which wind layer to draw. Once a flag exists it has to WIN: a
+/// which wind layer to draw. Once a flag exists it has to WIN — a
 /// `--streamlines` overruled by a stale `RUSTWX_WIND_STREAMLINES=0` in a
 /// shell profile would be a flag that lies, with nothing on screen saying
 /// why.
@@ -1838,5 +1838,243 @@ fn full_domain_regular_grid_inverse_matches_its_native_frame() {
     for i in 0..lat.len() {
         let (x,y) = resolved.project(lat[i] as f64,lon[i] as f64);
         assert!((x-map.projected_x[i]).abs()<1e-6 && (y-map.projected_y[i]).abs()<1e-6);
+    }
+}
+
+/// On the globe's tiles every view and hour of a run is coded on one ladder: with the frame fitting off
+/// (`plot_design::styles_fixed_for_the_run`) a warm tropical view and a cold polar view of the 300 hPa temperature
+/// fill take one ladder, the table's for the whole globe; with it on (a single PNG) the warm view moves.
+/// Fails before: there was no way to draw without the fitting, and the variable mesh F003 coded its 300 hPa fill on
+/// four ladders across seven views (starting -65, -64, -63 and -70 C); the page read them all on the first one.
+#[test]
+fn the_tile_path_codes_every_view_of_a_plane_on_one_ladder() {
+    use crate::plot_design::Hemisphere;
+    let recipe = plot_recipe("300mb_temperature_height_winds").unwrap();
+    let selector = recipe.filled.selector.unwrap();
+    let warm: Vec<f32> = (0..400).map(|i| -36.0 + 12.0 * i as f32 / 399.0).collect();
+    let cold: Vec<f32> = (0..400).map(|i| -62.0 + 20.0 * i as f32 / 399.0).collect();
+    let levels = |values: &[f32], fit: bool| {
+        let ColorScale::Discrete(scale) =
+            super::rendering::scale_for_filled_selector_fitted(recipe, selector, values, Hemisphere::Northern, fit)
+        else {
+            panic!("a temperature fill is discrete");
+        };
+        scale.levels
+    };
+    let fixed = scale_for_recipe(recipe, selector).resolved_discrete();
+    // The tiles' 300 hPa ladder is the table's (data/fitted-scales.json tile_start), the same for both views: the
+    // fixed ladder moved to -65..-24 C, same step, same bands, same colours.
+    let tile: Vec<f64> = fixed.levels.iter().map(|l| l + 5.0).collect();
+    assert_eq!(levels(&warm, false), tile);
+    assert_eq!(levels(&cold, false), tile);
+    let ColorScale::Discrete(tiled) = super::rendering::scale_for_filled_selector_fitted(
+        recipe, selector, &warm, Hemisphere::Northern, false) else { panic!() };
+    assert_eq!(tiled.colors, fixed.colors);
+    // The single-PNG rule is unchanged: the warm field is moved onto a ladder of its own, the cold one is not.
+    assert_ne!(levels(&warm, true), fixed.levels);
+    assert_eq!(levels(&cold, true), fixed.levels);
+    // A level the table gives no tile ladder keeps its fixed ladder on the tiles, whatever the field.
+    let r500 = plot_recipe("500mb_temperature_height_winds").unwrap();
+    let s500 = r500.filled.selector.unwrap();
+    let hot: Vec<f32> = (0..400).map(|i| -5.0 + 20.0 * i as f32 / 399.0).collect();
+    let ColorScale::Discrete(t500) = super::rendering::scale_for_filled_selector_fitted(
+        r500, s500, &hot, Hemisphere::Northern, false) else { panic!() };
+    assert_eq!(t500.levels, scale_for_recipe(r500, s500).resolved_discrete().levels);
+}
+
+
+// ------------------------------------------------------------------ globe demo rows (27 Nov 2026)
+
+const SMOOTH_ROWS: [&str; 5] = [
+    "mslp_10m_wind_speed",
+    "500mb_height_wind_speed",
+    "300mb_height_wind_speed",
+    "250mb_height_wind_speed",
+    "500mb_cyclonic_vorticity_height_winds",
+];
+
+/// Every new row is in the recipe table with plain units and its ladder: drawn from a fixed start with nothing clear,
+/// whatever the frame, the hemisphere or the path (tile or PNG). Fails before: the rows did not exist.
+#[test]
+fn each_globe_demo_row_draws_one_fixed_ladder_on_every_path() {
+    use crate::plot_design::{Hemisphere, smooth_fill_row, smooth_fill_scale};
+    for slug in SMOOTH_ROWS {
+        let recipe = plot_recipe(slug).unwrap_or_else(|| panic!("{slug} is a recipe row"));
+        let row = smooth_fill_row(slug).unwrap_or_else(|| panic!("{slug} has a smooth-fill row"));
+        let selector = recipe.filled.selector.unwrap();
+        let table = smooth_fill_scale(row);
+        assert_eq!(table.mask_below, None, "{slug}: nothing clear");
+        assert_eq!(table.levels.first().copied(), Some(row.ladder.0), "{slug}");
+        assert_eq!(table.levels.last().copied(), Some(row.ladder.1), "{slug}");
+        let calm: Vec<f32> = vec![0.0; 64];
+        let wild: Vec<f32> = (0..64).map(|i| -90.0 + 6.0 * i as f32).collect();
+        for values in [&calm, &wild] {
+            for hemisphere in [Hemisphere::Northern, Hemisphere::Southern] {
+                for fit in [true, false] {
+                    let ColorScale::Discrete(scale) = super::rendering::scale_for_filled_selector_fitted(
+                        recipe, selector, values, hemisphere, fit)
+                    else {
+                        panic!("{slug}: a discrete ladder");
+                    };
+                    assert_eq!(scale.levels, table.levels, "{slug} {hemisphere:?} fit={fit}");
+                    assert_eq!(scale.colors, table.colors, "{slug} {hemisphere:?} fit={fit}");
+                    assert_eq!(scale.mask_below, None, "{slug}");
+                }
+            }
+        }
+        let (mode, tick) = super::rendering::direct_recipe_render_controls(recipe, selector);
+        assert_eq!(mode, None, "{slug}");
+        assert_eq!(tick, Some(row.tick_step), "{slug}");
+    }
+}
+
+/// The wind rows fill the speed of their barb wind in knots from 0 (a calm cell is drawn, in the ladder's first
+/// colour), and the MSLP row keeps contouring pressure. Fails before: no such rows.
+#[test]
+fn the_wind_rows_fill_their_barb_wind_speed_in_knots_from_zero() {
+    let cases = [
+        ("mslp_10m_wind_speed", FieldSelector::mean_sea_level(CanonicalField::PressureReducedToMeanSeaLevel), "Pa",
+         FieldSelector::height_agl(CanonicalField::UWind, 10), FieldSelector::height_agl(CanonicalField::VWind, 10)),
+        ("500mb_height_wind_speed", FieldSelector::isobaric(CanonicalField::GeopotentialHeight, 500), "gpm",
+         FieldSelector::isobaric(CanonicalField::UWind, 500), FieldSelector::isobaric(CanonicalField::VWind, 500)),
+        ("300mb_height_wind_speed", FieldSelector::isobaric(CanonicalField::GeopotentialHeight, 300), "gpm",
+         FieldSelector::isobaric(CanonicalField::UWind, 300), FieldSelector::isobaric(CanonicalField::VWind, 300)),
+        ("250mb_height_wind_speed", FieldSelector::isobaric(CanonicalField::GeopotentialHeight, 250), "gpm",
+         FieldSelector::isobaric(CanonicalField::UWind, 250), FieldSelector::isobaric(CanonicalField::VWind, 250)),
+    ];
+    for (slug, filled_selector, units, u_selector, v_selector) in cases {
+        let recipe = plot_recipe(slug).unwrap();
+        assert_eq!(recipe.filled.selector, Some(filled_selector), "{slug}");
+        assert_eq!(recipe.contours.as_ref().and_then(|c| c.selector), Some(filled_selector), "{slug}");
+        let filled = sample_selected_field(filled_selector, units, vec![101_000.0, 100_800.0, 100_600.0, 100_400.0]);
+        let u = sample_selected_field(u_selector, "m/s", vec![0.0, 10.0, 3.0, 60.0]);
+        let v = sample_selected_field(v_selector, "m/s", vec![0.0, 0.0, 4.0, 0.0]);
+        let mut extracted = HashMap::new();
+        extracted.insert(filled.selector, filled.clone());
+        extracted.insert(u.selector, u);
+        extracted.insert(v.selector, v);
+        let field = render_filled_field(recipe, &filled, &extracted).unwrap();
+        assert_eq!(field.units, "kt", "{slug}");
+        let expect = [0.0_f32, 19.438_445, 9.719_223, 116.630_67];
+        for (got, want) in field.values.iter().zip(expect) {
+            assert!((got - want).abs() < 0.01, "{slug}: {got} against {want}");
+        }
+        let scale = crate::plot_design::smooth_fill_scale(crate::plot_design::smooth_fill_row(slug).unwrap());
+        assert_eq!(scale.levels[0], 0.0, "{slug}: a calm cell is in the first band, drawn");
+    }
+}
+
+/// The vorticity row is cyclonic positive in both hemispheres: absolute vorticity times the sign of the latitude,
+/// in 10^-5 s^-1. A southern cyclone (absolute vorticity -12e-5) reads +12, a northern one +12, and on the equator
+/// the field is as it is. Fails before: no such row (the older row draws the southern cyclone at -12).
+#[test]
+fn the_vorticity_row_is_cyclonic_positive_in_both_hemispheres() {
+    let recipe = plot_recipe("500mb_cyclonic_vorticity_height_winds").unwrap();
+    let selector = FieldSelector::isobaric(CanonicalField::AbsoluteVorticity, 500);
+    assert_eq!(recipe.filled.selector, Some(selector));
+    let grid = LatLonGrid::new(
+        GridShape::new(2, 2).unwrap(),
+        vec![-50.0, -0.5, 0.0, 40.0],
+        vec![10.0, 10.0, 10.0, 10.0],
+    )
+    .unwrap();
+    let filled = SelectedField2D::new(selector, "s^-1", grid, vec![-12.0e-5, 3.0e-5, -2.0e-5, 12.0e-5]).unwrap();
+    let mut extracted = HashMap::new();
+    extracted.insert(filled.selector, filled.clone());
+    let field = render_filled_field(recipe, &filled, &extracted).unwrap();
+    assert_eq!(field.units, "10^-5 s^-1");
+    let expect = [12.0_f32, -3.0, -2.0, 12.0];
+    for (got, want) in field.values.iter().zip(expect) {
+        assert!((got - want).abs() < 1e-4, "{got} against {want}");
+    }
+    // The older row draws the field as it is: unchanged.
+    let older = plot_recipe("500mb_absolute_vorticity_height_winds").unwrap();
+    let field = render_filled_field(older, &filled, &extracted).unwrap();
+    assert!((field.values[0] + 12.0).abs() < 1e-4);
+}
+
+/// The older rows keep their fills and ladders exactly (the demo rows are new rows beside them): the MSLP and
+/// height-wind fills stay clear below 10 / 20 / 50 kt, and the vorticity row keeps its hemisphere tables.
+#[test]
+fn the_older_rows_keep_their_ladders() {
+    use crate::plot_design::{Hemisphere, smooth_fill_row};
+    for slug in ["mslp_10m_winds", "500mb_height_winds", "300mb_height_winds", "250mb_height_winds",
+                 "500mb_absolute_vorticity_height_winds", "10m_wind_speed_and_direction"] {
+        assert!(smooth_fill_row(slug).is_none(), "{slug}");
+    }
+    let mask = |slug: &str| {
+        let recipe = plot_recipe(slug).unwrap();
+        scale_for_recipe(recipe, recipe.filled.selector.unwrap()).resolved_discrete().mask_below
+    };
+    assert_eq!(mask("mslp_10m_winds"), Some(10.0));
+    assert_eq!(mask("500mb_height_winds"), Some(20.0));
+    assert_eq!(mask("250mb_height_winds"), Some(50.0));
+    let vort = plot_recipe("500mb_absolute_vorticity_height_winds").unwrap();
+    let selector = vort.filled.selector.unwrap();
+    let north = crate::plot_design::operational_fill_scale_for_recipe_in(vort, selector, Hemisphere::Northern)
+        .resolved_discrete();
+    let south = crate::plot_design::operational_fill_scale_for_recipe_in(vort, selector, Hemisphere::Southern)
+        .resolved_discrete();
+    assert_eq!(north.levels.first().copied(), Some(-40.0));
+    assert_eq!(south.levels.first().copied(), Some(-60.0));
+}
+
+/// The globe chart rows draw their own isobars and heights: the MSLP row from 900 to 1084 hPa every 4 (the older row's
+/// 960-1044 left the deepest lows of a globe hollow), from a field smoothed over 15 km, and none over ground above
+/// 2,500 m; the older rows' contours are as they were. Fails before: the new rows took the older rows' levels and
+/// raw field.
+#[test]
+fn the_globe_chart_rows_draw_their_own_isobars_and_the_older_rows_keep_theirs() {
+    // 60 x 40 points of 0.125 degrees at 60 N: the cell staircase of a mesh kept cell by cell (one value per block of
+    // 4 x 2 points), low ground to the west, a 3,000 m plateau to the east.
+    let (nx, ny) = (60usize, 40usize);
+    let mut lat = Vec::new();
+    let mut lon = Vec::new();
+    let mut pa = Vec::new();
+    let mut ground = Vec::new();
+    for j in 0..ny {
+        for i in 0..nx {
+            lat.push(60.0 + 0.125 * j as f32);
+            lon.push(-20.0 + 0.125 * i as f32);
+            pa.push(93_500.0 + 60.0 * (i / 4) as f32 + 25.0 * (j / 2) as f32);
+            ground.push(if i < 12 { 0.0 } else if i >= 28 { 3000.0 } else { 100.0 * (i as f32 - 12.0) * 1.875 });
+        }
+    }
+    let grid = LatLonGrid::new(GridShape::new(nx, ny).unwrap(), lat, lon).unwrap();
+    let mslp = SelectedField2D::new(FieldSelector::mean_sea_level(CanonicalField::PressureReducedToMeanSeaLevel), "Pa", grid.clone(), pa.clone()).unwrap();
+    let terrain = SelectedField2D::new(FieldSelector::surface(CanonicalField::GeopotentialHeight), "m", grid, ground).unwrap();
+    let mut extracted = HashMap::new();
+    extracted.insert(mslp.selector, mslp.clone());
+    extracted.insert(terrain.selector, terrain);
+    let cache: SharedContourLayerCache = Default::default();
+    let new = super::rendering::build_contour_layers(plot_recipe("mslp_10m_wind_speed").unwrap(), &extracted, &cache);
+    assert_eq!(new.len(), 1);
+    let layer = &new[0];
+    assert_eq!(layer.levels.first().copied(), Some(900.0));
+    assert_eq!(layer.levels.last().copied(), Some(1084.0));
+    assert_eq!(layer.major_every, None, "every isobar labelled");
+    assert_eq!(layer.levels[1] - layer.levels[0], 4.0, "every 4 hPa");
+    assert!(layer.show_extrema && layer.labels);
+    // West (low ground): drawn, smoothed (no longer one value per block); east of the plateau's edge: not drawn.
+    let at = |i: usize, j: usize| layer.data[j * nx + i];
+    assert!(at(2, 20).is_finite() && at(50, 20).is_nan());
+    assert!((at(4, 20) - at(3, 20)).abs() < 0.55, "the 0.6 hPa block step is smoothed: {} {}", at(3, 20), at(4, 20));
+    assert!((at(4, 20) - at(3, 20)).abs() > 0.0);
+    // The older row: its levels and the raw field, in hPa, untouched (and through the shared cache, as before).
+    let old = super::rendering::build_contour_layers(plot_recipe("mslp_10m_winds").unwrap(), &extracted, &cache);
+    assert_eq!(old[0].levels.first().copied(), Some(960.0));
+    assert_eq!(old[0].levels.last().copied(), Some(1044.0));
+    for (k, v) in old[0].data.iter().enumerate() {
+        assert_eq!(*v, pa[k] * 0.01);
+    }
+    // The isobars over 2 m temperature are the same isobars.
+    let t2 = super::rendering::build_contour_layers(plot_recipe("2m_temperature_mslp_isobars").unwrap(), &extracted, &cache);
+    assert_eq!(t2[0].levels, layer.levels);
+    assert_eq!(t2[0].data.iter().map(|v| v.to_bits()).collect::<Vec<_>>(), layer.data.iter().map(|v| v.to_bits()).collect::<Vec<_>>());
+    // Every row that reads the ground asks for it, so a store render loads it.
+    for slug in rustwx_models::RECIPES_READING_TERRAIN {
+        let needs = rustwx_models::plot_recipe_store_requirements(slug).unwrap();
+        assert!(needs.iter().any(|r| r.selector == Some(FieldSelector::surface(CanonicalField::GeopotentialHeight))), "{slug}");
+        assert!(crate::plot_design::row_contours(slug).unwrap().high_ground.is_some(), "{slug}");
     }
 }

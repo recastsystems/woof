@@ -1,6 +1,6 @@
 //! Lane-3 parity: the Rust raster substrate + highres compute against
 //! goldens extracted by RUNNING THE REAL PYTHON
-//! (`gpuwm.static.highres` + rasterio/pyproj) on real source data:
+//! (`gpuwm.static.highres` + rasterio/pyproj) on real source data —
 //! see `tests/fixtures/highres/generate_goldens.py` for exactly how
 //! every expected byte was produced.
 //!

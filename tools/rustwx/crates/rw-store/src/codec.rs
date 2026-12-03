@@ -67,7 +67,7 @@ fn empty_chunk() -> EncodedChunk {
 /// Encode a chunk of values as affine-quantized i16 (3D column codec).
 ///
 /// Errors when the value range cannot produce a finite positive scale
-/// (e.g. a range that overflows f32): same guard the original codec had;
+/// (e.g. a range that overflows f32) — same guard the original codec had;
 /// silently quantizing through a non-finite scale would destroy data.
 pub fn encode_affine_i16(values: &[f32]) -> RwResult<EncodedChunk> {
     let scan = scan_values(values);
@@ -184,7 +184,7 @@ pub fn decode_affine_i16(
 ///
 /// The constant-tile shortcut requires EXACT constancy: an earlier
 /// epsilon-based check (`range <= f32::EPSILON`) silently collapsed any
-/// tile whose absolute value range was below ~1.2e-7 to a single value,
+/// tile whose absolute value range was below ~1.2e-7 to a single value —
 /// which destroyed real fields with tiny absolute magnitudes (HRRR 8 m
 /// smoke mass density spans 1e-25..1e-7 kg/m^3, so essentially every tile
 /// flattened). This codec is the store's lossless lane; nothing here may

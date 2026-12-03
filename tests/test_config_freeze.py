@@ -623,7 +623,42 @@ def test_new_fields_are_reviewed_defaults_appended_last():
     assert names.pop() == 'thompson_table_dir'
     # TEMPO generation (upstream latest-as-default): keyword-only, so the
     # positional constructor is unchanged.
-    for name in ('tempo_hailhyperaware', 'tempo_version'):
+    # TEMPO's arithmetic selector (3.0.8, opt-in "mixed") follows, keyword-only.
+    # The phase-one physics order (woof.core.gfs_physics_order, opt-in "gfs_v17") follows, keyword-only.
+    assert names.pop() == 'physics_order'
+    assert RunConfig.__dataclass_fields__['physics_order'].kw_only
+    assert RunConfig.__dataclass_fields__['physics_order'].default == 'wrf'
+    # TEMPO's inner time step (woof.core.tempo_substep; experimental, opt-in, 0 = off: one call a
+    # step) follows, keyword-only.
+    # TEMPO's semi-Lagrangian sedimentation (opt-in; -1 = explicit) and its decfl (0 = 10) follow,
+    # keyword-only.
+    # One named TEMPO configuration (woof.core.tempo_profile; "" leaves every word as set) follows,
+    # keyword-only.
+    assert names.pop() == 'tempo_profile'
+    assert RunConfig.__dataclass_fields__['tempo_profile'].kw_only
+    assert RunConfig.__dataclass_fields__['tempo_profile'].default == ""
+    assert names.pop() == 'tempo_decfl'
+    assert RunConfig.__dataclass_fields__['tempo_decfl'].kw_only
+    assert RunConfig.__dataclass_fields__['tempo_decfl'].default == 0
+    assert names.pop() == 'tempo_sedi_semi'
+    assert RunConfig.__dataclass_fields__['tempo_sedi_semi'].kw_only
+    assert RunConfig.__dataclass_fields__['tempo_sedi_semi'].default == -1
+    assert names.pop() == 'tempo_inner_seconds'
+    assert RunConfig.__dataclass_fields__['tempo_inner_seconds'].kw_only
+    assert RunConfig.__dataclass_fields__['tempo_inner_seconds'].default == 0.0
+    assert names.pop() == 'tempo_precision'
+    assert RunConfig.__dataclass_fields__['tempo_precision'].kw_only
+    # GFS v17 ozone and water-vapour photochemistry (opt-in, off) and its arithmetic follow, keyword-only.
+    for name in ('gfs_photochem_precision', 'h2o_phys', 'oz_phys_2015'):
+        assert names.pop() == name
+        assert RunConfig.__dataclass_fields__[name].kw_only, name
+    # The SA-TKE-EDMF and GFS SAS column arithmetic selectors (3.0.8, opt-in) follow, keyword-only;
+    # SA-TKE-EDMF's GFS v17 option set (opt-in gfs_v17) sits between them.
+    for name in ('gfs_sas_precision', 'satmedmf_options', 'satmedmf_precision'):
+        assert names.pop() == name
+        assert RunConfig.__dataclass_fields__[name].kw_only, name
+    # The TEMPO limiter (closed collections, 3.0.8) sits beside them, keyword-only.
+    for name in ('tempo_rain_snow_limiter', 'tempo_hailhyperaware', 'tempo_version'):
         assert names.pop() == name
         assert RunConfig.__dataclass_fields__[name].kw_only, name
     assert names.pop() == 'tempo_surface_emission_before'
@@ -838,6 +873,15 @@ def test_new_fields_are_reviewed_defaults_appended_last():
             ('tempo_surface_emission_before', False),
             ('tempo_ml_for_bl_nc', False),
             ('tempo_hailhyperaware', True),
+            ('tempo_rain_snow_limiter', 'auto'),
+            ('satmedmf_precision', 'double'),
+            ('gfs_sas_precision', 'double'),
+            ('tempo_precision', 'auto'),
+            ('physics_order', 'wrf'),
+            ('satmedmf_options', 'hr4'),
+            ('oz_phys_2015', False),
+            ('h2o_phys', False),
+            ('gfs_photochem_precision', 'double'),
             ('cycling', False),
             ('surface_energy_diag', False),
             ('bl_mynn_gsd41_unsquared_qtke', False),
@@ -1058,6 +1102,29 @@ def _check_frozen_defaults(actual):
     # v3.2.5 with hail-hyperaware; v3.0.3 stays selectable by name.
     assert actual.pop("tempo_version") == "v3.2.5"
     assert actual.pop("tempo_hailhyperaware") is True
+    # Declared default (3.0.8): "auto", the closed limiters in fast numerics and upstream
+    # TEMPO's in strict; a defect fix, so a TEMPO run's water budget changes (CHANGELOG).
+    assert actual.pop("tempo_rain_snow_limiter") == "auto"
+    # Declared defaults (3.0.8): the binary64 SA-TKE-EDMF and GFS SAS columns; "single" is opt-in.
+    assert actual.pop("satmedmf_precision") == "double"
+    assert actual.pop("gfs_sas_precision") == "double"
+    # Declared default (3.0.8): "auto", each TEMPO generation's column as before; "mixed" is opt-in.
+    assert actual.pop("tempo_precision") == "auto"
+    # Declared default: WRF's process-split phase one; "gfs_v17" is opt-in.
+    assert actual.pop("physics_order") == "wrf"
+    # Declared defaults: SA-TKE-EDMF's HR4 option set, and GFS photochemistry off; "gfs_v17" / true are opt-in.
+    assert actual.pop("satmedmf_options") == "hr4"
+    assert actual.pop("oz_phys_2015") is False
+    assert actual.pop("h2o_phys") is False
+    assert actual.pop("gfs_photochem_precision") == "double"
+    # Declared default (TEMPO inner step, experimental, opt-in): 0, off; every step is the one TEMPO
+    # call it always was.  Only a value above 0 sub-cycles a longer step.
+    assert actual.pop("tempo_inner_seconds") == 0.0
+    # Declared default (semi-Lagrangian sedimentation, opt-in): -1, the explicit sedimentation; decfl 0 = 10.
+    assert actual.pop("tempo_sedi_semi") == -1
+    assert actual.pop("tempo_decfl") == 0
+    # Declared default (TEMPO profile): "", every TEMPO word as set; "gfs_v17" is opt-in.
+    assert actual.pop("tempo_profile") == ""
     assert actual.pop("thompson_table_dir") is None
     assert actual.pop("rrtmg_smoke_manifest") == ""
     assert actual.pop("cycling") is False

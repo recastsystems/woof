@@ -773,6 +773,25 @@ def proof_no_products(command: list[str]) -> list[str]:
     if any(part in ("--products", "--no-products") or part.startswith("--products=") for part in command):
         return list(command)
     return [*command, "--no-products"]
+def proof_no_store(command: list[str]) -> list[str]:
+    """``command`` with ``--no-store`` appended when the deck names neither ``--store`` nor ``--no-store``. Since hex
+    0.7.0 the forecast door keeps the product store beside the forecast by default (its follower works under
+    ``products/.../store/.work``), inside the folder this verifier inventories. Breakage it prevents: the rehearsal's
+    clean-install headline deck (hand-070l, 27 Nov 2026) compared 650,457,072 words with 0 differing and went RED on
+    a keep's working wrfout under products/.../store/.work. The store is not part of the proof."""
+    if any(part in ("--store", "--no-store") for part in command):
+        return list(command)
+    return [*command, "--no-store"]
+
+
+def door_run_metadata(out: Path) -> set[Path]:
+    """Files the forecast door writes beside every run that are not model output streams: the run's vertical grid
+    (woof.hex.run_vertical.VERTICAL_FILE, written once when a run ends with history). Breakage it prevents: the same
+    deck went RED on meta/zgrid.nc, "extra output stream in hex", although its values are the init's own."""
+    from .run_vertical import VERTICAL_FILE
+    return {(Path(out) / VERTICAL_FILE).resolve()}
+
+
 def validate_model_command(command: list[str]) -> None:
     """A placeholder mentioned as provenance is not a model input binding."""
     if len(command) < 2 or command[:2] != ["woof hex", "forecast"]:
@@ -859,6 +878,7 @@ def verify(args: argparse.Namespace) -> dict[str, Any]:
     run_command, referee_versions = proof_referee_versions(run_command, inputs["namelist"])
     run_command, numerics_record = proof_numerics(run_command)
     run_command = proof_no_products(run_command)
+    run_command = proof_no_store(run_command)
     model_execution = args.hex_output is None
     reference_environment = (read_json(file_ref(deck['strict_environment'], deck_path.parent))
                              if deck.get('strict_environment') else None)
@@ -979,7 +999,7 @@ def verify(args: argparse.Namespace) -> dict[str, Any]:
         raise VerificationRefusal(f"Rust stream comparison failed: {completed.stderr.strip()}")
     result = read_json(raw)
     header_comparisons = compare_sample_headers(samples, scratch=work / 'headers')
-    extras = stream_inventory(binary, out) - expected_files
+    extras = stream_inventory(binary, out) - expected_files - door_run_metadata(out)
     output_hashes = {str(p.relative_to(out)): digest(p)
                      for p in sorted(expected_files | extras) if p.is_file()}
     if not model_execution and as_run.get('output_sha256') != output_hashes:

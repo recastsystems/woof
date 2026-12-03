@@ -66,6 +66,26 @@ by this door. Carried ice fields are recentered when the analysis supplies
 them, or inherited member by member when it does not. Available surface and
 soil fields are also preserved instead of becoming the template member's.
 
+`--recenter-humidity relative` (experimental, opt-in; the default,
+`additive`, is unchanged) changes how `--analysis` recentres the fields that
+cannot be negative: water vapour, the condensate and ice species, and snow
+water and depth on the ground. Each member takes analysis x member / members'
+mean (the analysis value where every member has none) in place of analysis
+plus member minus mean. A drier analysis under a moister member spread then
+stays non-negative where the additive form refuses, and the members' mean is
+still the analysis. A negative vapour value in a start is read as zero before
+the ratio is taken. Every other field stays additive and is refused as before.
+The ratio is at most the member count, so where one member is moist and the
+others are dry a member can hold several times the analysis value; nothing
+limits it to saturation. Measured on one three-member start (95,479,582
+cell-levels, 24 km globe with a 3 km region): with each member's own
+temperature, the ratio member held vapour above saturation over liquid in
+651,654 cell-levels and the additive form in 585,447 on the same cells, but
+above 120 % in 18,741 against 3,374; the additive form also went negative in
+342,330, which it refuses. The same choice is `humidity="relative"` on
+`woof.hex.ensemble.recenter`. The option has not been judged against
+observations. Without `--analysis` the option is refused.
+
 `spread.f000.json`, `spread.f001.json` and later hours report the area-weighted
 RMS of pointwise sample standard deviation (`ddof=1`) for each variable and
 native model level. Cell fields use `areaCell`; edge wind uses `dcEdge*dvEdge`.

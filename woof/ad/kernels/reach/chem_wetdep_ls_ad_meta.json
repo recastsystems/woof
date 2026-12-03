@@ -1,0 +1,27 @@
+{
+  "source": "gpuwm/core/kernels/chem_wetdep_ls.cu",
+  "source_sha256": "88b1224557dfa3c379c4f9f341a55f03592357999cb3750c32120574af11e845",
+  "scalar_type": "float",
+  "kernels": [
+    {
+      "name": "chem_wetdep_ls",
+      "tl_name": "chem_wetdep_ls_tl",
+      "ad_name": "chem_wetdep_ls_ad",
+      "args": [
+        {"name": "var", "type": "float", "role": "inout", "array_id": 0},
+        {"name": "rain", "type": "float", "role": "in", "array_id": 1},
+        {"name": "qc", "type": "float", "role": "in", "array_id": 2},
+        {"name": "rho", "type": "float", "role": "in", "array_id": 3},
+        {"name": "dryrho", "type": "float", "role": "in", "array_id": 4},
+        {"name": "dz", "type": "float", "role": "in", "array_id": 5},
+        {"name": "w", "type": "float", "role": "in", "array_id": 6},
+        {"name": "alpha", "type": "float", "role": "in", "array_id": 7},
+        {"name": "removed", "type": "float", "role": "inout", "array_id": 8},
+        {"name": "dt", "type": "float", "role": "passive_scalar"},
+        {"name": "nz", "type": "int", "role": "passive_scalar"},
+        {"name": "nc", "type": "int", "role": "passive_scalar"},
+        {"name": "nr", "type": "int", "role": "passive_scalar"}
+      ]
+    }
+  ]
+}

@@ -7,6 +7,7 @@ their existing arithmetic. Strict verification can wrap this hook too.
 from __future__ import annotations
 
 import functools
+from contextlib import contextmanager
 from contextvars import ContextVar
 
 MARKER = "#define GPUWM_RETAIN_SUBNORMALS 1\n"
@@ -26,6 +27,21 @@ def effective_options(source, options):
         return tuple(options)
     return tuple(o for o in options
                  if o.lstrip("-").split("=", 1)[0] != "ftz" and o != KEY_OPTION) + (KEY_OPTION, "--ftz=false")
+
+
+@contextmanager
+def retained(source):
+    """Apply the hook's policy to every NVRTC call made for ``source`` while inside.
+
+    What the hooked cache route does for its own request, for a caller that
+    names a request without going through that route (the AOT pack builder
+    forming CuPy's cache key, which preprocesses an empty program).
+    """
+    token = _ACTIVE.set(isinstance(source, str) and MARKER in source)
+    try:
+        yield
+    finally:
+        _ACTIVE.reset(token)
 
 
 def _hooked(function) -> bool:

@@ -28,7 +28,8 @@ exits 0 without touching the network.
 ``--from DIR`` stages from a local directory (offline/air-gapped
 installs) under the same verification.  ``WOOF_TABLE_ASSET_URL_BASE``
 overrides the download base URL (mirrors); the asset filename is
-appended to it either way.
+appended to it either way.  ``WOOF_BRIDGE_ASSET_URL_BASE`` (the bridge
+and kernel-image base) is used for a table only where it holds the file.
 
 ``--wif`` adds ONE more externalized asset to the same transaction: the
 225 MB ``QNWFA_QNIFA_SIGMA_MONTHLY.dat`` global monthly aerosol
@@ -94,16 +95,87 @@ def table_source_rows(asset: TableAsset) -> tuple[dict, ...]:
                  and row["sha256"] == asset.sha256 and row["bytes"] == asset.bytes)
 
 
-def fetch_asset_from_sources(root: Path, asset: TableAsset) -> Path:
+#: The bridge and kernel-image asset base (woof.bridge_assets.ASSET_URL_BASE_ENV),
+#: spelled here so this module does not import the bridge machinery to read it.
+BRIDGE_ASSET_URL_BASE_ENV = "WOOF_BRIDGE_ASSET_URL_BASE"
+
+
+def _bridge_base_folder() -> Path | None:
+    """The local folder ``WOOF_BRIDGE_ASSET_URL_BASE`` names (a path or file:// URL), else None."""
+    value = os.environ.get(BRIDGE_ASSET_URL_BASE_ENV, "").strip()
+    if not value:
+        return None
+    if value.lower().startswith("file://"):
+        from urllib.parse import urlparse
+        from urllib.request import url2pathname
+        return Path(url2pathname(urlparse(value).path))
+    if "://" in value:
+        return None
+    return Path(value).expanduser()
+
+
+def _bridge_base_source(asset: TableAsset) -> str | None:
+    """Where the bridge asset base offers ``asset``, or None when it does not hold it.
+
+    The bridge base is the offline form for the bridge bundle and the kernel
+    images, and an offline packet folder carries those, not the tables.  It
+    used to be taken as the table mirror outright (for every table but the two
+    classic externalized ones, and for the WIF dataset), so with it pointed at
+    a packet folder ``woof fetch-tables --wif`` and the Thompson fork tables
+    looked for their files there ("missing scheme" for a path, "No such file"
+    for a file:// URL) and never reached their pinned public sources; a regional
+    start then refused for want of the WIF dataset (3.0.8 packet, 30 Nov).  Now
+    it is one candidate: a local folder is used only when it holds the file, and
+    a remote base is tried first and passed over when it does not answer with it.
+    """
+    folder = _bridge_base_folder()
+    if folder is not None:
+        candidate = folder / asset.filename
+        return candidate.resolve().as_uri() if candidate.is_file() else None
+    value = os.environ.get(BRIDGE_ASSET_URL_BASE_ENV, "").strip()
+    return value.rstrip("/") + "/" + asset.filename if value else None
+
+
+def offline_table_remedy(asset: TableAsset, offline_command: str = "woof fetch-tables --from DIR") -> str:
+    """What an offline site puts where, so ``asset`` stages without a network."""
+    pin = f"{asset.filename} ({asset.bytes:,} B, SHA-256 {asset.sha256[:12]}...)"
+    folder = _bridge_base_folder()
+    if folder is not None:
+        state = ("its copy there did not stage, above" if (folder / asset.filename).is_file()
+                 else f"it holds no {asset.filename} now")
+        return (f"offline: place {pin} in {folder}, the folder {BRIDGE_ASSET_URL_BASE_ENV} names "
+                f"({state}), and re-run; or stage it from any folder "
+                f"holding it with `{offline_command}`, or set {ASSET_URL_BASE_ENV} to a mirror carrying it")
+    return (f"offline: stage {pin} from a folder holding it with `{offline_command}`, or set "
+            f"{ASSET_URL_BASE_ENV} to a mirror carrying it")
+
+
+def fetch_asset_from_sources(root: Path, asset: TableAsset, *,
+                             offline_command: str = "woof fetch-tables --from DIR") -> Path:
     override = os.environ.get(ASSET_URL_BASE_ENV, "").strip()
-    if not override:
-        override = os.environ.get("WOOF_BRIDGE_ASSET_URL_BASE", "").strip() if asset.filename not in EXTERNALIZED_TABLE_FILENAMES else ""
     if override:
-        return _fetch_asset_from_url(root, asset, override.rstrip("/") + "/" + asset.filename)
+        return _fetch_asset_from_url(root, asset, override.rstrip("/") + "/" + asset.filename,
+                                     offline_command=offline_command)
+    errors = []
+    bridge_source = _bridge_base_source(asset)
+    if bridge_source is not None:
+        try:
+            print(f"woof fetch-tables: {asset.filename}: trying {bridge_source} "
+                  f"({BRIDGE_ASSET_URL_BASE_ENV})", file=sys.stderr)
+            return _fetch_asset_from_url(root, asset, bridge_source, offline_command=offline_command)
+        except TableAssetError as error:
+            # Nothing lands unverified either way.  Unlike a table mirror the operator named, the bridge folder is
+            # not a table set: it can hold a same-named file of another set (the classic and the wrf_39_noaa fork
+            # freezeH2O.dat are both 254,944,848 B), so other bytes there are passed over, said, and the pinned
+            # sources asked.
+            if "pin refused" in str(error) or "pinned object refused" in str(error):
+                print(f"woof fetch-tables: {asset.filename}: the copy at {bridge_source} is not the pinned "
+                      f"{asset.filename} (another table set's file of that name?); passing over it", file=sys.stderr)
+            errors.append(str(error))
     rows = table_source_rows(asset)
     if not rows:
-        raise TableAssetError(f"{asset.filename}: no source row; fetching an unspecified table version would change lookup coefficients")
-    errors = []
+        raise TableAssetError(f"{asset.filename}: no source row; fetching an unspecified table version would change lookup coefficients"
+                              + "".join("; " + error for error in errors))
     for row in rows:
         try:
             print(f"woof fetch-tables: {asset.filename}: trying pinned source {row['url']}",
@@ -119,13 +191,15 @@ def fetch_asset_from_sources(root: Path, asset: TableAsset) -> Path:
                 except (ImportError, AttributeError) as error:
                     raise TableAssetError(f"{asset.filename}: {package} cannot locate its pinned data: {error}") from error
                 url = Path(source).resolve().as_uri()
-            return _fetch_asset_from_url(root, asset, url, compression=row.get("compression"))
+            return _fetch_asset_from_url(root, asset, url, compression=row.get("compression"),
+                                         offline_command=offline_command)
         except TableAssetError as error:
             # Corruption is a refusal, never a reason to silently select another mirror.
             if "pin refused" in str(error) or "pinned object refused" in str(error):
                 raise
             errors.append(str(error))
-    raise TableAssetError(f"{asset.filename}: no declared source delivered the pinned bytes: " + "; ".join(errors))
+    raise TableAssetError(f"{asset.filename}: no declared source delivered the pinned bytes: " + "; ".join(errors)
+                          + ". " + offline_table_remedy(asset, offline_command))
 
 #: Externalized asset filenames: published as release assets and
 #: excluded from the wheel/sdist (freezeH2O.dat is additionally absent
@@ -178,13 +252,11 @@ def wif_asset_url_base() -> str:
 
     This dataset is pinned independently of bridge binaries. Source installs
     and new releases must not need a published bridge release to acquire it.
+    The bridge asset base is not a table mirror: it is tried only where it
+    holds the file (:func:`fetch_asset_from_sources`).
     """
 
     override = os.environ.get(ASSET_URL_BASE_ENV)
-    if override and override.strip():
-        return override.strip().rstrip("/")
-
-    override = os.environ.get("WOOF_BRIDGE_ASSET_URL_BASE")
     if override and override.strip():
         return override.strip().rstrip("/")
     from woof.ingest.wif_dataset import WIF_DATASET_DOWNLOAD_BASE
@@ -195,8 +267,7 @@ def wif_asset_url_base() -> str:
 def wif_asset_source() -> tuple[str, str | None]:
     from woof.ingest.wif_dataset import WIF_DATASET_FILE
 
-    mirrored = any(os.environ.get(key, "").strip()
-                   for key in (ASSET_URL_BASE_ENV, "WOOF_BRIDGE_ASSET_URL_BASE"))
+    mirrored = bool(os.environ.get(ASSET_URL_BASE_ENV, "").strip())
     return (wif_asset_url_base() + "/" + WIF_DATASET_FILE
             + ("" if mirrored else ".bz2"), None if mirrored else "bz2")
 
@@ -1062,7 +1133,8 @@ def stage_wif_dataset(source_dir=None, root=None) -> int:
             url, compression = wif_asset_source()
             print(f"woof fetch-tables --wif: downloading "
                   f"{WIF_DATASET_FILE} ({mib:.1f} MiB) from {url}")
-            fetch_asset_from_sources(wif_root, WIF_DATASET_ASSET)
+            fetch_asset_from_sources(wif_root, WIF_DATASET_ASSET,
+                                     offline_command="woof fetch-tables --wif --from DIR")
     except TableAssetError as error:
         print(f"woof fetch-tables --wif: REFUSED: {error}")
         return 2

@@ -294,7 +294,7 @@ def test_the_earlier_gamma_symbols_are_absent_from_the_shipped_kernels(symbol):
             # strict guard, or the allowance would hide a default-path return.
             body = [line for line in text.splitlines()
                     if line.strip() and not line.lstrip().startswith("//")]
-            assert body[0].strip() == "#ifdef GPUWM_WRF_EXACT", (fn, body[0])
+            assert body[0].strip() == _STRICT_ONLY_UNITS[fn], (fn, body[0])
             assert body[-1].strip() == "#endif", (fn, body[-1])
             continue
         for i, line in enumerate(text.splitlines(), 1):
@@ -303,12 +303,40 @@ def test_the_earlier_gamma_symbols_are_absent_from_the_shipped_kernels(symbol):
     assert not hits, f"{symbol} still present as code at {hits}"
 
 
-#: Units compiled only under GPUWM_WRF_EXACT (strict mode, the proof-of-port
-#: arm): gf_wrf_normalization.cuh (da3c7379e86) restores WOOF's own legacy
-#: float32 GF normalization sequence so strict GF matches its captured
-#: words.  The default build never compiles it; the loop above proves the
-#: unit is guarded end to end before excusing it.
-_STRICT_ONLY_UNITS = frozenset({"gf_wrf_normalization.cuh"})
+#: Units compiled only in strict mode (the proof-of-port arm), each with the
+#: guard its whole body must sit under.  gf_wrf_normalization.cuh
+#: (da3c7379e86) restores WOOF's own legacy float32 GF normalization sequence
+#: so strict GF matches its captured words.  p3_gnu239.cuh (c39e76bc64) is
+#: the strict MP52/MP53 replay of the pinned GNU13/glibc 2.39 native build;
+#: woof/core/p3_device.py composes it and defines P3_NATIVE_GNU239 only
+#: under strict numerics (pinned below).  The default build never compiles
+#: either; the loop above proves each unit is guarded end to end before
+#: excusing it.
+_STRICT_ONLY_UNITS = {
+    "gf_wrf_normalization.cuh": "#ifdef GPUWM_WRF_EXACT",
+    "p3_gnu239.cuh": "#if defined(P3_NATIVE_GNU239)",
+}
+
+
+def test_the_p3_native_gamma_unit_is_reached_only_under_strict_numerics():
+    """The allowance above excuses p3_gnu239.cuh because its macro is set
+    only in strict mode.  If the P3 driver ever defined P3_NATIVE_GNU239 (or
+    composed the unit) outside strict numerics, glibc's gamma rounding
+    errors would return to the default P3 forecast while the scan stayed
+    green.  Every site that adds the macro must sit behind is_strict()."""
+    src = open(os.path.join(_ROOT, "woof", "core", "p3_device.py"),
+               encoding="utf-8").read().splitlines()
+    sites = [i for i, line in enumerate(src)
+             if '"-DP3_NATIVE_GNU239=1")' in line and "options = " in line]
+    assert sites, "p3_device.py no longer names P3_NATIVE_GNU239; re-read it"
+    for i in sites:
+        window = "\n".join(src[max(0, i - 4):i])
+        assert "is_strict()" in window, (
+            f"p3_device.py:{i + 1} adds P3_NATIVE_GNU239 with no strict guard "
+            f"in the lines before it:\n{window}")
+    from woof.core import p3_device
+    assert "p3_native_gammaf_positive" not in p3_device.p3_source()
+    assert "p3_native_gammaf_positive" in p3_device.p3_source(native_gnu239=True)
 
 
 def test_the_known_delta_note_exists_and_the_kernel_cites_it():

@@ -1,6 +1,6 @@
 //! The `gpuwm-obs.goes-cwp.v1` pack: a 64-byte little-endian header
 //! (magic `GPWMGOES`), a JSON metadata block, and one contiguous payload
-//! of `<f4` planes: the `GPWMRDR1` layout from rw-nexrad carried over
+//! of `<f4` planes — the `GPWMRDR1` layout from rw-nexrad carried over
 //! unchanged, per docs/obs-goes-cwp-bridge-design.md, so the Python
 //! consumer needs `json` + `numpy.frombuffer` and nothing else.
 
@@ -24,8 +24,8 @@ pub const PACK_HEADER_BYTES: usize = 64;
 /// source granule, plus `SourceEntry::dqf_plane` naming it.  v1 carried
 /// only the DQF *counts* and the condemn mask, which is a summary: it
 /// says how many pixels each cause condemned but not which, so the
-/// thin (256) / thick (512) DCOMP bits (deliberately NOT in the condemn
-/// mask, and the basis of the observation operator's error inflation)
+/// thin (256) / thick (512) DCOMP bits — deliberately NOT in the condemn
+/// mask, and the basis of the observation operator's error inflation —
 /// were unrecoverable from a v1 pack.  The addition is otherwise purely
 /// additive: no v1 plane was renamed, moved, retyped or removed, and the
 /// counts and condemn mask are unchanged.  The bump exists so a consumer
@@ -38,7 +38,7 @@ pub const CWP_SCHEMA: &str = "gpuwm-obs.goes-cwp.v2";
 /// pack can still be re-verified, and a receipt that cannot be
 /// re-verified is a dead receipt.  Dropping a reader is a decision to
 /// invalidate history, and this format does not make that decision
-/// casually: v1 packs stay checkable for as long as any receipt names
+/// casually — v1 packs stay checkable for as long as any receipt names
 /// one.
 pub const CWP_SCHEMA_V1: &str = "gpuwm-obs.goes-cwp.v1";
 
@@ -69,7 +69,7 @@ pub struct ArrayEntry {
     pub bytes: usize,
 }
 
-/// One source granule's identity and what its DQF gate did: the pack
+/// One source granule's identity and what its DQF gate did — the pack
 /// must say how it was gated (design-note metadata contract).
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SourceEntry {
@@ -89,7 +89,7 @@ pub struct SourceEntry {
     /// The payload plane holding this product's per-pixel DQF, as
     /// published and UNGATED.  The counts above summarise the gate; this
     /// names the plane that lets a consumer recover the individual bits
-    /// the summary threw away: the thin (256) / thick (512) DCOMP bits
+    /// the summary threw away — the thin (256) / thick (512) DCOMP bits
     /// among them, which the condemn mask deliberately does not gate and
     /// which the CWP observation operator inflates obs error on.
     ///
@@ -163,7 +163,7 @@ pub struct PackMeta {
     pub projection: ProjectionEntry,
     pub nx: usize,
     pub ny: usize,
-    /// Fixed-grid scan angles (radians), exactly as decoded, with the
+    /// Fixed-grid scan angles (radians), exactly as decoded — with the
     /// projection these ARE the navigation; lat/lon planes are derived.
     pub x_scan_rad: Vec<f64>,
     pub y_scan_rad: Vec<f64>,
@@ -252,7 +252,7 @@ impl ContainerMeta for PackMeta {
 }
 
 /// Serialize any pack family to bytes: 64-byte header, JSON metadata,
-/// payload.  The framing is identical across families on purpose: one
+/// payload.  The framing is identical across families on purpose — one
 /// header, one reader in Python.
 pub fn encode_container<M: Serialize>(
     meta: &M,
@@ -323,7 +323,7 @@ fn declared_schema(meta_json: &[u8]) -> Result<String, Box<dyn Error>> {
     Ok(declared.schema)
 }
 
-/// The schema a pack declares: the one question `verify` must answer
+/// The schema a pack declares — the one question `verify` must answer
 /// before it can pick a reader.
 pub fn pack_schema(bytes: &[u8]) -> Result<String, Box<dyn Error>> {
     let (meta_json, _) = split_container(bytes)?;

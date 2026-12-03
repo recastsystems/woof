@@ -281,6 +281,39 @@ impl File {
         })
     }
 
+    /// Read a variable stored as 32-bit floats as its own `f32` words, whole and in row-major order, with the
+    /// NetCDF-4 chunks inflated in parallel as [`File::read_array_f64`] inflates them.  `Ok(None)` when the
+    /// variable is not stored as f32, needs the overridden-extent path, or the typed read is refused, so the caller
+    /// takes the promoted f64 read: the words are the same either way (f32 to f64 to f32 is exact), this read only
+    /// skips the f64 copy.
+    pub fn read_f32_stored(&self, name: &str) -> Result<Option<Vec<f32>>> {
+        let Ok(variable) = self.inner.variable(name) else {
+            return Ok(None);
+        };
+        if DataType::from(variable.dtype()) != DataType::F32
+            || nc_variable_uses_overrides(&variable, &self.dimension_overrides)
+        {
+            return Ok(None);
+        }
+        let shape = nc_variable_shape(&variable, &self.dimension_overrides)?;
+        checked_array_elements(name, &shape)?;
+        let Ok(array) = self.inner.read_variable_parallel::<f32>(name) else {
+            return Ok(None);
+        };
+        let count: usize = array.shape().iter().product();
+        if array.is_standard_layout() {
+            let (mut values, offset) = array.into_raw_vec_and_offset();
+            let offset = offset.unwrap_or(0);
+            if offset > 0 {
+                values.drain(..offset);
+            }
+            values.truncate(count);
+            Ok(Some(values))
+        } else {
+            Ok(Some(array.iter().copied().collect()))
+        }
+    }
+
     /// Find a root-group/global attribute by name or root-relative path.
     pub fn attribute(&self, name: &str) -> Option<Attribute> {
         self.inner

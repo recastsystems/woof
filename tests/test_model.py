@@ -656,6 +656,16 @@ def test_real_history_handler_30_minute_restart_split_has_exact_frames(
                 state, np.asarray([cfg.grid_id, endpoint], dtype=np.int64))
 
     monkeypatch.setattr("woof.core.dycore.step", fake_step)
+    # Each domain's own analysis frame carries the diagnosed initial
+    # REFL_10CM (runtime._submit_tree_history_frame); the diagnostic is a
+    # GPU kernel, so a host array of the frame's shape stands in for it.
+    analysed = []
+
+    def analysis_refl(state, cfg=None, *, shape=None, array_module=None):
+        analysed.append(float(state.elapsed_seconds))
+        return np.zeros(shape, dtype=np.float32)
+
+    monkeypatch.setattr("woof.core.refl.analysis_refl_10cm", analysis_refl)
 
     straight = _history_model(2700.0)
     straight_writers = _RecordingWriters()
@@ -705,6 +715,9 @@ def test_real_history_handler_30_minute_restart_split_has_exact_frames(
         for gid in (1, 2)}
     assert straight_by_domain == split_by_domain == {
         1: [0, 900, 1800, 2700], 2: [0, 900, 1800, 2700]}
+    # The analysis diagnostic ran for each domain's t = 0 frame of the two
+    # runs that started at t = 0, and never for the resumed leg.
+    assert analysed == [0.0] * 4
 
 
 def test_fifteen_minute_history_restart_and_lbc_seam_ordering():

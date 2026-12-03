@@ -279,20 +279,28 @@ def _valid_for_load(item):
     # Repeated admission/identity checks otherwise hash large lookup tables on
     # the stepping thread, including every generated-Thompson step. Inspection
     # deliberately bypasses this cache; unchanged loader bytes are verified once.
+    # THE BREAKAGE THIS PREVENTS: same-host ranks of one forecast each generate a first-use table (SATMEDMF's
+    # fpvs-f64.bin) and install it by os.replace; a rank hashing the file while another rank replaced it with the
+    # same bytes saw the identity change and refused a correct table as corrupt (15 km four cards, fresh table
+    # root: "satmedmf needs .../fpvs-f64.bin: corrupt physics table, identity mismatch", rank 3, 2 Dec 2026).
+    # A file replaced during the check is checked again; only bytes that hash wrong are refused.
     with _LOAD_LOCK:
-        before = _file_state(item.path)
-        key = (before, item.bytes, item.sha256, item.canonical_lf)
-        if key in _LOAD_VERIFIED:
-            return True
-        if item.canonical_lf:
-            valid = _valid(item)
-        else:
-            from woof.file_digest import sha256_file
-            valid = (before[1] == item.bytes
-                     and sha256_file(before[0]) == item.sha256)
-        if valid and _file_state(item.path) == before:
-            _LOAD_VERIFIED.add(key)
-            return True
+        for _attempt in range(8):
+            before = _file_state(item.path)
+            key = (before, item.bytes, item.sha256, item.canonical_lf)
+            if key in _LOAD_VERIFIED:
+                return True
+            if item.canonical_lf:
+                valid = _valid(item)
+            else:
+                from woof.file_digest import sha256_file
+                valid = (before[1] == item.bytes
+                         and sha256_file(before[0]) == item.sha256)
+            if _file_state(item.path) != before:
+                continue
+            if valid:
+                _LOAD_VERIFIED.add(key)
+            return valid
         return False
 
 
@@ -427,7 +435,14 @@ def _ensure(config_or_schemes, *, fetch=True, for_load=False):
                 # A host stand-in for CuPy (the CPU field census, host parity
                 # backends) has no device to generate on; the scheme builds
                 # the table at its first device use, as before this check.
-                if hasattr(cp.cuda, "Device"):
+                # Asked of the runtime, not of the module's shape: the census
+                # stand-in grew a cuda.Device, and this check then ran the
+                # generator on it and hashed memory no kernel had written.
+                try:
+                    on_card = cp.cuda.runtime.getDeviceCount() > 0
+                except Exception:
+                    on_card = False
+                if on_card:
                     _table()
                 else:
                     deferred.add(family)

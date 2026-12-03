@@ -15,7 +15,32 @@ def module(source: str, name: str) -> Any:
     from cupy.cuda import compiler, function
     key = (cp.cuda.Device().id, name, hashlib.sha256(source.encode()).hexdigest(), _hex_numerics.options(OPTIONS))
     if key not in _MODULES:
-        image, _ = compiler.compile_using_nvrtc(source, options=_hex_numerics.options(OPTIONS), cache_in_memory=True)
+        from .turbo_controls import fwd_speed_enabled as _fwd_rrfs_cache
+        image = None
+        _cfile = None
+        if _fwd_rrfs_cache():
+            import os as _os
+            from pathlib import Path as _Path
+            _cc = str(cp.cuda.Device().compute_capability)
+            _opts_str = "|".join(str(x) for x in key[3])
+            _ckey = hashlib.sha256(f"sm{_cc}|{key[2]}|{_opts_str}".encode()).hexdigest()[:32]
+            _cdir = _Path(_os.environ.get("XDG_CACHE_HOME", str(_Path.home() / ".cache"))) / "woof hex" / "rrfs-nvrtc-cache"
+            _cfile = _cdir / f"{_ckey}.cubin"
+            if _cfile.exists():
+                try:
+                    image = _cfile.read_bytes()
+                except OSError:
+                    image = None
+        if image is None:
+            image, _ = compiler.compile_using_nvrtc(source, options=_hex_numerics.options(OPTIONS), cache_in_memory=True)
+            if _cfile is not None:
+                try:
+                    _cfile.parent.mkdir(parents=True, exist_ok=True)
+                    _tmp = _cfile.with_suffix(".tmp")
+                    _tmp.write_bytes(image)
+                    _tmp.replace(_cfile)
+                except OSError:
+                    pass
         compiled = function.Module()
         compiled.load(image)
         _MODULES[key] = compiled
@@ -44,12 +69,34 @@ class RRFSKernelCache(KernelCache):
         self._compile_manifest.declare_module(stable,source=source,requested_options=requested,module_cache_key=key)
         if key not in self._modules:
             started=time.perf_counter()
-            with NvrtcCompileCapture() as capture:
-                blob,_=compiler.compile_using_nvrtc(source,options=requested,cache_in_memory=True)
+            from .turbo_controls import fwd_speed_enabled as _fwd_rrfs_cache
+            blob=None
+            _cfile=None
+            if _fwd_rrfs_cache():
+                import os as _os
+                from pathlib import Path as _Path
+                _cdir=_Path(_os.environ.get("XDG_CACHE_HOME", str(_Path.home() / ".cache"))) / "woof hex" / "rrfs-nvrtc-cache"
+                _cfile=_cdir / f"{key}.cubin"
+                if _cfile.exists():
+                    try:
+                        blob=_cfile.read_bytes()
+                    except OSError:
+                        blob=None
+            if blob is None:
+                with NvrtcCompileCapture() as capture:
+                    blob,_=compiler.compile_using_nvrtc(source,options=requested,cache_in_memory=True)
+                self._compile_manifest.record_effective_compile(stable,capture.evidence(hashlib.sha256(source.encode()).hexdigest()))
+                if _cfile is not None:
+                    try:
+                        _cfile.parent.mkdir(parents=True, exist_ok=True)
+                        _tmp=_cfile.with_suffix(".tmp")
+                        _tmp.write_bytes(blob)
+                        _tmp.replace(_cfile)
+                    except OSError:
+                        pass
             compiled=function.Module();compiled.load(blob)
             self._modules[key]=compiled
-            self._compile_manifest.record_effective_compile(stable,capture.evidence(hashlib.sha256(source.encode()).hexdigest()))
-            self._load_timings.append(dict(module_key=stable,route='direct_nvrtc_rrfs',module_load_seconds=time.perf_counter()-started))
+            self._load_timings.append(dict(module_key=stable,route='direct_nvrtc_rrfs_disk' if _cfile is not None else 'direct_nvrtc_rrfs',module_load_seconds=time.perf_counter()-started))
         if kernel_key not in self._kernels:
             self._kernels[kernel_key]=self._modules[key].get_function(name)
         self._compile_manifest.record_kernel(stable,name)

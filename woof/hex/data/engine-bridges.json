@@ -7,7 +7,7 @@
   "image": "quay.io/pypa/manylinux_2_28_x86_64@sha256:4131ddd7acb9c6c966af02fe7e71edc51e078c2d41f475966697676430bfa2ae",
   "rustc": "rustc 1.99.0 (b940084d7 2026-09-28)",
   "netcdf_c": "4.9.3 static with netCDF-4: HDF5 1.14.6 and zlib 1.3.1 (tools/build_netcdf4_static.sh)",
-  "reproducible": "Built by tools/build_engine_bridges.sh in the pinned image with sixteen Cargo jobs and eight release codegen units. All fourteen bundled files come from this complete build. Historical numerical measurements in individual rows describe their original inputs.",
+  "reproducible": "Built by tools/build_engine_bridges.sh in the pinned image with sixteen Cargo jobs and eight release codegen units. All fourteen bundled files come from this complete build. Historical numerical measurements in individual rows describe their original inputs. The source_prebuilts (renderer family, converter and their companions) are built in the same pinned image from the sources and patches each names; rw_wrfbatch is not byte-reproducible from build to build (two builds from one source gave different bytes, 27 Nov 2026), so its pin is the staged build's bytes.",
   "platform": "manylinux_2_28_x86_64",
   "release_assets": {
     "repository": "recastsystems/gpuwm-hex",
@@ -33,24 +33,26 @@
       "built_source_rev": "5bf7ed8ca24e0b759c43f987c77fb70496405cf9"
     },
     "rw_mpas_stream": {
-      "sha256": "0091d91addd7d8dbb53e4e18eacc5117526eaa60a5c63bc7d8a1d2688236181a",
-      "bytes": 6346272,
+      "sha256": "80c332bd9fdc15a6a6e02eb10da4f0995ed4a0a88cb887e5de0e32adb1890888",
+      "bytes": 6434592,
       "source": "tools/rustwx/crates/rw-mpas/src/bin/rw_mpas_stream.rs",
-      "source_sha256": "312959f2295e17f52ee44dd4a10b213102a9cac2c5c33de29ba5288a317225ee",
+      "source_sha256": "0a650b353c4d3ac34edfd0ec416b9725e4e600395590c36bf0843f7b0577866c",
       "formats": [
         "netcdf",
         "pnetcdf",
         "pnetcdf,cdf5",
         "netcdf4"
       ],
-      "gpuwm_source_rev": "5bf7ed8ca24e0b759c43f987c77fb70496405cf9",
+      "gpuwm_source_rev": "4846fcbb05340782d10962f1db770dd1bd8bddda",
       "required_markers": [
-        "ordered_metadata"
+        "ordered_metadata",
+        "codec-deflate-fast"
       ],
-      "cargo_lock_sha256": "85f14d85e51df49cb1473ea6125567db5ecd109d0fbf7609b30bd8a7206dc1ae",
-      "build_command": "GPUWM_BRIDGE_SOURCE_REV=5bf7ed8ca24e0b759c43f987c77fb70496405cf9 tools/build_engine_bridges.sh GPUWM_SOURCE OUT_DIR (cargo -j 16)",
-      "holds": "The ordered metadata response required by restart_v842.py preserves native dimension and attribute ordering; a history frame encodes on every core (gpuwm 9060447d1c, G1 output path, same bytes). Built from the gpuwm 2.9.7 public source in the pinned manylinux image with the recorded Rust toolchain and static NetCDF dependencies. Since engine-bridges-v0.4.10: a history frame is written without netCDF-C pre-fill, through 8 MiB buffers, with variables prepared side by side (gpuwm 7c695f68fc, same bytes, about 4x faster), and a write request member compression={level,threads} writes the file as lossless NETCDF4_CLASSIC (shuffle + deflate on every core, gpuwm 106f306593); a request without it writes the deck's container as before. Since the dd8c2e697c re-pin: a scalar variable (MPAS history isice_lu, iswater_lu) carries no _Netcdf4Coordinates attribute, which netCDF-C never writes on a scalar and refused to open (\"NetCDF: HDF error\" from ncdump 4.9.3 and netCDF4-python on every lossless MPAS-route history frame); every other attribute, dataset and stored chunk byte is unchanged (gpuwm dd8c2e697c).",
-      "built_source_rev": "5bf7ed8ca24e0b759c43f987c77fb70496405cf9"
+      "cargo_lock_sha256": "2ec7a4d81a4e4e42c7226f881eaf897108b69308c23e74fe9c920532258f2597",
+      "build_command": "GPUWM_BRIDGE_SOURCE_REV=4846fcbb05340782d10962f1db770dd1bd8bddda tools/build_engine_bridges.sh GPUWM_SOURCE OUT_DIR (cargo -j 16)",
+      "holds": "The ordered metadata response required by restart_v842.py preserves native dimension and attribute ordering; a history frame encodes on every core (gpuwm 9060447d1c, G1 output path, same bytes). Built from the gpuwm 2.9.7 public source in the pinned manylinux image with the recorded Rust toolchain and static NetCDF dependencies. Since engine-bridges-v0.4.10: a history frame is written without netCDF-C pre-fill, through 8 MiB buffers, with variables prepared side by side (gpuwm 7c695f68fc, same bytes, about 4x faster), and a write request member compression={level,threads} writes the file as lossless NETCDF4_CLASSIC (shuffle + deflate on every core, gpuwm 106f306593); a request without it writes the deck's container as before. Since the dd8c2e697c re-pin: a scalar variable (MPAS history isice_lu, iswater_lu) carries no _Netcdf4Coordinates attribute, which netCDF-C never writes on a scalar and refused to open (\"NetCDF: HDF error\" from ncdump 4.9.3 and netCDF4-python on every lossless MPAS-route history frame); every other attribute, dataset and stored chunk byte is unchanged (gpuwm dd8c2e697c). Since engine-bridges-v0.7.0 (gpuwm int/070-hist-codec, 5bf7ed8ca24 with the code of 6f478d1ef2e and ab21d98d8f9): a compressed frame goes to the writer straight from the handoff, with no spool file and no second copy (the same file bytes; RW_MPAS_STREAM_COMPRESSED_SPOOL set restores the spooled path), and a compression member codec=\"deflate-fast\" writes the chunks with libdeflate level 1 (MIT, compiled in by the crate libdeflate-sys): the same filters, chunks, attributes and values, other compressed bytes; --abi names codec-deflate-fast. Built alone in the pinned image by the same cargo words as tools/build_engine_bridges.sh (the same job given 5bf7ed8ca24 writes the 0.6.2 bytes 0091d91a...).",
+      "built_source_rev": "4846fcbb05340782d10962f1db770dd1bd8bddda",
+      "release_tag": "engine-bridges-v0.7.0"
     },
     "rw_mpas_static": {
       "sha256": "51ffc09d7774d96b568fb63d2bbe74f3195ab3d300d7bf214a6d20400894bbe2",
@@ -105,22 +107,25 @@
       "built_source_rev": "5bf7ed8ca24e0b759c43f987c77fb70496405cf9"
     },
     "rw_mpas_lbc": {
-      "sha256": "ed5aa09b7d07280498cbd48cbbf206814d3c07fd7567c0f8f59fbf66fd2b109f",
-      "bytes": 4085984,
+      "sha256": "7f41b4d06bddf6c7357bd94a24872bbf7a13978ea03098c0d171736caee2446d",
+      "bytes": 4094176,
       "source": "tools/rustwx/crates/rw-mpas/src/bin/rw_mpas_lbc.rs",
-      "source_sha256": "99a8579c49abd570cd60241136a6c4d07b408116f51df8d9afdad06cb4af4a7f",
+      "source_sha256": "ce7e3793d601b7c29294f7e8f574ddf0a3d62f93ba0a89e2ee11f18c99b0bcd7",
       "port_sources": {
         "tools/rustwx/crates/rw-mpas/src/init/metfile.rs": "87bbe80e6f915e27589b6fcb11ea3e37237bc43fcf50b7d688685af339739d3d",
-        "tools/rustwx/crates/rw-mpas/src/lbc/emit.rs": "f8de121b63db84ea03ec65fc770e000c05048e0ed125d5a88286a1883a742804",
-        "tools/rustwx/crates/rw-mpas/src/lbc/mod.rs": "cc8a72597c3428518e6d4e103a02ae9ed67bde9b418a6efea5caa9891ea8385b",
+        "tools/rustwx/crates/rw-mpas/src/lbc/emit.rs": "c9ff3e8468f20b80b200b190e9eb58155f187ba1886afaffa39667d450f6936f",
+        "tools/rustwx/crates/rw-mpas/src/lbc/mod.rs": "76b9c19aee737f2655f095deacbb8dbd77653f43e891e28255a3dea02aa702e2",
         "tools/rustwx/crates/rw-mpas/src/lbc/projection.rs": "c1dfba8f68d676472d4f4a766582f1b8c40e2718f10759212bcd16a8acd1c8a3"
       },
+      "floor_source": "tools/rustwx/crates/rw-mpas/src/init/hinterp.rs",
+      "floor_source_sha256": "c8fcdaad0c44da7b180ebf59bc39a8cf4ead67166c53e7c4dce2c20a4c6cef65",
       "used_by": "gpuwm-hex lbc and every limited-area boundary series (hexcore.engines LBC)",
-      "holds": "native init_atmosphere v8.4.2 case 9 boundary files, byte for byte: the i7 lane replay (3 meshes x 2 dates x 2 valid times, 12 files, 12,303,036 values, 0 different) and this build through the hex door (x1.2562, GFS 2023-03-31 12Z and 15Z, 650,092 values, 0 different)",
-      "gpuwm_source_rev": "5bf7ed8ca24e0b759c43f987c77fb70496405cf9",
+      "holds": "native init_atmosphere v8.4.2 case 9 boundary files, byte for byte: the i7 lane replay (3 meshes x 2 dates x 2 valid times, 12 files, 12,303,036 values, 0 different) and this build through the hex door (x1.2562, GFS 2023-03-31 12Z and 15Z, 650,092 values, 0 different); in correct mode (IN6, hex 0.7.0, gpuwm int/070-lbc-rh-nonnegative 8b26a95320 = 5bf7ed8ca24 with the code of fix/308-init-rh-nonnegative 781820bb68) first-guess relative humidity the sixteen-point horizontal stencil returned below zero is read as zero before the vertical pass, so no boundary file carries negative water vapour; exact mode keeps native case 9's values; built alone in the pinned image by the same cargo words as tools/build_engine_bridges.sh (the same job given 5bf7ed8ca24 writes the 0.6.2 bytes ed5aa09b...), its release (release_tag) engine-bridges-v0.7.0",
+      "gpuwm_source_rev": "8b26a953206f14f930ece281dc7141891f0d65e6",
       "cargo_lock_sha256": "85f14d85e51df49cb1473ea6125567db5ecd109d0fbf7609b30bd8a7206dc1ae",
       "rebuilt": "engine-bridges-v0.4.10 carries the 2.9.10 RRFS boundary numbers (gpuwm fix/rrfs-lbc-numbers f931e28de1f, fix/rrfs-init-44c0849 2343bad6dce); the case-9 replays above were run on the 0aa356bf build",
-      "built_source_rev": "5bf7ed8ca24e0b759c43f987c77fb70496405cf9"
+      "built_source_rev": "8b26a953206f14f930ece281dc7141891f0d65e6",
+      "release_tag": "engine-bridges-v0.7.0"
     },
     "rw_igra2": {
       "sha256": "6cf3821c0c4f734d5c3b5a6ffe01fa645abdfef75a0b6eb0f8a5639bc300dc20",
@@ -135,15 +140,15 @@
       "built_source_rev": "5bf7ed8ca24e0b759c43f987c77fb70496405cf9"
     },
     "rw_mpas_mesh": {
-      "sha256": "c4a859aa707178911a08bf990e57300b18cad7ec34d46d67c2dbc29655d8f04c",
-      "bytes": 5602016,
+      "sha256": "d67b9e144f14021610d521c8672e348045ff0994764da046e74591684cc84e53",
+      "bytes": 5613656,
       "source": "tools/rustwx/crates/rw-mpas/src/bin/rw_mpas_mesh.rs",
-      "source_sha256": "7c9af5346baa5b192ea42f580736742ce0af4a94530fa2849b8af0bfe18cb574",
-      "gpuwm_source_rev": "58b4c4b48a6775e8b3880a34389ee74d835b428f",
+      "source_sha256": "05200f60f69055c888b0819303730f9ae063edae8dad623d3b5e4ee4038682bb",
+      "gpuwm_source_rev": "63c195dd69824d6f83d818839e93c58238b3c688",
       "cargo_lock_sha256": "946e453d80ac753d4b885bc0207aa988fa10e48c69cbcce44e1776bafa0cd4f2",
       "parallel_sources": {
-        "mesh/cull.rs": "7cfef0bd6afcf76f6c0798fbb15296bbb22736ad72a0c457daba1c040cd8a15c",
-        "mesh/density.rs": "dac56709fb7048aece9ce434add586c188cdacc5d4363c97b846bf977bb500e9",
+        "mesh/cull.rs": "62ff1020236d57a44292fe9e3bb778d22c6d1e35f5679e1c63faa360b39f86fc",
+        "mesh/density.rs": "a4893dfce14a2cbab5402d02518577f3d475a91d8b066923d2150bbbb36a2bd9",
         "mesh/derive.rs": "b118a00a4e5f7400e69b126926d5b6d31b371ad8f55d38479ce3a99f6dfc566e",
         "mesh/emit.rs": "704ddf57957abc38c70bce4a6bf9b270459f38380836af7bbe521d1f523fd893",
         "mesh/footprint.rs": "21e4ce1d351eca52192b44f0bc938fdac8cdc380276407d06c4d0d599403e0df",
@@ -154,7 +159,7 @@
         "mesh/icosa.rs": "c1f676b3484a6d3de56299ad0a4ec347e9290a94b80cdbafe9e4f45949d7f564",
         "mesh/ladder_snap.rs": "33c2741b65575975279c63cf8885cef5dd83cfc83b03b6c6f56f914bf8507d4d",
         "mesh/lloyd.rs": "be33a47f99ddaf51606e803dacc5ee31b10fbb4ad48d74155df95bcd0f4a7d6e",
-        "mesh/mod.rs": "63fab75d958d14304466504686402c7a86b8b9fe2bfe4ec5107623863baf4293",
+        "mesh/mod.rs": "c17a645705166ef194e07a930c3fdc8169b4467d3c0f076544e38523a7f87a79",
         "mesh/multigrid.rs": "e92f1625bd96f4b65f9b3bc1d3fa9fea7c693415e5877eaa14028a487248b242",
         "mesh/order.rs": "2a86cf8da8b7ba243ce3b45d63e6cae6b29fcf3e8ea2d77392753b600b503a9f",
         "mesh/polish.rs": "2262d6a294ce0b661a4d4ce7798c77219415cbbe11bbb4b01ca5bbfbf8d08de4",
@@ -163,9 +168,9 @@
         "mesh/surgery.rs": "66993493daf6820f54ddd918104371f0d68af62d506364d71e368da19d43dd7b",
         "mesh/validate.rs": "92c044ac2ceddbb1cdcb5d820509765d747f4ec7eb34728af2e4d5e6be970494"
       },
-      "holds": "triangulation kept by Lawson repair and surgery edits, parallel region hull builds, parallel derive; rings start at their smallest neighbour, so --triangulation incremental (default) and rebuild write the same bytes on any thread count; --cull-provenance-grid compares each ring's active slots, not its padding (gpuwm 993858e1744 on development branch 3313936ffb2): a native static zeroes the slots past nEdgesOnCell and a grid repeats the last neighbour, so mesh-plan --point --generate refused the cut of its own halo static (unified-image check 2026-10-16); hex shapes study fixes (gpuwm fix/hex-shapes c3af564a53 on integrate/2.9.5, 2026-10-23): the steepness probes and the shell filter on every core (gpuwm e6d1c8260c; the 993858e1744 bridge sized a polygon on one thread, 40 to 126 s), a drain that leaves a stubborn surgery site is drained once more at the ship floor (a 100-vertex ellipse VR spec was refused), a binary32 provenance word matches under native init_atmosphere's f32(x)*f32(R) as well as f32(x*R), and --cull-mark-parent marks a static's cut on its grid (an NCAR native static could not be cut with its own grid); graded plateau top-up (gpuwm fix/graded-plateau-topup f14ffd8638, merged with c3af564a53 as 3c41c9c551, 2026-10-24): each refinement level reads what its plateau is owed on the parent (the interior parent cells' Voronoi areas), reserves it from the level count and tops the doubled plateau up by it, so a refined core holds its requested spacing (a 1 km core of 150 km on the 64 km ladder delivered 1.029 km and the same core at 300 km was refused at level 6, median 1.0209 against 1.0201; now 1.0081 and 1.0057); a mesh whose plateaus owe nothing keeps its geometry exactly (the 60 -> 15 and 80 -> 5 km zoom globes), only its receipt attribute changes; geometry 2 and the default thread cap (0.6.2, gpuwm rel/hex062-mesh 58b4c4b48a on mesh/loose 95ddd81a3b): --geometry 2 grows the spacing by one rate per cell, builds every spacing as asked and hands out no mesh with an obtuse triangle (a 1.96 M-cell 3 km CONUS zoom globe that the 0.6.1 generator refused after 10 to 12 minutes a try is built in about 96 s with no four-edge cell); with RAYON_NUM_THREADS unset the pool is at most 32 threads (RW_MPAS_MESH_MAX_THREADS); with no --geometry word it writes the bytes the 0.6.1 generator wrote (mesh-check, 18 Nov 2026); built alone in the pinned image by the same cargo words as tools/build_engine_bridges.sh, its own release (release_tag) beside engine-bridges-v0.4.12",
-      "built_source_rev": "58b4c4b48a6775e8b3880a34389ee74d835b428f",
-      "release_tag": "engine-bridges-v0.6.2"
+      "holds": "triangulation kept by Lawson repair and surgery edits, parallel region hull builds, parallel derive; rings start at their smallest neighbour, so --triangulation incremental (default) and rebuild write the same bytes on any thread count; --cull-provenance-grid compares each ring's active slots, not its padding (gpuwm 993858e1744 on development branch 3313936ffb2): a native static zeroes the slots past nEdgesOnCell and a grid repeats the last neighbour, so mesh-plan --point --generate refused the cut of its own halo static (unified-image check 2026-10-16); hex shapes study fixes (gpuwm fix/hex-shapes c3af564a53 on integrate/2.9.5, 2026-10-23): the steepness probes and the shell filter on every core (gpuwm e6d1c8260c; the 993858e1744 bridge sized a polygon on one thread, 40 to 126 s), a drain that leaves a stubborn surgery site is drained once more at the ship floor (a 100-vertex ellipse VR spec was refused), a binary32 provenance word matches under native init_atmosphere's f32(x)*f32(R) as well as f32(x*R), and --cull-mark-parent marks a static's cut on its grid (an NCAR native static could not be cut with its own grid); graded plateau top-up (gpuwm fix/graded-plateau-topup f14ffd8638, merged with c3af564a53 as 3c41c9c551, 2026-10-24): each refinement level reads what its plateau is owed on the parent (the interior parent cells' Voronoi areas), reserves it from the level count and tops the doubled plateau up by it, so a refined core holds its requested spacing (a 1 km core of 150 km on the 64 km ladder delivered 1.029 km and the same core at 300 km was refused at level 6, median 1.0209 against 1.0201; now 1.0081 and 1.0057); a mesh whose plateaus owe nothing keeps its geometry exactly (the 60 -> 15 and 80 -> 5 km zoom globes), only its receipt attribute changes; geometry 2 and the default thread cap (0.6.2, gpuwm rel/hex062-mesh 58b4c4b48a on mesh/loose 95ddd81a3b): --geometry 2 grows the spacing by one rate per cell, builds every spacing as asked and hands out no mesh with an obtuse triangle (a 1.96 M-cell 3 km CONUS zoom globe that the 0.6.1 generator refused after 10 to 12 minutes a try is built in about 96 s with no four-edge cell); with RAYON_NUM_THREADS unset the pool is at most 32 threads (RW_MPAS_MESH_MAX_THREADS); with no --geometry word it writes the bytes the 0.6.1 generator wrote (mesh-check, 18 Nov 2026); geometry-2 attainment (hex 0.7.0, gpuwm int/070-rwmpas-geom2 63c195dd69 on rel/hex062-mesh 58b4c4b48a): under --geometry 2 the build receipt's region_attainment and the dry run read each region on the ramp the mesh is built under, not on geometry 1's tanh blend, so the Mesh Studio multi-hazard spec (2.25 / 3 / 3 km asked) reads 2.2500 / 3.0000 / 3.0000 km against built medians of 2.246 / 3.006 / 2.986 km, where it read 3.0709 / 3.8945 / 3.9661 km; the geometry-2 dry run prints the row; the geometry-2 grid's 38 variables and the geometry-1 grid's bytes are unchanged; built alone in the pinned image by the same cargo words as tools/build_engine_bridges.sh (the same job given 58b4c4b48a writes the 0.6.2 bytes c4a859aa...), its release (release_tag) engine-bridges-v0.7.0",
+      "built_source_rev": "63c195dd69824d6f83d818839e93c58238b3c688",
+      "release_tag": "engine-bridges-v0.7.0"
     }
   },
   "cargo_lock_sha256": "85f14d85e51df49cb1473ea6125567db5ecd109d0fbf7609b30bd8a7206dc1ae",
@@ -173,21 +178,29 @@
   "source_prebuilts": {
     "breakage": "publish.yml checks out the public engine tag the floor names (v2.9.2), and that tree has no S2S renderer source (no s2s-window ABI in tools/rustwx), so the S2S renderer recipe cannot build rw_wrfbatch there and setup.py stopped the public build with \"rw_wrfbatch prebuilt lacks the current S2S fixes\" after the tag and the release existed (hex 0.4.1 fix workflow, 2026-10-20). The renderer and the surface-series producer are built once by the release recipe in the pinned image from the gpuwm source below, published beside the bridges, and downloaded by SHA-256 with the provenance setup.py checks.",
     "gpuwm_source_rev": "5bf7ed8ca24e0b759c43f987c77fb70496405cf9",
-    "recipe": "tools/build_s2s_diagnostics.sh (rw_wrfbatch, rw_ensbatch, rw_s2s) and tools/build_chemistry_converter.sh (rw_mpas_convert) against gpuwm_source_rev and tools/build_sfc_series.sh against its row's own gpuwm_source_rev, LIBRARY_PATH=/opt/netcdf4-static/lib, in the publish.yml image with its RUST_TOOLCHAIN (the source_prebuilts lines of tools/build_engine_bridges.sh)",
+    "recipe": "tools/build_s2s_diagnostics.sh (rw_wrfbatch, rw_ensbatch, rw_s2s, rw_hex_points, rw_soundings, rw_wxtiles, rw_mpas_columns, rw_hexpath) and tools/build_chemistry_converter.sh (rw_mpas_convert, rw_mpas_keepplan, rw_mpas_levels) against gpuwm_source_rev and tools/build_sfc_series.sh against its row's own gpuwm_source_rev, and tools/build_store_writer.sh (rw_mpas_store, rw_store_mesh, rw_store_preview) against its rows' own gpuwm_source_rev, LIBRARY_PATH=/opt/netcdf4-static/lib, in the publish.yml image with its RUST_TOOLCHAIN (the source_prebuilts lines of tools/build_engine_bridges.sh)",
     "retire_when": "the public engine tag the floor names carries the S2S renderer source (s2s-window); then publish.yml builds both from it",
     "files": {
       "rw_wrfbatch": {
-        "bytes": 39083352,
-        "sha256": "4a0824c08a377136cdd1e907065cbd61c3b495c91f16047ca6cae0683eb70e1d",
+        "release_tag": "engine-bridges-v0.7.0",
+        "bytes": 40659536,
+        "sha256": "3661e9dc31aa0767492a4dee0fb3c1ca3458634ba27c01419456b97d3af28a43",
+        "gpuwm_source_rev": "5bf7ed8ca24e0b759c43f987c77fb70496405cf9",
+        "built_source_rev": "5bf7ed8ca24e0b759c43f987c77fb70496405cf9",
         "provenance": {
           "abi": "gpuwm-rw-wrfbatch-resident-ensemble-v2\tCDF5\tmean\tspread\tmin\tmax\tprobability\tpaintball\tpostage\tfraction\ttyped-diagnostic\ts2s-window\ts2s-energy-scales\tglobal-ensemble-projection\ts2s-wind-terciles\tRENDERED\tFAILED",
-          "bytes": 39083352,
+          "bytes": 40659536,
+          "click_soundings": {
+            "bytes": 17066528,
+            "filename": "rw_soundings",
+            "sha256": "8d21cdad1a0b66702bd7417f995af8e8c8869668f60785525075bb2c9732390e"
+          },
           "diagnostics": {
             "abi": "rw-wrfbatch-s2s-diagnostics/v1 phase longitude-time latitude-time fixed-eof",
-            "engine_renderer_library_sha256": "f4a91d65f6eb49b8b9f0b6db362639f1ff75b490a0212d88b9d8bb97f03be5fd",
-            "engine_renderer_main_sha256": "363b646fc9c4c7ec8b5520d161efcae750e56bdfe7a9a396cc2f73577b620a1a",
+            "engine_renderer_library_sha256": "555591d7fd2e007aea121e899a4ba1074d8d18931bd21d8c1b69045148921a42",
+            "engine_renderer_main_sha256": "9c90d3373c644c6f4d84a0e4f1fbd8a675db0c231713aff800072b5a12565910",
             "engine_version_declaration_sha256": "b4f978905315d8983c42f97ddf6c97ec68d989034bc7dd1f720f0caaf6cbcba6",
-            "ensemble_products_source_sha256": "e91992b6bdd5a12775beaff7c05261fde496aa9f0c94a1083ce7da93661f68af",
+            "ensemble_products_source_sha256": "03e8e72c09ddeba220c905119047737950ccb78bd39cfe8f845ba3a5af7e68b5",
             "reducer_lock_sha256": "2482ec99715c6fd78ee755ade539d972285f63ae54b88b40ff85bd93569a9cd2",
             "reducer_sources": {
               "tools/rustwx/crates/rw-s2s/src/extract.rs": "7a25055b3476c5c262838fcd2a1dcb7fc92fde76fd8fad930d2043851bb8137b",
@@ -199,14 +212,19 @@
             },
             "renderer_source_sha256": "4dd6ea0c7df187a96a7b02c5e4ee0cc6d623fe64604c2e8f0922304748cc4f1e",
             "rw_s2s_sha256": "cd27d68cc5376ef22588a5d90de4b87bbd2dab0d0601dea5b05d6a56228dbf0e",
-            "rw_wrfbatch_sha256": "4a0824c08a377136cdd1e907065cbd61c3b495c91f16047ca6cae0683eb70e1d",
+            "rw_wrfbatch_sha256": "3661e9dc31aa0767492a4dee0fb3c1ca3458634ba27c01419456b97d3af28a43",
             "schema": "gpuwm-hex.s2s-diagnostics-build/v1"
           },
           "ensemble_renderer": {
             "abi": "gpuwm-rw-wrfbatch-resident-ensemble-v2\tCDF5\tmean\tspread\tmin\tmax\tprobability\tpaintball\tpostage\tfraction\ttyped-diagnostic\ts2s-window\ts2s-energy-scales\tglobal-ensemble-projection\ts2s-wind-terciles\tRENDERED\tFAILED",
-            "bytes": 454632,
+            "bytes": 454624,
             "filename": "rw_ensbatch",
-            "sha256": "7936f2828d8ddc89a405bef5dcc70862da880722948c0ea35146f5294908d7a4"
+            "sha256": "a2802a5e94583795743a84d1dc0a1c726f9152374634890b2f4ddb8cc9cd11bd"
+          },
+          "hex_path": {
+            "bytes": 3391576,
+            "filename": "rw_hexpath",
+            "sha256": "44b80dc55bbc0c6ec1a4e2c95c547970786ec855e08d1f32627d5fb2e379a384"
           },
           "patches": {
             "0001-rw-wrfbatch-s2s-window-scales.patch": "6c5ecb84642ca887a0e0b8addad6ade5f84d3a83caed7e0bcc25e3e0d2450316",
@@ -214,24 +232,59 @@
             "0002-s2s-energy-scales.patch": "e4e3c6056a0cf81eed85228e2c1d5e5d0c9766ccf6a59d401d9318621d0c28f4",
             "0003-rrtmg-high-top-clear-buffer.patch": "87d2ead92764488b5648cc43d04d517a0f9ae97da12ed707146991f8663d9dfa",
             "0003-rw-wrfbatch-s2s-wind-terciles.patch": "094466ba4c4ac64d6b3c5be18e2b6f342d82af4be456c82eb16fbc878c4b4ce7",
-            "0004-rw-wrfbatch-native-refc-composite.patch": "91f4e225c72d715b2e153ee8424d51f070fc529db181604a45fdcee1d370f525"
+            "0004-rw-wrfbatch-native-refc-composite.patch": "91f4e225c72d715b2e153ee8424d51f070fc529db181604a45fdcee1d370f525",
+            "0005-rw-wrfbatch-southern-hemisphere-barbs.patch": "4a95216c9d14526e3813f68ecd3132ea96ce493ab4bd5ae4b4fd2ebcaad739a2",
+            "0006-rw-wrfbatch-globe-central-meridian.patch": "bc8f06556f1cbe072345ce2615425d42fb468e62c38ade67115ffab53a606ac8",
+            "0007-renderer-render-anywhere-round2.patch": "147e2dda35c2b3a2719f032a56f851a74bae3f1963b13477fc6fd11b10f0dd7a",
+            "0008-renderer-render-anywhere-round3.patch": "afd7b244b4d5d1b71bd1040c17ae3a649fff0504e1f8ff40e40188b5baed1780",
+            "0009-renderer-render-anywhere-round4-cf-units.patch": "d7abd5233050a773bb10634e390eb0e0e611b6b3808f014eaf164e16816afcbe",
+            "0010-renderer-render-anywhere-round4.patch": "02311b8dd4cef0614f5d6b9e7967bfd0bbb23275813fbc207c09bd3d70ac5901",
+            "0011-renderer-render-anywhere-round5.patch": "f860da77e04d02dd3e56435c5073b974f481415f7503c56c2cec63fbfa514aff",
+            "0012-renderer-store-is-the-record.patch": "d735017f19ea7aae08b53154773171b2988de8b887c5781d9fca1252afa757ae",
+            "0013-renderer-store-repair.patch": "3274ccc6f76a2f39e85b4031a711281f2c67cadc0590756cd0aeb16b3c8ee875",
+            "0014-renderer-store-repair2.patch": "fa629de8b38c055126dad3e7c2f3b10711d8f31e730680a112b46677eb81e0f5",
+            "0015-renderer-data-tiles-cells.patch": "61712c91bada96ab1b3e161933ccac672747d39458b6eb307011e90634059933",
+            "0016-renderer-data-tiles-centre-texel.patch": "07dc74ee344b18738793823d0465bfdca257ddc249d28a4dd38094054f762069",
+            "0017-renderer-globe-line.patch": "febfded09c1be96f709122f367c1078a183c1b1304b20fcc0f9ade092e945271",
+            "0018-renderer-cin-dominant-layer.patch": "fec719f1d875e634e469995f31bafceee5e1b9cb3757b018d32062082cf9067f",
+            "0019-renderer-el-dominant-layer-and-empty-notes.patch": "d789a8a8ba9b1d2b5245df91517ba9b4e1c5894177ff6f6df4ac703e171ba0bc",
+            "0020-renderer-parcel-layer-guards.patch": "fe5dd5c13531bd18c35b4f335d3bd7f18a12ac439b6099a0e5cf77ba2eaf71f0",
+            "0021-renderer-skewt-fill-to-lfc-and-el.patch": "5b757fb2edcee3be0280957fe67f14672e468082e5357442deede73233ed38d5",
+            "0022-renderer-left-mover-keeps-right-mover.patch": "a1645ec3979c9cd22dff54936344c563a59ea6422c7ab997e4b981cd7aa78040",
+            "0023-renderer-mixed-layer-mass-weighted.patch": "a407ad8a7d34d4d130096b85e3c94976efcb0667da69a5acca94eb48e20d79ba",
+            "0024-renderer-mixed-layer-mass-weighted-maps.patch": "62230fb0b7441eb7963810c9797dde39a32766f05270a1e83391b7cf8c9e7627",
+            "0025-renderer-one-parcel.patch": "34e98ed5606d08f12e4b17fd025049401ad5844503666c420f81dfeb5cd28034"
           },
-          "recipe_sha256": "235aa6f4c4438a40ad83c3cecb6a6de7c548b2a457e15392306d184371aa3144",
+          "points_renderer": {
+            "bytes": 6312296,
+            "filename": "rw_hex_points",
+            "sha256": "371805b7e91da2f6cc0936c26d83b146232c6c847d19da0060122c8081635d13"
+          },
+          "recipe_sha256": "c5a974afb442eef909535fb134a57e6747be4d2e660d44423530e1081316262e",
           "schema": "gpuwm-hex.s2s-renderer-build/v1",
-          "sha256": "4a0824c08a377136cdd1e907065cbd61c3b495c91f16047ca6cae0683eb70e1d"
-        },
-        "gpuwm_source_rev": "5bf7ed8ca24e0b759c43f987c77fb70496405cf9",
-        "built_source_rev": "5bf7ed8ca24e0b759c43f987c77fb70496405cf9"
+          "section_columns": {
+            "bytes": 5719976,
+            "filename": "rw_mpas_columns",
+            "sha256": "38eaa44d730ffc22ea87ca73277c95715bde948ce1d6e1a5769175df03930da0"
+          },
+          "sha256": "3661e9dc31aa0767492a4dee0fb3c1ca3458634ba27c01419456b97d3af28a43",
+          "tile_packer": {
+            "bytes": 5603416,
+            "filename": "rw_wxtiles",
+            "sha256": "0d7609e58c6d15892e293c31a7191d7bda7a5cd1d7159b0be92459e2d268a3bc"
+          }
+        }
       },
       "rw_ensbatch": {
-        "bytes": 454632,
-        "sha256": "7936f2828d8ddc89a405bef5dcc70862da880722948c0ea35146f5294908d7a4",
-        "provenance": {
-          "sha256": "7936f2828d8ddc89a405bef5dcc70862da880722948c0ea35146f5294908d7a4",
-          "built_with": "tools/build_s2s_diagnostics.sh beside rw_wrfbatch, whose provenance carries this sha256"
-        },
+        "release_tag": "engine-bridges-v0.7.0",
+        "bytes": 454624,
+        "sha256": "a2802a5e94583795743a84d1dc0a1c726f9152374634890b2f4ddb8cc9cd11bd",
         "gpuwm_source_rev": "5bf7ed8ca24e0b759c43f987c77fb70496405cf9",
-        "built_source_rev": "5bf7ed8ca24e0b759c43f987c77fb70496405cf9"
+        "built_source_rev": "5bf7ed8ca24e0b759c43f987c77fb70496405cf9",
+        "provenance": {
+          "sha256": "a2802a5e94583795743a84d1dc0a1c726f9152374634890b2f4ddb8cc9cd11bd",
+          "built_with": "tools/build_s2s_diagnostics.sh beside rw_wrfbatch, whose provenance carries this sha256"
+        }
       },
       "rw_s2s": {
         "bytes": 6986992,
@@ -265,30 +318,169 @@
         "built_source_rev": "5bf7ed8ca24e0b759c43f987c77fb70496405cf9"
       },
       "rw_mpas_convert": {
-        "release_tag": "engine-bridges-v0.6.2",
-        "bytes": 4432808,
-        "sha256": "fccd17f8c0a7992c797b1897d0233971c1bdb384d5b53627b68046d3fa1f5524",
+        "release_tag": "engine-bridges-v0.7.0",
+        "bytes": 4817016,
+        "sha256": "00b2cd51ebe5d873b5b6f629ec1ddbc8fc5551fa81ddbeb7d1a4eb36dea386d8",
+        "gpuwm_source_rev": "f717cd5e2c9399e75e2233593547f58729f5dad9",
+        "built_source_rev": "f717cd5e2c9399e75e2233593547f58729f5dad9",
         "provenance": {
-          "bytes": 4432808,
+          "schema": "gpuwm-hex.chemistry-converter-build/v1",
+          "engine_source": "gpuwm f717cd5e2c9399e75e2233593547f58729f5dad9",
+          "sha256": "00b2cd51ebe5d873b5b6f629ec1ddbc8fc5551fa81ddbeb7d1a4eb36dea386d8",
+          "bytes": 4817016,
+          "keepplan_sha256": "7bf79a587a6e0f3ee91abc47a7978717592773db5bf7b70283f4434b462ea82e",
+          "keepplan_bytes": 3963880,
+          "levels_sha256": "899436df01097dce352aa16dd8f17c0791df22816539375df67b2069baf370f2",
+          "levels_bytes": 4059584,
+          "globe_line_patch_sha256": "22b5a9653b88f4c654d4cbe9442172037be984720ec2682ffb1e03aefc3abd2e",
+          "levels_mpas_winds_patch_sha256": "41840899d43f379ad965b35185fb5ce820336953988928f45a5b0ad2be5a0cc7",
+          "patch_sha256": "8870109a9d7da253e2be9f928679c78fe235c2840ee994beb0b193823dd2445a",
+          "invariants_patch_sha256": "77cc459b9d33e86026da30239b04888242392821b5d82173b6b9ef5e961a27d3",
           "diag_stream_patch_sha256": "7fd2d1e21922db062f7f6466acb83d942e7061e6760fa27976cceb210fc70910",
+          "hailcast_patch_sha256": "f7e183a949cec04e05664bb9c52732ec4c985695980cec5cd018414ee8a0ccd7",
+          "render_anywhere_round3_patch_sha256": "31a7a61d66a43e10b1ed7d6abf05c898395c1f9a68b3c04bf9cca38660bb527d",
+          "render_anywhere_round4_patch_sha256": "3dc4f023361f7f692334c1f2db7e3c2e5ee60941260d3864a1a3b831e9002a84",
+          "render_anywhere_round5_patch_sha256": "1315ff3755cc275458d926cedd1e49ea065850b3edf236772be5e70240cec3c8",
+          "record_field_set_patch_sha256": "ba77d7a1e50a92a05050a85ec7705c12ee42845d698f800de5fa46c548d4dc6c",
+          "record_repair_patch_sha256": "68ad07e670e2c0f22c6d21a1fa23f0f55ee498b55c9d5ce9d7c20ec2702c07f4",
+          "remap_cells_patch_sha256": "3eac4f0002e3d088acdd71b8e05297cb50009c61c067ddd9e68c6a289175b8dd",
+          "recipe_sha256": "b275cfe9729b22519209de151b74cac3bae2e9497b6c5ab45baa9a37c817e01e",
+          "engine_version_declaration_sha256": "24221489f4c4719eb8449a368272508a569a37c90cf844bf073c176b1973008d",
           "engine_fixes": {
             "global-start-float32-pole": "f717cd5e2c9399e75e2233593547f58729f5dad9"
           },
           "engine_patches": {
-            "rw-mpas-hailcast-field": "gpuwm fix/hex-hailcast-render abc6b8ee49 (engine-patches/rw-mpas-hailcast-field.patch)"
-          },
-          "engine_source": "gpuwm f717cd5e2c9399e75e2233593547f58729f5dad9",
-          "engine_version_declaration_sha256": "24221489f4c4719eb8449a368272508a569a37c90cf844bf073c176b1973008d",
-          "hailcast_patch_sha256": "f7e183a949cec04e05664bb9c52732ec4c985695980cec5cd018414ee8a0ccd7",
-          "invariants_patch_sha256": "77cc459b9d33e86026da30239b04888242392821b5d82173b6b9ef5e961a27d3",
-          "patch_sha256": "8870109a9d7da253e2be9f928679c78fe235c2840ee994beb0b193823dd2445a",
-          "recipe_sha256": "bdb37f326cd6d084a711077d3ad610337f5ca97a7c9086468985685a285d911c",
-          "schema": "gpuwm-hex.chemistry-converter-build/v1",
-          "sha256": "fccd17f8c0a7992c797b1897d0233971c1bdb384d5b53627b68046d3fa1f5524"
+            "rw-mpas-hailcast-field": "gpuwm fix/hex-hailcast-render abc6b8ee49 (engine-patches/rw-mpas-hailcast-field.patch)",
+            "rw-mpas-globe-line": "gpuwm 774dad61cd..feat/globe-demo-rows 5eada88f78 + feat/globe-sections-integrated 06fc2e6682, rw-mpas (engine-patches/rw-mpas-globe-line.patch)",
+            "rw-mpas-levels-mpas-winds": "hex 0.7.0: the level planes read the MPAS-physics route's cell-centre winds under MPAS-A's names (engine-patches/rw-mpas-levels-mpas-winds.patch)"
+          }
         },
+        "cargo_lock_sha256": "946e453d80ac753d4b885bc0207aa988fa10e48c69cbcce44e1776bafa0cd4f2"
+      },
+      "rw_hex_points": {
+        "release_tag": "engine-bridges-v0.7.0",
+        "bytes": 6312296,
+        "sha256": "371805b7e91da2f6cc0936c26d83b146232c6c847d19da0060122c8081635d13",
+        "gpuwm_source_rev": "5bf7ed8ca24e0b759c43f987c77fb70496405cf9",
+        "built_source_rev": "5bf7ed8ca24e0b759c43f987c77fb70496405cf9",
+        "provenance": {
+          "sha256": "371805b7e91da2f6cc0936c26d83b146232c6c847d19da0060122c8081635d13",
+          "built_with": "tools/build_s2s_diagnostics.sh beside rw_wrfbatch, whose provenance carries this sha256"
+        }
+      },
+      "rw_soundings": {
+        "release_tag": "engine-bridges-v0.7.0",
+        "bytes": 17066528,
+        "sha256": "8d21cdad1a0b66702bd7417f995af8e8c8869668f60785525075bb2c9732390e",
+        "gpuwm_source_rev": "5bf7ed8ca24e0b759c43f987c77fb70496405cf9",
+        "built_source_rev": "5bf7ed8ca24e0b759c43f987c77fb70496405cf9",
+        "provenance": {
+          "sha256": "8d21cdad1a0b66702bd7417f995af8e8c8869668f60785525075bb2c9732390e",
+          "built_with": "tools/build_s2s_diagnostics.sh beside rw_wrfbatch, whose provenance carries this sha256 (click_soundings)"
+        }
+      },
+      "rw_wxtiles": {
+        "release_tag": "engine-bridges-v0.7.0",
+        "bytes": 5603416,
+        "sha256": "0d7609e58c6d15892e293c31a7191d7bda7a5cd1d7159b0be92459e2d268a3bc",
+        "gpuwm_source_rev": "5bf7ed8ca24e0b759c43f987c77fb70496405cf9",
+        "built_source_rev": "5bf7ed8ca24e0b759c43f987c77fb70496405cf9",
+        "provenance": {
+          "sha256": "0d7609e58c6d15892e293c31a7191d7bda7a5cd1d7159b0be92459e2d268a3bc",
+          "built_with": "tools/build_s2s_diagnostics.sh beside rw_wrfbatch, whose provenance carries this sha256"
+        }
+      },
+      "rw_mpas_columns": {
+        "release_tag": "engine-bridges-v0.7.0",
+        "bytes": 5719976,
+        "sha256": "38eaa44d730ffc22ea87ca73277c95715bde948ce1d6e1a5769175df03930da0",
+        "gpuwm_source_rev": "5bf7ed8ca24e0b759c43f987c77fb70496405cf9",
+        "built_source_rev": "5bf7ed8ca24e0b759c43f987c77fb70496405cf9",
+        "provenance": {
+          "sha256": "38eaa44d730ffc22ea87ca73277c95715bde948ce1d6e1a5769175df03930da0",
+          "built_with": "tools/build_s2s_diagnostics.sh beside rw_wrfbatch, whose provenance carries this sha256 (section_columns)"
+        }
+      },
+      "rw_hexpath": {
+        "release_tag": "engine-bridges-v0.7.0",
+        "bytes": 3391576,
+        "sha256": "44b80dc55bbc0c6ec1a4e2c95c547970786ec855e08d1f32627d5fb2e379a384",
+        "gpuwm_source_rev": "5bf7ed8ca24e0b759c43f987c77fb70496405cf9",
+        "built_source_rev": "5bf7ed8ca24e0b759c43f987c77fb70496405cf9",
+        "provenance": {
+          "sha256": "44b80dc55bbc0c6ec1a4e2c95c547970786ec855e08d1f32627d5fb2e379a384",
+          "built_with": "tools/build_s2s_diagnostics.sh beside rw_wrfbatch, whose provenance carries this sha256 (hex_path)"
+        }
+      },
+      "rw_mpas_keepplan": {
+        "release_tag": "engine-bridges-v0.7.0",
+        "bytes": 3963880,
+        "sha256": "7bf79a587a6e0f3ee91abc47a7978717592773db5bf7b70283f4434b462ea82e",
         "gpuwm_source_rev": "f717cd5e2c9399e75e2233593547f58729f5dad9",
-        "cargo_lock_sha256": "946e453d80ac753d4b885bc0207aa988fa10e48c69cbcce44e1776bafa0cd4f2",
-        "built_source_rev": "f717cd5e2c9399e75e2233593547f58729f5dad9"
+        "built_source_rev": "f717cd5e2c9399e75e2233593547f58729f5dad9",
+        "provenance": {
+          "sha256": "7bf79a587a6e0f3ee91abc47a7978717592773db5bf7b70283f4434b462ea82e",
+          "built_with": "tools/build_chemistry_converter.sh beside rw_mpas_convert, whose provenance carries this sha256 (keepplan_sha256)"
+        },
+        "cargo_lock_sha256": "946e453d80ac753d4b885bc0207aa988fa10e48c69cbcce44e1776bafa0cd4f2"
+      },
+      "rw_mpas_levels": {
+        "release_tag": "engine-bridges-v0.7.0",
+        "bytes": 4059584,
+        "sha256": "899436df01097dce352aa16dd8f17c0791df22816539375df67b2069baf370f2",
+        "gpuwm_source_rev": "f717cd5e2c9399e75e2233593547f58729f5dad9",
+        "built_source_rev": "f717cd5e2c9399e75e2233593547f58729f5dad9",
+        "provenance": {
+          "sha256": "899436df01097dce352aa16dd8f17c0791df22816539375df67b2069baf370f2",
+          "built_with": "tools/build_chemistry_converter.sh beside rw_mpas_convert, whose provenance carries this sha256 (levels_sha256)"
+        },
+        "cargo_lock_sha256": "946e453d80ac753d4b885bc0207aa988fa10e48c69cbcce44e1776bafa0cd4f2"
+      },
+      "rw_mpas_store": {
+        "release_tag": "engine-bridges-v0.7.0",
+        "bytes": 6115784,
+        "sha256": "3d00a1b8ac5ee1351a70c954f5d198be5db88d362afa4c042f6b66d5e1223d3d",
+        "gpuwm_source_rev": "06099559bad7249ccebb39cabad78683aceea315",
+        "built_source_rev": "06099559bad7249ccebb39cabad78683aceea315",
+        "provenance": {
+          "schema": "gpuwm-hex.store-writer-build/v1",
+          "sha256": "3d00a1b8ac5ee1351a70c954f5d198be5db88d362afa4c042f6b66d5e1223d3d",
+          "bytes": 6115784,
+          "store_mesh_sha256": "772af300c88de97adf26e62e82d424331e03a170c19face6b5fdc0e9ebf004ad",
+          "store_mesh_bytes": 4322856,
+          "store_preview_sha256": "c90fa77ff17cc04bc1b6d2c705cea1c705bc4d9b2ef18c115f3fff7f89ed8328",
+          "store_preview_bytes": 960160,
+          "recipe_sha256": "aad1d95d5c631c7d7e81533df3232540b08dbf6cd987ca05a839f54b33febc6e",
+          "cargo_lock_sha256": "a9166e01e517eae0edfe70f7535a86bfe322bf5f22eb772537ea2ff35525ea31",
+          "rustc": "rustc 1.99.0 (b940084d7 2026-09-28)"
+        },
+        "cargo_lock_sha256": "a9166e01e517eae0edfe70f7535a86bfe322bf5f22eb772537ea2ff35525ea31",
+        "crate_manifest": "tools/rustwx/crates/rw-mpas-store/Cargo.toml",
+        "crate_manifest_sha256": "799dfd65c4636f3cb5c6dfced594b231728158fc4dd7d3724c7f742003267af0"
+      },
+      "rw_store_mesh": {
+        "release_tag": "engine-bridges-v0.7.0",
+        "bytes": 4322856,
+        "sha256": "772af300c88de97adf26e62e82d424331e03a170c19face6b5fdc0e9ebf004ad",
+        "gpuwm_source_rev": "06099559bad7249ccebb39cabad78683aceea315",
+        "built_source_rev": "06099559bad7249ccebb39cabad78683aceea315",
+        "provenance": {
+          "sha256": "772af300c88de97adf26e62e82d424331e03a170c19face6b5fdc0e9ebf004ad",
+          "built_with": "tools/build_store_writer.sh beside rw_mpas_store, whose provenance carries this sha256 (store_mesh_sha256)"
+        },
+        "cargo_lock_sha256": "a9166e01e517eae0edfe70f7535a86bfe322bf5f22eb772537ea2ff35525ea31"
+      },
+      "rw_store_preview": {
+        "release_tag": "engine-bridges-v0.7.0",
+        "bytes": 960160,
+        "sha256": "c90fa77ff17cc04bc1b6d2c705cea1c705bc4d9b2ef18c115f3fff7f89ed8328",
+        "gpuwm_source_rev": "06099559bad7249ccebb39cabad78683aceea315",
+        "built_source_rev": "06099559bad7249ccebb39cabad78683aceea315",
+        "provenance": {
+          "sha256": "c90fa77ff17cc04bc1b6d2c705cea1c705bc4d9b2ef18c115f3fff7f89ed8328",
+          "built_with": "tools/build_store_writer.sh beside rw_mpas_store, whose provenance carries this sha256 (store_preview_sha256)"
+        },
+        "cargo_lock_sha256": "a9166e01e517eae0edfe70f7535a86bfe322bf5f22eb772537ea2ff35525ea31"
       }
     }
   },

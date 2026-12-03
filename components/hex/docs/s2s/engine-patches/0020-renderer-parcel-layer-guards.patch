@@ -1,0 +1,135 @@
+diff --git a/tools/rustwx/vendor/sharprs/src/params/cape.rs b/tools/rustwx/vendor/sharprs/src/params/cape.rs
+index cc48cb5a..e20eb877 100644
+--- a/tools/rustwx/vendor/sharprs/src/params/cape.rs
++++ b/tools/rustwx/vendor/sharprs/src/params/cape.rs
+@@ -859,13 +859,19 @@ impl BuoyantLayers {
+         }
+     }
+ 
+-    /// The open layer ends at (pres, hght) with the running positive total `totp`.
++    /// The open layer ends at (pres, hght) with the running positive total `totp`. A layer is kept only when its EL is
++    /// above its LFC and it holds positive area: the 5 hPa LFC search can step kilometres up from the segment where
++    /// the parcel turned buoyant while the EL is taken at that segment, which in a nearly neutral column gave an EL
++    /// under its LFC (4 to 30 cells an hour on the 20 km globe, LFC 5,327 m over EL 644 m). Such a layer is no
++    /// buoyant layer: with no other the parcel has no LFC (CAPE 0, CIN missing).
+     fn el(&mut self, pres: f64, hght: f64, totp: f64) {
+         if let Some(mut layer) = self.open.take() {
+             layer.elpres = pres;
+             layer.elhght = hght;
+             layer.cape = totp - layer.totp0;
+-            self.done.push(layer);
++            if layer.elpres < layer.lfcpres && layer.cape > 0.0 {
++                self.done.push(layer);
++            }
+         }
+     }
+ 
+@@ -1172,8 +1178,11 @@ pub fn parcelx(
+     if lcl_pres.is_nan() || !lcl_pres.is_finite() {
+         return pcl;
+     }
+-    let h2_lcl = interp_hght(prof, lcl_pres);
++    // A parcel that starts saturated (or a hair past it) lifts to an LCL at or just below its own start, under the
++    // ground, where the profile has no height. The height is taken at the clamped pressure: such a parcel's LCL is
++    // the ground (0 m), never missing, and an LFC forced up to the LCL keeps a height too.
+     pcl.lclpres = lcl_pres.min(prof.pres[prof.sfc]);
++    let h2_lcl = interp_hght(prof, pcl.lclpres);
+     pcl.lclhght = to_agl(prof, h2_lcl);
+     pcl.ptrace.push(lcl_pres);
+     pcl.ttrace.push(virtemp(lcl_pres, lcl_temp, lcl_temp));
+@@ -2021,6 +2030,95 @@ mod tests {
+         assert!(pcl.lclhght > 0.0, "LCL height should be positive");
+     }
+ 
++    /// A parcel that starts saturated at the ground: drylift puts its LCL a hair below the surface pressure's level,
++    /// where the profile has no height. Its LCL is the ground, and an LFC at the LCL has that height too (the 20 km
++    /// globe's surface-based LCL had 5,330 holes at +12 h, and CAPE up to 1,910 J/kg with no LFC, before the height
++    /// was taken at the clamped pressure).
++    #[test]
++    fn test_parcelx_saturated_start_has_lcl_and_lfc_heights() {
++        let pres: Vec<f64> =
++            vec![1000.0, 975.0, 950.0, 925.0, 900.0, 850.0, 800.0, 700.0, 600.0, 500.0, 400.0, 300.0, 200.0, 100.0];
++        let hght: Vec<f64> = pres.iter().map(|p| 300.0 + 8400.0 * (1000.0_f64 / p).ln()).collect();
++        let tmpc: Vec<f64> =
++            vec![26.0, 24.2, 22.4, 20.6, 18.9, 15.6, 12.4, 5.6, -2.2, -11.5, -23.5, -38.5, -55.0, -65.0];
++        // The model's lowest level can hold a little more vapour than saturation (its dewpoint a few tenths over its
++        // temperature): drylift then puts the LCL a hair under the ground.
++        let mut dwpc = tmpc.clone();
++        dwpc[0] += 0.4;
++        for (k, d) in dwpc.iter_mut().enumerate() {
++            if k > 4 {
++                *d -= 8.0;
++            }
++        }
++        let prof = Profile::new(pres, hght, tmpc, dwpc, 0);
++        let lpl = define_parcel(&prof, ParcelType::Surface);
++        let pcl = parcelx(&prof, &lpl, None, None);
++        eprintln!("LCL {} hPa {} m, LFC {} hPa {} m, CAPE {}", pcl.lclpres, pcl.lclhght, pcl.lfcpres, pcl.lfchght, pcl.bplus);
++        assert!(pcl.lclpres <= 1000.0 && pcl.lclpres > 998.0, "LCL at the ground, got {} hPa", pcl.lclpres);
++        assert!(pcl.lclhght.is_finite() && pcl.lclhght.abs() < 20.0, "LCL height at the ground, got {}", pcl.lclhght);
++        assert!(pcl.bplus > 100.0, "a saturated warm column has CAPE, got {}", pcl.bplus);
++        assert!(pcl.lfchght.is_finite(), "an LFC with a height, got {} at {} hPa", pcl.lfchght, pcl.lfcpres);
++    }
++
++    /// A layer whose EL is under its LFC (the 5 hPa LFC search stepped far up a nearly neutral column while the EL
++    /// was taken at the segment's own pressure: 23.50 N 137.48 E, +12 h of the 20 km globe, LFC 5,327 m over EL
++    /// 644 m) is no buoyant layer, and nor is one with no positive area. Before, `dominant` returned it.
++    #[test]
++    fn test_layer_with_el_under_lfc_is_not_a_layer() {
++        let mut l = BuoyantLayers::default();
++        l.lfc(530.0, 5327.0, 0.0, -12.0);
++        l.el(940.0, 644.0, 0.4);
++        assert!(l.dominant(100.0, 16000.0, 0.4).is_none(), "an EL under its LFC is no layer");
++        let mut l = BuoyantLayers::default();
++        l.lfc(800.0, 2000.0, 5.0, -3.0);
++        l.el(700.0, 3000.0, 5.0);
++        assert!(l.dominant(100.0, 16000.0, 5.0).is_none(), "a layer with no positive area is no layer");
++        // An ordinary layer, and a weaker one under a real one, are unchanged.
++        let mut l = BuoyantLayers::default();
++        l.lfc(900.0, 1000.0, 0.0, -20.0);
++        l.el(850.0, 1500.0, 3.0);
++        l.lfc(700.0, 3000.0, 3.0, -40.0);
++        l.el(250.0, 10500.0, 1503.0);
++        let d = l.dominant(100.0, 16000.0, 1503.0).expect("a layer");
++        assert!((d.cape - 1500.0).abs() < 1e-9 && d.lfcpres == 700.0 && d.elpres == 250.0 && d.cin == -40.0);
++    }
++
++    /// Nearly neutral columns (a moist adiabat nudged a few tenths each way): every parcel's EL is above its LFC, and
++    /// a parcel with an LFC has positive CAPE.
++    #[test]
++    fn test_nearly_neutral_columns_keep_el_above_lfc() {
++        let pres: Vec<f64> = (0..=36).map(|k| 1000.0 - 25.0 * k as f64).collect();
++        let hght: Vec<f64> = pres.iter().map(|p| 8000.0 * (1000.0_f64 / p).ln()).collect();
++        let mut bad = Vec::new();
++        for seed in 0..400u64 {
++            let mut s = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
++            let mut rnd = || {
++                s = s.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
++                ((s >> 33) as f64 / (1u64 << 31) as f64) - 0.5
++            };
++            let t0 = 22.0 + 4.0 * rnd();
++            let mut tmpc = Vec::new();
++            let mut dwpc = Vec::new();
++            for &p in &pres {
++                let t = wetlift(1000.0, t0, p) + 0.6 * rnd();
++                tmpc.push(t);
++                dwpc.push(t - (0.3 + 1.5 * (rnd() + 0.5)));
++            }
++            let prof = Profile::new(pres.clone(), hght.clone(), tmpc, dwpc, 0);
++            for t in [ParcelType::Surface, ParcelType::MixedLayer { depth_hpa: 100.0 }, ParcelType::MostUnstable { depth_hpa: 300.0 }] {
++                let pcl = parcelx(&prof, &define_parcel(&prof, t), None, None);
++                if pcl.lfcpres.is_finite() {
++                    if !(pcl.elpres < pcl.lfcpres) || !(pcl.bplus > 0.0) {
++                        bad.push((seed, pcl.lfcpres, pcl.elpres, pcl.bplus));
++                    }
++                } else if pcl.bplus != 0.0 || pcl.bminus.is_finite() {
++                    bad.push((seed, pcl.lfcpres, pcl.elpres, pcl.bplus));
++                }
++            }
++        }
++        assert!(bad.is_empty(), "{} parcels with an EL not above the LFC or CAPE without one: {:?}", bad.len(), &bad[..bad.len().min(5)]);
++    }
++
+     #[test]
+     fn test_parcelx_mixed_layer() {
+         let prof = make_test_profile();

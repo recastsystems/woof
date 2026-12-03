@@ -45,6 +45,17 @@ def isolated_lock_root(tmp_path, monkeypatch):
     fetch_guard._KEY_LOCKS.clear()
 
 
+@pytest.fixture(autouse=True)
+def synthetic_runtime_surface(monkeypatch):
+    """Every HRRR fetch takes its runtime surface records (VEGFRA) through
+    the Rust backbone; the HRRR cells that stubbed only the atmosphere and
+    soil transports asked the AWS archive for them.  They meet the
+    synthetic surface transport instead (tests/test_fetch.py's)."""
+
+    from test_fetch import _install_runtime_surface_inputs
+    _install_runtime_surface_inputs(monkeypatch)
+
+
 def _grib2(messages: int) -> bytes:
     one = (b"GRIB" + b"\x00\x00" + b"\x00" + b"\x02"
            + (20).to_bytes(8, "big") + b"7777")

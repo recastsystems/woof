@@ -1676,6 +1676,50 @@ def finest_spacing_m(root_dx_m: float, ratios) -> float:
     return float(root_dx_m) / math.prod(int(ratio) for ratio in ratios)
 
 
+def refuse_noah_tiles_without_noah(profile: str | None, noah_mosaic_options,
+                                   *, source: str, named: bool) -> None:
+    """Refuse ``--sf-surface-mosaic 1`` over a suite whose land surface is
+    not Noah, naming the suite that carries the tiles.
+
+    THE BREAKAGE THIS PREVENTS: over a suite whose land surface is RUC (the
+    HRRR route's, and the sub-km default) the config loader refuses Noah
+    tiles with "sf_surface_mosaic=1 requires sf_surface_physics=2": a
+    switch the reader never set, with no word of which
+    ``--physics-profile`` carries the tiles.  The suite is not swapped
+    behind the reader's back: the refusal names the source's own Noah
+    default, which the reader can name.
+    """
+
+    if (profile is None or not noah_mosaic_options
+            or noah_mosaic_options[0] != 1):
+        return
+    try:
+        land = int(profile_switches(profile).get("sf_surface_physics", 0))
+    except ValueError:
+        # Not a shipped suite (a template): the loader's own check decides.
+        return
+    if land == 2:
+        return
+    from woof.config import ConfigurationRefused
+    from woof.physics_menu import default_profile_for
+
+    noah = default_profile_for(source)
+    if noah is None or int(profile_switches(noah).get(
+            "sf_surface_physics", 0)) != 2:
+        noah = None
+    why = ("named with --physics-profile" if named
+           else "this grid's default suite")
+    remedy = (f"name --source {source}'s own Noah suite with "
+              f"--physics-profile {noah}" if noah is not None else
+              "name a suite whose land surface is Noah (sf_surface_physics "
+              "2) with --physics-profile")
+    raise ConfigurationRefused(
+        f"--sf-surface-mosaic 1 tiles the Noah land surface "
+        f"(sf_surface_physics 2), and {profile} ({why}) runs "
+        f"sf_surface_physics {land}, which has no tiles; {remedy}, or drop "
+        "--sf-surface-mosaic")
+
+
 def profile_switches(profile: str | None) -> dict:
     """Every physics switch for PROFILE, or for the default suite."""
 
@@ -4522,6 +4566,55 @@ def with_surface_flux_option(text: str, isftcflx: int | None) -> str:
     return "".join(lines)
 
 
+#: What each ``--lake-model`` choice writes, and the words the file carries.
+#: ``clm`` is WRF's CLM lake (sf_lake_physics = 1; woof/core/lake.py, the
+#: WRF v4.6.1 module_sf_lake.F on CUDA, bitwise against the WRF oracle in
+#: tests/test_lake_gpu.py).  Without it a lake cell's water temperature is
+#: the start's for the whole run, as in WRF with no lake model and
+#: sst_update = 0.
+LAKE_MODEL_CHOICES = {
+    "off": (0, "lake cells keep their start water temperature and ice for "
+               "the whole run (WRF with no lake model)"),
+    "clm": (1, "WRF's CLM lake (experimental): a 10-layer water, ice and "
+               "snow column under every LAKEMASK cell, started from the "
+               "start's lake skin temperature and ice, with bathymetry "
+               "from the WPS lake_depth dataset; it cools, mixes and "
+               "freezes the lake through the run"),
+}
+
+
+def with_lake_model(text: str, choice: str | None) -> str:
+    """``text`` with ``sf_lake_physics`` set tree-wide in ``[shared]``.
+
+    WRF runs one lake selector on every domain.  ``None`` (the flag not
+    given) leaves the text byte for byte as the suite emitted it, so a
+    plain run is unchanged; ``off`` states 0 over a suite that turns the
+    lake on.  The lake columns are sparse (lake cells only) and small
+    against the fit's margin, so the fit is unchanged.
+    """
+    if choice is None:
+        return text
+    if choice not in LAKE_MODEL_CHOICES:
+        raise ValueError(f"--lake-model must be one of "
+                         f"{', '.join(LAKE_MODEL_CHOICES)}, got {choice!r}")
+    value, words = LAKE_MODEL_CHOICES[choice]
+    lines = text.splitlines(keepends=True)
+    try:
+        start = next(i for i, line in enumerate(lines)
+                     if line.strip() in ("[shared]", '["shared"]'))
+    except StopIteration:
+        raise ValueError("the emitted config has no [shared] table to "
+                         "carry --lake-model") from None
+    end = next((i for i in range(start + 1, len(lines))
+                if lines[i].lstrip().startswith("[")), len(lines))
+    lines = lines[:start + 1] + [
+        line for line in lines[start + 1:end]
+        if not line.lstrip().startswith("sf_lake_physics")] + lines[end:]
+    note = f"# Lake model: sf_lake_physics = {value}, {words}.\n"
+    lines[start + 1:start + 1] = [note, f"sf_lake_physics = {value}\n"]
+    return "".join(lines)
+
+
 #: The resolved-turbulence closure a domain at or below the LES spacing
 #: takes (docs/public/LES.md; configs/les_nest_250m_km3.toml's child, the
 #: recipe the gray-zone advisory names): 3-D Smagorinsky with the 1-D PBL
@@ -5021,6 +5114,19 @@ def _sizing_phases(exp, *, free_bytes: int, machine=None, **kwargs):
 
 
 def _sizing_phases_for_card(exp, *, free_bytes: int, machine=None, **kwargs):
+    # THE FORCING SLOTS THE CARD HOLDS, as the `woof check` this fit hands
+    # its file to and the `woof go` gate price them
+    # (chained_resident_forcing_slots: one device slot for a one-domain,
+    # one-card run on its chained preparation's head).  Fitted on the whole
+    # schedule, the record a fit carries read a different figure from the
+    # check line printed under it (6.42 against 6.41 GiB on a GFS draft).
+    # An ERA5 fit is written as [case_data] (the config-driven route `woof
+    # run` executes with no chain), which holds every interval it supplies.
+    if "resident_forcing_intervals" not in kwargs:
+        from woof.ingest.boundary_stream import chained_resident_forcing_slots
+        kwargs["resident_forcing_intervals"] = (
+            None if kwargs.get("source") == "era5"
+            else chained_resident_forcing_slots(exp))
     if kwargs.get("forcing_interval_seconds") is not None:
         kwargs["ingest_forcing_interval_seconds"] = kwargs["forcing_interval_seconds"]
     from woof.core import streaming
@@ -5039,7 +5145,13 @@ def _sizing_phases_for_card(exp, *, free_bytes: int, machine=None, **kwargs):
     governing = [streaming.options_for_domain(dc, tree_options)
                  for dc in exp.domains]
     if not any(entry.enabled for entry in governing):
-        return estimate_phases(exp, machine=machine, **kwargs)
+        # The resident road prices the legacy RRTMG width the run takes on
+        # the card it is sized for: the fit's own free figure, as the check
+        # it runs on its output does (estimate_phases card_free_bytes).
+        return estimate_phases(
+            exp, machine=machine,
+            card_free_bytes=(int(free_bytes) if machine is None
+                             and free_bytes else None), **kwargs)
     options = (tree_options if tree_options.enabled
                else next(entry for entry in governing if entry.enabled))
     profile = kwargs.get("profile")
@@ -6091,8 +6203,13 @@ def fit_polygon_ladder(*, footprint: PolygonFootprint,
                        physics_mix: dict | None = None,
                        clock: str = "fixed",
                        noah_mosaic_options=None,
+                       default_suite: bool = False,
                        ) -> tuple[list[tuple[int, int]], ExperimentConfig]:
     """Fit one polygon-bound ladder, refusing rather than clipping it.
+
+    ``default_suite`` says ``profile`` is the door's default by grid
+    spacing rather than one the reader named; a memory refusal then names
+    the source's own default first when it fits this layout.
 
     Takes FREE VRAM for the same reason :func:`fit_ladder` does: the
     reserve carries the local-memory backing store of the SELECTED kernel
@@ -6170,6 +6287,42 @@ def fit_polygon_ladder(*, footprint: PolygonFootprint,
                 f"outside {source} coverage: {refusal}")
     interval = (source_forcing_interval_seconds(source)
                 if forcing_interval_seconds is None else forcing_interval_seconds)
+
+    def _polygon_candidate_price(candidate_profile: str) -> int | None:
+        # Another suite at THIS layout, priced by the estimator that
+        # refuses, as the point fit prices its candidates (_price_loud):
+        # named, so verbatim, with the request's scheme picks over it.
+        candidate_mix = (None if not physics_mix
+                         else {**physics_mix, "suite": candidate_profile})
+        try:
+            with muted_warnings():
+                candidate_exp = experiment_from_text(render_config(
+                    noah_mosaic_options=noah_mosaic_options,
+                    name=name, start_time=start_time, hours=hours,
+                    projection=projection, dims=dims, ratios=ratios,
+                    fetch_hints=_candidate_fetch_hints(source),
+                    case_data=None, root_dx_m=root_dx_m,
+                    profile=candidate_profile, cumulus_requested=True,
+                    acknowledgements=acknowledgements, nz=nz, tiles=tiles,
+                    history_interval_s=history_interval_s,
+                    nest_history_interval_s=nest_history_interval_s,
+                    physics_mix=candidate_mix, clock=clock),
+                    source=f"<polygon candidate {candidate_profile}>")
+                return _sizing_phases(
+                    candidate_exp, machine=target_machine,
+                    forcing_intervals=forcing_intervals,
+                    free_bytes=free_bytes, source=source,
+                    forcing_interval_seconds=interval,
+                    vram_gib=vram_gib,
+                    profile=device_profile).peak_envelope_bytes
+        except Exception:
+            return None
+
+    def _source_default_profile(source_id: str) -> str | None:
+        from woof.physics_menu import default_profile_for
+
+        return default_profile_for(source_id)
+
     phases = _sizing_phases(
         exp, machine=target_machine, forcing_intervals=forcing_intervals,
         free_bytes=free_bytes, source=source,
@@ -6199,10 +6352,35 @@ def fit_polygon_ladder(*, footprint: PolygonFootprint,
                 f"processes is already "
                 f"{(free_bytes - budget_bytes) / GIB:.2f} GiB against "
                 f"about {free_bytes / GIB:.2f} GiB free")
+        # THE SUITE IS A LEVER HERE TOO, as it is in the point fit's
+        # refusal (_minimum_layout_memory_remedy).  The footprint is fixed,
+        # so a suite is often the one thing left to change: the HRRR
+        # route's suite on a 3 km footprint that fits a 32 GiB card at
+        # 12 GiB free under Morrison was refused by 0.10 GiB with no word
+        # that Morrison fits.  Only suites priced at this layout inside
+        # this budget are named, never applied; the source's own default
+        # comes first when the refused suite is the door's default.
+        lighter = (_lighter_profiles_than(
+            profile, source, _polygon_candidate_price,
+            budget_bytes=budget_bytes, domains=len(ratios) + 1,
+            preferred=(_source_default_profile(source) if default_suite
+                       else None))
+            if candidate_builder is None and budget_bytes > 0
+            else LighterProfiles())
+        levers = ["reduce the buffer", "choose fewer levels",
+                  "increase grid spacing"]
+        if lighter.preferred is not None:
+            levers.append(f"name --source {source}'s own default suite "
+                          f"(--physics-profile {lighter.preferred}, which "
+                          "fits)")
+        others = tuple(name for name in lighter.fitting
+                       if name != lighter.preferred)
+        if others:
+            levers.append(f"name a lighter --physics-profile "
+                          f"({', '.join(others)})")
         raise DomainFitError(
             "polygon plus the requested per-level buffers requires "
-            f"{layout}, but {detail}; reduce the "
-            "buffer, choose fewer levels, increase grid spacing, or use a "
+            f"{layout}, but {detail}; {', '.join(levers)}, or use a "
             "larger card", phases=phases, budget_bytes=budget_bytes)
     verify_polygon_containment(exp, footprint, buffers_km)
     return dims, exp
@@ -7160,11 +7338,18 @@ def _domain_main(args, *, sizing_budget: SizingBudget | None = None,
     from woof.fetch import era5_combined_name, validate_fetch_hints
     acquisition = {"source": args.source, "cycle": args.cycle,
                    "hours": args.hours, "forecast_start_hour": start_hour}
-    for key in ("member", "cadence", "era5_product", "era5_provider",
+    for key in ("member", "cadence", "era5_product", "era5_provider", "source_parameters",
                 *(hint[0] for hint in get_source_adapter(args.source).acquisition_hints)):
         value = getattr(args, key, None)
         if value is not None:
             acquisition[key] = value
+    from woof import fetch_routes as _routes
+    if args.source in _routes.route_ids():
+        # Resolved here so a route that needs a parameter only the user can
+        # supply (HAFS's storm id) is refused by name BEFORE a [fetch] table
+        # its own fetch would refuse is written (jacobbieker/woof#344).
+        _routes.resolve_parameters(_routes.route_for(args.source),
+                                   acquisition.get("source_parameters"))
     # The spacing this window's own ladder publishes, when it is coarser
     # than the source's usual one (a 240 h IFS window runs past f144, where
     # the files come every 6 h).  Taken as if it had been asked for, so the
@@ -7393,10 +7578,15 @@ def _domain_main(args, *, sizing_budget: SizingBudget | None = None,
         # over this same suite: the physics check reads the default at
         # the file's finest grid (woof.physics_catalog.experiment_grid),
         # so the base a mix changes is the suite written here.
-        return resolved_physics_profile(
-            args.source, getattr(args, "physics_profile", None),
+        named = getattr(args, "physics_profile", None)
+        bound = resolved_physics_profile(
+            args.source, named,
             finest_dx_m=finest_spacing_m(root_dx_here, ratios_here),
             domains=len(ratios_here) + 1)
+        refuse_noah_tiles_without_noah(
+            bound, noah_mosaic_options, source=args.source,
+            named=named is not None)
+        return bound
 
     def derived_profile_at(root_dx_here):
         # For the fit's ladder lever: the suite a shallower ladder binds,
@@ -7447,7 +7637,8 @@ def _domain_main(args, *, sizing_budget: SizingBudget | None = None,
                 forcing_intervals=forcing_intervals,
                 history_interval_s=args.history_interval,
                 nest_history_interval_s=args.nest_history_interval,
-                physics_mix=physics_mix, clock=clock)
+                physics_mix=physics_mix, clock=clock,
+                default_suite=getattr(args, "physics_profile", None) is None)
         ladder = "-".join(f"{v:g}" for v in _ladder_dx_km(ratios, root_dx_m))
     else:
         root_dx_m = ROOT_DX_M
@@ -7512,7 +7703,9 @@ def _domain_main(args, *, sizing_budget: SizingBudget | None = None,
                         forcing_intervals=forcing_intervals,
                         history_interval_s=args.history_interval,
                         nest_history_interval_s=args.nest_history_interval,
-                        physics_mix=physics_mix, clock=clock)
+                        physics_mix=physics_mix, clock=clock,
+                        default_suite=(getattr(args, "physics_profile", None)
+                                       is None))
             except DomainFitError as error:
                 if args.ladder != "auto" or fixed_buffer_depth:
                     raise
@@ -7621,7 +7814,7 @@ def _domain_main(args, *, sizing_budget: SizingBudget | None = None,
         "out": _relative_or_absolute(data_dir, Path.cwd()),
     }
     from woof import fetch_routes
-    for key in ("era5_product", "era5_provider", "retrieve", "member",
+    for key in ("era5_product", "era5_provider", "retrieve", "member", "source_parameters",
                 *(hint[0] for hint in get_source_adapter(args.source).acquisition_hints)):
         if key in acquisition:
             fetch_hints[key] = acquisition[key]
@@ -7739,6 +7932,7 @@ def _domain_main(args, *, sizing_budget: SizingBudget | None = None,
         physics_mix=physics_mix, clock=clock,
         les_below_m=les_below_m, les_closure=les_closure)
     text = with_surface_flux_option(text, getattr(args, "isftcflx", None))
+    text = with_lake_model(text, getattr(args, "lake_model", None))
     text = with_les_closure(text, les_below_m, les_closure,
                             inflow_seeding=getattr(args, "les_inflow_seeding",
                                                    "on") != "off")
@@ -7962,6 +8156,8 @@ def _domain_main(args, *, sizing_budget: SizingBudget | None = None,
                             if start_hour else "")
                          + (f"--member {fetch_hints['member']} "
                              if "member" in fetch_hints else "")
+                         + (f"--source-parameters {shlex.quote(str(fetch_hints['source_parameters']))} "
+                            if "source_parameters" in fetch_hints else "")
                          + "".join(f"--{key.replace('_', '-')} {shlex.quote(str(fetch_hints[key]))} "
                                    for key, *_ in get_source_adapter(args.source).acquisition_hints
                                    if key in fetch_hints)
@@ -8525,7 +8721,8 @@ def register_cli(subparsers) -> None:
         help="cell perturbations on the inflow faces of an LES nest whose "
              "parent runs a 1-D PBL (default on)")
     parser.add_argument("--sf-surface-mosaic", type=int, choices=(0, 1), default=None,
-                        help="Noah land-use tiles on every grid (WRF sf_surface_mosaic)")
+                        help="Noah land-use tiles on every grid (WRF sf_surface_mosaic); "
+                             "1 needs a suite whose land surface is Noah")
     parser.add_argument("--mosaic-cat", type=int, default=None,
                         help="Noah mosaic tile count on every grid (WRF mosaic_cat)")
     from woof.config import MOSAIC_URBAN_CANOPY_RULES
@@ -8543,6 +8740,15 @@ def register_cli(subparsers) -> None:
              "and moisture roughness (the tropical cyclone option), 2 "
              "Donelan drag with Garratt heat and moisture roughness.  "
              "Default: the suite's own (0)")
+    parser.add_argument(
+        "--lake-model", choices=tuple(LAKE_MODEL_CHOICES), default=None,
+        help="inland lakes on every grid (WRF sf_lake_physics).  off: a "
+             "lake keeps its start water temperature and ice all run.  "
+             "clm: WRF's CLM lake column (experimental) cools, mixes and "
+             "freezes every lake cell through the run, started from the "
+             "start's lake skin and ice, with the WPS lake_depth "
+             "bathymetry (woof fetch-geog --datasets lake_depth).  "
+             "Default: the suite's own")
     parser.add_argument(
         "--clock", choices=CLOCK_CHOICES, default=DEFAULT_CLOCK,
         help="how the run steps.  adaptive: each grid starts at the "
@@ -8607,6 +8813,11 @@ def register_cli(subparsers) -> None:
                              "the spacing of the history files handed to woof prep")
     parser.add_argument("--member", default=None,
                         help="ensemble trajectory member; defaults to the route's control")
+    parser.add_argument("--source-parameters", default=None, metavar="KEY=VALUE,...",
+                        help="values for the parameters the source's published object names carry, "
+                             "as `woof fetch --source-parameters` takes them (HAFS: STORM=<ATCF "
+                             "basin-coded storm id, e.g. 09l>); written into the [fetch] table and "
+                             "the printed fetch command")
     parser.add_argument("--forecast-start-hour", type=int, default=None,
                         metavar="K",
                         help="initialize the run from the cycle's f{K} "

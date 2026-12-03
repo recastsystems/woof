@@ -1026,6 +1026,75 @@ def _chain_static_staging_kept_off_the_network(monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def _rust_backbone_kept_off_the_network(monkeypatch, request, tmp_path_factory):
+    """Keep the Rust download backbone (rw_fetch) off real hosts here.
+
+    rw_fetch is a process of its own, so no in-process socket guard sees
+    its connections.  A CLI fetch test whose refusal had become an
+    admission (gfs --transport s3, admitted since 4b7931a3fa) resolved the
+    built backbone and moved 1.5 GB of GFS from the AWS archive inside
+    tests/test_fetch.py (a development machine, 2026-11-28).  A built backbone (any
+    rw_fetch outside this session's temporary tree, where tests write their
+    stand-ins) starts only for a command whose every URL is a loopback host;
+    one that names no URL composes the producer's own.  The live smoke
+    (``@pytest.mark.network``) keeps the real backbone.
+    """
+
+    if request.node.get_closest_marker("network"):
+        return
+    import ipaddress
+    from pathlib import Path
+    from urllib.parse import urlsplit
+
+    from woof import rustwx_fetch
+
+    scratch = Path(tmp_path_factory.getbasetemp()).resolve()
+
+    def loopback(host):
+        if host == "localhost":
+            return True
+        try:
+            return ipaddress.ip_address(host).is_loopback
+        except ValueError:
+            return False
+
+    def built_backbone(executable):
+        path = Path(executable)
+        if not path.name.lower().startswith("rw_fetch"):
+            return False
+        try:
+            path.resolve().relative_to(scratch)
+        except ValueError:
+            return True
+        return False
+
+    real_run_process = rustwx_fetch._run_process
+
+    # The subcommands that open connections (rustwx_fetch._run's socket-
+    # leased set); `hash` and the other local ones read files only.
+    networked = {"fetch", "object", "asset", "encoded-asset", "probe", "latest"}
+
+    def local(url):
+        # A file:// URL is this machine's disk (rw_fetch asset --url
+        # file:///...: the static-asset and table stagers' local-mirror leg).
+        if url.startswith("file://"):
+            return True
+        return loopback(urlsplit(url).hostname or "")
+
+    def run_process(command, **kwargs):
+        urls = [word for word in map(str, command)
+                if word.startswith(("http://", "https://", "file://"))]
+        if (built_backbone(command[0]) and len(command) > 1
+                and str(command[1]) in networked) and (
+                not urls or not all(local(url) for url in urls)):
+            raise OSError("a test tried to start the Rust download backbone "
+                          "against a real host: " + " ".join(map(str, command)))
+        return real_run_process(command, **kwargs)
+
+    monkeypatch.setattr(rustwx_fetch, "_run_process", run_process)
+
+
+@pytest.fixture(autouse=True)
 def _wif_climatology_download_kept_off_the_network(monkeypatch):
     """Keep mp=28's automatic WIF climatology download out of this suite.
 

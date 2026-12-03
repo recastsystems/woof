@@ -1,0 +1,53 @@
+{
+  "source": "gpuwm/core/kernels/dyn_lightning.cu",
+  "source_sha256": "ce6401ca3e0e224795c279c2907303b47bed20d2b56d88c1920f3c00f552d282",
+  "scalar_type": "float",
+  "kernels": [
+    {
+      "name": "dyn_lightning_columns",
+      "tl_name": "dyn_lightning_columns_tl",
+      "ad_name": "dyn_lightning_columns_ad",
+      "args": [
+        {"name": "th", "type": "float", "role": "in", "array_id": 0},
+        {"name": "pii", "type": "float", "role": "in", "array_id": 1},
+        {"name": "rho", "type": "float", "role": "in", "array_id": 2},
+        {"name": "dz8w", "type": "float", "role": "in", "array_id": 3},
+        {"name": "w", "type": "float", "role": "in", "array_id": 4},
+        {"name": "qc", "type": "float", "role": "in", "array_id": 5},
+        {"name": "qr", "type": "float", "role": "in", "array_id": 6},
+        {"name": "qi", "type": "float", "role": "in", "array_id": 7},
+        {"name": "qs", "type": "float", "role": "in", "array_id": 8},
+        {"name": "qg", "type": "float", "role": "in", "array_id": 9},
+        {"name": "qh", "type": "float", "role": "in", "array_id": 10},
+        {"name": "rank_pos", "type": "int", "role": "passive_ptr"},
+        {"name": "by_rank_pos", "type": "float", "role": "in", "array_id": 11},
+        {"name": "rank_neg", "type": "int", "role": "passive_ptr"},
+        {"name": "by_rank_neg", "type": "float", "role": "in", "array_id": 12},
+        {"name": "nz", "type": "int", "role": "passive_scalar"},
+        {"name": "ny", "type": "int", "role": "passive_scalar"},
+        {"name": "nx", "type": "int", "role": "passive_scalar"},
+        {"name": "i0", "type": "int", "role": "passive_scalar"},
+        {"name": "i1", "type": "int", "role": "passive_scalar"},
+        {"name": "j0", "type": "int", "role": "passive_scalar"},
+        {"name": "j1", "type": "int", "role": "passive_scalar"},
+        {"name": "dx", "type": "float", "role": "passive_scalar"},
+        {"name": "dy", "type": "float", "role": "passive_scalar"},
+        {"name": "dt", "type": "float", "role": "passive_scalar"},
+        {"name": "coul_pos", "type": "float", "role": "passive_scalar"},
+        {"name": "coul_neg", "type": "float", "role": "passive_scalar"},
+        {"name": "coul_neu", "type": "float", "role": "passive_scalar"},
+        {"name": "j_pos", "type": "float", "role": "passive_scalar"},
+        {"name": "j_neg", "type": "float", "role": "passive_scalar"},
+        {"name": "j_neu", "type": "float", "role": "passive_scalar"},
+        {"name": "light_pe", "type": "float", "role": "inout", "array_id": 13},
+        {"name": "light_ne", "type": "float", "role": "inout", "array_id": 14},
+        {"name": "light_neu", "type": "float", "role": "inout", "array_id": 15},
+        {"name": "lpos", "type": "float", "role": "inout", "array_id": 16},
+        {"name": "lneg", "type": "float", "role": "inout", "array_id": 17},
+        {"name": "lneu", "type": "float", "role": "inout", "array_id": 18},
+        {"name": "lpi2d", "type": "float", "role": "out"},
+        {"name": "lpi3d", "type": "float", "role": "out"}
+      ]
+    }
+  ]
+}

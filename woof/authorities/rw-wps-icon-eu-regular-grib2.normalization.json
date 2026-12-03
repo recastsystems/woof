@@ -1,0 +1,519 @@
+{
+  "bridge": "gdt101_remap",
+  "cadence": {
+    "cycle_hours": [
+      0,
+      3,
+      6,
+      9,
+      12,
+      15,
+      18,
+      21
+    ],
+    "forcing_interval_seconds": 3600,
+    "horizons": [
+      {
+        "cycle_hours": [
+          0,
+          6,
+          12,
+          18
+        ],
+        "max_lead_hours": 120
+      },
+      {
+        "cycle_hours": [
+          3,
+          9,
+          15,
+          21
+        ],
+        "max_lead_hours": 51
+      }
+    ],
+    "step_hours": 1
+  },
+  "contract": "arwen.gdt101-regional-remap.v1",
+  "fields": {
+    "CLAT": {
+      "kind": "time-invariant",
+      "mode": "nearest",
+      "role": "geometry",
+      "selector": {
+        "category": 191,
+        "discipline": 0,
+        "level_type": 1,
+        "level_value": 0.0,
+        "parameter": 1,
+        "second_level_type": 255,
+        "second_level_value": 0.0
+      }
+    },
+    "CLON": {
+      "kind": "time-invariant",
+      "mode": "nearest",
+      "role": "geometry",
+      "selector": {
+        "category": 191,
+        "discipline": 0,
+        "level_type": 1,
+        "level_value": 0.0,
+        "parameter": 2,
+        "second_level_type": 255,
+        "second_level_value": 0.0
+      }
+    },
+    "FI": {
+      "kind": "pressure-level",
+      "levels": {
+        "kind": "scaled",
+        "scale": 100.0,
+        "values": [
+          50,
+          70,
+          100,
+          150,
+          200,
+          250,
+          300,
+          400,
+          500,
+          600,
+          700,
+          775,
+          800,
+          825,
+          850,
+          875,
+          900,
+          925,
+          950,
+          1000
+        ]
+      },
+      "mode": "idw4",
+      "selector": {
+        "category": 3,
+        "discipline": 0,
+        "level_type": 100,
+        "level_value": null,
+        "parameter": 4,
+        "second_level_type": 255,
+        "second_level_value": 0.0
+      }
+    },
+    "FR_LAND": {
+      "kind": "time-invariant",
+      "mode": "nearest",
+      "role": "land_fraction",
+      "selector": {
+        "category": 0,
+        "discipline": 2,
+        "level_type": 1,
+        "level_value": 0.0,
+        "parameter": 0,
+        "second_level_type": 255,
+        "second_level_value": 0.0
+      }
+    },
+    "HSURF": {
+      "kind": "time-invariant",
+      "mode": "surface-idw4",
+      "role": "terrain",
+      "selector": {
+        "category": 3,
+        "discipline": 0,
+        "level_type": 1,
+        "level_value": 0.0,
+        "parameter": 6,
+        "second_level_type": 101,
+        "second_level_value": 0.0
+      }
+    },
+    "H_SNOW": {
+      "kind": "single-level",
+      "mode": "surface-idw4",
+      "selector": {
+        "category": 1,
+        "discipline": 0,
+        "level_type": 1,
+        "level_value": 0.0,
+        "parameter": 11,
+        "second_level_type": 255,
+        "second_level_value": 0.0
+      }
+    },
+    "PS": {
+      "kind": "single-level",
+      "mode": "surface-idw4",
+      "selector": {
+        "category": 3,
+        "discipline": 0,
+        "level_type": 1,
+        "level_value": 0.0,
+        "parameter": 0,
+        "second_level_type": 255,
+        "second_level_value": 0.0
+      }
+    },
+    "RELHUM": {
+      "kind": "pressure-level",
+      "levels": {
+        "kind": "scaled",
+        "scale": 100.0,
+        "values": [
+          50,
+          70,
+          100,
+          150,
+          200,
+          250,
+          300,
+          400,
+          500,
+          600,
+          700,
+          775,
+          800,
+          825,
+          850,
+          875,
+          900,
+          925,
+          950,
+          1000
+        ]
+      },
+      "mode": "idw4",
+      "selector": {
+        "category": 1,
+        "discipline": 0,
+        "level_type": 100,
+        "level_value": null,
+        "parameter": 1,
+        "second_level_type": 255,
+        "second_level_value": 0.0
+      }
+    },
+    "RELHUM_2M": {
+      "kind": "single-level",
+      "mode": "surface-idw4",
+      "selector": {
+        "category": 1,
+        "discipline": 0,
+        "level_type": 103,
+        "level_value": 2.0,
+        "parameter": 1,
+        "second_level_type": 255,
+        "second_level_value": 0.0
+      }
+    },
+    "T": {
+      "kind": "pressure-level",
+      "levels": {
+        "kind": "scaled",
+        "scale": 100.0,
+        "values": [
+          50,
+          70,
+          100,
+          150,
+          200,
+          250,
+          300,
+          400,
+          500,
+          600,
+          700,
+          775,
+          800,
+          825,
+          850,
+          875,
+          900,
+          925,
+          950,
+          1000
+        ]
+      },
+      "mode": "idw4",
+      "selector": {
+        "category": 0,
+        "discipline": 0,
+        "level_type": 100,
+        "level_value": null,
+        "parameter": 0,
+        "second_level_type": 255,
+        "second_level_value": 0.0
+      }
+    },
+    "T_2M": {
+      "kind": "single-level",
+      "mode": "surface-idw4",
+      "selector": {
+        "category": 0,
+        "discipline": 0,
+        "level_type": 103,
+        "level_value": 2.0,
+        "parameter": 0,
+        "second_level_type": 255,
+        "second_level_value": 0.0
+      }
+    },
+    "T_G": {
+      "kind": "single-level",
+      "mode": "surface-idw4",
+      "selector": {
+        "category": 0,
+        "discipline": 0,
+        "level_type": 1,
+        "level_value": 0.0,
+        "parameter": 0,
+        "second_level_type": 255,
+        "second_level_value": 0.0
+      }
+    },
+    "T_SO": {
+      "kind": "soil-level",
+      "levels": {
+        "kind": "table",
+        "values": {
+          "0": 0.0,
+          "1458": 14.58,
+          "162": 1.62,
+          "18": 0.18,
+          "2": 0.02,
+          "486": 4.86,
+          "5": 0.005,
+          "54": 0.54,
+          "6": 0.06
+        }
+      },
+      "mode": "soil-nearest",
+      "selector": {
+        "category": 3,
+        "discipline": 2,
+        "level_type": 106,
+        "level_value": null,
+        "parameter": 18,
+        "second_level_type": 255,
+        "second_level_value": 0.0
+      }
+    },
+    "U": {
+      "kind": "pressure-level",
+      "levels": {
+        "kind": "scaled",
+        "scale": 100.0,
+        "values": [
+          50,
+          70,
+          100,
+          150,
+          200,
+          250,
+          300,
+          400,
+          500,
+          600,
+          700,
+          775,
+          800,
+          825,
+          850,
+          875,
+          900,
+          925,
+          950,
+          1000
+        ]
+      },
+      "mode": "idw4",
+      "selector": {
+        "category": 2,
+        "discipline": 0,
+        "level_type": 100,
+        "level_value": null,
+        "parameter": 2,
+        "second_level_type": 255,
+        "second_level_value": 0.0
+      }
+    },
+    "U_10M": {
+      "kind": "single-level",
+      "mode": "surface-idw4",
+      "selector": {
+        "category": 2,
+        "discipline": 0,
+        "level_type": 103,
+        "level_value": 10.0,
+        "parameter": 2,
+        "second_level_type": 255,
+        "second_level_value": 0.0
+      }
+    },
+    "V": {
+      "kind": "pressure-level",
+      "levels": {
+        "kind": "scaled",
+        "scale": 100.0,
+        "values": [
+          50,
+          70,
+          100,
+          150,
+          200,
+          250,
+          300,
+          400,
+          500,
+          600,
+          700,
+          775,
+          800,
+          825,
+          850,
+          875,
+          900,
+          925,
+          950,
+          1000
+        ]
+      },
+      "mode": "idw4",
+      "selector": {
+        "category": 2,
+        "discipline": 0,
+        "level_type": 100,
+        "level_value": null,
+        "parameter": 3,
+        "second_level_type": 255,
+        "second_level_value": 0.0
+      }
+    },
+    "V_10M": {
+      "kind": "single-level",
+      "mode": "surface-idw4",
+      "selector": {
+        "category": 2,
+        "discipline": 0,
+        "level_type": 103,
+        "level_value": 10.0,
+        "parameter": 3,
+        "second_level_type": 255,
+        "second_level_value": 0.0
+      }
+    },
+    "W_SNOW": {
+      "kind": "single-level",
+      "mode": "surface-idw4",
+      "selector": {
+        "category": 1,
+        "discipline": 0,
+        "level_type": 1,
+        "level_value": 0.0,
+        "parameter": 60,
+        "second_level_type": 255,
+        "second_level_value": 0.0
+      }
+    },
+    "W_SO": {
+      "kind": "soil-level",
+      "levels": {
+        "kind": "bounds",
+        "values": {
+          "0": [
+            0.0,
+            0.01
+          ],
+          "1": [
+            0.01,
+            0.03
+          ],
+          "243": [
+            2.43,
+            7.29
+          ],
+          "27": [
+            0.27,
+            0.81
+          ],
+          "3": [
+            0.03,
+            0.09
+          ],
+          "729": [
+            7.29,
+            21.87
+          ],
+          "81": [
+            0.81,
+            2.43
+          ],
+          "9": [
+            0.09,
+            0.27
+          ]
+        }
+      },
+      "mode": "soil-nearest",
+      "selector": {
+        "category": 3,
+        "discipline": 2,
+        "level_type": 106,
+        "level_value": null,
+        "parameter": 20,
+        "second_level_type": 106,
+        "second_level_value": null
+      }
+    }
+  },
+  "limits": {
+    "max_expanded_object_bytes": 268435456,
+    "max_input_files": 10000,
+    "native_stage_timeout_seconds": 600
+  },
+  "methods": {
+    "atmosphere": "four nearest cell centres, inverse squared chord-distance",
+    "land_fraction": "nearest cell centre",
+    "sea_ice": "nearest on water; zero on land",
+    "soil": "nearest native column on land; missing on water",
+    "surface": "same land/water class IDW over the same four candidates"
+  },
+  "name": "icon-eu-gdt101-pressure-v1",
+  "native_grid": {
+    "cells": 768608,
+    "grid_template": 101,
+    "originating_centre": 78
+  },
+  "objects": {
+    "cycle_format": "%Y%m%d%H",
+    "output_rename": {
+      "from": "icon-eu_europe_icosahedral_",
+      "to": "icon-eu_europe_regular-lat-lon_"
+    },
+    "pattern": "icon-eu_europe_icosahedral_(?P<kind>pressure-level|single-level|soil-level|time-invariant)_(?P<cycle>\\d{10})(?:_(?P<lead>\\d{3})(?:_(?P<level>\\d+))?)?_(?P<field>[A-Z][A-Z0-9_]*)\\.grib2(?:\\.bz2)?\\Z"
+  },
+  "plan_fields": [
+    "CLAT",
+    "CLON",
+    "FR_LAND"
+  ],
+  "profile": "icon-eu-regular-grib2-v1",
+  "qualification": "No stock-WRF, GPU forecast, conservation or skill certification is implied",
+  "roles": {
+    "provenance": "icon_eu_invariant_surface_provenance",
+    "terrain": "icon_eu_invariant_surface"
+  },
+  "schema": "gpuwm-source-normalization-v1",
+  "source_id": "icon-eu",
+  "target": {
+    "halo_degrees": 0.5,
+    "max_abs_latitude": 88.0,
+    "max_longitude_span_degrees": 180.0,
+    "max_points": 2000000,
+    "step_degrees": 0.0625
+  },
+  "title": "DWD ICON-EU R03B08 nest (grid 62) native GDT-101 to a regional regular lat-lon intermediate"
+}

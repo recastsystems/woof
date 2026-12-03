@@ -9,7 +9,7 @@
 //! displacements, so the per-circle height AGL used for coloring is
 //! reconstructed from the parcel's LFC/EL heights assuming the trajectory's
 //! constant time step (25 s), initial 5 m/s nudge, and a constant mean
-//! buoyancy acceleration: a close approximation of the original z sequence.
+//! buoyancy acceleration — a close approximation of the original z sequence.
 
 use egui::{Align2, Color32, Painter, Pos2, Rect, Stroke};
 

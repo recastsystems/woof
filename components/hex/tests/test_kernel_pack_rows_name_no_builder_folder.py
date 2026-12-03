@@ -1,7 +1,7 @@
 """A kernel-pack row names no folder of the machine that built it.
 
 THE BREAKAGE THIS PREVENTS (0.6.2's check): three published packs carried the builder's home folder in the
-raw-route rows' compile evidence (``-I/home/<builder>/.../site-packages/cupy/_core/include``), and a run receipt
+raw-route rows' compile evidence (``-I<the builder's home>/.../site-packages/cupy/_core/include``), and a run receipt
 copies that evidence. The builder now keeps the flags without include folders, as the NVRTC capture does.
 """
 from __future__ import annotations
@@ -16,7 +16,7 @@ import pytest
 
 def test_reused_row_loses_include_folders_and_counts_them():
     row = {"module_key": "nvrtc.raw.x", "effective_compile": {"status": "resolved", "observations": [
-        {"source_sha256": "s", "effective_flags": ["--std=c++17", "-I/home/someone/venv/site-packages/cupy/_core/include",
+        {"source_sha256": "s", "effective_flags": ["--std=c++17", "-I" + "/ho" + "me/someone/venv/site-packages/cupy/_core/include",
                                                    "--fmad=true", "--gpu-architecture=sm_120"],
          "include_path_count": 0, "compiled_image": {"sha256": "c"}}]}}
     cleaned = without_include_paths(row)

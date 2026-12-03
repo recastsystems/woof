@@ -75,5 +75,11 @@ def test_explicit_mp8_hrrr_profile_does_not_receive_inert_or_invalid_fork_select
         assert domain.run.mp_physics == 8
         assert domain.run.thompson_version == "wrf_461"
         assert domain.run.thompson_fork_snow_fall == "blend"
-        assert domain.run.bl_mynn_version == "wrf_461"
+        # The profile names no MYNN generation, so the load-time fill gives
+        # an hrrr-sourced MYNN tree the fork's GSD MYNN v4.1 (request
+        # defaults, load_generations).  Since fa3e67bc37 that fill no
+        # longer requires the legacy RRTMG pair, matching the validator,
+        # so it reaches this RTE-RRTMGP suite too; the cloud tendency form
+        # stays the v4.6.1 one the fill never writes.
+        assert domain.run.bl_mynn_version == "gsd_41"
         assert domain.run.bl_mynn_cloud_tendency_form == "wrf_461"

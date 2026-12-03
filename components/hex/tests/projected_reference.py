@@ -3,6 +3,23 @@ from typing import Any, Mapping
 import numpy as np
 from woof.hex.hrrr_intermediate import SourceRow, LatLonTarget, SourceWindow, IntermediateRefusal, SURFACE_LEVEL, loader_envelope
 
+def native_soil_blend(nodes, zsource, ztarget):
+    """The node-to-layer soil blend the native projected entry computes: one float64 linear blend per layer,
+    ``v(l) + w * (v(l+1) - v(l))`` with ``w = (z - z(l)) / (z(l+1) - z(l))``, rounded to float32 when written.
+
+    The oracle holds its own copy rather than borrowing the engine's ``woof.ingest.soil._interp_nodes``.
+    THE BREAKAGE (public CI on woof hex 0.6.1 and 0.6.2: 8 soil records 1 to 2 float32 units apart): a later
+    woof (3.0.4 has it; 3.0.1 does not) moved that engine function to real.exe's float32 arithmetic for its own
+    WRF start, which the hex entry does not use, so the oracle moved while the entry's bytes stayed the same."""
+    zsource = np.asarray(zsource, dtype=np.float64)
+    out = []
+    for z in np.asarray(ztarget, dtype=np.float64):
+        lower = int(np.searchsorted(zsource, z) - 1)
+        weight = (z - zsource[lower]) / (zsource[lower + 1] - zsource[lower])
+        out.append(nodes[lower] + weight * (nodes[lower + 1] - nodes[lower]))
+    return np.stack(out)
+
+
 def regrid_hour(
     row: SourceRow,
     pieces: Mapping[str, Any],
@@ -79,8 +96,9 @@ def regrid_hour(
     # neighbour so land values stay land values; the init masks by LANDSEA.
     soil_t = np.asarray(source[row.soil_temperature], dtype=np.float64)
     soil_m = np.asarray(source[row.soil_moisture], dtype=np.float64)
-    layers_t = pieces["interp_nodes"](soil_t, pieces["soil_nodes_m"], pieces["noah_midpoints_m"])
-    layers_m = pieces["interp_nodes"](soil_m, pieces["soil_nodes_m"], pieces["noah_midpoints_m"])
+    blend = pieces.get("interp_nodes", native_soil_blend)
+    layers_t = blend(soil_t, pieces["soil_nodes_m"], pieces["noah_midpoints_m"])
+    layers_m = blend(soil_m, pieces["soil_nodes_m"], pieces["noah_midpoints_m"])
     for index, (t_name, m_name) in enumerate(row.soil_layer_names):
         t_values = plan.apply(np.asarray(layers_t[index], dtype=np.float32), method="nearest")
         m_values = plan.apply(np.asarray(layers_m[index], dtype=np.float32), method="nearest")

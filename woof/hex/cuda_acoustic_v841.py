@@ -613,9 +613,432 @@ extern "C" __global__ void acoustic_rs_ts_chunk_v841(
         ts[index] = t;
     }
 }
+
+extern "C" __global__ void acoustic_ru_chunk_v841(
+    const int nlev, const int nedges, const int ncells,
+    const int small_step, const float dts,
+    const float gravity, const float rgas, const float cp,
+    const int *cells_on_edge, const float *inv_dc_edge,
+    const float *zz, const float *exner, const float *cqu,
+    const float *zxu, const float *tend_ru,
+    const float *rho_pp, const float *rtheta_pp,
+    float *ru_p, float *ru_avg, const int lpt)
+{
+    const int nchunks = (nlev + lpt - 1) / lpt;
+    const int idx = blockDim.x * blockIdx.x + threadIdx.x;
+    if (idx >= nedges * nchunks) return;
+    const int edge = idx % nedges;
+    const int k0 = (idx / nedges) * lpt;
+    const int k1 = (k0 + lpt < nlev) ? (k0 + lpt) : nlev;
+    if (small_step == 1) {
+        for (int k = k0; k < k1; ++k) {
+            const int index = E2(k, edge, nedges);
+            const float value = mpas_mul(dts, tend_ru[index]);
+            ru_p[index] = value;
+            ru_avg[index] = value;
+        }
+        return;
+    }
+    const int c0 = cells_on_edge[2 * edge];
+    const int c1 = cells_on_edge[2 * edge + 1];
+    const float inv_dc = inv_dc_edge[edge];
+    const float half = 0.5f;
+    const float rcv = mpas_div(rgas, mpas_sub(cp, rgas));
+    const float csquared = mpas_mul(cp, rcv);
+    for (int k = k0; k < k1; ++k) {
+        const int index = E2(k, edge, nedges);
+        const int ic0 = C2(k, c0, ncells);
+        const int ic1 = C2(k, c1, ncells);
+        const float normal = mpas_mul(mpas_sub(rtheta_pp[ic1], rtheta_pp[ic0]), inv_dc);
+        const float normalized = mpas_div(normal, mpas_mul(half, mpas_add(zz[ic1], zz[ic0])));
+        float pgrad = mpas_mul(cqu[index], half);
+        pgrad = mpas_mul(pgrad, csquared);
+        pgrad = mpas_mul(pgrad, mpas_add(exner[ic0], exner[ic1]));
+        pgrad = mpas_mul(pgrad, normalized);
+        const float terrain = mpas_mul(mpas_mul(mpas_mul(half, zxu[index]), gravity),
+            mpas_add(rho_pp[ic0], rho_pp[ic1]));
+        pgrad = mpas_add(pgrad, terrain);
+        const float ru_new = mpas_add(ru_p[index], mpas_mul(dts, mpas_sub(tend_ru[index], pgrad)));
+        ru_p[index] = ru_new;
+        ru_avg[index] = mpas_add(ru_avg[index], ru_new);
+    }
+}
+
+/* Fused divergence_damping_f32 (from small_step - 1) + acoustic_ru_v841 (for small_step >= 2).
+   Exact same FP32 operations in exact same order -> 0 B bitwise identical. */
+extern "C" __global__ void acoustic_damp_and_ru_chunk_v841(
+    const int nlev, const int nedges, const int ncells,
+    const float dts, const float gravity, const float rgas, const float cp,
+    const float damp_coeff, const int n_cells_solve,
+    const int *cells_on_edge, const float *inv_dc_edge,
+    const float *spec_zone_mask_edge, const float *theta_m,
+    const float *zz, const float *exner, const float *cqu,
+    const float *zxu, const float *tend_ru,
+    const float *rho_pp, const float *rtheta_pp, const float *rtheta_pp_old,
+    float *ru_p, float *ru_avg, const int lpt)
+{
+    const int nchunks = (nlev + lpt - 1) / lpt;
+    const int idx = blockDim.x * blockIdx.x + threadIdx.x;
+    if (idx >= nedges * nchunks) return;
+    const int edge = idx % nedges;
+    const int k0 = (idx / nedges) * lpt;
+    const int k1 = (k0 + lpt < nlev) ? (k0 + lpt) : nlev;
+    const int c0 = cells_on_edge[2 * edge];
+    const int c1 = cells_on_edge[2 * edge + 1];
+    const float inv_dc = inv_dc_edge[edge];
+    const float one_minus_spec = mpas_sub(1.0f, spec_zone_mask_edge[edge]);
+    const bool do_damp = !(c0 >= n_cells_solve && c1 >= n_cells_solve);
+    const float half = 0.5f;
+    const float rcv = mpas_div(rgas, mpas_sub(cp, rgas));
+    const float csquared = mpas_mul(cp, rcv);
+    for (int k = k0; k < k1; ++k) {
+        const int index = E2(k, edge, nedges);
+        const int ic0 = C2(k, c0, ncells);
+        const int ic1 = C2(k, c1, ncells);
+        const float rt0 = rtheta_pp[ic0];
+        const float rt1 = rtheta_pp[ic1];
+        float ru = ru_p[index];
+        if (do_damp) {
+            const float delta0 = mpas_sub(rt0, rtheta_pp_old[ic0]);
+            const float delta1 = mpas_sub(rt1, rtheta_pp_old[ic1]);
+            const float denom = mpas_add(theta_m[ic0], theta_m[ic1]);
+            ru = mpas_add(ru, mpas_div(mpas_mul(mpas_mul(damp_coeff,
+                mpas_sub(delta0, delta1)), one_minus_spec), denom));
+        }
+        const float normal = mpas_mul(mpas_sub(rt1, rt0), inv_dc);
+        const float normalized = mpas_div(normal, mpas_mul(half, mpas_add(zz[ic1], zz[ic0])));
+        float pgrad = mpas_mul(cqu[index], half);
+        pgrad = mpas_mul(pgrad, csquared);
+        pgrad = mpas_mul(pgrad, mpas_add(exner[ic0], exner[ic1]));
+        pgrad = mpas_mul(pgrad, normalized);
+        const float terrain = mpas_mul(mpas_mul(mpas_mul(half, zxu[index]), gravity),
+            mpas_add(rho_pp[ic0], rho_pp[ic1]));
+        pgrad = mpas_add(pgrad, terrain);
+        ru = mpas_add(ru, mpas_mul(dts, mpas_sub(tend_ru[index], pgrad)));
+        ru_p[index] = ru;
+        ru_avg[index] = mpas_add(ru_avg[index], ru);
+    }
+}
+
+/* Single-kernel column solve keeping rw_p in local cache across pre -> sweep -> post_w -> post_rt
+   for nlev <= 144 (covers L55..L127). Exact same FP32 ops in exact same order -> 0 B diff. */
+extern "C" __global__ void acoustic_column_solve_fused_v841(
+    const int nlev, const int ncells, const float dts,
+    const float *zz, const float *rho_zz,
+    const float *fzm, const float *fzp, const float *rdzw,
+    const float *dss, const float *w, const float *rw, const float *rw_save,
+    const float *tend_rw, const float *rs, const float *ts,
+    const float *cofwr, const float *cofwz, const float *coftz,
+    const float *cofwt, const float *cofrz,
+    const float *a_tri, const float *alpha_tri, const float *gamma_tri,
+    const float *etp, const float *etm, const float *ewp, const float *ewm,
+    float *rw_p, float *rho_pp, float *rtheta_pp, float *ww_avg)
+{
+    const int cell = blockDim.x * blockIdx.x + threadIdx.x;
+    if (cell >= ncells) return;
+    const float dts2 = mpas_mul(dts, dts);
+    float rwp[145];
+    rwp[0] = rw_p[C2(0, cell, ncells)];
+    rwp[nlev] = rw_p[C2(nlev, cell, ncells)];
+
+    for (int k = 1; k < nlev; ++k) {
+        const int i = C2(k, cell, ncells);
+        const int im = C2(k - 1, cell, ncells);
+        const float cur_rw = rw_p[i];
+        ww_avg[i] = mpas_add(ww_avg[i], mpas_mul(ewm[k], cur_rw));
+
+        const float theta_implicit = mpas_sub(
+            mpas_mul(mpas_mul(etp[k], zz[i]), ts[i]),
+            mpas_mul(mpas_mul(etp[k - 1], zz[im]), ts[im]));
+        const float theta_explicit = mpas_sub(
+            mpas_mul(mpas_mul(etm[k], zz[i]), rtheta_pp[i]),
+            mpas_mul(mpas_mul(etm[k - 1], zz[im]), rtheta_pp[im]));
+        const float density_implicit = mpas_add(
+            mpas_mul(etp[k], rs[i]), mpas_mul(etp[k - 1], rs[im]));
+        const float density_explicit = mpas_add(
+            mpas_mul(etm[k], rho_pp[i]),
+            mpas_mul(etm[k - 1], rho_pp[im]));
+        const float heat_upper = mpas_add(
+            mpas_mul(etp[k], ts[i]), mpas_mul(etm[k], rtheta_pp[i]));
+        const float heat_lower = mpas_add(
+            mpas_mul(etp[k - 1], ts[im]),
+            mpas_mul(etm[k - 1], rtheta_pp[im]));
+
+        float inner = mpas_sub(tend_rw[i], mpas_mul(cofwz[i],
+            mpas_add(theta_implicit, theta_explicit)));
+        inner = mpas_sub(inner, mpas_mul(cofwr[i],
+            mpas_add(density_implicit, density_explicit)));
+        inner = mpas_add(inner, mpas_mul(cofwt[i], heat_upper));
+        inner = mpas_add(inner, mpas_mul(cofwt[im], heat_lower));
+        rwp[k] = mpas_add(cur_rw, mpas_mul(dts, inner));
+    }
+
+    for (int k = 1; k < nlev; ++k) {
+        const int i = C2(k, cell, ncells);
+        rwp[k] = mpas_mul(mpas_sub(rwp[k], mpas_mul(mpas_mul(
+            dts2, a_tri[i]), rwp[k - 1])), alpha_tri[i]);
+    }
+    for (int k = nlev - 1; k >= 0; --k) {
+        const int i = C2(k, cell, ncells);
+        rwp[k] = mpas_sub(rwp[k], mpas_mul(gamma_tri[i], rwp[k + 1]));
+    }
+    rw_p[C2(0, cell, ncells)] = rwp[0];
+
+    for (int k = 1; k < nlev; ++k) {
+        const int i = C2(k, cell, ncells);
+        const int im = C2(k - 1, cell, ncells);
+        const float delta_saved = mpas_sub(rw_save[i], rw[i]);
+        const float zz_interface = mpas_add(
+            mpas_mul(fzm[k], zz[i]), mpas_mul(fzp[k], zz[im]));
+        const float rho_interface = mpas_add(
+            mpas_mul(fzm[k], rho_zz[i]), mpas_mul(fzp[k], rho_zz[im]));
+        float value = mpas_add(rwp[k], delta_saved);
+        value = mpas_sub(value, mpas_mul(mpas_mul(mpas_mul(mpas_mul(
+            dts, dss[i]), zz_interface), rho_interface), w[i]));
+        value = mpas_div(value, mpas_add(1.0f, mpas_mul(dts, dss[i])));
+        const float rw_final = mpas_sub(value, delta_saved);
+        rwp[k] = rw_final;
+        rw_p[i] = rw_final;
+        ww_avg[i] = mpas_add(ww_avg[i], mpas_mul(ewp[k], rw_final));
+    }
+    for (int k = 0; k < nlev; ++k) {
+        const int i = C2(k, cell, ncells);
+        rho_pp[i] = mpas_sub(rs[i], mpas_mul(mpas_mul(dts, cofrz[k]),
+            mpas_sub(mpas_mul(ewp[k + 1], rwp[k + 1]),
+                mpas_mul(ewp[k], rwp[k]))));
+        rtheta_pp[i] = mpas_sub(ts[i], mpas_mul(mpas_mul(dts, rdzw[k]),
+            mpas_sub(mpas_mul(mpas_mul(ewp[k + 1],
+                    coftz[C2(k + 1, cell, ncells)]),
+                rwp[k + 1]),
+                mpas_mul(mpas_mul(ewp[k], coftz[i]), rwp[k]))));
+    }
+}
+
+/* Fused cell-local acoustic advance (prepare + stencil-hoisted rs/ts + column solve)
+   for global meshes with nlev <= 144. Eliminates global rs/ts HBM traffic and collapses
+   3 cell launches into 1 with the exact same FP32 helper ops and order -> 0 B diff. */
+extern "C" __global__ void acoustic_cell_fused_global_v841(
+    const int nlev, const int ncells, const int nedges, const int max_edges,
+    const int small_step, const float dts,
+    const int *n_edges_on_cell, const int *edges_on_cell,
+    const int *cells_on_edge, const float *edge_sign_on_cell,
+    const float *dv_edge, const float *inv_area_cell,
+    const float *theta_m, const float *zz, const float *rho_zz,
+    const float *fzm, const float *fzp, const float *rdzw,
+    const float *dss, const float *w, const float *rw, const float *rw_save,
+    const float *tend_rho, const float *tend_rt, const float *tend_rw,
+    const float *cofwr, const float *cofwz, const float *coftz,
+    const float *cofwt, const float *cofrz,
+    const float *a_tri, const float *alpha_tri, const float *gamma_tri,
+    const float *etp, const float *etm, const float *ewp, const float *ewm,
+    const float *ru_p,
+    float *rw_p, float *rho_pp, float *rtheta_pp, float *rtheta_pp_old,
+    float *ww_avg)
+{
+    const int cell = blockDim.x * blockIdx.x + threadIdx.x;
+    if (cell >= ncells) return;
+    const float dts2 = mpas_mul(dts, dts);
+    float rwp[145];
+    float rs_loc[144];
+    float ts_loc[144];
+
+    if (small_step == 1) {
+        for (int k = 0; k <= nlev; ++k) {
+            rwp[k] = 0.0f;
+        }
+        rw_p[C2(nlev, cell, ncells)] = 0.0f;
+        ww_avg[C2(0, cell, ncells)] = 0.0f;
+        ww_avg[C2(nlev, cell, ncells)] = 0.0f;
+        for (int k = 0; k < nlev; ++k) {
+            rtheta_pp_old[C2(k, cell, ncells)] = 0.0f;
+        }
+    } else {
+        for (int k = 0; k <= nlev; ++k) {
+            rwp[k] = rw_p[C2(k, cell, ncells)];
+        }
+        for (int k = 0; k < nlev; ++k) {
+            const int i = C2(k, cell, ncells);
+            rtheta_pp_old[i] = rtheta_pp[i];
+        }
+    }
+
+    const int count = n_edges_on_cell[cell];
+    const bool hoisted = count <= HEX_HOIST_CELL;
+    int ed[HEX_HOIST_CELL];
+    int ca[HEX_HOIST_CELL];
+    int cb[HEX_HOIST_CELL];
+    float sdd[HEX_HOIST_CELL];
+#pragma unroll
+    for (int slot = 0; slot < HEX_HOIST_CELL; ++slot) {
+        const bool live = hoisted && slot < count;
+        const int edge = live ? edges_on_cell[CES(cell, slot, max_edges)] : 0;
+        ed[slot] = edge;
+        ca[slot] = live ? cells_on_edge[2 * edge] : 0;
+        cb[slot] = live ? cells_on_edge[2 * edge + 1] : 0;
+        sdd[slot] = live ? mpas_mul(mpas_mul(
+            edge_sign_on_cell[CES(cell, slot, max_edges)], dts), dv_edge[edge]) : 0.0f;
+    }
+    const float inv_area = inv_area_cell[cell];
+
+    for (int k = 0; k < nlev; ++k) {
+        const int index = C2(k, cell, ncells);
+        float r = 0.0f;
+        float t = 0.0f;
+        if (hoisted) {
+#pragma unroll
+            for (int slot = 0; slot < HEX_HOIST_CELL; ++slot) {
+                if (slot < count) {
+                    float flux = mpas_mul(sdd[slot], ru_p[E2(k, ed[slot], nedges)]);
+                    flux = mpas_mul(flux, inv_area);
+                    r = mpas_sub(r, flux);
+                    t = mpas_sub(t, mpas_mul(mpas_mul(flux, 0.5f), mpas_add(
+                        theta_m[C2(k, cb[slot], ncells)],
+                        theta_m[C2(k, ca[slot], ncells)])));
+                }
+            }
+        } else {
+            for (int slot = 0; slot < count; ++slot) {
+                const int edge = edges_on_cell[CES(cell, slot, max_edges)];
+                const int c0 = cells_on_edge[2 * edge];
+                const int c1 = cells_on_edge[2 * edge + 1];
+                float flux = mpas_mul(
+                    edge_sign_on_cell[CES(cell, slot, max_edges)], dts);
+                flux = mpas_mul(flux, dv_edge[edge]);
+                flux = mpas_mul(flux, ru_p[E2(k, edge, nedges)]);
+                flux = mpas_mul(flux, inv_area);
+                r = mpas_sub(r, flux);
+                t = mpas_sub(t, mpas_mul(mpas_mul(flux, 0.5f), mpas_add(
+                    theta_m[C2(k, c1, ncells)],
+                    theta_m[C2(k, c0, ncells)])));
+            }
+        }
+        const float rpp_k = (small_step == 1) ? 0.0f : rho_pp[index];
+        const float rtpp_k = (small_step == 1) ? 0.0f : rtheta_pp[index];
+        r = mpas_add(mpas_add(rpp_k, mpas_mul(dts, tend_rho[index])), r);
+        r = mpas_sub(r, mpas_mul(mpas_mul(dts, cofrz[k]), mpas_sub(
+            mpas_mul(ewm[k + 1], rwp[k + 1]),
+            mpas_mul(ewm[k], rwp[k]))));
+        t = mpas_add(mpas_add(rtpp_k, mpas_mul(dts, tend_rt[index])), t);
+        t = mpas_sub(t, mpas_mul(mpas_mul(dts, rdzw[k]), mpas_sub(
+            mpas_mul(mpas_mul(ewm[k + 1], coftz[C2(k + 1, cell, ncells)]), rwp[k + 1]),
+            mpas_mul(mpas_mul(ewm[k], coftz[index]), rwp[k]))));
+        rs_loc[k] = r;
+        ts_loc[k] = t;
+    }
+
+    for (int k = 1; k < nlev; ++k) {
+        const int i = C2(k, cell, ncells);
+        const int im = C2(k - 1, cell, ncells);
+        const float cur_rw = rwp[k];
+        const float ww_in = (small_step == 1) ? 0.0f : ww_avg[i];
+        ww_avg[i] = mpas_add(ww_in, mpas_mul(ewm[k], cur_rw));
+
+        const float rt_i = (small_step == 1) ? 0.0f : rtheta_pp[i];
+        const float rt_im = (small_step == 1) ? 0.0f : rtheta_pp[im];
+        const float rp_i = (small_step == 1) ? 0.0f : rho_pp[i];
+        const float rp_im = (small_step == 1) ? 0.0f : rho_pp[im];
+
+        const float theta_implicit = mpas_sub(
+            mpas_mul(mpas_mul(etp[k], zz[i]), ts_loc[k]),
+            mpas_mul(mpas_mul(etp[k - 1], zz[im]), ts_loc[k - 1]));
+        const float theta_explicit = mpas_sub(
+            mpas_mul(mpas_mul(etm[k], zz[i]), rt_i),
+            mpas_mul(mpas_mul(etm[k - 1], zz[im]), rt_im));
+        const float density_implicit = mpas_add(
+            mpas_mul(etp[k], rs_loc[k]), mpas_mul(etp[k - 1], rs_loc[k - 1]));
+        const float density_explicit = mpas_add(
+            mpas_mul(etm[k], rp_i), mpas_mul(etm[k - 1], rp_im));
+        const float heat_upper = mpas_add(
+            mpas_mul(etp[k], ts_loc[k]), mpas_mul(etm[k], rt_i));
+        const float heat_lower = mpas_add(
+            mpas_mul(etp[k - 1], ts_loc[k - 1]), mpas_mul(etm[k - 1], rt_im));
+
+        float inner = mpas_sub(tend_rw[i], mpas_mul(cofwz[i],
+            mpas_add(theta_implicit, theta_explicit)));
+        inner = mpas_sub(inner, mpas_mul(cofwr[i],
+            mpas_add(density_implicit, density_explicit)));
+        inner = mpas_add(inner, mpas_mul(cofwt[i], heat_upper));
+        inner = mpas_add(inner, mpas_mul(cofwt[im], heat_lower));
+        rwp[k] = mpas_add(cur_rw, mpas_mul(dts, inner));
+    }
+
+    for (int k = 1; k < nlev; ++k) {
+        const int i = C2(k, cell, ncells);
+        rwp[k] = mpas_mul(mpas_sub(rwp[k], mpas_mul(mpas_mul(
+            dts2, a_tri[i]), rwp[k - 1])), alpha_tri[i]);
+    }
+    for (int k = nlev - 1; k >= 0; --k) {
+        const int i = C2(k, cell, ncells);
+        rwp[k] = mpas_sub(rwp[k], mpas_mul(gamma_tri[i], rwp[k + 1]));
+    }
+    rw_p[C2(0, cell, ncells)] = rwp[0];
+
+    for (int k = 1; k < nlev; ++k) {
+        const int i = C2(k, cell, ncells);
+        const int im = C2(k - 1, cell, ncells);
+        const float delta_saved = mpas_sub(rw_save[i], rw[i]);
+        const float zz_interface = mpas_add(
+            mpas_mul(fzm[k], zz[i]), mpas_mul(fzp[k], zz[im]));
+        const float rho_interface = mpas_add(
+            mpas_mul(fzm[k], rho_zz[i]), mpas_mul(fzp[k], rho_zz[im]));
+        float value = mpas_add(rwp[k], delta_saved);
+        value = mpas_sub(value, mpas_mul(mpas_mul(mpas_mul(mpas_mul(
+            dts, dss[i]), zz_interface), rho_interface), w[i]));
+        value = mpas_div(value, mpas_add(1.0f, mpas_mul(dts, dss[i])));
+        const float rw_final = mpas_sub(value, delta_saved);
+        rwp[k] = rw_final;
+        rw_p[i] = rw_final;
+        ww_avg[i] = mpas_add(ww_avg[i], mpas_mul(ewp[k], rw_final));
+    }
+
+    for (int k = 0; k < nlev; ++k) {
+        const int i = C2(k, cell, ncells);
+        rho_pp[i] = mpas_sub(rs_loc[k], mpas_mul(mpas_mul(dts, cofrz[k]),
+            mpas_sub(mpas_mul(ewp[k + 1], rwp[k + 1]),
+                mpas_mul(ewp[k], rwp[k]))));
+        rtheta_pp[i] = mpas_sub(ts_loc[k], mpas_mul(mpas_mul(dts, rdzw[k]),
+            mpas_sub(mpas_mul(mpas_mul(ewp[k + 1],
+                    coftz[C2(k + 1, cell, ncells)]),
+                rwp[k + 1]),
+                mpas_mul(mpas_mul(ewp[k], coftz[i]), rwp[k]))));
+    }
+}
 """
 
 _CACHE: Any | None = None
+
+FUSED_COLUMN_MAX_LEVELS = 144
+
+
+def ru_kernel_is_tapped(kernel_cache: Any, shape: tuple[tuple[str, int], ...]) -> bool:
+    """Whether the local-time-step interface has tapped acoustic_ru_v841 for this cache and shape.
+
+    THE BREAKAGE THIS PREVENTS (hex 0.7.0 speed fold, a62c74fe1): the acoustic step launched acoustic_ru_chunk_v841
+    or the fused damping kernel instead of acoustic_ru_v841, so the interface's tap on acoustic_ru_v841 never fired
+    and every --fullstep-local-timestep run would stop mid-step with the child's interface flux never imposed.
+    """
+
+    return bool(getattr(_KERNELS.get((kernel_cache, "acoustic_ru_v841", shape)), "lts_tapped", False))
+
+
+def ru_chunk_enabled() -> bool:
+    """True when the acoustic momentum update runs eight levels a thread (acoustic_ru_chunk_v841, the default since
+    the 0.7.0 speed fold); WOOF_HEX_ACOUSTIC_RU_CHUNK=0 launches the kernel it re-tiles, acoustic_ru_v841 (a whole
+    column a thread), with the same leading arguments and output words.
+
+    THE BREAKAGE THIS PREVENTS (0.7.0 candidate, 2026-11-30, 120 km 2-rank hrrrv5 recording): the fold made the
+    chunked form unconditional, so a recording on the derivative route (whose words pick the forms with derivative
+    rows) still launched it, and the plan was refused at sealing ("no derivative for acoustic_ru_chunk_v841 (48
+    launches)").  The derivative and hrrrv5-rules recording routes set the word to 0; the forecast's default is
+    unchanged.
+    """
+    return os.environ.get("WOOF_HEX_ACOUSTIC_RU_CHUNK", "1") != "0"
+
+
+def fused_column_solve_enabled(nlev: int) -> bool:
+    """True when the one-kernel column solve runs: nlev within its local array and WOOF_HEX_FUSED_COL_SOLVE not 0."""
+    return int(nlev) <= FUSED_COLUMN_MAX_LEVELS and os.environ.get("WOOF_HEX_FUSED_COL_SOLVE", "1") != "0"
+
 _KERNELS: dict[tuple[Any, str] | tuple[Any, str, tuple], Any] = {}
 
 
@@ -815,6 +1238,7 @@ def advance_acoustic_step_cuda_v841(
     cp: float = 1004.5,
     in_place: bool = True,
     kernel_cache: Any | None = None,
+    fused_damp: tuple[Any, Any, float, int] | None = None,
 ) -> CudaAcousticState:
     """Advance one closed/global released v8.4.1 acoustic substep."""
 
@@ -910,21 +1334,105 @@ def advance_acoustic_step_cuda_v841(
         if value.shape != (nlev,):
             raise ValueError(f"{name} shape {value.shape} != ({nlev},)")
 
-    _launch_1d(
-        _kernel("acoustic_ru_v841", kernel_cache, (("nlev", nlev), ("nedges", nedges), ("ncells", ncells))),
-        nedges,
-        (
-            np.int32(nlev), np.int32(nedges), np.int32(ncells),
-            np.int32(small_step), np.float32(dts), np.float32(gravity),
-            np.float32(rgas), np.float32(cp), cells_on_edge, context.inv_dc_edge,
-            _float32(forcing.zz, "forcing.zz"),
-            _float32(forcing.exner, "forcing.exner"),
-            _float32(forcing.cqu, "forcing.cqu"),
-            _float32(forcing.zxu, "forcing.zxu"),
-            _float32(forcing.tend_ru, "forcing.tend_ru"),
-            out.rho_pp, out.rtheta_pp, out.ru_p, out.ru_avg,
-        ),
-    )
+    _lpt_ru = 8
+    _nchunks_ru = (nlev + _lpt_ru - 1) // _lpt_ru
+    _ru_shape = (("nlev", nlev), ("nedges", nedges), ("ncells", ncells))
+    _ru_tapped = ru_kernel_is_tapped(kernel_cache, _ru_shape)
+    if _ru_tapped or (not ru_chunk_enabled() and (fused_damp is None or small_step <= 1)):
+        # The local-time-step interface taps this launch (cuda_fullstep_lts_scalars.tap_acoustic_momentum): its hooks
+        # read nedges (1), small_step (3) and the trailing ru_p, ru_avg of acoustic_ru_v841's own arguments, so the
+        # tapped driver launches that kernel as at 0.7.0 before the speed fold, and never fuses the damping into it
+        # (the driver gives no fused_damp once tapped).  WOOF_HEX_ACOUSTIC_RU_CHUNK=0 launches it too, wherever the
+        # damping is not fused into this substep (ru_chunk_enabled).
+        if _ru_tapped and fused_damp is not None:
+            raise RuntimeError("acoustic_ru_v841 is tapped by the local-time-step interface; the driver must not fuse "
+                               "the divergence damping into it")
+        _launch_1d(
+            _kernel("acoustic_ru_v841", kernel_cache, _ru_shape),
+            nedges,
+            (
+                np.int32(nlev), np.int32(nedges), np.int32(ncells),
+                np.int32(small_step), np.float32(dts), np.float32(gravity),
+                np.float32(rgas), np.float32(cp), cells_on_edge, context.inv_dc_edge,
+                _float32(forcing.zz, "forcing.zz"),
+                _float32(forcing.exner, "forcing.exner"),
+                _float32(forcing.cqu, "forcing.cqu"),
+                _float32(forcing.zxu, "forcing.zxu"),
+                _float32(forcing.tend_ru, "forcing.tend_ru"),
+                out.rho_pp, out.rtheta_pp, out.ru_p, out.ru_avg,
+            ),
+        )
+    elif fused_damp is not None and small_step > 1:
+        _damp_theta_m, _damp_spec_mask, _damp_coeff, _damp_solve = fused_damp
+        _launch_1d(
+            _kernel("acoustic_damp_and_ru_chunk_v841", kernel_cache, (("nlev", nlev), ("nedges", nedges), ("ncells", ncells))),
+            nedges * _nchunks_ru,
+            (
+                np.int32(nlev), np.int32(nedges), np.int32(ncells),
+                np.float32(dts), np.float32(gravity),
+                np.float32(rgas), np.float32(cp),
+                np.float32(_damp_coeff), np.int32(_damp_solve),
+                cells_on_edge, context.inv_dc_edge,
+                _damp_spec_mask, _damp_theta_m,
+                _float32(forcing.zz, "forcing.zz"),
+                _float32(forcing.exner, "forcing.exner"),
+                _float32(forcing.cqu, "forcing.cqu"),
+                _float32(forcing.zxu, "forcing.zxu"),
+                _float32(forcing.tend_ru, "forcing.tend_ru"),
+                out.rho_pp, out.rtheta_pp, out.rtheta_pp_old,
+                out.ru_p, out.ru_avg, np.int32(_lpt_ru),
+            ),
+        )
+    else:
+        _launch_1d(
+            _kernel("acoustic_ru_chunk_v841", kernel_cache, (("nlev", nlev), ("nedges", nedges), ("ncells", ncells))),
+            nedges * _nchunks_ru,
+            (
+                np.int32(nlev), np.int32(nedges), np.int32(ncells),
+                np.int32(small_step), np.float32(dts), np.float32(gravity),
+                np.float32(rgas), np.float32(cp), cells_on_edge, context.inv_dc_edge,
+                _float32(forcing.zz, "forcing.zz"),
+                _float32(forcing.exner, "forcing.exner"),
+                _float32(forcing.cqu, "forcing.cqu"),
+                _float32(forcing.zxu, "forcing.zxu"),
+                _float32(forcing.tend_ru, "forcing.tend_ru"),
+                out.rho_pp, out.rtheta_pp, out.ru_p, out.ru_avg, np.int32(_lpt_ru),
+            ),
+        )
+    from .turbo_controls import global_acoustic_fusion_enabled as _global_acoustic_fused
+    if _global_acoustic_fused() and int(nlev) <= FUSED_COLUMN_MAX_LEVELS:
+        _launch_1d(
+            _kernel(
+                "acoustic_cell_fused_global_v841",
+                kernel_cache,
+                (("nlev", nlev), ("ncells", ncells), ("nedges", nedges), ("max_edges", max_edges)),
+            ),
+            ncells,
+            (
+                np.int32(nlev), np.int32(ncells), np.int32(nedges),
+                np.int32(max_edges), np.int32(small_step), np.float32(dts),
+                counts, edges_on_cell, cells_on_edge, signs, dv_edge,
+                context.inv_area_cell,
+                _float32(forcing.theta_m, "forcing.theta_m"),
+                _float32(forcing.zz, "forcing.zz"),
+                _float32(forcing.rho_zz, "forcing.rho_zz"),
+                fzm, fzp, rdzw,
+                _float32(forcing.dss, "forcing.dss"),
+                _float32(forcing.w, "forcing.w"),
+                _float32(forcing.rw, "forcing.rw"),
+                _float32(forcing.rw_save, "forcing.rw_save"),
+                _float32(forcing.tend_rho, "forcing.tend_rho"),
+                _float32(forcing.tend_rt, "forcing.tend_rt"),
+                _float32(forcing.tend_rw, "forcing.tend_rw"),
+                coefficients.cofwr, coefficients.cofwz, coefficients.coftz,
+                coefficients.cofwt, coefficients.cofrz,
+                coefficients.a_tri, coefficients.alpha_tri, coefficients.gamma_tri,
+                context.etp, context.etm, context.ewp, context.ewm,
+                out.ru_p,
+                out.rw_p, out.rho_pp, out.rtheta_pp, out.rtheta_pp_old, out.ww_avg,
+            ),
+        )
+        return out
     _launch_1d(
         _kernel("acoustic_prepare_v841", kernel_cache),
         ncells,
@@ -934,8 +1442,17 @@ def advance_acoustic_step_cuda_v841(
         ),
     )
     cp_module = _cupy()
-    rs = cp_module.empty((nlev, ncells), dtype=cp_module.float32)
-    ts = cp_module.empty_like(rs)
+    _scratch = getattr(context, "_rs_ts_scratch", None)
+    if _scratch is None or _scratch[0].shape != (nlev, ncells):
+        _scratch = (
+            cp_module.empty((nlev, ncells), dtype=cp_module.float32),
+            cp_module.empty((nlev, ncells), dtype=cp_module.float32),
+        )
+        try:
+            setattr(context, "_rs_ts_scratch", _scratch)
+        except Exception:
+            pass
+    rs, ts = _scratch
     rs_ts_arguments = (
         np.int32(nlev), np.int32(ncells), np.int32(nedges),
         np.int32(max_edges), np.float32(dts), counts, edges_on_cell,
@@ -989,6 +1506,37 @@ def advance_acoustic_step_cuda_v841(
                    (*rs_ts_arguments, rs_element, ts_element))
         cuda_edge_hoist.compare("acoustic_rs_ts_elem_v841 rs", rs, rs_element, cp_module)
         cuda_edge_hoist.compare("acoustic_rs_ts_elem_v841 ts", ts, ts_element, cp_module)
+    if fused_column_solve_enabled(nlev):
+        _launch_1d(
+            _kernel("acoustic_column_solve_fused_v841", kernel_cache, (("nlev", nlev), ("ncells", ncells))),
+            ncells,
+            (
+                np.int32(nlev), np.int32(ncells), np.float32(dts),
+                zz, rho_zz, fzm, fzp, rdzw, dss, w, rw, rw_save, tend_rw, rs, ts,
+                coefficients.cofwr, coefficients.cofwz, coefficients.coftz,
+                coefficients.cofwt, coefficients.cofrz, coefficients.a_tri,
+                coefficients.alpha_tri, coefficients.gamma_tri,
+                context.etp, context.etm, context.ewp, context.ewm,
+                out.rw_p, out.rho_pp, out.rtheta_pp, out.ww_avg,
+            ),
+        )
+        if check:
+            _launch_1d(
+                _kernel("acoustic_column_solve_v841", kernel_cache),
+                ncells,
+                (
+                    np.int32(nlev), np.int32(ncells), np.float32(dts),
+                    zz, rho_zz, fzm, fzp, rdzw, dss, w, rw, rw_save, tend_rw, rs, ts,
+                    coefficients.cofwr, coefficients.cofwz, coefficients.coftz,
+                    coefficients.cofwt, coefficients.cofrz, coefficients.a_tri,
+                    coefficients.alpha_tri, coefficients.gamma_tri,
+                    context.etp, context.etm, context.ewp, context.ewm,
+                    entry["rw_p"], entry["rho_pp"], entry["rtheta_pp"], entry["ww_avg"],
+                ),
+            )
+            for name in ("rw_p", "rho_pp", "rtheta_pp", "ww_avg"):
+                cuda_edge_hoist.compare(f"acoustic_column_elem_v841 {name}", getattr(out, name), entry[name], cp_module)
+        return out
     _launch_1d(
         _kernel("acoustic_column_pre_v841", kernel_cache),
         (nlev - 1) * ncells,

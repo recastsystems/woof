@@ -1,0 +1,21 @@
+{
+  "upstream": "https://github.com/ufs-community/ccpp-physics",
+  "commit": "8b1a00854f8355ce8860c5081c7e1e3bd5370834",
+  "branch": "develop (20 Nov 2026)",
+  "pinned_by": "ufsatm 88bf5f91 (develop; suite_FV3_GFS_v17_p8_ugwpv1_tempo.xml), the GFS v17 total-port harness pin",
+  "license": "Apache-2.0",
+  "kind_phys": 8,
+  "default_real": 8,
+  "source_sha256": {
+    "LICENSE": "9b5dc915a61e4dd5d5723c989c22a6c6be37cb8d94f1c6b1919693730f2f9d5c",
+    "physics/hooks/physcons.F90": "eecb5c021dcdda942eb02aea1982d18e981c97ce3a267e2f58f9c622dfee7b62",
+    "physics/tools/funcphys.f90": "d9f9a3dcb84eb94862b49a349c73521a6e57ce6a7e0a165e94f2fd0ba8fd0283",
+    "physics/tools/canopy_utils_mod.f": "84eea7511d01552556586dd0e0a5a3d90cff49ca350846cdb2712b293cca2cbe",
+    "physics/PBL/tridi.f": "08d30c20924b3775008a3197e9903ff95bb3db2de080ff28107219576cade909",
+    "physics/PBL/mfpbltq.f": "02f2dd3b266a0783bb1b6c02d5c68c88b976fc7e8b6f8f1b3db8ff2f0b97501e",
+    "physics/PBL/SATMEDMF/mfscuq.f": "cda36ee1e4a37ca6a518df48661cdf7f1f878e16a5a9c19c3fcc4ce86196f981",
+    "physics/PBL/SATMEDMF/mfscuq_mlm.f": "ce51cb9e619b01abe3f5beb0679dfb70593b024a20fe004f4815a91fb09068e2",
+    "physics/PBL/SATMEDMF/satmedmfvdifq.F": "5063bb69b071b24ce22e8a92cd479964e6f3a1d2e1c7ede1ebccc9a9d1a15b06",
+    "physics/PBL/SATMEDMF/satmedmfvdifq.meta": "dd3a78e93039b0f19bbaefdb0dc203883ffd0c3f5dba7038ea7547a75cd0fa11"
+  }
+}

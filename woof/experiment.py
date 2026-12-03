@@ -4650,9 +4650,7 @@ def build_experiment(raw: dict, source: str) -> ExperimentConfig:
                 why="Registry.EM_COMMON:312 declares tke with no i and no "
                     "f flag; woof/core/nest_fields.py carries no tke "
                     "row. The measured nested km_opt=2 tree had a "
-                    "km_opt=4 parent "
-                    "(docs/internal/receipts/les/"
-                    "nested-les-km2-2026-08-02.md).")
+                    "km_opt=4 parent (measured 2026-08-02).")
 
     # SASE on a domain tree, uniform or per domain.  Each SASE domain runs
     # its own closure on its own state: the prognostic subgrid energy
@@ -5315,9 +5313,8 @@ def _refuse_inflow_seeding_under_a_pbl_off_parent(
             "eddies already ARE this child's inflow turbulence -- "
             "seeding here would double-count them.  The seeding belongs "
             "on the FIRST domain whose parent parameterizes turbulence "
-            "(bl_pbl_physics != 0), which is where G4 rules it ON "
-            "(docs/internal/specs/"
-            "P6-LES-DECISIONS-RATIFIED-2026-08-05.md).  Refused at the "
+            "(bl_pbl_physics != 0), which is where decision G4 of the "
+            "2026-08-05 LES decisions turns it ON.  Refused at the "
             "config load rather than at the first nest bind because the "
             "same pairing used to be admitted, prepared and placed on "
             "the card, and then killed the run twelve seconds in at "
@@ -5762,6 +5759,28 @@ def _public_config_value(value):
                 run_document.pop("tempo_hailhyperaware", None)
             if run_document.get("tempo_hailhyperaware", True) is True:
                 run_document.pop("tempo_hailhyperaware", None)
+            if run_document.get("tempo_rain_snow_limiter", "auto") == "auto":
+                run_document.pop("tempo_rain_snow_limiter", None)
+            for _key in ("satmedmf_precision", "gfs_sas_precision", "gfs_photochem_precision"):
+                if run_document.get(_key, "double") == "double":
+                    run_document.pop(_key, None)
+            for _key in ("oz_phys_2015", "h2o_phys"):
+                if run_document.get(_key, False) is False:
+                    run_document.pop(_key, None)
+            if run_document.get("satmedmf_options", "hr4") == "hr4":
+                run_document.pop("satmedmf_options", None)
+            if run_document.get("tempo_precision", "auto") == "auto":
+                run_document.pop("tempo_precision", None)
+            if run_document.get("physics_order", "wrf") == "wrf":
+                run_document.pop("physics_order", None)
+            if not run_document.get("tempo_inner_seconds", 0.0):
+                run_document.pop("tempo_inner_seconds", None)
+            if run_document.get("tempo_sedi_semi", -1) == -1:
+                run_document.pop("tempo_sedi_semi", None)
+            if not run_document.get("tempo_decfl", 0):
+                run_document.pop("tempo_decfl", None)
+            if not run_document.get("tempo_profile", ""):
+                run_document.pop("tempo_profile", None)
             if run_document.get("sf_surface_physics", 0) != 4:
                 run_document.pop("noahmp_snow_age", None)
             # WRF 4.8.0 assembly and the MYNN v6.1 option, by the checkpoint

@@ -1397,6 +1397,12 @@ def aerosol_profile_fill(state: DomainState) -> dict:
     named schemes).  Fills only an all-zero field, exactly as above.  It
     sits after the per-step adapter's code on purpose: it is domain
     construction, never a per-step call."""
+    if getattr(state, "nwfa", None) is None or getattr(state, "nifa", None) is None:
+        # tempo_profile gfs_v17 (woof.core.tempo_profile): GFS v17 runs TEMPO without aerosol (ltaerosol false), so
+        # the state carries no nwfa/nifa and there is no CCN/IN profile to seed (the first 60 km gfs_v17 run stopped
+        # reading state.nwfa).  Kept here, not in microphysics.py, whose bytes the regional adjoint's generated
+        # Thompson derivatives pin (tests/test_ad_regional_generated.py).
+        return {"aerosol_profile": "none: the state carries no nwfa/nifa (not aerosol-aware)"}
     from woof.core.thompson_aerosol_state import (
         aerosol_profile_needs_fill,
         launch_aerosol_init_profile,

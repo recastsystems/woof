@@ -173,6 +173,7 @@ DUAL_TIER_ALLOWED: dict[str, str] = {
         "tier 1 takes refusal output policy; tier 3 takes pinned CUDA "
         "word transport and endpoint envelope refusals",
     "tests/test_upper_damping_v841.py": "CPU tier holds Rust/native bits and real configuration doors; card tier holds CUDA/native upper damping bits",
+    "tests/test_eddy_sponge.py": "CPU tier holds the eddy sponge arithmetic on a numpy stand-in and its refusals; card tier compares the CuPy arithmetic with it",
     "tests/test_fct_v841.py": "CPU tier replays real native nonzero transport; device tier holds bitwise replay, production dispatch and regional pool masks",
     "tests/test_rk2_v841.py": "CPU tier holds native schedule bits and coefficient reuse; device tier holds scalar density bits and repeated device steps",
     "tests/test_ntiedtke_column_row.py": "CPU tier holds the New Tiedtke row's constructor admission and engine source pin; device tier runs the row's seam on synthetic columns",
@@ -212,8 +213,20 @@ DUAL_TIER_ALLOWED: dict[str, str] = {
         "tier 1 takes the moving kernel module inventory; tier 3 compiles and launches the modules on the device",
     "tests/test_moving_rates_batch.py":
         "tier 1 takes the batched rate plans on the host; tier 3 takes the batched device rates against them",
+    "tests/test_l127_high_top_holds.py":
+        "tier 1 takes the L127 spec digest and the top-level reading on synthetic frames; tier 3 runs the 120 km "
+        "L127 tempo_edmf globe for 12 h on the card",
+    "tests/test_ad_compiled_reverse.py":
+        "tier 1 takes the compiled reverse's refusals, sizes, modes and doors; tier 3 takes its members that import "
+        "CuPy (parameter evaluator sources, the engine's no-op kernels) and its card member",
     "tests/test_moving_upload_cache.py":
         "tier 1 takes the upload cache's host bookkeeping; tier 3 takes the exact incremental device uploads",
+    "tests/test_livetape_gfsv17_tempo.py":
+        "tier 1 takes the gfs_v17 SA-TKE-EDMF twin's generation, option and refusal pins; tier 3 takes its "
+        "interface TKE transpose pair on the device",
+    "tests/test_arwen_ngw.py":
+        "tier 1 takes the non-orographic drag's switch, refusals, hook places and admission term; tier 3 takes its "
+        "tendencies word for word against the native UGWP oracle on the device",
 }
 
 

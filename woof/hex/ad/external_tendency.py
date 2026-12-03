@@ -53,18 +53,38 @@ KIND = "external_tendency_f32"
 MODULE_KEY = "hexcore.ad.external_tendency"
 ENV_TABLE = "WOOF_HEX_EXTERNAL_TENDENCY"
 ENV_RECEIPT = "WOOF_HEX_EXTERNAL_TENDENCY_RECEIPT"
-FIELDS = ("theta", "qv", "u", "v")
+CORE_FIELDS = ("theta", "qv", "u", "v")
+TRACER_FIELDS = ("qc", "qr", "qi", "qs", "qg", "ni", "nr", "sgs_tke", "o3mr")
+FIELDS = CORE_FIELDS + TRACER_FIELDS
 RATE_OF = {"theta": "rthblten", "qv": "rqvblten", "u": "rublten", "v": "rvblten"}
+TRACER_RATE_OF = {
+    "qc": "rqcblten", "qr": "rqrcuten", "qi": "rqiblten", "qs": "rqsblten",
+    "qg": "rqgblten", "ni": "rniblten", "nr": "rnrblten",
+    "sgs_tke": "rtkeblten", "o3mr": "ro3mrblten",
+}
+ALL_RATE_OF = {**RATE_OF, **TRACER_RATE_OF}
 
-#: A zero word of ext leaves tend untouched, so a zero tendency keeps a -0 tendency word: bit for bit the run without
-#: the slot (woof.hex.iau_forcing's hex_iau_axpy does the same). The derivative is the identity add either way.
+#: t - (0 - x) is t + x for every x that is not zero (0 - x is -x exactly, and a - (-b) is the same rounding as a + b),
+#: and for x = +0 or -0 it is t - (+0), which is t to the bit (a -0 tendency word included; NaN and subnormal words
+#: below): a zero ext word leaves tend's value untouched, so a zero table is the run without the slot
+#: (woof.hex.iau_forcing's hex_iau_axpy keeps the same values).  The form has no branch on ext, so the derivative rule
+#: the generator makes from this text
+#: (tools/ad/gen_external_tendency_rule.py) is the identity add at every word, zero words of ext included.  The
+#: earlier form, ``if (x != 0.0f) tend[i] = tend[i] + x``, left a word it skipped unread; a rule made from it carries
+#: no tangent of ext through a zero word and passes no gradient to tend there, while a physics tendency is exactly
+#: zero over much of the globe.  As the kernel cache builds it (CuPy's RawModule adds -ftz=true, so subnormals are
+#: flushed to the zero of their sign), the two forms' words differ only where the earlier form skipped the add (ext
+#: zero or subnormal) over a tend word that is a NaN (now the card's canonical NaN) or subnormal (now the zero of its
+#: sign, the value every flushing operation reads it as); tests/test_ad_external_tendency_rule.py reads every binary32
+#: class.  The gfs_v17 window adds into zeroed tendencies, where the words are the same.
 SOURCE = r'''
 extern "C" __global__ void external_tendency_f32(const int n, const float *ext, float *tend)
 {
     const int i = blockDim.x * blockIdx.x + threadIdx.x;
     if (i >= n) return;
     const float x = ext[i];
-    if (x != 0.0f) tend[i] = tend[i] + x;
+    const float t = tend[i];
+    tend[i] = t - (0.0f - x);
 }
 '''
 THREADS = 128
@@ -96,7 +116,7 @@ class _Installed:
 _INSTALLED: _Installed | None = None
 
 
-def install(callback: Callback, *, fields: tuple[str, ...] = FIELDS, save: str | None = None) -> None:
+def install(callback: Callback, *, fields: tuple[str, ...] = CORE_FIELDS, save: str | None = None) -> None:
     """Install CALLBACK for the forecasts this process builds from now on (see the module text)."""
     global _INSTALLED
     bad = [f for f in fields if f not in FIELDS]
@@ -401,7 +421,7 @@ def substitute_rates(slot: Slot | None, rates: dict[str, Any], cp: Any, *, dt: f
         return rates
     out = dict(rates)
     targets = {}
-    for name in FIELDS:
+    for name in CORE_FIELDS:
         rate = rates.get(RATE_OF[name])
         if rate is None:
             raise ValueError(f"the external tendency slot joins {RATE_OF[name]}, which this physics route does not "
@@ -410,5 +430,96 @@ def substitute_rates(slot: Slot | None, rates: dict[str, Any], cp: Any, *, dt: f
             raise ValueError(f"{RATE_OF[name]} is {tuple(rate.shape)}, the slot {slot.shape}: this route's rate "
                              "arrays are not the solve-cell width the slot is defined on")
         out[RATE_OF[name]] = targets[name] = rate.copy()
+    for name in slot.fields:
+        if name in CORE_FIELDS:
+            continue
+        rname = TRACER_RATE_OF.get(name)
+        if rname and rname in rates:
+            rate = rates[rname]
+            if tuple(rate.shape) != slot.shape:
+                raise ValueError(f"{rname} is {tuple(rate.shape)}, the slot {slot.shape}: tracer rate width mismatch")
+            out[rname] = targets[name] = rate.copy()
     slot.add(targets, dt=dt, time_seconds=time_seconds)
     return out
+
+
+def raw_physics_for(
+    owner: Any,
+    *,
+    cp: Any,
+    cache: Any,
+    shape: tuple[int, int],
+    scalar_names: tuple[str, ...] | list[str],
+    time_seconds: float,
+    dt: float | None = None,
+    provider: Any = None,
+    qv_index: int | None = None,
+) -> Any:
+    """Column-route entry: replay all gfs_v17 tendencies (theta, u, v + every carried tracer) through
+    ``external_tendency_f32`` (window rule ``R::Axpy { c: 1 }``) into a :class:`CudaRawColumnPhysicsV841`.
+
+    When no external tendency table or callback is installed, returns ``None`` so ordinary column-route
+    forecasts execute unchanged.  When active, launches ONLY ``external_tendency_f32`` (replacing all
+    uncovered physics kernels), enabling exact dynamics recording and coupled TL/AD replay."""
+    slot = getattr(owner, "_external_tendency_slot", _UNSET)
+    if slot is _UNSET:
+        slot = slot_for(cp=cp, cache=cache, shape=shape, provider=provider, dt=dt, qv_index=qv_index)
+        owner._external_tendency_slot = slot
+    if slot is None:
+        return None
+    from ..cuda_physics_v841 import CudaPhaseOneExecutionProvenanceV841, CudaRawColumnPhysicsV841
+    du = cp.zeros(shape, dtype=cp.float32)
+    dv = cp.zeros(shape, dtype=cp.float32)
+    dtheta = cp.zeros(shape, dtype=cp.float32)
+    dscalars = {name: cp.zeros(shape, dtype=cp.float32) for name in scalar_names if name in FIELDS}
+    targets: dict[str, Any] = {"u": du, "v": dv, "theta": dtheta, **dscalars}
+    slot.add(targets, dt=dt, time_seconds=time_seconds)
+    _ensure_gfs_v17_species_row(tuple(scalar_names))
+    return CudaRawColumnPhysicsV841(
+        du=du,
+        dv=dv,
+        dtheta=dtheta,
+        dscalars=dscalars,
+        time_seconds=float(time_seconds),
+        execution_provenance=CudaPhaseOneExecutionProvenanceV841.arwen_gwd_off(aggregate_executed=True),
+        scalar_names=tuple(scalar_names),
+    )
+
+
+def table_from_gfs_tendencies(steps_tendencies: list[Mapping[str, Any]]) -> dict[str, np.ndarray]:
+    """Pack per-step ``gfs_state.tendencies`` dicts (keys ``dtheta, du, dv, dqv, dqc, ...``) into an
+    external-tendency table dict (keys ``theta, u, v, qv, qc, ...``, float32 ``(nsteps, nz, ncol)``)."""
+    if not steps_tendencies:
+        raise ValueError("steps_tendencies is empty")
+    out: dict[str, list[np.ndarray]] = {}
+    for step_dict in steps_tendencies:
+        for field in FIELDS:
+            src_key = "d" + field if ("d" + field) in step_dict else field
+            if src_key in step_dict and step_dict[src_key] is not None:
+                arr = step_dict[src_key]
+                host = arr.get() if hasattr(arr, "get") else np.asarray(arr)
+                out.setdefault(field, []).append(np.ascontiguousarray(host, dtype=np.float32))
+    return {k: np.stack(v, axis=0).astype(np.float32, copy=False) for k, v in out.items()}
+
+
+def _ensure_gfs_v17_species_row(scalar_names: tuple[str, ...]) -> str:
+    from dataclasses import replace
+    from .. import species_row as SR
+    if scalar_names in SR._EXTENDED_ROWS:
+        return SR._EXTENDED_ROWS[scalar_names].scheme_name
+    base = SR.species_row_for_names(scalar_names)
+    if base.names() == scalar_names:
+        return base.scheme_name
+    extras = []
+    for nm in scalar_names[len(base.names()):]:
+        extras.append(SR.SpeciesDeclaration(
+            name=nm, species_class="energy" if nm == "sgs_tke" else "aerosol_mass",
+            transported=True, history_name=nm,
+            description=f"GFS v17 prognostic tracer {nm}",
+            declared_extra=True,
+        ))
+    alias = f"{base.scheme_name}+{'+'.join(scalar_names[len(base.names()):])}"
+    ext_row = replace(base.with_extras(species=tuple(extras)), scheme_name=alias)
+    SR._EXTENDED_ROWS[scalar_names] = ext_row
+    SR._EXTENDED_SCHEMES[alias] = ext_row
+    return alias

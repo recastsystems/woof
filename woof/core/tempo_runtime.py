@@ -24,6 +24,8 @@ The float32 model adapter is :mod:`woof.core.tempo` (mp_physics=900).
 from __future__ import annotations
 
 from dataclasses import dataclass
+import math
+import os
 from pathlib import Path
 import re
 
@@ -82,6 +84,63 @@ CTX_DTYPE = np.dtype([
 #: v3.2.5 TempoCtx (kernels/tempo325/tempo_common.cuh): two flags appended.
 CTX_DTYPE_325 = np.dtype(CTX_DTYPE.descr + [("hailhyperaware_flag", "<i4"),
                                             ("diagnostic_aerosols_flag", "<i4")])
+#: woof's closed collection limiters (both generations): the last member of
+#: TempoCtx, 1 for "closed", 2 for "closed-reclosure", 0 for "upstream" (see
+#: RAIN_SNOW_LIMITERS).
+#: The explicit pad keeps the struct a whole number of doubles, as the C
+#: compiler lays it out, so the size check below compares like with like.
+_CLOSED = [("rain_snow_closed_flag", "<i4"), ("semi_sedi_decfl", "<i4")]
+CTX_DTYPE = np.dtype(CTX_DTYPE.descr + _CLOSED)
+CTX_DTYPE_325 = np.dtype(CTX_DTYPE_325.descr + _CLOSED)
+
+#: TEMPO's depletion limiters, per call (RunConfig ``tempo_rain_snow_limiter``).
+#:
+#: * ``"closed"`` (the default in fast numerics): a limiter that scales one
+#:   part of a collection scales every part of it, so the collection moves
+#:   water between species without creating any.  Upstream TEMPO (v3.0.3
+#:   and v3.2.5 alike, check_over_depletion) scales only the part that drains
+#:   the limited species: below freezing the rain limiter shrinks prr_rcs but
+#:   leaves the snow and graupel parts of the same rain-snow collection whole,
+#:   and the ice and rain limiters each shrink one addend of the graupel
+#:   gained from rain-ice collection.  Breakage it ends: a T127 tempo_edmf
+#:   call created 36.8 kg m-2 of water in one column (woof global 0.5.0
+#:   gates, 26 Nov 2026), and the run drained a land column for days.
+#: * ``"closed-reclosure"`` (experimental, opt-in): "closed" plus one more
+#:   pass after the re-closures: when shrinking a paired source (graupel
+#:   shedding to rain, say) leaves a species' losses above what it holds, its
+#:   losses are scaled together with their partners.  On synthetic hail-aware
+#:   columns at dt 300 s it cuts the water a call creates from 0.040 to
+#:   0.0019 kg m-2; on the real cases measured (NY 3 km 12 h, T127 tempo_edmf
+#:   120 h) it removes no creation and alters 0.1 % and 1.4 % of column-calls
+#:   that already close, by up to 0.06 and 0.10 mm of precipitation a call, so
+#:   it is not the default.
+#: * ``"upstream"``: TEMPO as written, for exact-match work against native
+#:   TEMPO.  Strict numerics (the exact-match proof mode) selects it unless the
+#:   run names a limiter.
+RAIN_SNOW_LIMITERS = ("closed", "closed-reclosure", "upstream")
+_CLOSED_FLAG = {"upstream": 0, "closed": 1, "closed-reclosure": 2}
+
+
+def rain_snow_limiter(requested=None, host_constants: str = "tempo") -> str:
+    """The limiter a call runs: the one named, else "upstream" in strict numerics, else "closed".
+
+    GFS v17's TEMPO (a runtime with ``host_constants = "gfs"``, i.e. RunConfig ``tempo_profile =
+    "gfs_v17"``) takes "upstream" in every numerics mode unless the run names a limiter: that is the
+    TEMPO NOAA's GFS v17 runs (ccpp-physics mp_tempo), so fast numerics is judged against the same
+    Fortran as strict.  Breakage this removes (2,048 real 60 km columns against NOAA's Fortran,
+    one 360 s call): the closed limiter books the lowest level's whole sedimentation flux to the ground
+    where upstream books none below ``low_limit_mass_for_precip``, so about 1e-13 m of snow fell on ~700
+    of 2,048 dry columns and the frozen fraction read 0.99 for 0 (precipitation type flipped on 562
+    columns), and it moved surface rain against the Fortran.  Every other runtime is unchanged."""
+    if requested is None or requested == "auto":
+        from woof import numerics
+        if host_constants == "gfs":
+            return "upstream"
+        return "upstream" if numerics.mode() == "strict" else "closed"
+    if requested not in RAIN_SNOW_LIMITERS:
+        raise ValueError(f"tempo_rain_snow_limiter must be one of {list(RAIN_SNOW_LIMITERS)} "
+                         f"or \"auto\", got {requested!r}")
+    return requested
 
 
 def ctx_dtype(version: str = TEMPO_DEFAULT_VERSION, fast_float: bool = False) -> np.dtype:
@@ -103,6 +162,23 @@ def fast_float_selected(version: str) -> bool:
     from woof import numerics
     return (version == "v3.2.5" and numerics.mode() != "strict"
             and os.environ.get("WOOF_TEMPO_FAST_FLOAT", "1").strip() != "0")
+
+def gfs_fast_selected(host_constants: str) -> bool:
+    """Whether a binary32 call that meets the fused kernel's configuration (woof.core.tempo_gfs_fast: TEMPO
+    v3.2.5, not aerosol- or hail-aware, semi_sedi 1, float32 theta interface with direct outputs) takes it.
+
+    ``WOOF_TEMPO_GFS_FAST`` unset or empty: yes for GFS v17's TEMPO (``host_constants = "gfs"``, RunConfig
+    ``tempo_profile = "gfs_v17"``), no for every other runtime.  ``0`` keeps the unfused binary32 column
+    (tempo_columns / tempo_columns_perm) for GFS v17 too; any other value takes the fused kernel for every
+    runtime that meets its configuration.  Against NOAA's Fortran on the 2,048 real 60 km columns (s1x, s2x,
+    s2r) the fused kernel equals the unfused column in every species and is closer in the
+    frozen fraction, at 14.5 ms a 163,842 x 55 call."""
+    import os
+    raw = os.environ.get("WOOF_TEMPO_GFS_FAST", "").strip()
+    if not raw:
+        return host_constants == "gfs"
+    return raw != "0"
+
 
 _KERNEL = r"""
 #include "tempo_column.cuh"
@@ -144,13 +220,15 @@ __device__ void unpack_impl(T* const* fields, const int* which, int nwhich, int 
                  w.graupel_liquid_equiv_precip, w.frz_rain_precip, w.frozen_fraction,
                  w.max_hail_diameter[1], mh};
   for (int m = 0; m < 8; ++m) sfc[(long long)m * ncol_total + g] = s[m];
-  for (int k = 1; k <= nz; ++k) {
-    long long o = (long long)(k - 1) * ncol_total + g;
+  if (coldiag != nullptr) {
     long long plane = (long long)nz * ncol_total;
-    coldiag[o] = w.refl10cm[k];
-    coldiag[plane + o] = w.re_cloud[k];
-    coldiag[2 * plane + o] = w.re_ice[k];
-    coldiag[3 * plane + o] = w.re_snow[k];
+    for (int k = 1; k <= nz; ++k) {
+      long long o = (long long)(k - 1) * ncol_total + g;
+      coldiag[o] = w.refl10cm[k];
+      coldiag[plane + o] = w.re_cloud[k];
+      coldiag[2 * plane + o] = w.re_ice[k];
+      coldiag[3 * plane + o] = w.re_snow[k];
+    }
   }
 }
 extern "C" __global__ void tempo_pack_f32(const float* const* f, int nz, int nt, int c0, int n, ColState* S) { pack_impl<float>(f, nz, nt, c0, n, S); }
@@ -191,6 +269,33 @@ extern "C" __global__ void tempo_unpack_adapter(float* const* f, const int* wh, 
   }
   unpack_impl<float>(f, wh, nw, nz, nt, c0, n, S, W, sfc, cd);
 }
+extern "C" __global__ void tempo_unpack_adapter_direct(float* const* f, const int* wh, int nw,
+        const float* pii, const float* emission, double dt,
+        int nz, int nt, int c0, int n, ColState* S, const TempoWork* W,
+        double* sfc, float* refl_out, float* effc_out, float* effi_out, float* effs_out) {
+  int c = blockIdx.x * blockDim.x + threadIdx.x;
+  if (c >= n) return;
+  // tempo_aerosol_surface_emissions after tempo_run, before float32 storage.
+  if (emission) S[c].f[13][1] = __dadd_rn(S[c].f[13][1],
+                          __dmul_rn((double)emission[c0+c], dt));
+  for (int k = 1; k <= nz; ++k) {
+    long long o = (long long)(k - 1) * nt + c0 + c;
+    S[c].f[0][k] /= (double)pii[o];
+    S[c].f[16][k] *= 1.0e-3;
+  }
+  unpack_impl<float>(f, wh, nw, nz, nt, c0, n, S, W, sfc, nullptr);
+  if (refl_out || effc_out || effi_out || effs_out) {
+    const TempoWork& w = W[c];
+    long long g = (long long)c0 + c;
+    for (int k = 1; k <= nz; ++k) {
+      long long o = (long long)(k - 1) * nt + g;
+      if (refl_out) refl_out[o] = (float)w.refl10cm[k];
+      if (effc_out) effc_out[o] = (float)(w.re_cloud[k] * 1.0e6);
+      if (effi_out) effi_out[o] = (float)(w.re_ice[k] * 1.0e6);
+      if (effs_out) effs_out[o] = (float)(w.re_snow[k] * 1.0e6);
+    }
+  }
+}
 extern "C" __global__ void tempo_adapter_exner(const float* p, float* pii, int n,
                                                float p0, float rcp) {
   int i = blockIdx.x * blockDim.x + threadIdx.x;
@@ -208,9 +313,13 @@ extern "C" __global__ void tempo_columns(const double* blob, TempoCtx C, int nco
   if (first_global_col + i != 0) c.first_call_main = 0;  // Fortran SAVE flag: first column only
 #endif
   ColState& s = S[i];
-  tempo_main_column(P, c, nz, W[i], s.f[4], s.f[5], s.f[7], s.f[6], s.f[8], s.f[9], s.f[16],
-                    s.f[10], s.f[11], s.f[12], s.f[15], s.f[13], s.f[14], s.f[0], s.f[1],
-                    s.f[2], s.f[3]);
+  tempo_main_column(P, c, nz, W[i], s.f[4], s.f[5], s.f[7], s.f[6], s.f[8], s.f[9],
+                    c.hailaware_flag ? s.f[16] : nullptr, s.f[10], s.f[11],
+                    c.aerosolaware_flag ? s.f[12] : nullptr,
+                    c.hailaware_flag ? s.f[15] : nullptr,
+                    c.aerosolaware_flag ? s.f[13] : nullptr,
+                    c.aerosolaware_flag ? s.f[14] : nullptr,
+                    s.f[0], s.f[1], s.f[2], s.f[3]);
   if (qc_bl && fraction_bl)
     tempo_subgrid_cloud_radii(P, c, nz, W[i], s.f[5], s.f[6], s.f[7], s.f[8],
                              s.f[12], s.f[2], qc_bl, fraction_bl, nt, first_global_col+i);
@@ -245,9 +354,12 @@ extern "C" __global__ void tempo_initial_refl(const double* blob, TempoCtx C,
         nullptr, nullptr, &W.smo2[k], nullptr, nullptr, nullptr, &W.smoz[k]);
     }
   }
-  if (sq > PS(r1) && sn < PS(eps) && sb < PS(eps))
+  // Without hail awareness (tempo_profile gfs_v17) TEMPO carries no graupel number or volume: the
+  // check forms them from the mass, as tempo_main does when the host passes neither.
+  if (C.hailaware_flag && sq > PS(r1) && sn < PS(eps) && sb < PS(eps))
     graupel_init(P, nz, W.rho, s.f[9], s.f[15], s.f[16]);
-  graupel_check_and_update(P, C, nz, W.rho, W.l_qg, s.f[9], s.f[15], s.f[16],
+  graupel_check_and_update(P, C, nz, W.rho, W.l_qg, s.f[9], C.hailaware_flag ? s.f[15] : nullptr,
+    C.hailaware_flag ? s.f[16] : nullptr,
     W.rg, W.ng, W.rb, W.idx_bg, W.qgten, W.ngten, W.qbten, W.ilamg, W.mvd_g);
 #if TEMPO_GEN >= 325
   // The initial state carries no split hail: graupel holds it all.
@@ -262,6 +374,52 @@ extern "C" __global__ void tempo_initial_refl(const double* blob, TempoCtx C,
 #endif
   for (int k = 1; k <= nz; ++k)
     out[(long long)(k-1)*nt+c0+i] = (float)W.refl10cm[k];
+}
+// GFS v17's TEMPO radii for radiation (tempo_profile "gfs_v17"): the sequence ccpp-physics
+// GFS_rrtmg_pre.F90 runs for imp_physics_tempo (8b1a00854f, :793-819 and :984-1003): droplet number
+// from TEMPO get_constant_cloud_number on the land mask (land: nt_c_l, else nt_c_o), handed to
+// cloud_check_and_update as nc1d; ice and snow check_and_update; all with dt = 1; TEMPO
+// effective_radius; then Thompson's bounds (module_mp_thompson.F90:230-235) times 1e6 and the top
+// layer at the minimum.  Inputs are the packed state (temperature, pressure, qv, qc, qi, qs, ni);
+// nothing of the state is written.  out64 (3 planes, metres x 1e6, float64) or the float32 triple.
+extern "C" __global__ void tempo_gfs_radii(const double* blob, TempoCtx C, int n, int nz, int c0,
+    int nt, ColState* S, TempoWork* work, const float* land, double* out64,
+    float* effc, float* effi, float* effs) {
+  int i = blockIdx.x * blockDim.x + threadIdx.x;
+  if (i >= n) return;
+  TempoParams P{reinterpret_cast<const TempoBlob*>(blob)};
+  ColState& s = S[i];
+  TempoWork& W = work[i];
+  const long long g = (long long)c0 + i;
+  const double ncon = (land[g] == 1.0f) ? PS(nt_c_l) : PS(nt_c_o);
+  double* qc = s.f[5]; double* qi = s.f[7]; double* qs = s.f[8]; double* ni = s.f[10];
+  double* nc1d = s.f[12];
+  for (int k = 1; k <= nz; ++k) {
+    W.temp[k] = s.f[0][k];
+    const double qv = s.f[4][k];
+    W.rho[k] = PS(roverrv) * s.f[1][k] / (PS(rdry) * W.temp[k] * (qv + PS(roverrv)));
+    nc1d[k] = ncon;
+    W.qcten[k] = 0.0; W.ncten[k] = 0.0; W.qiten[k] = 0.0; W.niten[k] = 0.0; W.qsten[k] = 0.0;
+  }
+  cloud_check_and_update(P, C, nz, W.rho, W.l_qc, qc, nc1d, nullptr, W.rc, W.nc, W.qcten,
+                         W.ncten, W.ilamc, W.mvd_c);
+  ice_check_and_update(P, C, nz, W.rho, W.l_qi, qi, ni, W.ri, W.ni, W.qiten, W.niten, W.ilami);
+  snow_check_and_update(P, C, nz, W.rho, W.l_qs, qs, W.rs, W.qsten);
+  effective_radius(P, C, nz, W.temp, W.l_qc, W.nc, W.ilamc, W.l_qi, W.ilami, W.l_qs, W.rs,
+                   W.re_cloud, W.re_ice, W.re_snow);
+  for (int k = 1; k <= nz; ++k) {
+    double rc_ = tmax(2.50e-6, tmin(W.re_cloud[k], 50.0e-6)) * 1.e6;
+    double ri_ = tmax(2.50e-6, tmin(W.re_ice[k], 125.0e-6)) * 1.e6;
+    double rs_ = tmax(5.00e-6, tmin(W.re_snow[k], 999.0e-6)) * 1.e6;
+    if (k == nz) { rc_ = 2.50e-6 * 1.e6; ri_ = 2.50e-6 * 1.e6; rs_ = 5.00e-6 * 1.e6; }
+    const long long o = (long long)(k - 1) * nt + g;
+    if (out64 != nullptr) {
+      const long long plane = (long long)nz * nt;
+      out64[o] = rc_; out64[plane + o] = ri_; out64[2 * plane + o] = rs_;
+    } else {
+      effc[o] = (float)rc_; effi[o] = (float)ri_; effs[o] = (float)rs_;
+    }
+  }
 }
 extern "C" __global__ void tempo_sizes(long long* out) {
   out[0] = sizeof(TempoWork); out[1] = sizeof(ColState); out[2] = sizeof(TempoCtx);
@@ -326,7 +484,8 @@ def load_blob(path: str | Path, layout: list[tuple[str, int]]) -> np.ndarray:
 def build_blob(table_dir: str | Path, *, hailaware: bool = True,
                refl10cm_from_melting: bool = False,
                max_hail_diameter: bool = True,
-               version: str = TEMPO_DEFAULT_VERSION) -> np.ndarray:
+               version: str = TEMPO_DEFAULT_VERSION,
+               host_constants: str = "tempo") -> np.ndarray:
     """TEMPO's tempo_init state from the Rust port (woof.core.tempo_rust),
     in TEMPO_FIELDS order; bitwise TEMPO's own Fortran init
     (tests/test_tempo_rust_init.py).
@@ -338,6 +497,9 @@ def build_blob(table_dir: str | Path, *, hailaware: bool = True,
     """
     from woof.core import tempo_rust
 
+    if host_constants not in HOST_CONSTANT_SETS:
+        raise ValueError(f"TEMPO host_constants must be one of {list(HOST_CONSTANT_SETS)}, got "
+                         f"{host_constants!r}; another name would run constants nobody selected")
     blob = tempo_rust.build_blob(table_dir, hailaware=hailaware,
                                  refl10cm_from_melting=refl10cm_from_melting,
                                  max_hail_diameter=max_hail_diameter)
@@ -346,6 +508,8 @@ def build_blob(table_dir: str | Path, *, hailaware: bool = True,
         raise RuntimeError("rw-tempo blob layout differs from tempo_common.cuh; rebuild rw-tempo")
     if version == "v3.2.5":
         blob = with_v325_parameters(blob, layout)
+    if host_constants == "gfs":
+        blob = with_gfs_host_constants(blob, layout)
     return blob
 
 
@@ -360,12 +524,107 @@ def with_v325_parameters(blob: np.ndarray, layout) -> np.ndarray:
     return out
 
 
+#: Named sets of host physical constants TEMPO can run with.  "tempo": TEMPO's own
+#: module defaults (MPAS and WRF leave them).  "gfs": the GFS physics constants
+#: (ccpp-physics physics/hooks/physcons.F90) that ccpp-physics mp_tempo_init hands
+#: to TEMPO before it recomputes initialize_parameters (mp_tempo.F90:137-149).
+HOST_CONSTANT_SETS = ("tempo", "gfs")
+GFS_HOST_CONSTANTS = {
+    "pi": 4.0 * math.atan(1.0),      # con_pi = 4.0d0*atan(1.0d0)
+    "lvap0": 2.5000e+6,              # con_hvap
+    "lfus": 3.3358e+5,               # con_hfus
+    "rv": 4.6150e+2,                 # con_rv
+    "rdry": 2.8705e+2,               # con_rd
+    "cp": 1.0046e+3,                 # con_cp
+    "t0": 2.7315e+2,                 # con_t0c
+    "r_uni": 8.314472,               # con_rgas
+    "rho_w": 1000.0,                 # rhowater
+}
+
+
+def with_gfs_host_constants(blob: np.ndarray, layout) -> np.ndarray:
+    """TEMPO's tempo_init state -> the state GFS runs TEMPO with.
+
+    ccpp-physics mp_tempo_init (8b1a00854f, physics/MP/TEMPO/mp_tempo.F90:136-149)
+    calls tempo_init, then sets pi, lvap0, lfus, lsub = lvap0 + lfus, rv, rdry, cp, t0,
+    r_uni and rho_w from the host and calls initialize_parameters() again; the tables
+    tempo_init built keep TEMPO's own constants.  This repeats that: the host values,
+    then every initialize_parameters line whose value depends on them
+    (module_mp_tempo_params.F90, v3.2.5), in the same operation order, in float64.
+    Proven bitwise against that Fortran's own dump (tests/test_tempo_gfs_settings.py).
+    The blob record ``r`` (v3.0.3's rdry, read by no kernel) follows rdry, as the
+    referee dump writes it.
+    """
+    offset, o = {}, 0
+    for name, n in layout:
+        offset[name] = (o, n)
+        o += n
+    out = np.array(blob, dtype=np.float64, copy=True)
+
+    def get(name, i=0):
+        return float(out[offset[name][0] + i])
+
+    def put(name, value, i=0):
+        out[offset[name][0] + i] = value
+
+    h = GFS_HOST_CONSTANTS
+    pi = h["pi"]
+    for name in ("pi", "lvap0", "rv", "rdry", "cp", "t0", "r_uni", "rho_w"):
+        put(name, h[name])
+    lsub = h["lvap0"] + h["lfus"]
+    put("lsub", lsub)
+    put("r", h["rdry"])
+    rho_w, rdry, rv, t0 = h["rho_w"], h["rdry"], h["rv"], h["t0"]
+    am_i = pi * get("rho_i") / 6.0
+    am_r = pi * rho_w / 6.0
+    put("am_i", am_i)
+    put("am_r", am_r)
+    nrhg_all = offset["am_g"][1]
+    am_g = [pi * get("rho_g", m) / 6.0 for m in range(nrhg_all)]
+    for m, v in enumerate(am_g):
+        put("am_g", v, m)
+    put("ar_volume", 4.0 / 3.0 * pi * (2.5e-6) ** 3)
+    lfus = lsub - h["lvap0"]
+    olfus = 1.0 / lfus
+    put("lfus", lfus)
+    put("olfus", olfus)
+    put("roverrv", rdry / rv)
+    put("orv", 1.0 / rv)
+    put("rho_not", 101325.0 / (rdry * 298.0))
+    put("rho_not0", 101325.0 / (rdry * t0))
+    put("d0i", (get("xm0i") / am_i) ** (1.0 / get("bm_i")))
+    nrhg = int(get("nrhg"))
+    put("xm0g", am_g[nrhg - 1] * get("d0g") ** get("bm_g"))
+    obmg = 1.0 / get("bm_g")
+    for m in range(nrhg):
+        oamg = 1.0 / am_g[m]
+        put("oamg", oamg, m)
+        put("ocmg", oamg ** obmg, m)
+    av_r, av_s = get("av_r"), get("av_s")
+    crg9, crg8 = get("crg", 8), get("crg", 7)
+    put("t1_qr_qc", pi * 0.25 * av_r * crg9)
+    put("t1_qr_qi", pi * 0.25 * av_r * crg9)
+    put("t2_qr_qi", pi * 0.25 * am_r * av_r * crg8)
+    put("t1_qs_qc", pi * 0.25 * av_s)
+    put("t1_qs_qi", pi * 0.25 * av_s)
+    c_sqrd, c_cube, sc3 = get("c_sqrd"), get("c_cube"), get("sc3")
+    cgg_10_1 = get("cgg", 9)          # cgg(10,1), Fortran order (12, 9)
+    put("t1_qs_me", pi * 4.0 * c_sqrd * olfus * 0.86)
+    put("t2_qs_me", pi * 4.0 * c_sqrd * olfus * 0.28 * sc3 * math.sqrt(av_s))
+    put("t1_qg_me", pi * 4.0 * c_cube * olfus * 0.86 * cgg_10_1)
+    return out
+
+
 @dataclass(frozen=True)
 class TempoConfig:
     """ty_tempo_cfgs flags.  Defaults are TEMPO's (and the RRFS v2 profile)."""
     aerosolaware: bool = True
     hailaware: bool = True
-    semi_sedi: bool = False
+    #: Semi-Lagrangian sedimentation (Juang and Hong 2010): 0/False explicit; 1/True TEMPO's own for rain,
+    #: graupel and hail (GFS sedi_semi); 2 also snow and cloud ice (woof.core.tempo_substep).
+    semi_sedi: bool | int = False
+    #: Its sub-step Courant limit (GFS decfl, TEMPO's semi_sedi_factor); 0 is TEMPO's 10.
+    semi_sedi_decfl: int = 0
     refl10cm_from_melting: bool = False
     cloud_condensation: bool = True
     refl10cm: bool = True
@@ -378,6 +637,9 @@ class TempoConfig:
     #: v3.2.x hail-hyperaware (graupel/hail split), TEMPO's default; read
     #: by v3.2.5 only, and forced off without hail-aware as tempo_init does.
     hailhyperaware: bool = True
+    #: "closed", "upstream", or None / "auto": upstream in strict numerics,
+    #: closed otherwise (:func:`rain_snow_limiter`).
+    rain_snow_limiter: str | None = None
 
 
 class TempoRuntime:
@@ -386,30 +648,54 @@ class TempoRuntime:
     def __init__(self, blob_path: str | Path | None = None, *, table_dir: str | Path | None = None,
                  hailaware: bool = True, nz_max: int = 100,
                  max_work_bytes: int = 4 << 30, fmad: bool = False,
-                 version: str = TEMPO_DEFAULT_VERSION):
+                 version: str = TEMPO_DEFAULT_VERSION, precision: str | None = None,
+                 host_constants: str = "tempo"):
         """``table_dir`` (the four TEMPO table files) builds the blob through
         the Rust tempo_init (:func:`build_blob`); ``blob_path`` reads a
         named-record blob file instead (the Fortran reference dump of the
-        same generation).  ``version`` selects the TEMPO generation."""
+        same generation).  ``version`` selects the TEMPO generation;
+        ``host_constants`` the physical constants (:data:`HOST_CONSTANT_SETS`).
+        ``precision`` is the run's ``tempo_precision`` (None: ``"auto"``;
+        ``"mixed"`` is woof.core.tempo_mixed, experimental and opt-in)."""
+        from woof.core.tempo_mixed import use_mixed
         self.version = version
+        self.host_constants = host_constants
         directory = kernel_dir(version)
-        self.fast_float = fast_float_selected(version)
-        self.ctx_dtype = ctx_dtype(version, self.fast_float)
+        self.mixed = use_mixed(precision)
+        self.fast_float = not self.mixed and fast_float_selected(version)
+        #: Both binary32 columns use the tiled layout and the binary32 blob.
+        self.tiled = self.fast_float or self.mixed
+        self.ctx_dtype = ctx_dtype(version, self.tiled)
         header = (directory / "tempo_common.cuh").read_text()
         self.layout = blob_layout(header)
         if (blob_path is None) == (table_dir is None):
             raise ValueError("TempoRuntime needs exactly one of blob_path or table_dir")
         if table_dir is not None:
-            blob = build_blob(table_dir, hailaware=hailaware, version=version)
+            blob = build_blob(table_dir, hailaware=hailaware, version=version,
+                              host_constants=host_constants)
         else:
             blob = load_blob(blob_path, self.layout)
-        if self.fast_float:
+        blob64 = blob
+        self._radii = None
+        self._blob64_prefix = None
+        self._directory = directory
+        self._nz_max = int(nz_max)
+        if self.tiled:
+            # gfs_radii's binary64 kernel reads parameters only, all stored ahead of the first lookup
+            # table (TEMPO_FIELDS order); keep that prefix, not the 1 GB of tables.
+            o, first_table = 0, None
+            for name, count in self.layout:
+                if count >= 100000 and first_table is None:
+                    first_table = o
+                o += count
+            self._blob64_prefix = np.array(blob64[:first_table], dtype=np.float64, copy=True)
             from woof.core.tempo_fast import float_blob
             blob = float_blob(blob, self.layout)
         self.blob = cp.asarray(blob)
         opts = ["-std=c++17", f"-I{directory}", f"-DTEMPO_NZ_MAX={int(nz_max)}"]
-        if version != "v3.0.3":
-            # The pinned generation compiles with exactly its old options.
+        if version != "v3.0.3" or self.mixed:
+            # The pinned generation compiles with exactly its old options
+            # (the mixed column is not the pinned generation's code).
             opts.append(f"-DTEMPO_GEN={_TEMPO_GEN[version]}")
         # NVRTC/CuPy keys the cache on code and options, not included bytes.
         # A corrected header must never replay an older compiled kernel.
@@ -417,24 +703,42 @@ class TempoRuntime:
         if not fmad:
             opts.append("--fmad=false")
         code = _KERNEL
-        if self.fast_float:
+        if self.mixed:
+            from woof.core.tempo_mixed import kernel_source
+            code = kernel_source(directory)
+            opts.append("-DGPUWM_TEMPO_MIXED_PRECISION=1")
+        elif self.fast_float:
             from woof.core.tempo_fast import kernel_source
             code = kernel_source(directory)
             opts.append("-DTEMPO_FAST_FLOAT=1")
+            _maxr = os.environ.get("WOOF_TEMPO_MAXRREG", "").strip()
+            if _maxr and _maxr != "0":
+                opts.append(f"--maxrregcount={int(_maxr)}")
+            if os.environ.get("WOOF_TEMPO_DEFER_ZERO", "1").strip() != "0":
+                opts.append("-DTEMPO_DEFER_ZERO=1")
         self.module = cp.RawModule(code=code, options=tuple(opts))
+        if self.mixed:
+            from woof.core.tempo_mixed import upload_constant_banks
+            upload_constant_banks(self.module, blob64, self.layout)
         sizes = cp.zeros(4, dtype=cp.int64)
         self.module.get_function("tempo_sizes")((1,), (1,), (sizes,))
         self.work_bytes, self.col_bytes, ctx_bytes, self.nz_max = (int(x) for x in sizes.get())
         if ctx_bytes != self.ctx_dtype.itemsize:
             raise RuntimeError(f"TempoCtx size {ctx_bytes} != host {self.ctx_dtype.itemsize}")
         per_col = self.work_bytes + self.col_bytes
+        self._max_work_bytes = int(max_work_bytes)
+        self._fmad = bool(fmad)
         self.batch = max(1, int(max_work_bytes // per_col))
         self.first_call = True
         self._work = None
         self._cols = None
+        self._gfs_fast_mod = None
+        self._gfs_fast_work_bytes = 0
+        self._gfs_fast_work = None
         self._pointers = {}
         #: Columns per block of the column kernel (one thread per column).
-        self.threads_per_block = 64
+        tpb_raw = os.environ.get("WOOF_TEMPO_TPB", "").strip()
+        self.threads_per_block = max(1, int(tpb_raw)) if tpb_raw else 64
 
     def _pointer_tables(self, arrs, outs, which):
         """Device copies of the field pointer tables, kept per pointer set.
@@ -455,13 +759,58 @@ class TempoRuntime:
             self._pointers[key] = tables
         return tables
 
+    def _gfs_fast_parts(self, ncol):
+        if self._gfs_fast_mod is None:
+            from woof.core.tempo_gfs_fast import gfs_fast_fingerprint, gfs_fast_source
+            code = gfs_fast_source(self._directory)
+            opts = [
+                "-std=c++17", f"-I{self._directory}", f"-DTEMPO_NZ_MAX={self._nz_max}",
+                f"-DTEMPO_GEN={_TEMPO_GEN[self.version]}",
+                f"-DTEMPO_SOURCE_FINGERPRINT=0x{_source_fingerprint(self._directory)}",
+                f"-DTEMPO_GFS_FAST_FP=0x{gfs_fast_fingerprint()}",
+            ]
+            if not self._fmad:
+                opts.append("--fmad=false")
+            maxr = os.environ.get("WOOF_TEMPO_GFS_FAST_MAXRREG", "128").strip()
+            if maxr and maxr != "0":
+                opts.append(f"--maxrregcount={int(maxr)}")
+            mod = cp.RawModule(code=code, options=tuple(opts))
+            sizes = cp.zeros(3, dtype=cp.int64)
+            mod.get_function("tempo_gfs_fast_sizes")((1,), (1,), (sizes,))
+            work_bytes, ctx_bytes = (int(x) for x in sizes.get()[:2])
+            if ctx_bytes != self.ctx_dtype.itemsize:
+                raise RuntimeError(f"TempoCtx size {ctx_bytes} != host {self.ctx_dtype.itemsize}")
+            self._gfs_fast_mod = mod
+            self._gfs_fast_work_bytes = work_bytes
+        budget = self._max_work_bytes
+        if "WOOF_TEMPO_WORK_BYTES" not in os.environ:
+            try:
+                free_mem = cp.cuda.Device().mem_info[0]
+                budget = max(budget, min(2 << 30, free_mem // 4))
+            except Exception:
+                pass
+        batch = max(32, int(budget // self._gfs_fast_work_bytes))
+        n_alloc = min(ncol, batch)
+        n_tiles = -(-n_alloc // 32) * 32
+        need_bytes = n_tiles * self._gfs_fast_work_bytes
+        if self._gfs_fast_work is None or self._gfs_fast_work.nbytes < need_bytes:
+            self._gfs_fast_work = cp.empty(need_bytes // 4, dtype=cp.float32)
+        return self._gfs_fast_mod, batch, self._gfs_fast_work
+
     def _buffers(self, n):
-        if self.fast_float:
-            n = -(-n // 32) * 32  # whole tiles (woof.core.tempo_fast)
-        if self._work is None or self._work.size * 8 < n * self.work_bytes:
-            self._work = cp.zeros(n * self.work_bytes // 8, dtype=cp.float64)
-            self._cols = cp.zeros(n * self.col_bytes // 8, dtype=cp.float64)
-        return self._cols, self._work
+        """The packed columns and the work slots of one batch, borrowed from the card's shared column-scheme arena
+        (woof.core.column_scratch) for the batch only: the pack kernel writes every column slot and the column
+        kernel writes every work slot before reading it (the reflectivity path, which needs zeros, fills its own),
+        and TEMPO runs after the dynamics, when SA-TKE-EDMF, GFS SAS and NSCV are not using the arena.  Held for the
+        whole run they were 0.92 GiB of the 60 km 127-level card (MEASURED 1 Dec 2026, CuPy pool census)."""
+        from woof.core import column_scratch
+        if self.tiled:
+            n = -(-n // 32) * 32  # whole tiles (woof.core.tempo_fast, tempo_mixed)
+        ncols = n * self.col_bytes // 8
+        nwork = n * self.work_bytes // 8
+        start = -(-ncols // 64) * 64  # the work slots start on a 512-byte boundary, as their own block did
+        buf = column_scratch.borrow((start + nwork) * 8).view(cp.float64)
+        return buf[:ncols], buf[start:start + nwork]
 
     def exner(self, pressure, output):
         """Float32 host Exner, using WOOF's own power routine in both modes."""
@@ -483,15 +832,19 @@ class TempoRuntime:
         exner = cp.empty_like(state.p)
         self.exner(state.p, exner)
         # Only temperature, pressure, qv and precipitating moments are read.
+        gfs = getattr(cfg, "tempo_profile", "") == "gfs_v17"
         fields = {"t": theta, "p": state.p, "qv": state.qv,
                   "qr": state.qr, "nr": state.nr, "qs": state.qs,
-                  "qg": state.qg, "ng": state.ng, "qb": state.volg}
+                  "qg": state.qg}
+        if not gfs:
+            fields.update(ng=state.ng, qb=state.volg)
         ptrs = cp.asarray(np.array([fields.get(n, state.qv).data.ptr
                                     for n in STATE_FIELDS], dtype=np.uint64))
         ctx = np.zeros(1, dtype=self.ctx_dtype)
         ctx["global_dt"] = float(cfg.dt)
         ctx["global_inverse_dt"] = 1 / float(cfg.dt)
-        ctx["hailaware_flag"] = 1
+        # tempo_profile gfs_v17 runs TEMPO without hail awareness (no ng / volg in the state).
+        ctx["hailaware_flag"] = 0 if gfs else 1
         ctx["refl10cm_from_melting_flag"] = int(
             getattr(state, "refl10cm_from_melting", False))
         output = state.scratch((nz, ny, nx), "refl_10cm")
@@ -510,6 +863,70 @@ class TempoRuntime:
                                 np.int32(c0), np.int32(nt), cols, work, output))
         return output
 
+    def gfs_radii(self, fields: dict, land, *, exner=None, eff_out=None, out64=None):
+        """GFS v17's TEMPO effective radii for radiation, in microns (kernel tempo_gfs_radii: the
+        GFS_rrtmg_pre sequence for imp_physics_tempo).  ``fields`` as for :meth:`step` (only t, p, qv,
+        qc, qi, qs, ni are read; with ``exner`` the float32 theta interface); ``land`` a float32
+        (ny, nx) mask, 1 where GFS's nint(slmsk) is 1.  Writes ``eff_out`` (float32 triple) or
+        ``out64`` (float64, (3, nz, ny, nx))."""
+        arrs = [fields[n] for n in STATE_FIELDS]
+        nz, ny, nx = arrs[0].shape
+        nt = ny * nx
+        adapter = exner is not None
+        if (eff_out is None) == (out64 is None):
+            raise ValueError("gfs_radii writes exactly one of eff_out or out64")
+        module, blob, ctx_dtype, buffers = self._radii_parts()
+        suffix = "f32" if arrs[0].dtype == np.float32 else "f64"
+        pack = module.get_function("tempo_pack_adapter" if adapter else f"tempo_pack_{suffix}")
+        kernel = module.get_function("tempo_gfs_radii")
+        ptrs = cp.asarray(np.array([a.data.ptr for a in arrs], dtype=np.uint64))
+        ctx = np.zeros(1, dtype=ctx_dtype)
+        ctx["global_dt"] = 1.0
+        ctx["global_inverse_dt"] = 1.0
+        land = cp.ascontiguousarray(land, dtype=cp.float32)
+        null = np.uint64(0)
+        batch, get = buffers
+        for c0 in range(0, nt, batch):
+            n = min(batch, nt - c0)
+            cols, work = get(n)
+            grid = ((n + 63) // 64,)
+            dims = (np.int32(nz), np.int32(nt), np.int32(c0), np.int32(n))
+            if adapter:
+                pack(grid, (64,), (ptrs, exner, null, np.float64(1.0), *dims, cols))
+            else:
+                pack(grid, (64,), (ptrs, *dims, cols))
+            effc, effi, effs = eff_out if eff_out is not None else (None, None, None)
+            kernel(grid, (64,), (blob, ctx, np.int32(n), np.int32(nz), np.int32(c0), np.int32(nt),
+                                cols, work, land, out64 if out64 is not None else null,
+                                effc if effc is not None else null, effi if effi is not None else null,
+                                effs if effs is not None else null))
+
+    def _radii_parts(self):
+        """(module, device blob, ctx dtype, (batch, buffer getter)) for tempo_gfs_radii: this runtime's own in
+        binary64; in a binary32 runtime a binary64 build of the same kernels over the parameter prefix."""
+        if not self.tiled:
+            return self.module, self.blob, self.ctx_dtype, (self.batch, self._buffers)
+        if self._radii is None:
+            opts = ["-std=c++17", f"-I{self._directory}", f"-DTEMPO_NZ_MAX={self._nz_max}",
+                    f"-DTEMPO_GEN={_TEMPO_GEN[self.version]}",
+                    f"-DTEMPO_SOURCE_FINGERPRINT=0x{_source_fingerprint(self._directory)}", "--fmad=false"]
+            module = cp.RawModule(code=_KERNEL, options=tuple(opts))
+            sizes = cp.zeros(4, dtype=cp.int64)
+            module.get_function("tempo_sizes")((1,), (1,), (sizes,))
+            work_bytes, col_bytes = (int(x) for x in sizes.get()[:2])
+            batch = max(1, int((1 << 30) // (work_bytes + col_bytes)))
+            state = {}
+
+            def get(n):
+                if state.get("n", 0) < n:
+                    state["cols"] = cp.empty(n * col_bytes, dtype=cp.uint8)
+                    state["work"] = cp.empty(n * work_bytes, dtype=cp.uint8)
+                    state["n"] = n
+                return state["cols"], state["work"]
+
+            self._radii = (module, cp.asarray(self._blob64_prefix), ctx_dtype(self.version, False), (batch, get))
+        return self._radii
+
     def initialize_mpas_surface_emission(self, nwfa, depth, area, output):
         depth = cp.ascontiguousarray(depth, dtype=cp.float64)
         if (nwfa.dtype != np.float32 or output.dtype != np.float32
@@ -521,7 +938,8 @@ class TempoRuntime:
             (self.blob, nwfa, depth, area, output, np.int32(n)))
 
     def step(self, fields: dict, dt: float, cfg: TempoConfig = TempoConfig(), *,
-             exner=None, surface_emission=None, qc_bl=None, fraction_bl=None) -> dict:
+             exner=None, surface_emission=None, qc_bl=None, fraction_bl=None,
+             eff_out=None, refl_out=None, skip_coldiag: bool = False) -> dict:
         """Run TEMPO on (nz, ny, nx) fields in place.
 
         ``fields`` maps every name in STATE_FIELDS to a C-contiguous cupy
@@ -557,13 +975,37 @@ class TempoRuntime:
             raise ValueError(f"nz={nz} exceeds TEMPO_NZ_MAX={self.nz_max}")
         ncol = ny * nx
         suffix = "f32" if dtype == np.float32 else "f64"
+        use_direct = adapter and (eff_out is not None or refl_out is not None or skip_coldiag)
+        if use_direct and self.mixed:
+            # woof.core.tempo_mixed defines no tempo_unpack_adapter_direct (tempo_fast.DIRECT_ENTRY_POINTS).
+            raise ValueError("TEMPO direct outputs (eff_out, refl_out, skip_coldiag) are not offered by the "
+                             "mixed column (tempo_precision = \"mixed\"); it writes its column diagnostics")
+        effc_out = effi_out = effs_out = None
+        if eff_out is not None:
+            if not adapter or len(eff_out) != 3:
+                raise ValueError("TEMPO direct effective radii require the float32 adapter and a 3-tuple (effc, effi, effs)")
+            effc_out, effi_out, effs_out = eff_out
+            for arr in (effc_out, effi_out, effs_out):
+                if arr is not None and (arr.dtype != np.float32 or arr.shape != arrs[0].shape
+                                        or not arr.flags.c_contiguous):
+                    raise ValueError("TEMPO direct effective radius outputs must be contiguous float32 matching host fields")
+        if refl_out is not None:
+            if (not adapter or refl_out.dtype != np.float32 or refl_out.shape != arrs[0].shape
+                    or not refl_out.flags.c_contiguous):
+                raise ValueError("TEMPO direct reflectivity output must be contiguous float32 matching host fields")
         pack = self.module.get_function("tempo_pack_adapter" if adapter else f"tempo_pack_{suffix}")
-        unpack = self.module.get_function("tempo_unpack_adapter" if adapter else f"tempo_unpack_{suffix}")
+        if use_direct:
+            unpack = self.module.get_function("tempo_unpack_adapter_direct")
+        else:
+            unpack = self.module.get_function("tempo_unpack_adapter" if adapter else f"tempo_unpack_{suffix}")
         kern = self.module.get_function("tempo_columns")
         which = [STATE_FIELDS.index(n) for n in UPDATED_FIELDS]
         ptrs, out_ptrs, which_d = self._pointer_tables(arrs, [fields[n] for n in UPDATED_FIELDS], which)
-        sfc = cp.zeros((len(SURFACE_DIAGS), ny, nx), dtype=cp.float64)
-        coldiag = cp.zeros((len(COLUMN_DIAGS), nz, ny, nx), dtype=cp.float64)
+        sfc = cp.empty((len(SURFACE_DIAGS), ny, nx), dtype=cp.float64)
+        if use_direct or skip_coldiag:
+            coldiag = None
+        else:
+            coldiag = cp.empty((len(COLUMN_DIAGS), nz, ny, nx), dtype=cp.float64)
 
         ctx = np.zeros(1, dtype=self.ctx_dtype)
         ctx["global_dt"] = dt
@@ -571,6 +1013,7 @@ class TempoRuntime:
         ctx["aerosolaware_flag"] = int(cfg.aerosolaware)
         ctx["hailaware_flag"] = int(cfg.hailaware)
         ctx["semi_sedi_flag"] = int(cfg.semi_sedi)
+        ctx["semi_sedi_decfl"] = int(cfg.semi_sedi_decfl)
         ctx["refl10cm_from_melting_flag"] = int(cfg.refl10cm_from_melting)
         ctx["cloud_condensation_flag"] = int(cfg.cloud_condensation)
         ctx["refl10cm_flag"] = int(cfg.refl10cm)
@@ -579,12 +1022,76 @@ class TempoRuntime:
         ctx["re_snow_flag"] = int(cfg.re_snow)
         ctx["max_hail_diameter_flag"] = int(cfg.max_hail_diameter)
         ctx["first_call_main"] = int(self.first_call)
+        self.limiter = rain_snow_limiter(cfg.rain_snow_limiter, self.host_constants)
+        ctx["rain_snow_closed_flag"] = _CLOSED_FLAG[self.limiter]
         if self.version == "v3.2.5":
             # tempo_init forces hyperaware off when hail-aware is off.
             ctx["hailhyperaware_flag"] = int(cfg.hailaware and cfg.hailhyperaware)
             ctx["diagnostic_aerosols_flag"] = 0
 
         tpb = self.threads_per_block
+        null_ptr = np.uint64(0)
+        use_gfs_fast = (
+            self.fast_float and adapter and use_direct
+            and self.version == "v3.2.5"
+            and not cfg.aerosolaware and not cfg.hailaware and not cfg.hailhyperaware
+            and int(cfg.semi_sedi) == 1
+            and not cfg.ml_for_bl_nc and not cfg.refl10cm_from_melting
+            and surface_emission is None
+            and nz <= 190
+            and gfs_fast_selected(self.host_constants)
+        )
+        if use_gfs_fast:
+            gmod, gbatch, gwork = self._gfs_fast_parts(ncol)
+            gkern = gmod.get_function("tempo_gfs_fast_step")
+            gtpb_raw = os.environ.get("WOOF_TEMPO_GFS_FAST_TPB", "").strip()
+            gtpb = max(32, int(gtpb_raw)) if gtpb_raw else 128
+            for c0 in range(0, ncol, gbatch):
+                n = min(gbatch, ncol - c0)
+                grid = ((n + gtpb - 1) // gtpb,)
+                gkern(grid, (gtpb,), (
+                    self.blob, ctx, np.int32(n), np.int32(nz), np.int32(c0), np.int32(ncol),
+                    gwork,
+                    fields["t"], fields["p"], fields["w"], fields["dz"], exner,
+                    fields["qv"], fields["qc"], fields["qr"], fields["qi"],
+                    fields["qs"], fields["qg"], fields["ni"], fields["nr"],
+                    sfc,
+                    refl_out if refl_out is not None else null_ptr,
+                    effc_out if effc_out is not None else null_ptr,
+                    effi_out if effi_out is not None else null_ptr,
+                    effs_out if effs_out is not None else null_ptr,
+                ))
+            self.first_call = False
+            col_dict = {} if coldiag is None else dict(zip(COLUMN_DIAGS, coldiag))
+            return {"surface": dict(zip(SURFACE_DIAGS, sfc)), "column": col_dict}
+
+        use_compact = (
+            self.fast_float and adapter and use_direct
+            and os.environ.get("WOOF_TEMPO_COMPACT", "1").strip() != "0"
+        )
+        perm = None
+        if use_compact:
+            if getattr(self, "_compact_ncol", 0) != ncol:
+                self._compact_bucket = cp.empty(ncol, dtype=cp.uint8)
+                self._compact_perm = cp.empty(ncol, dtype=cp.int32)
+                self._compact_counts = cp.empty(3, dtype=cp.int32)
+                self._compact_cursors = cp.empty(3, dtype=cp.int32)
+                self._compact_ncol = ncol
+            self._compact_counts.fill(0)
+            cgrid = ((ncol + 255) // 256,)
+            self.module.get_function("tempo_classify_3bucket")(
+                cgrid, (256,),
+                (fields["qc"], fields["qr"], fields["qi"], fields["qs"], fields["qg"],
+                 np.int32(nz), np.int32(ncol), self._compact_bucket, self._compact_counts))
+            self.module.get_function("tempo_prefix_3bucket")(
+                (1,), (1,), (self._compact_counts, self._compact_cursors))
+            self.module.get_function("tempo_scatter_3bucket")(
+                cgrid, (256,),
+                (self._compact_bucket, np.int32(ncol), self._compact_cursors, self._compact_perm))
+            perm = self._compact_perm
+            pack = self.module.get_function("tempo_pack_adapter_perm")
+            kern = self.module.get_function("tempo_columns_perm")
+            unpack = self.module.get_function("tempo_unpack_adapter_direct_perm")
         for c0 in range(0, ncol, self.batch):
             n = min(self.batch, ncol - c0)
             cols, work = self._buffers(n)
@@ -592,19 +1099,43 @@ class TempoRuntime:
             dims = (np.int32(nz), np.int32(ncol), np.int32(c0), np.int32(n))
             before = surface_emission if cfg.surface_emission_before else None
             after = None if cfg.surface_emission_before else surface_emission
-            pack_args = (ptrs, exner, before if before is not None else np.uint64(0),
+            if use_compact:
+                pack(grid, (tpb,), (ptrs, exner, before if before is not None else null_ptr,
+                                    np.float64(dt), *dims, perm, cols))
+                kern(grid, (tpb,), (self.blob, ctx, np.int32(n), np.int32(nz), np.int32(c0),
+                                    perm, cols, work,
+                                    qc_bl if cfg.ml_for_bl_nc else null_ptr,
+                                    fraction_bl if cfg.ml_for_bl_nc else null_ptr, np.int32(ncol)))
+                unpack(grid, (tpb,), (out_ptrs, which_d, np.int32(len(which)),
+                                      exner, after if after is not None else null_ptr,
+                                      np.float64(dt), *dims, perm, cols, work, sfc,
+                                      refl_out if refl_out is not None else null_ptr,
+                                      effc_out if effc_out is not None else null_ptr,
+                                      effi_out if effi_out is not None else null_ptr,
+                                      effs_out if effs_out is not None else null_ptr))
+                continue
+            pack_args = (ptrs, exner, before if before is not None else null_ptr,
                          np.float64(dt), *dims, cols) if adapter else (ptrs, *dims, cols)
             pack(grid, (tpb,), pack_args)
             kern(grid, (tpb,), (self.blob, ctx, np.int32(n), np.int32(nz), np.int32(c0), cols, work,
-                qc_bl if cfg.ml_for_bl_nc else np.uint64(0),
-                fraction_bl if cfg.ml_for_bl_nc else np.uint64(0), np.int32(ncol)))
+                qc_bl if cfg.ml_for_bl_nc else null_ptr,
+                fraction_bl if cfg.ml_for_bl_nc else null_ptr, np.int32(ncol)))
             unpack_args = (out_ptrs, which_d, np.int32(len(which)))
             if adapter:
-                unpack_args += (exner, after if after is not None else np.uint64(0),
+                unpack_args += (exner, after if after is not None else null_ptr,
                                 np.float64(dt))
-            unpack(grid, (tpb,), (*unpack_args, *dims, cols, work, sfc, coldiag))
+            if use_direct:
+                unpack(grid, (tpb,), (*unpack_args, *dims, cols, work, sfc,
+                    refl_out if refl_out is not None else null_ptr,
+                    effc_out if effc_out is not None else null_ptr,
+                    effi_out if effi_out is not None else null_ptr,
+                    effs_out if effs_out is not None else null_ptr))
+            else:
+                unpack(grid, (tpb,), (*unpack_args, *dims, cols, work, sfc,
+                    coldiag if coldiag is not None else null_ptr))
         self.first_call = False
-        return {"surface": dict(zip(SURFACE_DIAGS, sfc)), "column": dict(zip(COLUMN_DIAGS, coldiag))}
+        col_dict = {} if coldiag is None else dict(zip(COLUMN_DIAGS, coldiag))
+        return {"surface": dict(zip(SURFACE_DIAGS, sfc)), "column": col_dict}
 
 
 #: One quoted ``#include "..."`` line.  System includes (``<cmath>``) are left

@@ -445,7 +445,7 @@ tools/rustwx/crates/rw-mpas/tests/surface_oracle/**
 # (the CPU referee), and three rented-box DA kits that run DA rows on box paths
 # behind the GPU mutex (nothing in the tree reads any of them).
 # tools/release_exclusions.py's DA rule refuses the same content anywhere else.
-tools/jedi_clone/**
+tools/da_stock_referee/**
 tools/radar_tten_proof/lane6/**
 # Private owner-packet integration instrumentation.
 tools/nextgen_noah_publication.py

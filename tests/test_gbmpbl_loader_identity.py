@@ -6,8 +6,10 @@ from woof.core import gbmpbl
 
 def test_gbm_source_and_options_are_unchanged_by_loader_isolation():
     source = gbmpbl.module_source().encode()
-    assert len(source) == 65978
-    assert hashlib.sha256(source).hexdigest() == "b9cd4cfaf4d7f29e7531f05c5aa48b440163ec6698e3877619006b3b35ae9ecc"
+    # 65978 -> 65994 bytes: the export-hygiene scrub of two comments in the
+    # composed glibc_flt32.cuh (51bb93111e); no statement changed.
+    assert len(source) == 65994
+    assert hashlib.sha256(source).hexdigest() == "8e3237593699c8cf4e7903f6229654c43cdb3d645cf8987d657547518b42fda3"
     assert gbmpbl.MODULE_OPTIONS == ("-std=c++17", "-fmad=false", "--ftz=false")
 
 
@@ -15,8 +17,16 @@ def test_shared_loader_is_pinned_after_qualified_port_merges():
     # GBM still composes the literal bytes pinned above. The shared loader
     # also owns the merged GCE, FLG, CuP, TEMF, km_opt=5, SBU, WDM and SST declarations.
     # test_flg_wiring checks its unchanged source/options for legacy modules.
+    # Re-pinned at a05a25ffec (regional adjoint): the pin set at c2f3c05368 first
+    # moved at f135c08c40 (UDM merge); 51 loader commits since, the 3.0.0 port
+    # merges, the WRF 4.8.0 ports and the woof.ad work among them.
+    # Re-pinned at the 3.0.8 B200 folds: the loader composes the opt-in
+    # smag2d_wfaces unit after smag2d's source (no other module's source moves;
+    # tests/test_physics_params_kernel_isolation.py checks every route).
+    # Re-pinned at the GFS v17 fold (1 Dec 2026): entries for new GFS v17 modules only; the legacy word
+    # replays read 0 differing words between the public 3.0.6 base f599e9f388 and the fold in all three families (source-extension.json).
     root = Path(__file__).resolve().parents[1]
-    assert hashlib.sha256((root / "woof/core/kernels/__init__.py").read_bytes()).hexdigest() == "c2eff811878fd46042ea94611d63b1c5dd6ee442bbd708f377f914bc7bba0ed3"
+    assert hashlib.sha256((root / "woof/core/kernels/__init__.py").read_bytes()).hexdigest() == "7091ab1c4180d999e32928aafad4e005bcc2c2598dd005335000b3e02c87aada"
 
 
 def test_fast_transcendentals_leave_the_strict_replay_image_unchanged(monkeypatch):

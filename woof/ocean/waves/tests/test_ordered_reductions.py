@@ -7,7 +7,6 @@ atmosphere of 2 rank processes vs 2 rank threads differed in 386,196,279 words. 
 tests below fail (the repeat differs in tens of thousands of words).
 """
 import math
-import os
 from types import SimpleNamespace
 
 import numpy as np
@@ -15,7 +14,8 @@ import pytest
 
 
 def device():
-    if os.environ.get("GPUWM_NO_LOCAL_GPU") == "1":
+    from woof.local_gpu import no_local_gpu
+    if no_local_gpu():
         pytest.skip("GPU tests are disabled for this run")
     cp = pytest.importorskip("cupy")
     try:

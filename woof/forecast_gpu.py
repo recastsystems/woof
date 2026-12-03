@@ -73,6 +73,17 @@ def forecast_gpu_gap() -> str | None:
     return None
 
 
+def kernel_device_gap() -> str | None:
+    """Why there is no device to compile or warm kernels for here, or None.
+
+    The CUDA answer of :func:`forecast_gpu_gap`; a HIP run (``--backend amd``)
+    is not judged here and its warm-up proceeds as before."""
+    from woof.hip_backend import active
+    if active():
+        return None
+    return forecast_gpu_gap()
+
+
 def require_forecast_gpu() -> None:
     """Raise :class:`ForecastGPURequired` before forecast allocation or step."""
     from woof.hip_backend import active
@@ -88,4 +99,4 @@ def require_forecast_gpu() -> None:
         raise ForecastGPURequired(gap) from None
 
 
-__all__ = ['ForecastGPURequired', 'require_forecast_gpu']
+__all__ = ['ForecastGPURequired', 'kernel_device_gap', 'require_forecast_gpu']

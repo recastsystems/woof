@@ -1,4 +1,4 @@
-//! NEXRAD Level-II radar processing: parser, PPI renderer, color tables.
+//! NEXRAD Level-II radar processing — parser, PPI renderer, color tables.
 
 pub mod cells;
 pub mod color_table;

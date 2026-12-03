@@ -46,7 +46,7 @@ struct MsgHeader {
     _num_blocks: u16,
 }
 
-/// Product Description Block (PDB): fixed-size portion that follows the
+/// Product Description Block (PDB) — fixed-size portion that follows the
 /// message header divider.
 struct ProductDesc {
     latitude: i32,
@@ -208,7 +208,7 @@ fn parse_radial_packet(data: &[u8], off: usize) -> Result<(Vec<f64>, usize, usiz
             return Err("Data truncated in radial".into());
         }
         let num_halfwords = be_u16(data, cursor) as usize;
-        // start_angle and delta_angle at cursor+2, cursor+4: skip for now
+        // start_angle and delta_angle at cursor+2, cursor+4 — skip for now
         cursor += 6;
 
         let rle_bytes = num_halfwords * 2;
@@ -407,7 +407,7 @@ fn parse_symbology(data: &[u8], sym_off: usize) -> Result<(Vec<f64>, usize, usiz
         0xAF1F => parse_radial_packet(data, pkt_off),
         0xBA0F | 0xBA07 => parse_raster_packet(data, pkt_off),
         _ => {
-            // Unknown packet type: return empty data rather than error
+            // Unknown packet type — return empty data rather than error
             // so the caller still gets the metadata.
             Ok((Vec::new(), 0, 0))
         }

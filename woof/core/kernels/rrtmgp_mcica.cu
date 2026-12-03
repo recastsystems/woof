@@ -1,3 +1,6 @@
+#ifndef AD_PASSIVE_VAL
+#define AD_PASSIVE_VAL(x) (x)
+#endif
 // WRF RRTMG McICA maximum-random subcolumn cloud masks, one thread per
 // (column, g-point) subcolumn.
 //
@@ -71,7 +74,7 @@ __device__ __forceinline__ void mcica_seed(
     unsigned int& s4) {
   unsigned int* seeds[4] = {&s1, &s2, &s3, &s4};
   for (int n = 0; n < 4; ++n) {
-    const double pmid = (double)play[col * nlay + n];
+    const double pmid = (double)AD_PASSIVE_VAL(play[col * nlay + n]);
     const double frac = pmid - (double)((int)pmid);
     *seeds[n] = (unsigned int)((int)(frac * 1.0e9));
   }
@@ -129,7 +132,7 @@ extern "C" __global__ void rrtmgp_mcica_maxran(
   __shared__ unsigned int seed[4];
   bool cloudy = false;
   for (int k = (int)threadIdx.x; k < nlay; k += (int)blockDim.x) {
-    double cf = (double)cldfra[col * nlay + k];
+    double cf = (double)AD_PASSIVE_VAL(cldfra[col * nlay + k]);
     if (cf < 1.0e-20) cf = 0.0;
     s_omc[k] = 1.0 - cf;
     cloudy |= s_omc[k] != 1.0;

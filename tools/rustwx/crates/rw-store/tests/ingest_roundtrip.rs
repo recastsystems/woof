@@ -1,4 +1,4 @@
-//! Task 8 integration tests: the public ingest seam, `SelectedField2D` in,
+//! Task 8 integration tests: the public ingest seam — `SelectedField2D` in,
 //! `.rws` + `grid.rwg` + `run.json` out, and `read_field_2d` reconstruction
 //! back to a `SelectedField2D`.
 //!
@@ -882,7 +882,7 @@ fn ingest_writer_holds_run_lock_until_finish() {
     let run_dir = run_dir(&store_root);
 
     // Before any writer: the run dir does not exist, so a probe is an I/O
-    // error (begin creates the dir), not a held lock, sanity that we are not
+    // error (begin creates the dir), not a held lock — sanity that we are not
     // accidentally locking nothing.
     assert!(RunLock::try_acquire(&run_dir).is_err());
 
@@ -911,7 +911,7 @@ fn ingest_writer_holds_run_lock_until_finish() {
         "the live ingest writer must hold the run-dir lock"
     );
 
-    // Finishing drops the writer (and its lock guard), now the lock is free.
+    // Finishing drops the writer (and its lock guard) — now the lock is free.
     writer.finish(WRITTEN_UNIX).unwrap();
     assert!(
         RunLock::try_acquire(&run_dir).unwrap().is_some(),

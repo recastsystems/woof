@@ -826,6 +826,12 @@ def registered_species_rows() -> Mapping[str, MicrophysicsSpeciesRow]:
     return MappingProxyType({**_ROWS, **_ENGINE_ROWS})
 
 
+def registered_engine_rows() -> Mapping[str, MicrophysicsSpeciesRow]:
+    """The rows :func:`register_engine_row` added in this process, by scheme name, in registration order."""
+
+    return MappingProxyType(dict(_ENGINE_ROWS))
+
+
 def declared_species_rows() -> Mapping[str, MicrophysicsSpeciesRow]:
     """The rows written in this file alone (no engine-derived row)."""
 

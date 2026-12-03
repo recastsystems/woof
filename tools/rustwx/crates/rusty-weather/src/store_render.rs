@@ -5,7 +5,7 @@
 //! `FieldSelector`s and derived recipe slugs against the stored variable
 //! metadata (built from each variable's selector JSON, not hardcoded
 //! tables, so coverage is provable), and feed the EXISTING rustwx-products
-//! render paths: `render_direct_recipes_from_selected_fields` for direct
+//! render paths — `render_direct_recipes_from_selected_fields` for direct
 //! recipes and `render_derived_recipes_from_store_grids` for derived/heavy
 //! recipes. No render logic lives here; this module only reads fields and
 //! reports which requested products cannot resolve against the store.
@@ -280,7 +280,7 @@ pub struct DirectStoreOutcome {
 
 /// Render the requested direct recipes from stored fields through the
 /// direct lane's chunked render entry (the same planning, crop,
-/// render-request build, and save path the GRIB lane runs: recipes render
+/// render-request build, and save path the GRIB lane runs — recipes render
 /// in bounded chunks whose fields are loaded from the store on demand, so
 /// the full ~2 GB selector set never sits in RAM at once). A recipe is
 /// renderable iff every selector in its model-identity-free store
@@ -473,6 +473,7 @@ pub fn render_generic_store_variable(
     request.cbar_tick_step = style.cbar_tick_step;
     request.render_density = style.colormap_options.render_density;
     request.legend = style.colormap_options.legend;
+    request.empty_note = style.empty_note;
     request.subtitle_left = Some(subtitle_left);
     request.subtitle_right = Some(subtitle_right);
     request.projected_domain = Some(ProjectedDomain {

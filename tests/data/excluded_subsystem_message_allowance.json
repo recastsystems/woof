@@ -3,8 +3,8 @@
  "generated_by": "tools/register_message_allowance.py",
  "reason": "internal history only; public releases are snapshots",
  "clean_base": "f27fc897ab88a6f7e5cfc59d3573f3285aeda9fd",
- "cutoff": "bf6cdb7cf1e22ac454bc7ddd783605ebcc55820a",
- "scanned_commits": 19128,
+ "cutoff": "ff8d153cb20b97543a019bcdea3d9d6d06f4ce1f",
+ "scanned_commits": 19860,
  "commits": [
   "004abcf2f144ca43fdd52904295de42bf024ffba",
   "009512329159457576f3ed1592a9be5a8d4bccd4",
@@ -119,6 +119,7 @@
   "3b6a456572bd4457b9cdda6917d2868cbaf5001c",
   "3bd5b3c47f306b3c5d54d5bac08a8507d2d5f90c",
   "3c76f4fb5ad66a2f7b1a8c305e416862dcb993dc",
+  "3e3fddd42660a8e77fe6ba306cea518ab541b94d",
   "3e62b54f7c9a9cb076c384e002bfa00f24bac2da",
   "3e903371dde9574cdb7af2b0f3ec3173206cb33d",
   "3eea1a5dee59f2dc329e07ac8bb7f570a2130bcd",

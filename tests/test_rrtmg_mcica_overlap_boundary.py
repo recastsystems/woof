@@ -48,6 +48,12 @@ from woof.core.rrtmg_legacy import RRTMGLegacyRadiation, _PINNED_OPTIONS
 #: Every spelling WRF and this tree use for the subcolumn-overlap choice.
 _OVERLAP_SPELLINGS = ("cldovrlp", "icld", "idcor", "overlap")
 
+#: Fields that contain an overlap spelling and select no cloud overlap.
+#: ``windfarm_overlap_method`` is WRF's &physics key of the same name in the
+#: Fitch wind-farm scheme (how turbine rotor areas overlap model levels);
+#: radiation never reads it.
+_NOT_CLOUD_OVERLAP = frozenset({"windfarm_overlap_method"})
+
 #: The two settings whose CDF walk reads ``_expf32``.
 _EXPONENTIAL_OVERLAPS = (4, 5)
 
@@ -65,8 +71,11 @@ def test_no_run_config_field_can_carry_a_cloud_overlap_choice():
     """
     names = {field.name for field in fields(RunConfig)}
     assert names, "RunConfig must be a dataclass with fields"
+    assert _NOT_CLOUD_OVERLAP <= names, (
+        "a named non-cloud overlap field left RunConfig; drop it from "
+        f"_NOT_CLOUD_OVERLAP: {sorted(_NOT_CLOUD_OVERLAP - names)}")
     offenders = sorted(
-        name for name in names
+        name for name in names - _NOT_CLOUD_OVERLAP
         if any(spelling in name for spelling in _OVERLAP_SPELLINGS))
     assert offenders == [], (
         "a cloud-overlap selector reached the config surface: "
@@ -129,6 +138,8 @@ def test_the_legacy_adapter_admits_maximum_random_overlap_and_nothing_else():
 
     adapter = object.__new__(RRTMGLegacyRadiation)
     adapter.o3input = 2
+    # the gas identity the adapter was built for (329c723395), also held
+    adapter.ghg_input = 0
     # the adapter's shortwave aerosol identity, which _check_pins also holds
     adapter.shortwave = True
     adapter.aer_opt = 0

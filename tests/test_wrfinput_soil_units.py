@@ -63,7 +63,13 @@ def test_conversion_does_not_hide_unphysical_volume_fraction_by_clipping(tmp_pat
 def test_invalid_layer_geometry_fails_at_read_before_gpu(tmp_path, thickness):
     cfg = _cfg()
     path = _soil(tmp_path / "input", cfg, "mm", thickness=thickness)
-    with pytest.raises(wi.netcdf_bridge.NetcdfDecodeError, match="thickness.*finite and positive"):
+    if np.isnan(thickness):
+        # A NaN DZS is refused where every WRF input float is read
+        # (wrfinput._read_numeric), before the layer conversion sees it.
+        error, message = wi.ConfigurationRefused, "WRF input DZS contains non-finite values"
+    else:
+        error, message = wi.netcdf_bridge.NetcdfDecodeError, "thickness.*finite and positive"
+    with pytest.raises(error, match=message):
         _read(path, cfg)
 
 

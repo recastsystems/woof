@@ -1,7 +1,7 @@
 //! Wiring proof for the ingest heavy (ECAPE-class) precompute path:
 //! `sbecape` computed through `ingest_compute::compute_heavy_2d_from_inputs`
 //! must match calling the rustwx-calc ECAPE triplet kernel directly with
-//! identically prepared inputs, bit-exactly: same code path, same
+//! identically prepared inputs, bit-exactly — same code path, same
 //! height-AGL assembly, same per-level pressure vector, same slug fan-out
 //! and native-CAPE plumbing, same final f64 -> f32 cast. Input decode no
 //! longer lives in the ingest module: the surface/pressure pair comes from
@@ -28,7 +28,7 @@ use rw_ingest::ingest_compute::{self, ProductsComputeInputs};
 const NX: usize = 3;
 const NY: usize = 2;
 const NXY: usize = NX * NY;
-/// Descending pressure (ground up), the order the decode lane aligns to.
+/// Descending pressure (ground up) — the order the decode lane aligns to.
 /// Deeper than the derived test's profile: ECAPE's entraining ascent and
 /// storm motion need a full troposphere to produce finite values.
 const LEVELS: [u16; 9] = [1000, 925, 850, 700, 500, 400, 300, 250, 200];

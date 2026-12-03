@@ -40,11 +40,15 @@ def test_the_dispatch_does_not_claim_a_both_ends_streamed_refusal():
         "the feedback dispatch still advertises a refusal of an edge with "
         "both ends streamed; NestCoupler.force implements that edge")
 
+    # Since ca9a31110f both sources are built read-only (FORCE reads a split
+    # grid's windows in one batch), so the constructor may carry keywords.
+    import re
+
     force = inspect.getsource(NestCoupler.force)
-    assert "NestWindowSource(parent.state)" in force, (
+    assert re.search(r"NestWindowSource\(parent\.state\s*[,)]", force), (
         "force no longer windows the PARENT through NestWindowSource; the "
         "both-ends-streamed capability this test pins is gone")
-    assert "NestWindowSource(node.state)" in force, (
+    assert re.search(r"NestWindowSource\(node\.state\s*[,)]", force), (
         "force no longer windows the CHILD through NestWindowSource; the "
         "both-ends-streamed capability this test pins is gone")
 

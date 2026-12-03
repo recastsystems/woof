@@ -160,7 +160,12 @@ def build_packaged_intermediates(
     if any(out_dir.glob(f"{prefix}:*")):
         raise IntermediateRefusal(f"{out_dir} holds intermediate hours; pass a fresh --out-dir so the receipt "
                                   "cannot describe an earlier run")
-    if not hours or hours != tuple(range(hours[0], hours[-1] + 1)) or hours[0] != 0:
+    # One hour alone is a start (a blend's inside half at a lead, e.g. a time-lagged member from the cycle 6 h
+    # earlier) and leaves no boundary interval to miss. THE BREAKAGE (30 Nov 2026): `init-source --source rrfs-gfs
+    # --cycle 2026-11-27T00 --lead-hours 6` asked this door for hour 6 alone and was refused here, after the whole GFS
+    # half had run, so no lagged RRFS-GFS start could be built. A series still starts at 0 and stays contiguous.
+    single_start = len(hours) == 1 and hours[0] >= 0
+    if not hours or (not single_start and (hours != tuple(range(hours[0], hours[-1] + 1)) or hours[0] != 0)):
         raise IntermediateRefusal("a packaged source writes the cycle's hours from 0, contiguous; "
                                   f"{list(hours)} would leave a boundary interval with no file")
     from .init_sources import admit_cycle

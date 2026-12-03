@@ -276,6 +276,10 @@ def _fake_products(failing_host: str | None, seen: list[str]):
 
 def test_auto_falls_back_to_the_next_host_on_an_unrecognised_inventory(
         tmp_path, monkeypatch):
+    # The runtime surface records (VEGFRA) ride the same fetch through the
+    # Rust backbone; unstubbed, this test asked the AWS archive for them.
+    from test_fetch import _install_runtime_surface_inputs
+    _install_runtime_surface_inputs(monkeypatch)
     seen: list[str] = []
     said: list[str] = []
     monkeypatch.setattr(hrrr_transport, "_download_product",
@@ -335,7 +339,10 @@ def test_the_manifest_records_the_engine_mode_and_bars(tmp_path,
         out=tmp_path / "hrrr", transport="s3", progress=lambda _: None)
     payload = json.loads(manifest.read_text(encoding="utf-8"))
     assert payload["engine"] == "python"
-    assert payload["mode"] == "auto"
+    # `mode` is the byte mode the claimed files ARE in (the Python
+    # transport takes subsets only); the mode asked for is its own key.
+    assert payload["mode"] == "idx-subset"
+    assert payload["requested_mode"] == "auto"
     assert {bar["kind"] for bar in payload["record_bars"]} == {
         "hrrr-atmosphere", "hrrr-soil"}
     assert all(bar["inventory_change_accepted"] is False

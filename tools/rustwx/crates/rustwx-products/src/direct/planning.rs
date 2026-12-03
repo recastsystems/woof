@@ -42,9 +42,22 @@ pub fn supported_direct_recipe_slugs(model: ModelId) -> Vec<String> {
     direct_product_specs()
         .into_iter()
         .filter(|spec| !direct_recipe_requires_explicit_opt_in(&spec.slug))
+        .filter(|spec| !direct_recipe_is_named_only(&spec.slug))
         .filter(|spec| plot_recipe_fetch_plan(&spec.slug, model).is_ok())
         .map(|spec| spec.slug)
         .collect()
+}
+
+/// A row drawn only when named (`plot_design::NAMED_ONLY_ROWS`): a new capability, so `all` never draws it. Unlike
+/// the ensemble families ([`direct_recipe_requires_explicit_opt_in`]) it is in a store's catalog, so a store can
+/// draw it when it is named; only the `all` expansions leave it out.
+pub fn direct_recipe_is_named_only(slug: &str) -> bool {
+    crate::plot_design::row_is_named_only(slug)
+}
+
+/// What `all` (and `direct`) draws from a store: [`store_direct_recipe_slugs`] less the rows drawn only when named.
+pub fn store_direct_recipe_slugs_for_all() -> Vec<String> {
+    store_direct_recipe_slugs().into_iter().filter(|slug| !direct_recipe_is_named_only(slug)).collect()
 }
 
 /// The store-lane counterpart of [`supported_direct_recipe_slugs`]:
@@ -52,7 +65,9 @@ pub fn supported_direct_recipe_slugs(model: ModelId) -> Vec<String> {
 /// (gpuwm vendor divergence).  Local stores decide availability by
 /// resolving each recipe's field selectors against the stored fields;
 /// filtering candidates by a fetch plan here would smuggle a source
-/// identity gate back into the render path.
+/// identity gate back into the render path.  It is the store's catalog:
+/// the rows drawn only when named are in it ([`store_direct_recipe_slugs_for_all`]
+/// is what `all` expands to).
 pub fn store_direct_recipe_slugs() -> Vec<String> {
     direct_product_specs()
         .into_iter()

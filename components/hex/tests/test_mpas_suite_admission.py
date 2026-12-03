@@ -7,7 +7,7 @@ was admitted and the forecast would have run out of memory after its inputs were
 """
 import pytest
 
-from woof.hex.device_admission import (MIB, MPAS_RANK_CARD_ROWS, MPAS_ROUTE_RUN_PEAKS, CardProfile, model_for_card,
+from woof.hex.device_admission import (MIB, MPAS_ROUTE_RUN_PEAKS, CardProfile, model_for_card,
                                       mpas_rank_card_bytes, route_peak_rows, route_required_free_bytes,
                                       route_run_curve_mib)
 from woof.hex.mpasphys.memory_admission import rank_requirements
@@ -45,7 +45,7 @@ def test_a_suite_without_rows_of_its_own_keeps_the_general_curve():
         model = model_for_card(PRO6000, "global", levels=levels)
         for cells in (2_562, 40_962, 163_842, 655_362, 737_281):
             general = route_required_free_bytes(cells, model, route="mpas")
-            for suite in ("convection_permitting", "mesoscale_reference", "a-suite-nobody-measured"):
+            for suite in ("convection_permitting", "a-suite-nobody-measured"):
                 assert route_required_free_bytes(cells, model, route="mpas", suite=suite) == general
                 assert mpas_rank_card_bytes(cells, levels, model, suite=suite) == mpas_rank_card_bytes(cells, levels,
                                                                                                     model)
@@ -71,10 +71,14 @@ def test_the_hrrrv5_curve_passes_through_its_measured_runs_and_scales_with_level
 
 
 def test_the_hrrrv5_rank_row_reads_its_measured_rank_sizes():
-    row, = (r for r in MPAS_RANK_CARD_ROWS if r.suite == "hrrrv5")
-    assert row.rank_mib(168_450) == pytest.approx(38_445) and row.rank_mib(331_942) == pytest.approx(65_810)
-    assert row.rank_mib(655_362) == pytest.approx(86_834)
-    assert row.rank_mib(84_000) < row.rank_mib(168_450) < row.rank_mib(250_000) < row.rank_mib(331_942)
+    from woof.hex.mpasphys import rank_ledger
+    row, = (r for r in rank_ledger.table()["rows"] if "hrrrv5" in r["suites"])
+    assert row["measured_points"] == [[168_450, 38_445.0], [331_942, 65_810.0]] and row["levels"] == 59
+    rank_mib = lambda local: rank_ledger.price_row(row, local, 59)["required_bytes"] / MIB / 1.10
+    assert rank_mib(168_450) == pytest.approx(38_445) and rank_mib(331_942) == pytest.approx(65_810)
+    assert rank_mib(84_000) < rank_mib(168_450) < rank_mib(250_000) < rank_mib(331_942) < rank_mib(655_362)
+    # a rank of the whole 30 km mesh's columns is a rank, not the one-card member (86,834 MiB): the row keeps its slope
+    assert rank_mib(655_362) > 86_834
     model = model_for_card(PRO6000, "global", levels=59)
     for local in (21_445, 84_060, 168_450, 331_942):
         rank = mpas_rank_card_bytes(local, 59, model, suite="hrrrv5")
@@ -126,10 +130,13 @@ def test_a_suite_row_never_lowers_a_price_and_small_meshes_keep_theirs():
                 if cells <= 21_445:
                     assert priced == general, (cells, levels)
     model = model_for_card(PRO6000, "global", levels=59)
-    # a rank smaller than any measured hrrrv5 rank: the suite's one-member price raised by the measured rank ratio
+    # a rank smaller than any measured hrrrv5 rank: the general rank price raised by the suite's measured excess at
+    # its smallest measured rank (168,450 columns), never its line's intercept
     small = mpas_rank_card_bytes(21_445, 59, model, suite="hrrrv5")
     member = route_required_free_bytes(21_445, model, route="mpas", suite="hrrrv5")
-    assert member <= small <= 1.45 * member
+    excess = mpas_rank_card_bytes(168_450, 59, model, suite="hrrrv5") / mpas_rank_card_bytes(168_450, 59, model)
+    assert small == pytest.approx(mpas_rank_card_bytes(21_445, 59, model) * excess, rel=1e-6)
+    assert member <= small < 38_445 * MIB / 2
 
 
 def test_the_footprint_model_floor_holds_on_an_unmeasured_vertical_grid():

@@ -148,7 +148,7 @@ impl StreamingParser {
                     ));
                 }
             }
-            // Remaining bytes don't contain a GRIB magic, could be trailing
+            // Remaining bytes don't contain a GRIB magic — could be trailing
             // junk or padding. This is not an error for GRIB2 files.
         }
 
@@ -177,7 +177,7 @@ impl StreamingParser {
 
             // Do we have enough bytes for the indicator section?
             if magic_pos + INDICATOR_SIZE > self.buffer.len() {
-                // Not enough data yet: remember where we found magic so we
+                // Not enough data yet — remember where we found magic so we
                 // don't re-scan prefix bytes on next feed.
                 self.scan_start = magic_pos;
                 return;
@@ -186,7 +186,7 @@ impl StreamingParser {
             // Read the edition byte to confirm this is GRIB2
             let edition = self.buffer[magic_pos + 7];
             if edition != 2 {
-                // Not a GRIB2 message: skip past this false "GRIB" magic
+                // Not a GRIB2 message — skip past this false "GRIB" magic
                 self.scan_start = magic_pos + 4;
                 continue;
             }
@@ -196,14 +196,14 @@ impl StreamingParser {
 
             // Sanity check: minimum GRIB2 message is 16 (indicator) + 4 (end "7777") = 20 bytes
             if total_len < 20 {
-                // Bogus length, skip this magic
+                // Bogus length — skip this magic
                 self.scan_start = magic_pos + 4;
                 continue;
             }
 
             // Do we have the full message?
             if magic_pos + total_len > self.buffer.len() {
-                // Not yet: wait for more data
+                // Not yet — wait for more data
                 self.scan_start = magic_pos;
                 return;
             }
@@ -216,7 +216,7 @@ impl StreamingParser {
                     self.total_parsed += 1;
                 }
                 Err(e) => {
-                    // Log parse error but continue, skip this message
+                    // Log parse error but continue — skip this message
                     eprintln!(
                         "StreamingParser: failed to parse message at offset {}: {}",
                         magic_pos, e
@@ -314,7 +314,7 @@ mod tests {
         let msg = make_fake_grib2(64);
 
         let mut parser = StreamingParser::new();
-        // Feed the whole thing at once: the parse will fail because it's not
+        // Feed the whole thing at once — the parse will fail because it's not
         // a real GRIB2 message, but the boundary detection should consume all bytes.
         let _ = parser.feed(&msg);
         // Buffer should be empty after consuming the message (even if parse fails)
@@ -327,15 +327,15 @@ mod tests {
 
         let mut parser = StreamingParser::new();
 
-        // Feed just the first 10 bytes, not enough for indicator
+        // Feed just the first 10 bytes — not enough for indicator
         parser.feed(&msg[..10]);
         assert_eq!(parser.buffered_bytes(), 10);
 
-        // Feed up to byte 20: indicator complete, but not full message
+        // Feed up to byte 20 — indicator complete, but not full message
         parser.feed(&msg[10..20]);
         assert_eq!(parser.buffered_bytes(), 20);
 
-        // Feed the rest: should now detect the complete message boundary
+        // Feed the rest — should now detect the complete message boundary
         let _ = parser.feed(&msg[20..]);
         assert_eq!(parser.buffered_bytes(), 0);
     }
@@ -361,7 +361,7 @@ mod tests {
 
         let mut parser = StreamingParser::new();
 
-        // Feed just "GRI": partial magic
+        // Feed just "GRI" — partial magic
         parser.feed(&msg[..3]);
         // Feed the rest starting from "B..."
         let _ = parser.feed(&msg[3..]);
@@ -431,7 +431,7 @@ mod tests {
 
     #[test]
     fn test_edition_1_skipped() {
-        // Create a message with edition=1: should be skipped
+        // Create a message with edition=1 — should be skipped
         let mut msg = make_fake_grib2(40);
         msg[7] = 1; // edition 1
 

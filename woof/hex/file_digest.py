@@ -19,6 +19,8 @@ hashed directly.
 """
 from __future__ import annotations
 
+import contextlib
+import contextvars
 import hashlib
 import json
 import os
@@ -48,11 +50,106 @@ def _entry(cache: Path, path: Path) -> Path:
     return cache / (hashlib.sha256(str(path).encode("utf-8")).hexdigest() + ".json")
 
 
+#: A file at least this large is read on a second thread, ahead of the hash.
+READ_AHEAD_BYTES = 1 << 30
+
+_DROPPING = contextvars.ContextVar("hexcore.file_digest.dropping", default=False)
+
+
+@contextlib.contextmanager
+def dropping_pages():
+    """Hash with each block's pages dropped from the page cache once hashed (``POSIX_FADV_DONTNEED``).
+
+    THE BREAKAGE THIS PREVENTS (check 2, 27 Nov 2026): the history writer's direct route writes no page of a frame
+    through the page cache, but the whole-file SHA-256 after the durable mark read it all back in, so every frame left
+    its file (13.5 GB at 15 km L127) in the page cache charged to the run's memory. Only clean pages are dropped; the
+    digest is the same."""
+    token = _DROPPING.set(True)
+    try:
+        yield
+    finally:
+        _DROPPING.reset(token)
+
+
+def _drop(fd: int, offset: int, length: int) -> None:
+    if hasattr(os, "posix_fadvise"):
+        try:
+            os.posix_fadvise(fd, offset, length, os.POSIX_FADV_DONTNEED)
+        except OSError:
+            pass
+
+
 def _hash(path: Path) -> str:
-    digest = hashlib.sha256()
+    """The file's SHA-256 (each block's pages dropped behind the hash inside :func:`dropping_pages`)."""
+    if not _DROPPING.get():
+        return _hash_blocks(path)
     with path.open("rb") as stream:
-        for block in iter(lambda: stream.read(_BLOCK), b""):
-            digest.update(block)
+        fd = stream.fileno()
+        try:
+            return _hash_blocks(path, stream, lambda offset, length: _drop(fd, offset, length))
+        finally:
+            _drop(fd, 0, 0)          # and whatever readahead brought in past the last block
+
+
+def _hash_blocks(path: Path, opened=None, hashed=None) -> str:
+    """The file's SHA-256.
+
+    A large file is read on one thread and hashed on this one.  THE COST THIS REMOVES (15 km globe init, 27.9 GB,
+    26 Nov 2026): reading a block and hashing it took turns on one thread, 7.1 s of reading and 20.4 s of hashing
+    one after the other at the end of every init.  SHA-256 itself runs on one core whatever is done; the read no
+    longer waits for it.  The blocks reach the hash in file order, so the digest is the same.
+    """
+    digest = hashlib.sha256()
+    offset = 0
+
+    def update(block: bytes) -> None:
+        nonlocal offset
+        digest.update(block)
+        if hashed is not None:
+            hashed(offset, len(block))
+        offset += len(block)
+    with (contextlib.nullcontext(opened) if opened is not None else path.open("rb")) as stream:
+        if os.fstat(stream.fileno()).st_size < READ_AHEAD_BYTES:
+            for block in iter(lambda: stream.read(_BLOCK), b""):
+                update(block)
+            return digest.hexdigest()
+        import queue
+        import threading
+
+        blocks: queue.Queue = queue.Queue(maxsize=4)
+        stop = threading.Event()
+
+        def hand(item) -> bool:
+            while not stop.is_set():
+                try:
+                    blocks.put(item, timeout=0.5)
+                    return True
+                except queue.Full:
+                    continue
+            return False
+
+        def read() -> None:
+            try:
+                while True:
+                    block = stream.read(_BLOCK)
+                    if not hand(block if block else None) or not block:
+                        return
+            except BaseException as error:  # noqa: BLE001 - raised on the hashing thread
+                hand(error)
+
+        reader = threading.Thread(target=read, name="hex-digest-read", daemon=True)
+        reader.start()
+        try:
+            while True:
+                block = blocks.get()
+                if block is None:
+                    break
+                if isinstance(block, BaseException):
+                    raise block
+                update(block)
+        finally:
+            stop.set()
+            reader.join()
     return digest.hexdigest()
 
 

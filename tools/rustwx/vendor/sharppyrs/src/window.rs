@@ -1,6 +1,6 @@
 //! The full SPC sounding window: skew-T + speed/advection strips, hodograph
 //! with locator inset, storm slinky / theta-e / SR-winds / hazard row, and
-//! the bottom index-board band: laid out like the vendored `SPCWidget` grid
+//! the bottom index-board band — laid out like the vendored `SPCWidget` grid
 //! with the SHARPpy-Reimagined modifications (see PORTING.md).
 
 use egui::{Align2, Rect, Response, Sense, Ui, Vec2, Widget};
@@ -342,7 +342,7 @@ fn normalize_track_fractions<const N: usize>(fractions: &mut [f32; N]) {
 
 impl SoundingLayout {
     /// Serialize to a compact, dependency-free token string a host can stash
-    /// in its own settings (JSON, ini, ...). Format: five `|`-separated
+    /// in its own settings (JSON, ini, ...). Format — five `|`-separated
     /// sections, panel tokens comma-separated within a section:
     ///
     /// ```text
@@ -550,7 +550,7 @@ impl SoundingLayout {
     }
 }
 
-/// Read the [`SoundingLayout`] stored in egui temp memory under `id`: the
+/// Read the [`SoundingLayout`] stored in egui temp memory under `id` — the
 /// key a [`SoundingView`] built with [`SoundingView::layout_memory_id`]
 /// reads and writes. `None` until something stored one.
 pub fn stored_layout(ctx: &egui::Context, id: egui::Id) -> Option<SoundingLayout> {
@@ -627,7 +627,7 @@ impl<'a> SoundingView<'a> {
     /// Pin the egui-memory key the panel layout is kept under (default: an
     /// id derived from the widget's `ui.id()`, which shifts with the
     /// surrounding layout). With a stable id the host can read/write the
-    /// layout via [`stored_layout`] / [`store_layout`], e.g. to persist it
+    /// layout via [`stored_layout`] / [`store_layout`] — e.g. to persist it
     /// with [`SoundingLayout::to_tokens`].
     pub fn layout_memory_id(mut self, id: egui::Id) -> Self {
         self.layout_id = Some(id);

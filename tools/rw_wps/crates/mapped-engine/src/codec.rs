@@ -28,8 +28,8 @@ pub fn object_codec(bytes: &[u8]) -> Option<&'static str> {
 
 /// The plainly decoded payload of one acquisition object.
 ///
-/// An uncompressed object is returned unchanged.  Provenance (hashes,
-/// manifests, record references) stays bound to the SUPPLIED path,
+/// An uncompressed object is returned unchanged.  Provenance — hashes,
+/// manifests, record references — stays bound to the SUPPLIED path,
 /// because the supplied bytes are what the acquisition delivered.
 pub fn decoded_payload(bytes: Vec<u8>, label: &str) -> Result<Vec<u8>> {
     match object_codec(&bytes) {

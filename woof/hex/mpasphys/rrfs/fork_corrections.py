@@ -133,6 +133,20 @@ FORK_CORRECTIONS: Mapping[str, Mapping[str, Any]] = MappingProxyType({
                     "stratocumulus activates about 21 droplets per cm3 from about 600 aerosol per cm3 and drizzles, a "
                     "false light-echo sheet over the oceans (18 h zoom-globe run of 19 Nov 2026: 29.7 per cent of the "
                     "cells off California at 5 dBZ or more at 18 h, 11.4 per cent with the floor)"},
+    "TP7": {
+        "slot": "microphysics", "schemes": ("mp_tempo",),
+        "carried_by": (),
+        "upstream": "none: NCAR/TEMPO v3.0.3 (9adf9ef), v3.2.5 (c62699f) and main (a62e2d6, 2026-11-18) all scale "
+                    "one part of a collection in check_over_depletion; the woof engine carries the same fix",
+        "what": "each depletion limiter scales every part of the collections it cuts, with their number and volume: "
+                "the below-freezing rain-snow collection (prr_rcs, prs_rcs, prg_rcs) and the rain-ice collection "
+                "(pri_rci, prr_rci, prg_rci) by one factor, and the rain-snow production by one factor in place of "
+                "clipping each part to its own bound, so a collection moves water between species and creates none",
+        "breakage": "the rain limiter shrank only the rain part of the rain-snow collection and the snow limiter only "
+                    "the snow part, leaving the graupel (and snow) parts whole: one call created 36.8 kg m-2 of water "
+                    "in a column of a T127 tempo_edmf run (woof global 0.5.0 gates, 26 Nov 2026), and that run "
+                    "drained a land column for days; the rain-ice graupel gain kept both addends when either limiter "
+                    "cut one"},
 })
 
 

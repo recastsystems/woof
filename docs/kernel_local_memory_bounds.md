@@ -427,7 +427,7 @@ YSU is in the shipped HRRR and GFS profiles, and it ran on all four domains
 of the deep nest tree and on the 3 km CONUS run. Its frame was the widest a
 **bare default run** launched, so every default run paid it.
 
-All measurements below: **a development machine, RTX 5070 Ti, 70 SM x 1,536
+All measurements below: **test host A, RTX 5070 Ti, 70 SM x 1,536
 threads/SM, sm_120**, CuPy 14.0.1 (NVRTC 13.0) and 14.2.0 (NVRTC 13.3),
 2026-08-21. Fresh process per arm, real launcher, `memGetInfo` bracket.
 

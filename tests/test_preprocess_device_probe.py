@@ -64,7 +64,11 @@ def _exec_probe(monkeypatch, capsys, *, device, rows, devices,
                 devices[value]["pci"]),
             memGetInfo=mem_get_info,
             getDeviceProperties=device_properties,
-            deviceGetLimit=lambda _limit: 1024),
+            deviceGetLimit=lambda _limit: 1024,
+            # CuPy's runtime answers is_hip (read since the HIP backend,
+            # 989f759589); a stand-in without it fails the probe's own
+            # code and exits 3 before anything is measured.
+            is_hip=False),
         Device=lambda _value: SimpleNamespace(compute_capability="120")))
     monkeypatch.setenv("CUDA_VISIBLE_DEVICES", visible_devices)
     monkeypatch.setitem(sys.modules, "cupy", cp)
@@ -427,3 +431,132 @@ def test_probe_does_not_query_nvml_when_devices_are_hidden(
     assert "nvml" not in calls
     assert payload["free_bytes_nvml"] is None
     assert payload["utilization_gpu_percent"] is None
+
+
+def test_a_process_holding_the_cards_context_reads_it_without_a_second_one(
+        monkeypatch):
+    """The forecast worker's own probe opens no second context beside it.
+
+    THE BREAKAGE (3.0.8 sweep, RTX 5090, four-domain MYNN case): 23-45 s
+    into `woof run`, the worker's CUDA preparation asked the device probe
+    for the card's load, and the probe's subprocess stood a 498 MiB context
+    up beside the worker, priced by nothing.  A caller that already holds
+    the card's primary context now gets the probe's own reading in its own
+    interpreter: no process is spawned for it, the payload is the probe's,
+    and the caller's current device is left as it was.
+    """
+    from woof.core import device_probe
+
+    spawned = []
+    active = [0]
+    devices = {0: (b"0000:01:00.0", 30 * GIB), 1: ("0000:02:00.0", 5 * GIB)}
+
+    def run(argv, **_kwargs):
+        if argv[0] != "nvidia-smi":
+            spawned.append(argv)
+            raise AssertionError("the probe spawned a process")
+        return SimpleNamespace(returncode=0, stdout=(
+            "00000000:01:00.0, 2048, 3, 32768\n"
+            "00000000:02:00.0, 27648, 61, 32768\n"))
+
+    def set_device(value):
+        active[0] = value
+
+    cp = SimpleNamespace(cuda=SimpleNamespace(
+        runtime=SimpleNamespace(
+            getDevice=lambda: active[0], setDevice=set_device,
+            deviceGetPCIBusId=lambda value: devices[value][0],
+            memGetInfo=lambda: (devices[active[0]][1], 32 * GIB),
+            getDeviceProperties=lambda value: {
+                "name": f"device-{value}", "multiProcessorCount": 170,
+                "maxThreadsPerMultiProcessor": 1536},
+            deviceGetLimit=lambda _limit: 1024, is_hip=False),
+        Device=lambda _value: SimpleNamespace(compute_capability="120")))
+    monkeypatch.setitem(sys.modules, "cupy", cp)
+    monkeypatch.setenv("CUDA_VISIBLE_DEVICES", "0,1")
+    monkeypatch.delenv("GPUWM_NO_LOCAL_GPU", raising=False)
+    monkeypatch.setattr(subprocess, "run", run)
+    monkeypatch.setattr(device_probe, "process_holds_primary_context",
+                        lambda device=0: True)
+    payload = device_probe.device_memory_probe_subprocess(device=1)
+    assert not spawned
+    assert payload["free_bytes_memgetinfo"] == 5 * GIB
+    assert payload["free_bytes_nvml"] == 32 * GIB - 27648 * 1024 ** 2
+    assert payload["free_bytes"] == 5 * GIB
+    assert payload["utilization_gpu_percent"] == 61
+    assert payload["profile"]["name"] == "device-1"
+    assert payload["profile"]["multiprocessor_count"] == 170
+    assert active[0] == 0, "the caller's current device was not restored"
+    # Without a context of its own, the caller still asks a subprocess.
+    monkeypatch.setattr(device_probe, "process_holds_primary_context",
+                        lambda device=0: False)
+    with pytest.raises(AssertionError, match="spawned"):
+        device_probe.device_memory_probe_subprocess(device=1)
+    # A caller's own runner (the tests' seam) always takes the subprocess route.
+    monkeypatch.setattr(device_probe, "process_holds_primary_context",
+                        lambda device=0: True)
+    with pytest.raises(AssertionError, match="spawned"):
+        device_probe.device_memory_probe_subprocess(run=run, device=1)
+
+
+def test_the_context_question_is_answered_without_creating_one(monkeypatch):
+    """process_holds_primary_context reads the driver's state and nothing else."""
+    import ctypes
+
+    from woof.core import device_probe
+
+    class Driver:
+        def __init__(self, get, active):
+            self.get, self.active, self.calls = get, active, []
+
+        def cuDeviceGet(self, handle, ordinal):
+            self.calls.append(("get", ordinal))
+            return self.get
+
+        def cuDevicePrimaryCtxGetState(self, handle, flags, active):
+            self.calls.append("state")
+            active._obj.value = self.active
+            return 0
+
+    for get, state, expected in ((3, 1, False), (0, 0, False), (0, 1, True)):
+        driver = Driver(get, state)
+        monkeypatch.setattr(ctypes, "CDLL", lambda _name, driver=driver: driver)
+        assert device_probe.process_holds_primary_context(2) is expected
+        assert driver.calls[0] == ("get", 2)
+        # Never cuInit, never a retain: only the two reads above.
+        assert set(map(str, driver.calls)) <= {"('get', 2)", "state"}
+
+    def missing(_name):
+        raise OSError("no driver")
+
+    monkeypatch.setattr(ctypes, "CDLL", missing)
+    assert device_probe.process_holds_primary_context(0) is False
+
+
+def test_on_a_card_the_workers_probe_is_its_own_reading(monkeypatch):
+    """On a real card: a process with a context of its own is read in place."""
+    from conftest import HAS_GPU
+    if not HAS_GPU:
+        pytest.skip("no CUDA GPU / cupy")
+    import cupy as cp
+
+    from woof.core import device_probe
+
+    cp.zeros(1)
+    device = int(cp.cuda.runtime.getDevice())
+    assert device_probe.process_holds_primary_context(device)
+
+    real_run = subprocess.run
+
+    def run(argv, **kwargs):
+        if argv and argv[0] == sys.executable:
+            raise AssertionError("the probe spawned a second interpreter")
+        return real_run(argv, **kwargs)
+
+    monkeypatch.setattr(subprocess, "run", run)
+    payload = device_probe.device_memory_probe_subprocess(device=device)
+    free, total = cp.cuda.runtime.memGetInfo()
+    assert payload["total_bytes"] == total
+    assert abs(payload["free_bytes_memgetinfo"] - free) < 256 * 1024 ** 2
+    assert payload["profile"]["default_stack_limit_bytes"] > 0
+    assert int(cp.cuda.runtime.getDevice()) == device

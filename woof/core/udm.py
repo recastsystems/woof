@@ -20,6 +20,13 @@ DATA = Path(__file__).resolve().parents[1] / "data/udm"
 VOLUME = "th q qc qr qi qs qg qh nn nc nr den pii p delz re_cloud re_ice re_snow".split()
 SURFACE = "xland xice rain rainncv sr".split()
 OPTIONAL = "refl_10cm snow snowncv graupel graupelncv hail hailncv".split()
+#: The scratch apply draws, by name part: one ``mp_<class><suffix>``
+#: accumulator pair per precipitating class and one ``udm_<name>`` volume per
+#: scheme diagnostic.  Module tables so the scratch completeness gate
+#: (tests/test_preflight.py) checks the generated names against the registry.
+PRECIPITATION_CLASSES = ("rain", "snow", "graupel", "hail")
+PRECIPITATION_SUFFIXES = ("nc", "ncv")
+SCRATCH_DIAGNOSTICS = ("re_cloud", "re_ice", "re_snow", "refl_10cm")
 RADIUS_REASON = ("WRF 4.7.1 module_mp_udm.F:411 passes den1d to its radius "
                  "calculation without assigning it (declaration :289). "
                  "UDM scheme-radius radiation coupling has no defined native reference.")
@@ -120,8 +127,8 @@ def apply(state, cfg, dt, *, refl_10cm_due=False):
     fields = {n: getattr(state, n) for n in ("qc", "qr", "qi", "qs", "qg", "qh", "nn", "nc", "nr")}
     fields.update(th=theta, q=state.qv, den=rho, pii=pii, p=state.p, delz=dz)
     surface = {}
-    for cls in ("rain", "snow", "graupel", "hail"):
-        for suffix in ("nc", "ncv"):
+    for cls in PRECIPITATION_CLASSES:
+        for suffix in PRECIPITATION_SUFFIXES:
             key = cls + suffix
             surface[key] = state.scratch(horizontal, "mp_" + key)
     surface["sr"] = state.scratch(horizontal, "mp_sr")
@@ -135,7 +142,7 @@ def apply(state, cfg, dt, *, refl_10cm_due=False):
         if name not in physical:
             raise ValueError(f"UDM needs the physics driver's {name} mask (module_mp_udm.F:320-326)")
         fields[name] = physical[name]
-    for name in ("re_cloud", "re_ice", "re_snow", "refl_10cm"):
+    for name in SCRATCH_DIAGNOSTICS:
         fields[name] = state.scratch(shape, "udm_" + name)
     save_pre_mp_theta(state)
     from woof.mp_generations import selected

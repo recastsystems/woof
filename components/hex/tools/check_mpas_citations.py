@@ -37,6 +37,10 @@ from typing import Mapping, Sequence
 
 ROOT = Path(__file__).resolve().parents[1]
 SOURCE_ROOT = ROOT / "src" / "hexcore"
+# (WOOF) Where the package's own files are read: src/hexcore in hex's checkout, woof/hex at the root of a tree that
+# folds hex in (two levels above this component).  The fork manifests below sat at a fixed src/hexcore path, and every
+# fork citation stopped there on FileNotFoundError (tests/test_citation_sources.py).
+PACKAGE_ROOT = SOURCE_ROOT if SOURCE_ROOT.is_dir() else ROOT.parents[1] / "woof" / "hex"
 VENDOR_ROOT = ROOT / "vendor" / "MPAS_source_v8.2.3_group" / "MPAS-Model-8.2.3"
 FREEZE_PATH = ROOT / "SOURCE_FREEZE.json"
 ARCHIVE_PATH = ROOT / "vendor" / "MPAS_source_v8.2.3_group" / "MPAS-Model-v8.2.3.tar.gz"
@@ -983,7 +987,7 @@ def is_mpas_citation(cited: str) -> bool:
 
 @lru_cache(maxsize=2)
 def _fork_manifest(newer):
-    return json.loads((ROOT / "src/hexcore/data/mpasphys-native" /
+    return json.loads((PACKAGE_ROOT / "data/mpasphys-native" /
         ("mpas-source-rrfs-44c0849.json" if newer else "mpas-source-rrfs.json")).read_text())
 
 
@@ -995,6 +999,56 @@ def _authenticated_fork_lines(target, expected):
     return path.read_text().splitlines(keepends=True)
 
 
+CITATION_SOURCES = ROOT / "tools" / "citation_sources.json"
+
+
+@lru_cache(maxsize=1)
+def _citation_source_rows():
+    """tools/citation_sources.json: upstream files a port cites that no fork source manifest carries, by SHA-256."""
+    rows = []
+    for row in json.loads(CITATION_SOURCES.read_text())["rows"]:
+        files = row.get("files")
+        if files is None:
+            files = json.loads((ROOT / row["sources"]).read_text())["files"]
+        rows.append((row["python"], row["release"], files))
+    return tuple(rows)
+
+
+def pinned_source_window(cited: str, first: int, last: int, python_path: str):
+    """Authenticate a citation a citation_sources.json row pins for its python file; None when no row pins it.
+
+    THE BREAKAGE THIS PREVENTS (hex 0.7.0 rehearsal hand-070k, 27 Nov 2026): the MYNN-EDMF v6.1.1 and MYNN-SFC v6.1.0
+    modules, the TEMPO v3.2.5 module and the land state cite upstream files no fork manifest carries, so the check
+    read them against the RRFS fork and reported 4,410 failures. A cited path matches a row's file exactly, or by file
+    name when it names no folder and exactly one of the row's files has that name."""
+    where = python_path.replace("\\", "/")
+    # (WOOF) the rows name the package's files as src/hexcore/...; folded, the same file is woof/hex/...
+    where = re.sub(r"(^|/)woof/hex/", r"\1src/hexcore/", where)
+    relative = cited.removeprefix("MPAS-Model-rrfs/")
+    for python, release, files in _citation_source_rows():
+        if not where.endswith(python):
+            continue
+        if relative in files:
+            name = relative
+        elif "/" not in relative and len([n for n in files if Path(n).name == relative]) == 1:
+            name = next(n for n in files if Path(n).name == relative)
+        else:
+            continue
+        row = files[name]
+        cache = Path(os.environ.get("RRFS_CITATION_CACHE", ROOT / ".citation-cache"))
+        target = cache / row["sha256"] / Path(name).name
+        if not target.is_file():
+            raise ValueError(f"pinned citation source unavailable: {target} ({release} {name}); stage "
+                             "tools/citation_sources.json")
+        lines = _authenticated_fork_lines(str(target), row["sha256"])
+        if first < 1 or last < first or last > len(lines):
+            raise ValueError(f"{release} {name} has {len(lines)} lines, not {first}-{last}")
+        return {"release": release, "source_path": name,
+                "window_sha256": window_sha256("".join(lines[first - 1:last])),
+                "authority": "tools/citation_sources.json pin"}
+    return None
+
+
 def declared_fork_window(cited: str, first: int, last: int, python_path: str):
     """Authenticate a fork citation with the committed source/submodule manifest.
 
@@ -1002,6 +1056,9 @@ def declared_fork_window(cited: str, first: int, last: int, python_path: str):
     the retained fork modules use the original parent. Bare references inside
     either fork belong to that fork, rather than the main MPAS source tree.
     """
+    pinned = pinned_source_window(cited, first, last, python_path)
+    if pinned is not None:
+        return pinned
     filename = Path(python_path).name
     fork = "/mpasphys/rrfs/" in python_path.replace("\\", "/")
     if not fork and not (filename == "forecast_v842.py" and cited == "Registry.xml") and not (

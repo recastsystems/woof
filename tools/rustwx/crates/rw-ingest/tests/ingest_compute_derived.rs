@@ -2,7 +2,7 @@
 //! `srh_0_3km` grids computed through
 //! `ingest_compute::compute_derived_2d_from_inputs` must match calling the
 //! underlying rustwx-calc kernels directly with identically prepared
-//! inputs, bit-exactly: same code path, same height-AGL assembly, same
+//! inputs, bit-exactly — same code path, same height-AGL assembly, same
 //! per-level pressure vector, same final f64 -> f32 cast. Input decode no
 //! longer lives in the ingest module: the surface/pressure pair comes from
 //! the render lanes' own products decoder
@@ -24,7 +24,7 @@ use rw_ingest::ingest_compute::{self, ProductsComputeInputs};
 const NX: usize = 3;
 const NY: usize = 2;
 const NXY: usize = NX * NY;
-/// Descending pressure (ground up), the order the decode lane aligns to.
+/// Descending pressure (ground up) — the order the decode lane aligns to.
 const LEVELS: [u16; 5] = [1000, 925, 850, 700, 500];
 const NZ: usize = LEVELS.len();
 
@@ -94,7 +94,7 @@ fn ingest_derived_matches_direct_calc_kernels_bit_exactly() {
     let qvapor_kgkg_3d_input = pressure.qvapor_kgkg_3d.clone();
     let mut inputs = ProductsComputeInputs::new(surface, pressure);
     // keep_winds = false: the no-heavy shape, where the wind volumes leave
-    // RAM mid-stage, outputs must still match the direct kernels exactly.
+    // RAM mid-stage — outputs must still match the direct kernels exactly.
     let derived = ingest_compute::compute_derived_2d_from_inputs(&mut inputs, false)
         .expect("derived precompute must succeed on the synthetic hour");
     assert_eq!(

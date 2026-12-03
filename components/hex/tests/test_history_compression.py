@@ -13,7 +13,7 @@ HOURLY = dict(output_interval="01:00:00", filename_template="history.$Y-$M-$D_$h
 
 @pytest.fixture(autouse=True)
 def default_env(monkeypatch):
-    for name in (hc.ENVIRONMENT, hc.LEVEL_ENVIRONMENT, hc.THREADS_ENVIRONMENT):
+    for name in (hc.ENVIRONMENT, hc.LEVEL_ENVIRONMENT, hc.THREADS_ENVIRONMENT, hc.CODEC_ENVIRONMENT):
         monkeypatch.delenv(name, raising=False)
 
 
@@ -48,4 +48,19 @@ def test_knobs_are_arwens(monkeypatch):
     assert hc.for_stream("output", HOURLY, append=False, record_index=0) == {"level": 9, "threads": 6}
     monkeypatch.setenv(hc.ENVIRONMENT, "zstd")
     with pytest.raises(ValueError, match="unknown history compression"):
+        hc.for_stream("output", HOURLY, append=False, record_index=0)
+
+
+def test_the_deflate_fast_history_codec_asks_rw_mpas_stream_for_libdeflate(monkeypatch):
+    # The MPAS route honours WOOF_HEX_HISTORY_CODEC as the engine-column route does: libdeflate level 1, the
+    # same filters and values (rw_mpas_stream answers "codec": "deflate-fast", and refuses a codec it lacks).
+    monkeypatch.setenv(hc.CODEC_ENVIRONMENT, "deflate-fast")
+    monkeypatch.setenv(hc.THREADS_ENVIRONMENT, "6")
+    assert hc.for_stream("output", HOURLY, append=False, record_index=0) == {
+        "level": 1, "threads": 6, "codec": "deflate-fast"}
+    assert hc.for_stream("restart", HOURLY, append=False, record_index=0) is None
+    monkeypatch.setenv(hc.CODEC_ENVIRONMENT, "deflate")
+    assert hc.for_stream("output", HOURLY, append=False, record_index=0) == {"level": 4, "threads": 6}
+    monkeypatch.setenv(hc.CODEC_ENVIRONMENT, "zstd")
+    with pytest.raises(ValueError, match="zstd history is not built"):
         hc.for_stream("output", HOURLY, append=False, record_index=0)

@@ -109,3 +109,32 @@ def test_a_proof_that_poisoned_other_bytes_or_none_does_not_pass(tmp_path):
     empty = tmp_path / "none"
     empty.mkdir()
     assert not d.dead_proof_check(control, _window("ab"), empty, left)["ok"]
+
+
+def test_the_left_out_list_is_for_the_plans_the_asset_root_ships(tmp_path):
+    """THE BREAKAGE: a 120 km plan recorded with --init and named again with --plan (the way a recording is used a
+    second time) took the example plan's left-out list, whose ranges are in that plan's memory numbering. The
+    NaN-poison proof window stopped with 'AD_DOT_DEAD: range [425669600, 435007488) is outside allocation 417
+    (137632768 bytes)', and a whole-state dot inside the bar (+0.00 roundings on a 12.0 card, -1.12 on a 9.0 card)
+    printed FAIL with valid False. A plan recorded in the same command (--init) already ran with nothing left out."""
+    from types import SimpleNamespace
+    from woof.hex import ad_doors
+    dead = {"list": "latest/lists/dead120-tail-s3.json", "recipe_proof": "latest/proof/g1-120D"}
+    root, own = tmp_path / "root", tmp_path / "mine" / "plan"
+    (root / "plans" / "p").mkdir(parents=True)
+    own.mkdir(parents=True)
+
+    def ctx(plan, how, init=None):
+        return SimpleNamespace(row={"self_dot_dead": dead}, args=SimpleNamespace(init=init), plan=plan, root=root,
+                               plan_how=how)
+
+    assert ad_doors._self_dot_dead_for_ctx(ctx(root / "plans" / "p", "the row's example plan (plans/p)")) == (dead, None)
+    assert ad_doors._self_dot_dead_for_ctx(ctx(root / "plans" / "p", "given (--plan)")) == (dead, None)   # shipped, by path
+    got, why = ad_doors._self_dot_dead_for_ctx(ctx(own, "given (--plan)"))
+    assert got is None and "--plan" in why and "nothing left out" in why
+    got, why = ad_doors._self_dot_dead_for_ctx(ctx(own, "recorded from x (python -m woof.hex.ad.record record)", init="x"))
+    assert got is None and "--init" in why
+    # a context that names no plan folder keeps the list (nothing says the plan is not a shipped one)
+    bare = SimpleNamespace(row={"self_dot_dead": dead}, args=SimpleNamespace(init=None))
+    assert ad_doors._self_dot_dead_for_ctx(bare) == (dead, None)
+

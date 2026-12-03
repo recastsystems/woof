@@ -87,6 +87,18 @@ def test_wrf_preparation_reuses_documents_without_rewriting_or_changes_generatio
         path=path, global_attributes=attrs, raw=raw, surface_input_dispositions={},
         soil_unit_conversions={}))
     monkeypatch.setattr(wrfinput, 'read_wrfbdy', lambda *a, **kw: object())
+    # A nest's file start runs med_nest_initial's host half
+    # (wrfinput_nest_initial.nest_input_start) on the real terrain and base
+    # state; these 2 x 2 placeholders carry neither, so the start is stood
+    # in by one fixed receipt, which the preparation receipt then records.
+    from types import MappingProxyType
+    from woof.ingest import wrfinput_nest_initial
+    monkeypatch.setattr(wrfinput_nest_initial, 'nest_input_start',
+                        lambda nest, parent, **kw: SimpleNamespace(
+                            restored=nest, receipt=MappingProxyType(
+                                {'i_parent_start': kw['i_parent_start']})))
+    monkeypatch.setattr(wrfinput_nest_initial, 'feed_back_file_fields',
+                        lambda parent, nest, **kw: parent)
     monkeypatch.setattr(landuse, 'initialize_landuse', lambda *a, **kw: object())
     monkeypatch.setattr(projection, 'grids_from_projection_config', lambda exp: [object() for _ in exp.domains])
     original = tmp_path/'prepared'

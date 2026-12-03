@@ -4118,6 +4118,7 @@ class SWBatchScratch:
         self.xp = xp
         self._bufs = {}
         self._consts = {}
+        self._lease = None
         self.allocations = 0
         self.zeroed_bytes = 0
         self.filled_bytes = 0
@@ -4134,7 +4135,17 @@ class SWBatchScratch:
         nbytes = self._nbytes(shape, dtype)
         buf = self._bufs.get(slot)
         if buf is None or buf.nbytes < nbytes:
-            buf = self.xp.empty(nbytes, dtype=np.uint8)
+            # Inside a legacy radiation call the take slots are borrowed from
+            # the calling domain's transient block (woof.core.transient_block;
+            # MYNN's workspace borrows the same bytes between radiation
+            # calls) until release(); elsewhere they come from the pool.
+            if self._lease is None and getattr(self.xp, "__name__", "") == "cupy":
+                from woof.core.transient_block import scratch_lease
+                self._lease, self._lease_owned = scratch_lease("rrtmg_sw")
+            if self._lease is not None:
+                buf = self._lease.take(nbytes)
+            else:
+                buf = self.xp.empty(nbytes, dtype=np.uint8)
             self._bufs[slot] = buf
             self.allocations += 1
         return buf[:nbytes].view(np.dtype(dtype)).reshape(shape)
@@ -4167,6 +4178,9 @@ class SWBatchScratch:
     def release(self):
         self._bufs.clear()
         self._consts.clear()
+        lease, self._lease = self._lease, None
+        if lease is not None and getattr(self, "_lease_owned", True):
+            lease.close()
 
 #: Every kernel in the SW translation unit (local-frame audit surface).
 SW_GPU_KERNEL_NAMES = (

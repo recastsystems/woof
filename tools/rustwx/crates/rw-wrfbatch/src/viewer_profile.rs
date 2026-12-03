@@ -190,6 +190,7 @@ impl ViewerProfile {
             named_products_only: false,
             snow_since: None,
             required_fields: None,
+            keep_frame_planes: false,
         }
         .normalized();
         Ok(Self {

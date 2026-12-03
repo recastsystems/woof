@@ -1,4 +1,4 @@
-/// Field metadata types: units, levels, data sources.
+/// Field metadata types — units, levels, data sources.
 use chrono::{DateTime, Utc};
 
 /// Metadata associated with a weather field.

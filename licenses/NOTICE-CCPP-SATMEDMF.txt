@@ -6,6 +6,9 @@ Commit: 1d9b076503c27cd4cfa8b22a977a71e889cbb149
 Tag: GFSv17.HR4
 
 The source files and hashes are recorded in tools/satmedmf_ccpp_oracle/source.json.
+The GFS v17 build adds files of commits afc1d79697ad0124cb019cde3b92921a7b4c776f (production/GFS.v17)
+and 8b1a00854f8355ce8860c5081c7e1e3bd5370834 (develop), recorded in gfsv17_source.json,
+gfsv17dev_source.json and tools/gfs_mp_post_oracle/source.json, under the same root LICENSE.
 No repository NOTICE file and no additional licence grant in the selected file headers were found at this commit.
 The root LICENSE reads:
 

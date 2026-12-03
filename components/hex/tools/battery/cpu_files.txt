@@ -13,6 +13,7 @@
 # by AST so an unmarked test cannot leak into this tier by omission.
 
 # what the distribution declares, against what the package actually is
+tests/test_engine_ice_crossing.py
 tests/test_packaging_declaration.py
 
 # the engine range and the two surfaces that must name it: the derived
@@ -45,6 +46,7 @@ tests/test_init_door.py
 tests/test_init_sources.py
 tests/test_ifs_publication_eras.py
 tests/test_ifs_ens_publication_eras.py
+tests/test_rank_failure_exits.py
 tests/test_snow_donor.py
 tests/test_aifs_ifs_soil.py
 # A row's cycle window refused from the table before any transfer, and its surface input (IFS sea ice from
@@ -52,9 +54,11 @@ tests/test_aifs_ifs_soil.py
 tests/test_source_cycles.py
 tests/test_surface_input.py
 tests/test_render_door.py
+tests/test_render_door_terrain.py
 tests/test_render_run_start.py
 tests/test_doors_without_posix_modules.py
 tests/test_kernel_pack_rows_name_no_builder_folder.py
+tests/test_kernel_pack_documented_rows.py
 tests/test_products_door.py
 tests/test_first_look.py
 tests/test_first_maps.py
@@ -140,6 +144,7 @@ tests/test_history_refl_q2.py
 # (+0 and 100000 Pa), from which every hour-0 2 m dewpoint map was drawn
 # with zero humidity.  Synthetic frames and a tiny netCDF; no card, no assets.
 tests/test_f000_first_call.py
+tests/test_f000_two_metre_first_call.py
 tests/test_f000_start_frame.py
 
 # ---------------------------------------------------------------------------
@@ -395,7 +400,16 @@ tests/test_samehost_forecast_check_instrument.py
 tests/test_forecast_receipt_input_digest.py
 tests/test_prepared_execution_sealing.py
 tests/test_samehost_identity_v841.py
+# gfs_v17 on several same-host ranks: the per-rank column counts of its host state are assembled to the one-card
+# count, and every rank gets the whole mesh's set-up values before step 1 (stand-in ranks; no card, no assets).
+tests/test_samehost_rank_column_counts.py
+tests/test_samehost_gfs_v17_whole_mesh.py
+# the boundary assembly and the engine name the same per-rank leaves of the gfs_v17 host state (reads the engine's
+# declaration and pool template; no card)
+tests/test_samehost_gfs_v17_rank_classes.py
 tests/test_samehost_physics_scope_v841.py
+tests/test_samehost_tempo_runtime_scope_v841.py
+tests/test_engine_route_multihost.py
 tests/test_samehost_serial_io_v841.py
 
 # Rust geometry runs on the host against four-cell scalar authority arrays.
@@ -432,6 +446,7 @@ tests/test_kernel_plan.py
 
 # History frames written by one background process are the bytes a direct
 # write gives; a broken writer falls back to the direct write.
+tests/test_history_direct.py
 tests/test_history_writer.py
 tests/test_time_ledger.py
 tests/test_time_ledger_cpu.py
@@ -483,10 +498,17 @@ tests/test_physics_suite_row.py
 # option, and woof hex physics list/resolve/import -- host-only; the
 # column-suite cases skip by name without the engine's mpas_column_suite
 tests/test_physics_suites.py
+tests/test_physics_cadence_resolve.py
+tests/test_ad_backend_choice.py
 
 # The TEMPO row's species inventory, suite resolution and namelist switch
 # (host-only); the engine-file binding case skips without a TEMPO engine.
 tests/test_tempo_row.py
+tests/test_tempo_edmf_row.py
+tests/test_tempo_math_optin.py
+tests/test_livetape_package.py
+tests/test_livetape_forward_unit_pairing.py
+tests/test_derived_species_row.py
 
 # the thompson_aero_column backend row on the frozen batch (host-only); it
 # landed without a tier line, which the tier census
@@ -862,6 +884,7 @@ tests/test_mpasphys_wb5_correct_mode_v842.py
 # a stand-in converter: no card, no assets, no network
 tests/test_global_door_mesh_race.py
 tests/test_global_door.py
+tests/test_resume_aside_relative.py
 
 # init-sfc-update: CPU receipt/admission regressions from delivered rw-mpas source (RW_MPAS_SOURCE).
 tests/test_i5_surface_proof_policy.py
@@ -1019,6 +1042,7 @@ tests/test_history_ready.py
 tests/test_hl3_data_word_gate.py
 tests/test_hl3_environment.py
 tests/test_history_compression.py
+tests/test_history_stream_codec_refusal.py
 tests/test_jax_shape_helper_set.py
 tests/test_kernel_static.py
 tests/test_kernel_warm.py
@@ -1246,6 +1270,8 @@ tests/test_tempo_table_programs.py
 tests/test_rrfs_table_fetch_parallel.py
 # Engines woof ships on demand (rw_mpas_init_v831, rw_mpas_gsl_oro since woof 2.9.10) are staged on first use, host-only.
 tests/test_engine_on_demand_fetch.py
+# A failed on-demand engine fetch names woof's own reason in the refusal (hex/bridge-fetch-reason), host-only.
+tests/test_engine_fetch_failure_reason.py
 # Lazy door imports behind build_parser(command) and the once-per-file NVRTC digest (hex/member-startup), host-only.
 tests/test_cli_lazy_doors.py
 # RRFS speed-2 (rrfs/speed2): MYNN-EDMF lane-group plan and convective diagnostics in place; the CuPy member of the
@@ -1288,6 +1314,7 @@ tests/test_validate_once.py
 # The ArWen-physics route's rank executor (fix/hex-arwen-route-rank-processes): executor choice, module-constant
 # hand-over to a rank process, every limited-area rank's scalar exchange, the IAU source split; host-only.
 tests/test_samehost_rank_group_v841.py
+tests/test_rank_bootstrap_registries.py
 # RRFS re-pin to 44c0849 (guide/repin-fold-0410): route pins, vertex order, the 44c0849 stream registry; host-only.
 tests/test_route_pin_rrfs.py
 tests/test_rrfs_vertex_order.py
@@ -1461,6 +1488,10 @@ tests/test_restart_warm_start.py
 tests/test_device_share_radiation_budget.py
 tests/test_mpas_member_and_rank_rows.py
 tests/test_mpas_suite_admission.py
+tests/test_mpas_rank_ledger.py
+tests/test_one_card_door.py
+tests/test_arwen_rank_ledger.py
+tests/test_mpas_plan_doors_ledger.py
 # a named --native-physics-tables folder must hold every TEMPO lookup file.
 tests/test_named_tempo_tables.py
 # same-host halo descriptor bindings retire after two idle active steps.
@@ -1530,8 +1561,10 @@ tests/test_ad_door_dist47.py
 tests/test_ad_door_dist48_bl.py
 tests/test_ad_cumulus_rows.py
 tests/test_ad_door_full_row_drag_held.py
+tests/test_ad_full_row_tempo_tangent.py
 tests/test_ad_door_plan_date.py
 tests/test_ad_door_dot_dead.py
+tests/test_ad_door_dot_redraw.py
 tests/test_ad_door_gradient_mesh.py
 tests/test_ad_door_host_memory.py
 tests/test_ad_door_init_needs_recorder.py
@@ -1543,6 +1576,8 @@ tests/test_ad_door_plan_libraries.py
 tests/test_ad_door_ranks.py
 tests/test_ad_door_record_end.py
 tests/test_ad_door_record_forms.py
+# A scheme bundle kept in the door's cache is made again when a file of it is gone (host-only: stand-in files).
+tests/test_ad_door_bundle_cache_whole.py
 tests/test_ad_door_refuse_before_assets.py
 tests/test_ad_door_seed.py
 tests/test_ad_door_session.py
@@ -1555,8 +1590,14 @@ tests/test_ad_params.py
 tests/test_ad_record_cpu.py
 tests/test_ad_record_lam.py
 tests/test_ad_record_route_coverage.py
+tests/test_ad_hrrrv5_rules.py
 tests/test_ad_record_runner_packaged.py
 tests/test_ad_rows.py
+tests/test_ad_arch_packs.py
+tests/test_ad_door_card_need_by_length.py
+tests/test_ad_bundle_recipe_scripts.py
+tests/test_ad_retarget_control.py
+tests/test_ad_bl_image_build_family.py
 tests/test_ad_start_winds.py
 tests/test_forecast_door_soil_levels.py
 tests/test_rank_gather.py
@@ -1564,6 +1605,8 @@ tests/test_tempo_first_column_split.py
 tests/test_sdist_one_date.py
 tests/test_ad_door_first_contact.py
 tests/test_ad_door_first_contact_d49.py
+tests/test_release_text_card_classes.py
+tests/test_gfs_v17_doc_memory_claims.py
 tests/test_ad_door_window_host.py
 tests/test_ad_door_physics_mode.py
 tests/test_ad_door_q12_example.py
@@ -1640,3 +1683,192 @@ tests/test_closures_rrfs.py
 tests/test_closures_masks_rrfs.py
 tests/test_shipped_text_is_public.py
 tests/test_learned_correction_step.py
+
+# hex next release: assemble_prognostic_state vectorised; every output word and the
+# first failure equal to the 0.6.2 loops (kept verbatim in the test).
+tests/test_initialization_vectorised.py
+tests/test_ad_hrrrv5_new_rules.py
+
+# The kept store, its cell-for-cell tiles, mesh plans by suite, mesh reseeding, tropical cyclone products and fine
+# regions: unit tests with stand-in renderers and engines, no card, no assets, no network (the store test's real-case
+# half reads HEX_STORE_REAL and skips without it). They were on no tier, so no gate ran them.
+tests/test_store_record.py
+tests/test_store_columns.py
+tests/test_verify_mpas_door_artifacts.py
+tests/test_store_levels.py
+tests/test_store_tiles.py
+# the globe publish gate (woof hex globe-check): real .wpk files packed by the codec rule, a directory as
+# the bucket
+tests/test_globe_check.py
+# the globe store door (woof hex globe-store): stand-in writers that log their calls, no card, no assets
+tests/test_globe_store.py
+tests/test_mesh_plan_suite.py
+tests/test_mesh_reseed.py
+tests/test_tc_products.py
+tests/test_fine_regions.py
+
+# The RRFS soil handover over open water, the mapped intermediate road's grid, the plan box that holds its cull, the
+# regional door's case build, the ICON open-data rows and storm-shaped regions: unit tests on stand-in fields and
+# table rows, no card, no assets, no network. They came in on fix branches cut from 0.6.2 and were on no tier.
+tests/test_soil_handover_open_water.py
+tests/test_mapped_intermediate_grid.py
+tests/test_plan_box_holds_cull.py
+tests/test_regional_door_case_build.py
+tests/test_icon_v1_native_rows.py
+tests/test_storm_regions.py
+
+# doctor's words for an engine outside the declared range: pure logic, no card, no assets, no network.
+tests/test_doctor_engine_range_words.py
+tests/test_start_host_speed.py
+# The MPAS-route history writer fast paths write the bytes the serial paths wrote (perf/history-writer-fast); runs the
+# resolved stream bridge (the floor engine bundles one with ordered metadata), no card.
+tests/test_mpas_history_writer_fast.py
+# --hrrrv5-rules experimental refused by name for whole windows (the 3 km window's drift bar, 2026-11-26).
+tests/test_hrrrv5_rules_refused.py
+# The hrrrv5-rules recording route and the 3 km recording seal (feat/ad-compiled-reverse-hrrrv5); no card.
+tests/test_ad_hrrrv5_route.py
+# One margin over a rank's price on every several-card door; filling cards needs --memory-margin.
+tests/test_rank_margin_rule.py
+tests/test_limiter_width_auto.py
+# A history frame labels every species of the run's row (units, long name) from the species registry.
+tests/test_history_species_units.py
+# The column store points woof at the wheel rw_soundings (fix/070-render-soundings); no card.
+tests/test_column_store_writer.py
+tests/test_fused_acoustic_level_limit.py
+tests/test_standard_high_fluxes_launch_grid.py
+tests/test_mynn_math_optin.py
+tests/test_samehost_request_options_keywords.py
+# A regional rerun in a killed run's folder is refused in words before the forecast stage.
+tests/test_regional_forecast_folder_in_use.py
+# The documented RRFS regional command reaches its default GFS boundary download through the door, every suite.
+tests/test_regional_rrfs_default_boundaries.py
+# The local-time-step interface keeps the acoustic momentum kernels it taps (0.7.0 speed fold).
+tests/test_lts_keeps_tapped_acoustic_kernels.py
+# hex 0.7.0 admits the woof 3.0.8 candidate's radiation helper set.
+tests/test_engine_helper_set_308_candidate.py
+# A point region's parent is built whole; the card prices the cull (rehearsal HX7).
+tests/test_point_parent_built_whole.py
+# The one-card door prices tempo_edmf from its measured one-card runs (60 km L127 was admitted and ran out).
+tests/test_one_card_tempo_edmf_runs.py
+# The ArWen-route tempo_edmf price covers its measured runs at 127 levels, one card and same-host ranks (120 km L127 was
+# priced under its card peak).
+tests/test_arwen_l127_admission.py
+tests/test_gfs_v17_admission.py
+tests/test_diagnostic_export_gfs_host.py
+# --samehost-transport auto takes NCCL / peer copies on peer-connected cards, both routes.
+tests/test_samehost_transport_auto.py
+tests/test_samehost_restart_identity_diff.py
+tests/test_samehost_resume_door.py
+# History frames label an engine option's prognostic scalar (tke_edmf) from the engine registry.
+tests/test_history_prognostic_scalar_units.py
+
+# History speed fold (perf/070-history-fast-2, 26 Nov 2026): encoder, streamed gather, frame-map pipeline, door
+# codec flag and the replay budget (its 15 km and 60 km cases skip by name off the bench hosts). No card.
+tests/test_forecast_door_history_codec.py
+tests/test_gather_streamed.py
+tests/test_history_encode_fast.py
+tests/test_history_pipeline.py
+tests/test_history_replay_budget.py
+# The same-host boundary collection's one-argument download works (hexhistclose-r2).
+tests/test_snapshot_transfer_one_argument.py
+# libhex_history_deflate.so has its helper licence row (libdeflate-sys).
+tests/test_helper_licences_history_deflate.py
+# The strict environment capture pins CUDA 12 and CUDA 13 wheel spellings (rehearsal HX5, HX6).
+tests/test_verification_environment_cuda_wheels.py
+# A run kept as a store writes the cloud fractions the globe reads (globe line).
+tests/test_store_history_fields.py
+# The ArWen route for a globe: the run's vertical grid beside its history; cloud fraction on --history-field.
+tests/test_arwen_history_vertical.py
+# The battery puts back the run state a door or the resolver leaves in its process (one serial process).
+tests/test_run_state_restored.py
+# The 20 km run's own 127-level, 45 km-top spec and the reading of the top level's area-weighted global-mean
+# temperature (the card member, tier 3, runs the 120 km L127 tempo_edmf globe for 12 h).
+tests/test_l127_high_top_holds.py
+# The compiled reverse (experimental, opt-in): refusals, sizes, modes and doors, no card; its members that import
+# CuPy (the parameter evaluators' sources, the engine's no-op kernels) and its card member are tier 3.
+tests/test_ad_compiled_reverse.py
+# --reverse compiled with --ad-backend livetape is refused by name, before the live tape runs.
+tests/test_ad_compiled_with_backend.py
+# The compiled reverse on 0.7.0's default dry step: re-tiled kernels take their ruled kernel's rules, fused
+# kernels are switched back to their separate kernels only while it observes a step (no card).
+tests/test_ad_compiled_forward_forms.py
+# The compiled reverse: each FCT limiter's taped rule takes its branches from the forward's float output, as its
+# tangent and gather reverse do (no card; the card member on real launch arguments is in test_ad_compiled_reverse_gpu.py).
+tests/test_ad_taped_branch_rules.py
+# The 127-level, 45 km-top declaration carries the wind sponge (vertical-spec/v3, packaged l127-v2) on either
+# radiation route; every other declaration keeps its digest and its forecast arguments.
+tests/test_l127_top_sponge.py
+tests/test_l127_v3_lid.py
+tests/test_eddy_sponge.py
+# Upstream files a port cites outside the fork manifests are pinned and authenticated (tools/citation_sources.json).
+tests/test_citation_sources.py
+# The graph identity gate names the route that replays subcycle graphs and reads its receipt (no card).
+tests/test_graph_identity_gate.py
+# The opt-in non-orographic drag on the ArWen route (config_ngw_scheme, --ngw): the switch resolves, types and
+# refuses by name, and off resolves as a run that never names it; the hooks, the door, builder and MPAS-route
+# refusals and the admission term are held (the card member, in gpu_gates.txt, holds the tendency word for word to
+# the native UGWP oracle on its replay columns at 55 and 127 levels).
+tests/test_arwen_ngw.py
+
+# The full-step LTS shadow is priced from its own measured runs (a 32 GB card was asked 23,720 MiB for a globe that
+# held 4,264), and its driver pin is read before any preparation (a broken install built mesh, static and init first).
+tests/test_fullstep_lts_price_and_pin.py
+
+# The fixed step on graded globes is priced from its own measured runs, and the ArWen door asks no less than they
+# held (it asked 5,183 MiB of a 32 GB card for a globe whose run held 10,656).
+tests/test_fixed_step_price.py
+
+# Regional boundaries carry the driving model's water vapour on every road (the dry boundary series of 0.4.12-0.6.1
+# and the 0.7.0 candidate), and a storm merge on gfs binds its donor's in-band supplement and runs to the forecast
+# (host-only: plan, roads, refusals and the composition's arguments).
+tests/test_lbc_moisture_road.py
+tests/test_storm_merge_in_band.py
+
+# A packaged source admits one start hour at a lead (lagged RRFS-GFS starts; host-only: the hours rule refuses or
+# passes before any file is read).
+tests/test_packaged_single_start_hour.py
+
+# GFS v17 (experimental, opt-in suite gfs_v17) and the folds beside it: the suite row, its doors (start door, drag
+# word, TEMPO long-step door, kim2026 static staging, radiation-input manifest), the history tables, the L127 grid
+# spec, the adjoint doors refusing suites with no derivative, and the history static-once writer. Host-only: no card,
+# no assets, no network (URLs in them are manifest strings or monkeypatched).
+tests/test_ad_no_derivative_suites.py
+tests/test_gfs_history.py
+tests/test_gfs_v17_drag_word.py
+tests/test_gfs_v17_l127.py
+tests/test_gfs_v17_radiation_inputs_manifest.py
+tests/test_gfs_v17_row.py
+tests/test_gfs_v17_radiation_default.py
+tests/test_gfs_v17_public_sources.py
+tests/test_gfs_v17_start_door.py
+tests/test_history_static_once.py
+tests/test_kim_gwd_release_kit.py
+tests/test_gfs_v17_no_machine_paths.py
+tests/test_livetape_refuses_other_suites.py
+tests/test_tempo_substep_door.py
+# gfs_v17 start: the six C768 soil-colour tiles are pinned by size and sha256; offline refuses a missing tile by name
+tests/test_gfs_v17_soil_color_pins.py
+# The live tape's SA-TKE-EDMF twin as gfs_v17 runs it: generated kernels equal a fresh generation, the twin entry
+# carries the forward's GFS v17 options, and a moved forward or slot binding refuses its twin by name (host-only);
+# its one CuPy member, the interface TKE transpose pair, is tier 3.
+tests/test_livetape_gfsv17_tempo.py
+tests/test_tempo_semi_sedi_positivity.py
+tests/test_ad_gfs_v17_door.py
+tests/test_ad_gfs_v17_forecast_start.py
+# The gfs_v17 doors' verdict on toy windows: the centred ladder judged by the house Taylor test, the dot in
+# single-precision roundings, PASS / FAIL / NOT JUDGEABLE (host-only, no card)
+tests/test_ad_gfs_v17_check_precision.py
+tests/test_ad_gfs_v17_door_taylor.py
+tests/test_ad_gfs_v17_param_chain_tool.py
+# A recording from --init on the 12 km row runs the deck its example plan was recorded with (no cumulus scheme).
+tests/test_ad_door_record_deck_q12.py
+# A plan that runs the PBL subgrid radii takes the F08 taped TEMPO image without a word, or is told what to pass;
+# the image build script pins the source the tree holds (host-only: synthetic plans and files).
+tests/test_ad_door_tempo_image_plan.py
+# The F08 image is pinned in a download file of its own, fetched only when a window needs it (host-only).
+tests/test_ad_door_tempo_f08_pack.py
+tests/test_fwd_speed_guards.py
+tests/test_gfs_v17_inputs_by_identity.py
+tests/test_gfs_v17_doc_run_figures.py
+tests/test_release_tests_carry_no_home_paths.py
+tests/test_release_guides.py

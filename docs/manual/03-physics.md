@@ -87,6 +87,52 @@ genuine WRF-inherited pairing rule: the MYNN surface layer requires the PBL slot
 be MYNN or off, WRF v4.6.1's own restriction, with the refusal naming the Fortran
 lines [docs/public/PHYSICS.md:940-952].
 
+### Column arithmetic options for SA-TKE-EDMF and GFS SAS (experimental, opt-in)
+
+Two `RunConfig` settings choose the arithmetic of the CCPP SA-TKE-EDMF column
+(`bl_pbl_physics = 901`) and of the GFS SAS column (`cu_physics = 94`):
+
+| setting | values | default | what `"single"` changes |
+|---|---|---|---|
+| `satmedmf_precision` | `"double"`, `"single"` | `"double"` | the column's state, workspace and saturation table in binary32; `exp`, `log` and `pow` from CUDA's fast intrinsics; FMA contraction; the humidity recovery after the column kept in binary64 (`woof/core/satmedmf_fast.py`) |
+| `gfs_sas_precision` | `"double"`, `"single"` | `"double"` | the `kind_phys` arithmetic in binary32 (`SAS_FAST_F32` in `woof/core/kernels/gfs_sas.cu`), CUDA's fast `exp` and `pow`, the funcphys tables in binary32 |
+
+`"double"` is the binary64 column every release has run, the only one strict
+numerics runs. `"single"` is faster and changes the forecast's values; it has
+not been compared against observations, and strict numerics refuses it. Each
+setting is refused unless its scheme is selected. In woof hex they are
+`--physics satmedmf_precision=single` and `--physics gfs_sas_precision=single`
+on a suite that runs the scheme (`tempo_edmf`). The developer words
+`WOOF_SATMEDMF_FAST_FLOAT=1` and `WOOF_SAS_FAST_FLOAT=1` select `"single"` for
+a run that names nothing.
+
+### TEMPO arithmetic (experimental, opt-in)
+
+`tempo_precision` chooses the arithmetic of TEMPO (`mp_physics = 900`), both
+generations:
+
+| value | v3.2.5 | v3.0.3 |
+|---|---|---|
+| `"auto"` (default) | single precision in fast numerics (`woof/core/tempo_fast.py`), double in strict | double precision |
+| `"mixed"` | the mixed column below | the mixed column below |
+
+The mixed column (`woof/core/tempo_mixed.py`) keeps the column state, the
+work area, the tendencies, the lookup tables and the process rates in single
+precision with CUDA's fast `exp`, `log` and `pow`, as the single-precision
+column does, and computes in double precision the saturation mixing ratios,
+the condensation Newton balance, the snow moments, the incomplete gamma
+functions, Koop nucleation, the Berry-Reinhardt autoconversion difference,
+the radar reflectivity, freezing rain and the surface precipitation totals.
+It is a source transform of the same TEMPO headers, so the closed limiters
+(`tempo_rain_snow_limiter`), the closed sedimentation, cloud fallout booked
+as rain and the absent droplet-number arrays when `aerosolaware` is off are
+in it. It changes the forecast's values and has not been compared against
+observations; strict numerics refuses it, and it is refused unless TEMPO is
+the microphysics. Through the column-suite seam it is the generation
+selector `tempo_precision` (in woof hex, `--physics tempo_precision=mixed` on
+`tempo_edmf`); the developer word `WOOF_TEMPO_MIXED_PRECISION=1`
+selects `"mixed"` for a run that names nothing.
+
 ## 3.4 Surface layer (`sf_sfclay_physics`)
 
 [docs/public/PHYSICS.md:975-982]
@@ -255,7 +301,7 @@ transfer varies on cloud timescales, not grid scales, so nothing about halving d
 makes a shorter radiation interval more correct; WRF's own namelist guidance says to
 set `radt` once for the coarsest domain and use the same value for every nest. The
 wizard's `radt_ladder_minutes` returns the root's `radt` for every domain
-[woof/domain_wizard.py:2210-2242]. The rule it replaced, `radt = max(1.0, dx_km)`
+[woof/domain_wizard.py:2400-2437]. The rule it replaced, `radt = max(1.0, dx_km)`
 per nest (shipped in v2.4.1), was wrong in both directions: under the 12-minute
 suites a 12-3-1-0.5 ladder emitted 12/3/1/1, radiation once a simulated minute on
 both sub-km rungs, and the floor flattened the bottom of the ladder (1 km and 500 m

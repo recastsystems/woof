@@ -13,6 +13,7 @@ import argparse
 import base64
 import csv
 from dataclasses import dataclass
+import errno
 import hashlib
 import importlib
 from importlib import metadata
@@ -27,6 +28,8 @@ import stat
 import subprocess
 import sys
 import tempfile
+import threading
+import time
 from typing import Any
 
 from woof import __version__
@@ -500,6 +503,89 @@ def _bridge_binary_format(payload: bytes, path: Path) -> str:
     )
 
 
+#: ``execve`` refuses a file that any process holds open for writing.
+_ETXTBSY = getattr(errno, "ETXTBSY", None)
+#: How long a frozen copy may stay busy before the probe gives up.
+_PROBE_BUSY_SECONDS = 10.0
+#: One identity probe at a time per process, and its outcome per exact
+#: bytes: (path, name, status identity, sha256) -> (returncode, output).
+_PROBE_LOCK = threading.Lock()
+_PROBED: dict[tuple, tuple[int, str]] = {}
+
+
+def _run_frozen_copy(frozen: Path) -> subprocess.CompletedProcess:
+    """Run one frozen bridge copy with no argument, waiting out a busy file.
+
+    This process wrote the copy, so a child that another thread forks in
+    that instant holds a duplicate of the write descriptor until its own
+    exec closes it, and ``execve`` of the copy fails with ETXTBSY ("Text
+    file busy") meanwhile.  The duplicate lives only until that child
+    execs, so the launch is tried again, for up to 10 s.
+    THE BREAKAGE THIS PREVENTS (bridge-probe-busy, 29 Nov 2026): a
+    20-member mapped-source ensemble prepares its members in threads of
+    one process and each member's mapped authoring probes the mapped
+    engine; one member's probe hit ETXTBSY, the door called it a noexec
+    mount and the whole ensemble stopped ("prepare failed (exit 78)").
+    20 probes at once on free-threaded CPython 3.14 failed 6 to 17 of 200
+    alone and 93 to 113 of 200 beside 8 threads starting children
+    (gpuwm 2.9.13), every failure errno 26.
+    """
+    delay = 0.005
+    deadline = time.monotonic() + _PROBE_BUSY_SECONDS
+    while True:
+        try:
+            # The format was proven by the caller, so this launch cannot
+            # be the unbounded CreateProcess of a non-image; the error mode
+            # covers the remaining loader dialog (a missing DLL), which
+            # hangs the same way and which no header can predict.
+            with quiet_loader_errors():
+                return subprocess.run(
+                    [str(frozen)],
+                    text=True,
+                    capture_output=True,
+                    timeout=10,
+                    check=False,
+                )
+        except OSError as error:
+            if _ETXTBSY is None or error.errno != _ETXTBSY \
+                    or time.monotonic() + delay > deadline:
+                raise
+        time.sleep(delay)
+        delay = min(delay * 2, 0.25)
+
+
+def _probe_frozen_copy(payload: bytes, mode: int, name: str,
+                       binary_format: str, path: Path) -> tuple[int, str]:
+    """Execute a private copy of exact bridge bytes with no argument."""
+
+    with tempfile.TemporaryDirectory(prefix=f"gpuwm-{name}-identity-") as directory:
+        frozen = Path(directory) / (
+            f"{name}.exe" if binary_format == "pe" else name
+        )
+        frozen.write_bytes(payload)
+        frozen.chmod(mode)
+        try:
+            completed = _run_frozen_copy(frozen)
+        except subprocess.TimeoutExpired as error:
+            raise RuntimeError(
+                f"native bridge identity probe timed out: {path}"
+            ) from error
+        except OSError as error:
+            if _ETXTBSY is not None and error.errno == _ETXTBSY:
+                why = (f"the copy stayed busy ({error.strerror}) for "
+                       f"{_PROBE_BUSY_SECONDS:.0f} s: another process kept "
+                       "it open for writing")
+            elif error.errno in (None, errno.EACCES, errno.EPERM):
+                why = "the temporary filesystem may be mounted noexec"
+            else:
+                why = error.strerror or str(error)
+            raise RuntimeError(
+                "native bridge frozen-copy identity probe could not execute; "
+                f"{why}: {path}"
+            ) from error
+    return completed.returncode, completed.stdout + completed.stderr
+
+
 def bridge_identity(path: Path, name: str) -> dict[str, Any]:
     """Prove a bundled bridge is the expected native executable."""
 
@@ -530,39 +616,21 @@ def bridge_identity(path: Path, name: str) -> dict[str, Any]:
     if abi_marker is not None and abi_marker not in payload:
         raise RuntimeError(
             f"native bridge has an incompatible tabular ABI: {path}")
-    with tempfile.TemporaryDirectory(prefix=f"gpuwm-{name}-identity-") as directory:
-        frozen = Path(directory) / (
-            f"{name}.exe" if binary_format == "pe" else name
-        )
-        frozen.write_bytes(payload)
-        frozen.chmod(after.st_mode)
-        try:
-            # The format was proven above, so this launch cannot be the
-            # unbounded CreateProcess of a non-image; the error mode
-            # covers the remaining loader dialog (a missing DLL), which
-            # hangs the same way and which no header can predict.
-            with quiet_loader_errors():
-                completed = subprocess.run(
-                    [str(frozen)],
-                    text=True,
-                    capture_output=True,
-                    timeout=10,
-                    check=False,
-                )
-        except subprocess.TimeoutExpired as error:
-            raise RuntimeError(
-                f"native bridge identity probe timed out: {path}"
-            ) from error
-        except OSError as error:
-            raise RuntimeError(
-                "native bridge frozen-copy identity probe could not execute; "
-                f"the temporary filesystem may be mounted noexec: {path}"
-            ) from error
-    output = completed.stdout + completed.stderr
+    digest = hashlib.sha256(payload).hexdigest()
     marker = _BRIDGE_USAGE_MARKERS[name]
-    if completed.returncode == 0 or marker not in output.lower():
-        raise RuntimeError(
-            f"native bridge failed its no-argument identity check: {path}")
+    # One probe per exact bytes per process: the receipt is keyed by the
+    # bytes read above, so a later call on other bytes probes again.
+    key = (str(path), name, observed, digest)
+    with _PROBE_LOCK:
+        probed = _PROBED.get(key)
+        if probed is None:
+            probed = _probe_frozen_copy(payload, after.st_mode, name,
+                                        binary_format, path)
+            if probed[0] == 0 or marker not in probed[1].lower():
+                raise RuntimeError(
+                    f"native bridge failed its no-argument identity check: {path}")
+            _PROBED[key] = probed
+    returncode, output = probed
     with path.open("rb") as stream:
         final_status = os.fstat(stream.fileno())
         final_payload = stream.read()
@@ -574,9 +642,9 @@ def bridge_identity(path: Path, name: str) -> dict[str, Any]:
     result = {
         "path": str(path),
         "bytes": len(payload),
-        "sha256": hashlib.sha256(payload).hexdigest(),
+        "sha256": digest,
         "binary_format": binary_format,
-        "no_arg_returncode": completed.returncode,
+        "no_arg_returncode": returncode,
         "usage_output_sha256": hashlib.sha256(
             output.encode("utf-8")).hexdigest(),
     }

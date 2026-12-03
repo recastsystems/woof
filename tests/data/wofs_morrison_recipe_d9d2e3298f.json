@@ -1,0 +1,766 @@
+{
+ "ladder_json": "{\n  \"contract\": \"gpuwm-ensemble-wofs-ladder.v1\",\n  \"cycle\": \"2026-08-20T12:00:00+00:00\",\n  \"end\": \"2026-08-20T15:00:00+00:00\",\n  \"families\": {\n    \"gfs\": {\n      \"perturbation\": 5,\n      \"source-member\": 1,\n      \"time-lagged\": 4\n    }\n  },\n  \"family_weights\": {\n    \"physics\": 1.0\n  },\n  \"gaps\": [],\n  \"members\": [\n    {\n      \"cycle\": \"2026-08-20T12\",\n      \"donor\": {},\n      \"family\": \"gfs\",\n      \"family_weight\": 1.0,\n      \"label\": \"{\\\"cycle\\\":\\\"2026-08-20T12\\\",\\\"donor\\\":{},\\\"family\\\":\\\"gfs\\\",\\\"family_weight\\\":1.0,\\\"lag_hours\\\":0,\\\"member\\\":0,\\\"model_key\\\":\\\"gfs\\\",\\\"parent_family\\\":\\\"physics\\\",\\\"perturbation_recipe\\\":{\\\"lag_hours\\\":0,\\\"physics_arm\\\":\\\"base\\\",\\\"rung\\\":\\\"source-member\\\",\\\"seed\\\":8983866791529746462},\\\"physics_arm\\\":\\\"base\\\",\\\"rung\\\":\\\"source-member\\\",\\\"schema\\\":\\\"gpuwm-member-provenance.v2\\\",\\\"seed\\\":8983866791529746462,\\\"source\\\":\\\"gfs\\\",\\\"weight_revision\\\":{\\\"status\\\":\\\"declared\\\",\\\"upstream_model_id\\\":\\\"gfs\\\"}}\",\n      \"lag_hours\": 0,\n      \"member\": 0,\n      \"model_key\": \"gfs\",\n      \"parent_family\": \"physics\",\n      \"perturbation_recipe\": {\n        \"lag_hours\": 0,\n        \"physics_arm\": \"base\",\n        \"rung\": \"source-member\",\n        \"seed\": 8983866791529746462\n      },\n      \"physics_arm\": \"base\",\n      \"rung\": \"source-member\",\n      \"schema\": \"gpuwm-member-provenance.v2\",\n      \"seed\": 8983866791529746462,\n      \"source\": \"gfs\",\n      \"weight_revision\": {\n        \"status\": \"declared\",\n        \"upstream_model_id\": \"gfs\"\n      }\n    },\n    {\n      \"cycle\": \"2026-08-20T06\",\n      \"donor\": {},\n      \"family\": \"gfs\",\n      \"family_weight\": 1.0,\n      \"label\": \"{\\\"cycle\\\":\\\"2026-08-20T06\\\",\\\"donor\\\":{},\\\"family\\\":\\\"gfs\\\",\\\"family_weight\\\":1.0,\\\"lag_hours\\\":6,\\\"member\\\":1,\\\"model_key\\\":\\\"gfs\\\",\\\"parent_family\\\":\\\"physics\\\",\\\"perturbation_recipe\\\":{\\\"lag_hours\\\":6,\\\"physics_arm\\\":\\\"base\\\",\\\"rung\\\":\\\"time-lagged\\\",\\\"seed\\\":9323974106436008048},\\\"physics_arm\\\":\\\"base\\\",\\\"rung\\\":\\\"time-lagged\\\",\\\"schema\\\":\\\"gpuwm-member-provenance.v2\\\",\\\"seed\\\":9323974106436008048,\\\"source\\\":\\\"gfs\\\",\\\"weight_revision\\\":{\\\"status\\\":\\\"declared\\\",\\\"upstream_model_id\\\":\\\"gfs\\\"}}\",\n      \"lag_hours\": 6,\n      \"member\": 1,\n      \"model_key\": \"gfs\",\n      \"parent_family\": \"physics\",\n      \"perturbation_recipe\": {\n        \"lag_hours\": 6,\n        \"physics_arm\": \"base\",\n        \"rung\": \"time-lagged\",\n        \"seed\": 9323974106436008048\n      },\n      \"physics_arm\": \"base\",\n      \"rung\": \"time-lagged\",\n      \"schema\": \"gpuwm-member-provenance.v2\",\n      \"seed\": 9323974106436008048,\n      \"source\": \"gfs\",\n      \"weight_revision\": {\n        \"status\": \"declared\",\n        \"upstream_model_id\": \"gfs\"\n      }\n    },\n    {\n      \"cycle\": \"2026-08-20T00\",\n      \"donor\": {},\n      \"family\": \"gfs\",\n      \"family_weight\": 1.0,\n      \"label\": \"{\\\"cycle\\\":\\\"2026-08-20T00\\\",\\\"donor\\\":{},\\\"family\\\":\\\"gfs\\\",\\\"family_weight\\\":1.0,\\\"lag_hours\\\":12,\\\"member\\\":2,\\\"model_key\\\":\\\"gfs\\\",\\\"parent_family\\\":\\\"physics\\\",\\\"perturbation_recipe\\\":{\\\"lag_hours\\\":12,\\\"physics_arm\\\":\\\"base\\\",\\\"rung\\\":\\\"time-lagged\\\",\\\"seed\\\":6163233470546079041},\\\"physics_arm\\\":\\\"base\\\",\\\"rung\\\":\\\"time-lagged\\\",\\\"schema\\\":\\\"gpuwm-member-provenance.v2\\\",\\\"seed\\\":6163233470546079041,\\\"source\\\":\\\"gfs\\\",\\\"weight_revision\\\":{\\\"status\\\":\\\"declared\\\",\\\"upstream_model_id\\\":\\\"gfs\\\"}}\",\n      \"lag_hours\": 12,\n      \"member\": 2,\n      \"model_key\": \"gfs\",\n      \"parent_family\": \"physics\",\n      \"perturbation_recipe\": {\n        \"lag_hours\": 12,\n        \"physics_arm\": \"base\",\n        \"rung\": \"time-lagged\",\n        \"seed\": 6163233470546079041\n      },\n      \"physics_arm\": \"base\",\n      \"rung\": \"time-lagged\",\n      \"schema\": \"gpuwm-member-provenance.v2\",\n      \"seed\": 6163233470546079041,\n      \"source\": \"gfs\",\n      \"weight_revision\": {\n        \"status\": \"declared\",\n        \"upstream_model_id\": \"gfs\"\n      }\n    },\n    {\n      \"cycle\": \"2026-08-19T18\",\n      \"donor\": {},\n      \"family\": \"gfs\",\n      \"family_weight\": 1.0,\n      \"label\": \"{\\\"cycle\\\":\\\"2026-08-19T18\\\",\\\"donor\\\":{},\\\"family\\\":\\\"gfs\\\",\\\"family_weight\\\":1.0,\\\"lag_hours\\\":18,\\\"member\\\":3,\\\"model_key\\\":\\\"gfs\\\",\\\"parent_family\\\":\\\"physics\\\",\\\"perturbation_recipe\\\":{\\\"lag_hours\\\":18,\\\"physics_arm\\\":\\\"base\\\",\\\"rung\\\":\\\"time-lagged\\\",\\\"seed\\\":441489781615122066},\\\"physics_arm\\\":\\\"base\\\",\\\"rung\\\":\\\"time-lagged\\\",\\\"schema\\\":\\\"gpuwm-member-provenance.v2\\\",\\\"seed\\\":441489781615122066,\\\"source\\\":\\\"gfs\\\",\\\"weight_revision\\\":{\\\"status\\\":\\\"declared\\\",\\\"upstream_model_id\\\":\\\"gfs\\\"}}\",\n      \"lag_hours\": 18,\n      \"member\": 3,\n      \"model_key\": \"gfs\",\n      \"parent_family\": \"physics\",\n      \"perturbation_recipe\": {\n        \"lag_hours\": 18,\n        \"physics_arm\": \"base\",\n        \"rung\": \"time-lagged\",\n        \"seed\": 441489781615122066\n      },\n      \"physics_arm\": \"base\",\n      \"rung\": \"time-lagged\",\n      \"schema\": \"gpuwm-member-provenance.v2\",\n      \"seed\": 441489781615122066,\n      \"source\": \"gfs\",\n      \"weight_revision\": {\n        \"status\": \"declared\",\n        \"upstream_model_id\": \"gfs\"\n      }\n    },\n    {\n      \"cycle\": \"2026-08-19T12\",\n      \"donor\": {},\n      \"family\": \"gfs\",\n      \"family_weight\": 1.0,\n      \"label\": \"{\\\"cycle\\\":\\\"2026-08-19T12\\\",\\\"donor\\\":{},\\\"family\\\":\\\"gfs\\\",\\\"family_weight\\\":1.0,\\\"lag_hours\\\":24,\\\"member\\\":4,\\\"model_key\\\":\\\"gfs\\\",\\\"parent_family\\\":\\\"physics\\\",\\\"perturbation_recipe\\\":{\\\"lag_hours\\\":24,\\\"physics_arm\\\":\\\"base\\\",\\\"rung\\\":\\\"time-lagged\\\",\\\"seed\\\":9214946943652127769},\\\"physics_arm\\\":\\\"base\\\",\\\"rung\\\":\\\"time-lagged\\\",\\\"schema\\\":\\\"gpuwm-member-provenance.v2\\\",\\\"seed\\\":9214946943652127769,\\\"source\\\":\\\"gfs\\\",\\\"weight_revision\\\":{\\\"status\\\":\\\"declared\\\",\\\"upstream_model_id\\\":\\\"gfs\\\"}}\",\n      \"lag_hours\": 24,\n      \"member\": 4,\n      \"model_key\": \"gfs\",\n      \"parent_family\": \"physics\",\n      \"perturbation_recipe\": {\n        \"lag_hours\": 24,\n        \"physics_arm\": \"base\",\n        \"rung\": \"time-lagged\",\n        \"seed\": 9214946943652127769\n      },\n      \"physics_arm\": \"base\",\n      \"rung\": \"time-lagged\",\n      \"schema\": \"gpuwm-member-provenance.v2\",\n      \"seed\": 9214946943652127769,\n      \"source\": \"gfs\",\n      \"weight_revision\": {\n        \"status\": \"declared\",\n        \"upstream_model_id\": \"gfs\"\n      }\n    },\n    {\n      \"branch\": {\n        \"kind\": \"initialized-checkpoint\",\n        \"model_elapsed_seconds\": 0\n      },\n      \"cycle\": \"2026-08-20T12\",\n      \"donor\": {},\n      \"family\": \"gfs\",\n      \"family_weight\": 1.0,\n      \"label\": \"{\\\"branch\\\":{\\\"kind\\\":\\\"initialized-checkpoint\\\",\\\"model_elapsed_seconds\\\":0},\\\"cycle\\\":\\\"2026-08-20T12\\\",\\\"donor\\\":{},\\\"family\\\":\\\"gfs\\\",\\\"family_weight\\\":1.0,\\\"lag_hours\\\":0,\\\"member\\\":5,\\\"model_key\\\":\\\"gfs\\\",\\\"parent_family\\\":\\\"physics\\\",\\\"perturbation\\\":{\\\"amplitude_m_s\\\":0.5,\\\"applied\\\":\\\"after initialized parent checkpoint restore, before the first branch step\\\",\\\"kind\\\":\\\"uniform-wind\\\",\\\"spread\\\":\\\"uncalibrated: one seeded constant U and V offset per member\\\"},\\\"perturbation_recipe\\\":{\\\"branch\\\":{\\\"kind\\\":\\\"initialized-checkpoint\\\",\\\"model_elapsed_seconds\\\":0},\\\"lag_hours\\\":0,\\\"perturbation\\\":{\\\"amplitude_m_s\\\":0.5,\\\"applied\\\":\\\"after initialized parent checkpoint restore, before the first branch step\\\",\\\"kind\\\":\\\"uniform-wind\\\",\\\"spread\\\":\\\"uncalibrated: one seeded constant U and V offset per member\\\"},\\\"physics\\\":{\\\"aer_init_opt\\\":0,\\\"bl_pbl_physics\\\":1,\\\"mp_physics\\\":8,\\\"scalar_pblmix\\\":0,\\\"sf_sfclay_physics\\\":91,\\\"thompson_fork_snow_fall\\\":\\\"blend\\\",\\\"thompson_version\\\":\\\"wrf_461\\\",\\\"wif_input_opt\\\":0},\\\"physics_arm\\\":\\\"thompson-ysu\\\",\\\"rung\\\":\\\"perturbation\\\",\\\"seed\\\":15849053686252206139,\\\"surface\\\":{\\\"soil_moisture_scale\\\":1.0165,\\\"sst_offset_k\\\":-0.123}},\\\"physics\\\":{\\\"aer_init_opt\\\":0,\\\"bl_pbl_physics\\\":1,\\\"mp_physics\\\":8,\\\"scalar_pblmix\\\":0,\\\"sf_sfclay_physics\\\":91,\\\"thompson_fork_snow_fall\\\":\\\"blend\\\",\\\"thompson_version\\\":\\\"wrf_461\\\",\\\"wif_input_opt\\\":0},\\\"physics_arm\\\":\\\"thompson-ysu\\\",\\\"rung\\\":\\\"perturbation\\\",\\\"schema\\\":\\\"gpuwm-member-provenance.v2\\\",\\\"seed\\\":15849053686252206139,\\\"source\\\":\\\"gfs\\\",\\\"surface\\\":{\\\"soil_moisture_scale\\\":1.0165,\\\"sst_offset_k\\\":-0.123},\\\"weight_revision\\\":{\\\"status\\\":\\\"declared\\\",\\\"upstream_model_id\\\":\\\"gfs\\\"}}\",\n      \"lag_hours\": 0,\n      \"member\": 5,\n      \"model_key\": \"gfs\",\n      \"parent_family\": \"physics\",\n      \"perturbation\": {\n        \"amplitude_m_s\": 0.5,\n        \"applied\": \"after initialized parent checkpoint restore, before the first branch step\",\n        \"kind\": \"uniform-wind\",\n        \"spread\": \"uncalibrated: one seeded constant U and V offset per member\"\n      },\n      \"perturbation_recipe\": {\n        \"branch\": {\n          \"kind\": \"initialized-checkpoint\",\n          \"model_elapsed_seconds\": 0\n        },\n        \"lag_hours\": 0,\n        \"perturbation\": {\n          \"amplitude_m_s\": 0.5,\n          \"applied\": \"after initialized parent checkpoint restore, before the first branch step\",\n          \"kind\": \"uniform-wind\",\n          \"spread\": \"uncalibrated: one seeded constant U and V offset per member\"\n        },\n        \"physics\": {\n          \"aer_init_opt\": 0,\n          \"bl_pbl_physics\": 1,\n          \"mp_physics\": 8,\n          \"scalar_pblmix\": 0,\n          \"sf_sfclay_physics\": 91,\n          \"thompson_fork_snow_fall\": \"blend\",\n          \"thompson_version\": \"wrf_461\",\n          \"wif_input_opt\": 0\n        },\n        \"physics_arm\": \"thompson-ysu\",\n        \"rung\": \"perturbation\",\n        \"seed\": 15849053686252206139,\n        \"surface\": {\n          \"soil_moisture_scale\": 1.0165,\n          \"sst_offset_k\": -0.123\n        }\n      },\n      \"physics\": {\n        \"aer_init_opt\": 0,\n        \"bl_pbl_physics\": 1,\n        \"mp_physics\": 8,\n        \"scalar_pblmix\": 0,\n        \"sf_sfclay_physics\": 91,\n        \"thompson_fork_snow_fall\": \"blend\",\n        \"thompson_version\": \"wrf_461\",\n        \"wif_input_opt\": 0\n      },\n      \"physics_arm\": \"thompson-ysu\",\n      \"rung\": \"perturbation\",\n      \"schema\": \"gpuwm-member-provenance.v2\",\n      \"seed\": 15849053686252206139,\n      \"source\": \"gfs\",\n      \"surface\": {\n        \"soil_moisture_scale\": 1.0165,\n        \"sst_offset_k\": -0.123\n      },\n      \"weight_revision\": {\n        \"status\": \"declared\",\n        \"upstream_model_id\": \"gfs\"\n      }\n    },\n    {\n      \"branch\": {\n        \"kind\": \"initialized-checkpoint\",\n        \"model_elapsed_seconds\": 0\n      },\n      \"cycle\": \"2026-08-20T06\",\n      \"donor\": {},\n      \"family\": \"gfs\",\n      \"family_weight\": 1.0,\n      \"label\": \"{\\\"branch\\\":{\\\"kind\\\":\\\"initialized-checkpoint\\\",\\\"model_elapsed_seconds\\\":0},\\\"cycle\\\":\\\"2026-08-20T06\\\",\\\"donor\\\":{},\\\"family\\\":\\\"gfs\\\",\\\"family_weight\\\":1.0,\\\"lag_hours\\\":6,\\\"member\\\":6,\\\"model_key\\\":\\\"gfs\\\",\\\"parent_family\\\":\\\"physics\\\",\\\"perturbation\\\":{\\\"amplitude_m_s\\\":0.5,\\\"applied\\\":\\\"after initialized parent checkpoint restore, before the first branch step\\\",\\\"kind\\\":\\\"uniform-wind\\\",\\\"spread\\\":\\\"uncalibrated: one seeded constant U and V offset per member\\\"},\\\"perturbation_recipe\\\":{\\\"branch\\\":{\\\"kind\\\":\\\"initialized-checkpoint\\\",\\\"model_elapsed_seconds\\\":0},\\\"lag_hours\\\":6,\\\"perturbation\\\":{\\\"amplitude_m_s\\\":0.5,\\\"applied\\\":\\\"after initialized parent checkpoint restore, before the first branch step\\\",\\\"kind\\\":\\\"uniform-wind\\\",\\\"spread\\\":\\\"uncalibrated: one seeded constant U and V offset per member\\\"},\\\"physics\\\":{\\\"aer_init_opt\\\":0,\\\"bl_pbl_physics\\\":5,\\\"mp_physics\\\":8,\\\"scalar_pblmix\\\":0,\\\"sf_sfclay_physics\\\":5,\\\"thompson_fork_snow_fall\\\":\\\"blend\\\",\\\"thompson_version\\\":\\\"wrf_461\\\",\\\"wif_input_opt\\\":0},\\\"physics_arm\\\":\\\"thompson-mynn\\\",\\\"rung\\\":\\\"perturbation\\\",\\\"seed\\\":14961407050100697913,\\\"surface\\\":{\\\"soil_moisture_scale\\\":1.0649,\\\"sst_offset_k\\\":-0.49}},\\\"physics\\\":{\\\"aer_init_opt\\\":0,\\\"bl_pbl_physics\\\":5,\\\"mp_physics\\\":8,\\\"scalar_pblmix\\\":0,\\\"sf_sfclay_physics\\\":5,\\\"thompson_fork_snow_fall\\\":\\\"blend\\\",\\\"thompson_version\\\":\\\"wrf_461\\\",\\\"wif_input_opt\\\":0},\\\"physics_arm\\\":\\\"thompson-mynn\\\",\\\"rung\\\":\\\"perturbation\\\",\\\"schema\\\":\\\"gpuwm-member-provenance.v2\\\",\\\"seed\\\":14961407050100697913,\\\"source\\\":\\\"gfs\\\",\\\"surface\\\":{\\\"soil_moisture_scale\\\":1.0649,\\\"sst_offset_k\\\":-0.49},\\\"weight_revision\\\":{\\\"status\\\":\\\"declared\\\",\\\"upstream_model_id\\\":\\\"gfs\\\"}}\",\n      \"lag_hours\": 6,\n      \"member\": 6,\n      \"model_key\": \"gfs\",\n      \"parent_family\": \"physics\",\n      \"perturbation\": {\n        \"amplitude_m_s\": 0.5,\n        \"applied\": \"after initialized parent checkpoint restore, before the first branch step\",\n        \"kind\": \"uniform-wind\",\n        \"spread\": \"uncalibrated: one seeded constant U and V offset per member\"\n      },\n      \"perturbation_recipe\": {\n        \"branch\": {\n          \"kind\": \"initialized-checkpoint\",\n          \"model_elapsed_seconds\": 0\n        },\n        \"lag_hours\": 6,\n        \"perturbation\": {\n          \"amplitude_m_s\": 0.5,\n          \"applied\": \"after initialized parent checkpoint restore, before the first branch step\",\n          \"kind\": \"uniform-wind\",\n          \"spread\": \"uncalibrated: one seeded constant U and V offset per member\"\n        },\n        \"physics\": {\n          \"aer_init_opt\": 0,\n          \"bl_pbl_physics\": 5,\n          \"mp_physics\": 8,\n          \"scalar_pblmix\": 0,\n          \"sf_sfclay_physics\": 5,\n          \"thompson_fork_snow_fall\": \"blend\",\n          \"thompson_version\": \"wrf_461\",\n          \"wif_input_opt\": 0\n        },\n        \"physics_arm\": \"thompson-mynn\",\n        \"rung\": \"perturbation\",\n        \"seed\": 14961407050100697913,\n        \"surface\": {\n          \"soil_moisture_scale\": 1.0649,\n          \"sst_offset_k\": -0.49\n        }\n      },\n      \"physics\": {\n        \"aer_init_opt\": 0,\n        \"bl_pbl_physics\": 5,\n        \"mp_physics\": 8,\n        \"scalar_pblmix\": 0,\n        \"sf_sfclay_physics\": 5,\n        \"thompson_fork_snow_fall\": \"blend\",\n        \"thompson_version\": \"wrf_461\",\n        \"wif_input_opt\": 0\n      },\n      \"physics_arm\": \"thompson-mynn\",\n      \"rung\": \"perturbation\",\n      \"schema\": \"gpuwm-member-provenance.v2\",\n      \"seed\": 14961407050100697913,\n      \"source\": \"gfs\",\n      \"surface\": {\n        \"soil_moisture_scale\": 1.0649,\n        \"sst_offset_k\": -0.49\n      },\n      \"weight_revision\": {\n        \"status\": \"declared\",\n        \"upstream_model_id\": \"gfs\"\n      }\n    },\n    {\n      \"branch\": {\n        \"kind\": \"initialized-checkpoint\",\n        \"model_elapsed_seconds\": 0\n      },\n      \"cycle\": \"2026-08-20T00\",\n      \"donor\": {},\n      \"family\": \"gfs\",\n      \"family_weight\": 1.0,\n      \"label\": \"{\\\"branch\\\":{\\\"kind\\\":\\\"initialized-checkpoint\\\",\\\"model_elapsed_seconds\\\":0},\\\"cycle\\\":\\\"2026-08-20T00\\\",\\\"donor\\\":{},\\\"family\\\":\\\"gfs\\\",\\\"family_weight\\\":1.0,\\\"lag_hours\\\":12,\\\"member\\\":7,\\\"model_key\\\":\\\"gfs\\\",\\\"parent_family\\\":\\\"physics\\\",\\\"perturbation\\\":{\\\"amplitude_m_s\\\":0.5,\\\"applied\\\":\\\"after initialized parent checkpoint restore, before the first branch step\\\",\\\"kind\\\":\\\"uniform-wind\\\",\\\"spread\\\":\\\"uncalibrated: one seeded constant U and V offset per member\\\"},\\\"perturbation_recipe\\\":{\\\"branch\\\":{\\\"kind\\\":\\\"initialized-checkpoint\\\",\\\"model_elapsed_seconds\\\":0},\\\"lag_hours\\\":12,\\\"perturbation\\\":{\\\"amplitude_m_s\\\":0.5,\\\"applied\\\":\\\"after initialized parent checkpoint restore, before the first branch step\\\",\\\"kind\\\":\\\"uniform-wind\\\",\\\"spread\\\":\\\"uncalibrated: one seeded constant U and V offset per member\\\"},\\\"physics\\\":{\\\"aer_init_opt\\\":0,\\\"bl_pbl_physics\\\":2,\\\"mp_physics\\\":8,\\\"scalar_pblmix\\\":0,\\\"sf_sfclay_physics\\\":2,\\\"thompson_fork_snow_fall\\\":\\\"blend\\\",\\\"thompson_version\\\":\\\"wrf_461\\\",\\\"wif_input_opt\\\":0},\\\"physics_arm\\\":\\\"thompson-myj\\\",\\\"rung\\\":\\\"perturbation\\\",\\\"seed\\\":7124257954156237962,\\\"surface\\\":{\\\"soil_moisture_scale\\\":0.9786,\\\"sst_offset_k\\\":-0.236}},\\\"physics\\\":{\\\"aer_init_opt\\\":0,\\\"bl_pbl_physics\\\":2,\\\"mp_physics\\\":8,\\\"scalar_pblmix\\\":0,\\\"sf_sfclay_physics\\\":2,\\\"thompson_fork_snow_fall\\\":\\\"blend\\\",\\\"thompson_version\\\":\\\"wrf_461\\\",\\\"wif_input_opt\\\":0},\\\"physics_arm\\\":\\\"thompson-myj\\\",\\\"rung\\\":\\\"perturbation\\\",\\\"schema\\\":\\\"gpuwm-member-provenance.v2\\\",\\\"seed\\\":7124257954156237962,\\\"source\\\":\\\"gfs\\\",\\\"surface\\\":{\\\"soil_moisture_scale\\\":0.9786,\\\"sst_offset_k\\\":-0.236},\\\"weight_revision\\\":{\\\"status\\\":\\\"declared\\\",\\\"upstream_model_id\\\":\\\"gfs\\\"}}\",\n      \"lag_hours\": 12,\n      \"member\": 7,\n      \"model_key\": \"gfs\",\n      \"parent_family\": \"physics\",\n      \"perturbation\": {\n        \"amplitude_m_s\": 0.5,\n        \"applied\": \"after initialized parent checkpoint restore, before the first branch step\",\n        \"kind\": \"uniform-wind\",\n        \"spread\": \"uncalibrated: one seeded constant U and V offset per member\"\n      },\n      \"perturbation_recipe\": {\n        \"branch\": {\n          \"kind\": \"initialized-checkpoint\",\n          \"model_elapsed_seconds\": 0\n        },\n        \"lag_hours\": 12,\n        \"perturbation\": {\n          \"amplitude_m_s\": 0.5,\n          \"applied\": \"after initialized parent checkpoint restore, before the first branch step\",\n          \"kind\": \"uniform-wind\",\n          \"spread\": \"uncalibrated: one seeded constant U and V offset per member\"\n        },\n        \"physics\": {\n          \"aer_init_opt\": 0,\n          \"bl_pbl_physics\": 2,\n          \"mp_physics\": 8,\n          \"scalar_pblmix\": 0,\n          \"sf_sfclay_physics\": 2,\n          \"thompson_fork_snow_fall\": \"blend\",\n          \"thompson_version\": \"wrf_461\",\n          \"wif_input_opt\": 0\n        },\n        \"physics_arm\": \"thompson-myj\",\n        \"rung\": \"perturbation\",\n        \"seed\": 7124257954156237962,\n        \"surface\": {\n          \"soil_moisture_scale\": 0.9786,\n          \"sst_offset_k\": -0.236\n        }\n      },\n      \"physics\": {\n        \"aer_init_opt\": 0,\n        \"bl_pbl_physics\": 2,\n        \"mp_physics\": 8,\n        \"scalar_pblmix\": 0,\n        \"sf_sfclay_physics\": 2,\n        \"thompson_fork_snow_fall\": \"blend\",\n        \"thompson_version\": \"wrf_461\",\n        \"wif_input_opt\": 0\n      },\n      \"physics_arm\": \"thompson-myj\",\n      \"rung\": \"perturbation\",\n      \"schema\": \"gpuwm-member-provenance.v2\",\n      \"seed\": 7124257954156237962,\n      \"source\": \"gfs\",\n      \"surface\": {\n        \"soil_moisture_scale\": 0.9786,\n        \"sst_offset_k\": -0.236\n      },\n      \"weight_revision\": {\n        \"status\": \"declared\",\n        \"upstream_model_id\": \"gfs\"\n      }\n    },\n    {\n      \"branch\": {\n        \"kind\": \"initialized-checkpoint\",\n        \"model_elapsed_seconds\": 0\n      },\n      \"cycle\": \"2026-08-19T18\",\n      \"donor\": {},\n      \"family\": \"gfs\",\n      \"family_weight\": 1.0,\n      \"label\": \"{\\\"branch\\\":{\\\"kind\\\":\\\"initialized-checkpoint\\\",\\\"model_elapsed_seconds\\\":0},\\\"cycle\\\":\\\"2026-08-19T18\\\",\\\"donor\\\":{},\\\"family\\\":\\\"gfs\\\",\\\"family_weight\\\":1.0,\\\"lag_hours\\\":18,\\\"member\\\":8,\\\"model_key\\\":\\\"gfs\\\",\\\"parent_family\\\":\\\"physics\\\",\\\"perturbation\\\":{\\\"amplitude_m_s\\\":0.5,\\\"applied\\\":\\\"after initialized parent checkpoint restore, before the first branch step\\\",\\\"kind\\\":\\\"uniform-wind\\\",\\\"spread\\\":\\\"uncalibrated: one seeded constant U and V offset per member\\\"},\\\"perturbation_recipe\\\":{\\\"branch\\\":{\\\"kind\\\":\\\"initialized-checkpoint\\\",\\\"model_elapsed_seconds\\\":0},\\\"lag_hours\\\":18,\\\"perturbation\\\":{\\\"amplitude_m_s\\\":0.5,\\\"applied\\\":\\\"after initialized parent checkpoint restore, before the first branch step\\\",\\\"kind\\\":\\\"uniform-wind\\\",\\\"spread\\\":\\\"uncalibrated: one seeded constant U and V offset per member\\\"},\\\"physics\\\":{\\\"aer_init_opt\\\":0,\\\"bl_pbl_physics\\\":1,\\\"mp_physics\\\":18,\\\"scalar_pblmix\\\":0,\\\"sf_sfclay_physics\\\":91,\\\"thompson_fork_snow_fall\\\":\\\"blend\\\",\\\"thompson_version\\\":\\\"wrf_461\\\",\\\"wif_input_opt\\\":0},\\\"physics_arm\\\":\\\"nssl2m-ysu\\\",\\\"rung\\\":\\\"perturbation\\\",\\\"seed\\\":16655095019939535912,\\\"surface\\\":{\\\"soil_moisture_scale\\\":1.0589,\\\"sst_offset_k\\\":-0.423}},\\\"physics\\\":{\\\"aer_init_opt\\\":0,\\\"bl_pbl_physics\\\":1,\\\"mp_physics\\\":18,\\\"scalar_pblmix\\\":0,\\\"sf_sfclay_physics\\\":91,\\\"thompson_fork_snow_fall\\\":\\\"blend\\\",\\\"thompson_version\\\":\\\"wrf_461\\\",\\\"wif_input_opt\\\":0},\\\"physics_arm\\\":\\\"nssl2m-ysu\\\",\\\"rung\\\":\\\"perturbation\\\",\\\"schema\\\":\\\"gpuwm-member-provenance.v2\\\",\\\"seed\\\":16655095019939535912,\\\"source\\\":\\\"gfs\\\",\\\"surface\\\":{\\\"soil_moisture_scale\\\":1.0589,\\\"sst_offset_k\\\":-0.423},\\\"weight_revision\\\":{\\\"status\\\":\\\"declared\\\",\\\"upstream_model_id\\\":\\\"gfs\\\"}}\",\n      \"lag_hours\": 18,\n      \"member\": 8,\n      \"model_key\": \"gfs\",\n      \"parent_family\": \"physics\",\n      \"perturbation\": {\n        \"amplitude_m_s\": 0.5,\n        \"applied\": \"after initialized parent checkpoint restore, before the first branch step\",\n        \"kind\": \"uniform-wind\",\n        \"spread\": \"uncalibrated: one seeded constant U and V offset per member\"\n      },\n      \"perturbation_recipe\": {\n        \"branch\": {\n          \"kind\": \"initialized-checkpoint\",\n          \"model_elapsed_seconds\": 0\n        },\n        \"lag_hours\": 18,\n        \"perturbation\": {\n          \"amplitude_m_s\": 0.5,\n          \"applied\": \"after initialized parent checkpoint restore, before the first branch step\",\n          \"kind\": \"uniform-wind\",\n          \"spread\": \"uncalibrated: one seeded constant U and V offset per member\"\n        },\n        \"physics\": {\n          \"aer_init_opt\": 0,\n          \"bl_pbl_physics\": 1,\n          \"mp_physics\": 18,\n          \"scalar_pblmix\": 0,\n          \"sf_sfclay_physics\": 91,\n          \"thompson_fork_snow_fall\": \"blend\",\n          \"thompson_version\": \"wrf_461\",\n          \"wif_input_opt\": 0\n        },\n        \"physics_arm\": \"nssl2m-ysu\",\n        \"rung\": \"perturbation\",\n        \"seed\": 16655095019939535912,\n        \"surface\": {\n          \"soil_moisture_scale\": 1.0589,\n          \"sst_offset_k\": -0.423\n        }\n      },\n      \"physics\": {\n        \"aer_init_opt\": 0,\n        \"bl_pbl_physics\": 1,\n        \"mp_physics\": 18,\n        \"scalar_pblmix\": 0,\n        \"sf_sfclay_physics\": 91,\n        \"thompson_fork_snow_fall\": \"blend\",\n        \"thompson_version\": \"wrf_461\",\n        \"wif_input_opt\": 0\n      },\n      \"physics_arm\": \"nssl2m-ysu\",\n      \"rung\": \"perturbation\",\n      \"schema\": \"gpuwm-member-provenance.v2\",\n      \"seed\": 16655095019939535912,\n      \"source\": \"gfs\",\n      \"surface\": {\n        \"soil_moisture_scale\": 1.0589,\n        \"sst_offset_k\": -0.423\n      },\n      \"weight_revision\": {\n        \"status\": \"declared\",\n        \"upstream_model_id\": \"gfs\"\n      }\n    },\n    {\n      \"branch\": {\n        \"kind\": \"initialized-checkpoint\",\n        \"model_elapsed_seconds\": 0\n      },\n      \"cycle\": \"2026-08-19T12\",\n      \"donor\": {},\n      \"family\": \"gfs\",\n      \"family_weight\": 1.0,\n      \"label\": \"{\\\"branch\\\":{\\\"kind\\\":\\\"initialized-checkpoint\\\",\\\"model_elapsed_seconds\\\":0},\\\"cycle\\\":\\\"2026-08-19T12\\\",\\\"donor\\\":{},\\\"family\\\":\\\"gfs\\\",\\\"family_weight\\\":1.0,\\\"lag_hours\\\":24,\\\"member\\\":9,\\\"model_key\\\":\\\"gfs\\\",\\\"parent_family\\\":\\\"physics\\\",\\\"perturbation\\\":{\\\"amplitude_m_s\\\":0.5,\\\"applied\\\":\\\"after initialized parent checkpoint restore, before the first branch step\\\",\\\"kind\\\":\\\"uniform-wind\\\",\\\"spread\\\":\\\"uncalibrated: one seeded constant U and V offset per member\\\"},\\\"perturbation_recipe\\\":{\\\"branch\\\":{\\\"kind\\\":\\\"initialized-checkpoint\\\",\\\"model_elapsed_seconds\\\":0},\\\"lag_hours\\\":24,\\\"perturbation\\\":{\\\"amplitude_m_s\\\":0.5,\\\"applied\\\":\\\"after initialized parent checkpoint restore, before the first branch step\\\",\\\"kind\\\":\\\"uniform-wind\\\",\\\"spread\\\":\\\"uncalibrated: one seeded constant U and V offset per member\\\"},\\\"physics\\\":{\\\"aer_init_opt\\\":0,\\\"bl_pbl_physics\\\":5,\\\"mp_physics\\\":18,\\\"scalar_pblmix\\\":0,\\\"sf_sfclay_physics\\\":5,\\\"thompson_fork_snow_fall\\\":\\\"blend\\\",\\\"thompson_version\\\":\\\"wrf_461\\\",\\\"wif_input_opt\\\":0},\\\"physics_arm\\\":\\\"nssl2m-mynn\\\",\\\"rung\\\":\\\"perturbation\\\",\\\"seed\\\":4372686387872986879,\\\"surface\\\":{\\\"soil_moisture_scale\\\":1.0636,\\\"sst_offset_k\\\":0.081}},\\\"physics\\\":{\\\"aer_init_opt\\\":0,\\\"bl_pbl_physics\\\":5,\\\"mp_physics\\\":18,\\\"scalar_pblmix\\\":0,\\\"sf_sfclay_physics\\\":5,\\\"thompson_fork_snow_fall\\\":\\\"blend\\\",\\\"thompson_version\\\":\\\"wrf_461\\\",\\\"wif_input_opt\\\":0},\\\"physics_arm\\\":\\\"nssl2m-mynn\\\",\\\"rung\\\":\\\"perturbation\\\",\\\"schema\\\":\\\"gpuwm-member-provenance.v2\\\",\\\"seed\\\":4372686387872986879,\\\"source\\\":\\\"gfs\\\",\\\"surface\\\":{\\\"soil_moisture_scale\\\":1.0636,\\\"sst_offset_k\\\":0.081},\\\"weight_revision\\\":{\\\"status\\\":\\\"declared\\\",\\\"upstream_model_id\\\":\\\"gfs\\\"}}\",\n      \"lag_hours\": 24,\n      \"member\": 9,\n      \"model_key\": \"gfs\",\n      \"parent_family\": \"physics\",\n      \"perturbation\": {\n        \"amplitude_m_s\": 0.5,\n        \"applied\": \"after initialized parent checkpoint restore, before the first branch step\",\n        \"kind\": \"uniform-wind\",\n        \"spread\": \"uncalibrated: one seeded constant U and V offset per member\"\n      },\n      \"perturbation_recipe\": {\n        \"branch\": {\n          \"kind\": \"initialized-checkpoint\",\n          \"model_elapsed_seconds\": 0\n        },\n        \"lag_hours\": 24,\n        \"perturbation\": {\n          \"amplitude_m_s\": 0.5,\n          \"applied\": \"after initialized parent checkpoint restore, before the first branch step\",\n          \"kind\": \"uniform-wind\",\n          \"spread\": \"uncalibrated: one seeded constant U and V offset per member\"\n        },\n        \"physics\": {\n          \"aer_init_opt\": 0,\n          \"bl_pbl_physics\": 5,\n          \"mp_physics\": 18,\n          \"scalar_pblmix\": 0,\n          \"sf_sfclay_physics\": 5,\n          \"thompson_fork_snow_fall\": \"blend\",\n          \"thompson_version\": \"wrf_461\",\n          \"wif_input_opt\": 0\n        },\n        \"physics_arm\": \"nssl2m-mynn\",\n        \"rung\": \"perturbation\",\n        \"seed\": 4372686387872986879,\n        \"surface\": {\n          \"soil_moisture_scale\": 1.0636,\n          \"sst_offset_k\": 0.081\n        }\n      },\n      \"physics\": {\n        \"aer_init_opt\": 0,\n        \"bl_pbl_physics\": 5,\n        \"mp_physics\": 18,\n        \"scalar_pblmix\": 0,\n        \"sf_sfclay_physics\": 5,\n        \"thompson_fork_snow_fall\": \"blend\",\n        \"thompson_version\": \"wrf_461\",\n        \"wif_input_opt\": 0\n      },\n      \"physics_arm\": \"nssl2m-mynn\",\n      \"rung\": \"perturbation\",\n      \"schema\": \"gpuwm-member-provenance.v2\",\n      \"seed\": 4372686387872986879,\n      \"source\": \"gfs\",\n      \"surface\": {\n        \"soil_moisture_scale\": 1.0636,\n        \"sst_offset_k\": 0.081\n      },\n      \"weight_revision\": {\n        \"status\": \"declared\",\n        \"upstream_model_id\": \"gfs\"\n      }\n    }\n  ],\n  \"options\": {\n    \"base_seed\": 0,\n    \"max_lag_hours\": 24,\n    \"members\": 10,\n    \"physics_arms\": \"fill\",\n    \"surface_fill\": true,\n    \"wind_amplitude_m_s\": 0.5\n  },\n  \"per_member_sources\": true,\n  \"physics_arm_set\": [\n    {\n      \"name\": \"base\",\n      \"physics\": {}\n    },\n    {\n      \"name\": \"thompson-ysu\",\n      \"physics\": {\n        \"aer_init_opt\": 0,\n        \"bl_pbl_physics\": 1,\n        \"mp_physics\": 8,\n        \"scalar_pblmix\": 0,\n        \"sf_sfclay_physics\": 91,\n        \"thompson_fork_snow_fall\": \"blend\",\n        \"thompson_version\": \"wrf_461\",\n        \"wif_input_opt\": 0\n      }\n    },\n    {\n      \"name\": \"thompson-mynn\",\n      \"physics\": {\n        \"aer_init_opt\": 0,\n        \"bl_pbl_physics\": 5,\n        \"mp_physics\": 8,\n        \"scalar_pblmix\": 0,\n        \"sf_sfclay_physics\": 5,\n        \"thompson_fork_snow_fall\": \"blend\",\n        \"thompson_version\": \"wrf_461\",\n        \"wif_input_opt\": 0\n      }\n    },\n    {\n      \"name\": \"thompson-myj\",\n      \"physics\": {\n        \"aer_init_opt\": 0,\n        \"bl_pbl_physics\": 2,\n        \"mp_physics\": 8,\n        \"scalar_pblmix\": 0,\n        \"sf_sfclay_physics\": 2,\n        \"thompson_fork_snow_fall\": \"blend\",\n        \"thompson_version\": \"wrf_461\",\n        \"wif_input_opt\": 0\n      }\n    },\n    {\n      \"name\": \"nssl2m-ysu\",\n      \"physics\": {\n        \"aer_init_opt\": 0,\n        \"bl_pbl_physics\": 1,\n        \"mp_physics\": 18,\n        \"scalar_pblmix\": 0,\n        \"sf_sfclay_physics\": 91,\n        \"thompson_fork_snow_fall\": \"blend\",\n        \"thompson_version\": \"wrf_461\",\n        \"wif_input_opt\": 0\n      }\n    },\n    {\n      \"name\": \"nssl2m-mynn\",\n      \"physics\": {\n        \"aer_init_opt\": 0,\n        \"bl_pbl_physics\": 5,\n        \"mp_physics\": 18,\n        \"scalar_pblmix\": 0,\n        \"sf_sfclay_physics\": 5,\n        \"thompson_fork_snow_fall\": \"blend\",\n        \"thompson_version\": \"wrf_461\",\n        \"wif_input_opt\": 0\n      }\n    },\n    {\n      \"name\": \"morrison-myj\",\n      \"physics\": {\n        \"aer_init_opt\": 0,\n        \"bl_pbl_physics\": 2,\n        \"mp_physics\": 10,\n        \"scalar_pblmix\": 0,\n        \"sf_sfclay_physics\": 2,\n        \"thompson_fork_snow_fall\": \"blend\",\n        \"thompson_version\": \"wrf_461\",\n        \"wif_input_opt\": 0\n      }\n    },\n    {\n      \"name\": \"wsm6-ysu\",\n      \"physics\": {\n        \"aer_init_opt\": 0,\n        \"bl_pbl_physics\": 1,\n        \"mp_physics\": 6,\n        \"scalar_pblmix\": 0,\n        \"sf_sfclay_physics\": 91,\n        \"thompson_fork_snow_fall\": \"blend\",\n        \"thompson_version\": \"wrf_461\",\n        \"wif_input_opt\": 0\n      }\n    }\n  ],\n  \"rungs\": {\n    \"perturbation\": 5,\n    \"source-member\": 1,\n    \"time-lagged\": 4\n  },\n  \"source\": \"gfs\",\n  \"start\": \"2026-08-20T12:00:00+00:00\"\n}\n",
+ "member_variants": [
+  {
+   "name": "m0000-base",
+   "physics": {},
+   "surface": {},
+   "wind": 0.0
+  },
+  {
+   "name": "m0001-base",
+   "physics": {},
+   "surface": {},
+   "wind": 0.0
+  },
+  {
+   "name": "m0002-base",
+   "physics": {},
+   "surface": {},
+   "wind": 0.0
+  },
+  {
+   "name": "m0003-base",
+   "physics": {},
+   "surface": {},
+   "wind": 0.0
+  },
+  {
+   "name": "m0004-base",
+   "physics": {},
+   "surface": {},
+   "wind": 0.0
+  },
+  {
+   "name": "m0005-thompson-ysu",
+   "physics": {
+    "aer_init_opt": 0,
+    "bl_pbl_physics": 1,
+    "mp_physics": 8,
+    "scalar_pblmix": 0,
+    "sf_sfclay_physics": 91,
+    "thompson_fork_snow_fall": "blend",
+    "thompson_version": "wrf_461",
+    "wif_input_opt": 0
+   },
+   "surface": {
+    "soil_moisture_scale": 1.0165,
+    "sst_offset_k": -0.123
+   },
+   "wind": 0.5
+  },
+  {
+   "name": "m0006-thompson-mynn",
+   "physics": {
+    "aer_init_opt": 0,
+    "bl_pbl_physics": 5,
+    "mp_physics": 8,
+    "scalar_pblmix": 0,
+    "sf_sfclay_physics": 5,
+    "thompson_fork_snow_fall": "blend",
+    "thompson_version": "wrf_461",
+    "wif_input_opt": 0
+   },
+   "surface": {
+    "soil_moisture_scale": 1.0649,
+    "sst_offset_k": -0.49
+   },
+   "wind": 0.5
+  },
+  {
+   "name": "m0007-thompson-myj",
+   "physics": {
+    "aer_init_opt": 0,
+    "bl_pbl_physics": 2,
+    "mp_physics": 8,
+    "scalar_pblmix": 0,
+    "sf_sfclay_physics": 2,
+    "thompson_fork_snow_fall": "blend",
+    "thompson_version": "wrf_461",
+    "wif_input_opt": 0
+   },
+   "surface": {
+    "soil_moisture_scale": 0.9786,
+    "sst_offset_k": -0.236
+   },
+   "wind": 0.5
+  },
+  {
+   "name": "m0008-nssl2m-ysu",
+   "physics": {
+    "aer_init_opt": 0,
+    "bl_pbl_physics": 1,
+    "mp_physics": 18,
+    "scalar_pblmix": 0,
+    "sf_sfclay_physics": 91,
+    "thompson_fork_snow_fall": "blend",
+    "thompson_version": "wrf_461",
+    "wif_input_opt": 0
+   },
+   "surface": {
+    "soil_moisture_scale": 1.0589,
+    "sst_offset_k": -0.423
+   },
+   "wind": 0.5
+  },
+  {
+   "name": "m0009-nssl2m-mynn",
+   "physics": {
+    "aer_init_opt": 0,
+    "bl_pbl_physics": 5,
+    "mp_physics": 18,
+    "scalar_pblmix": 0,
+    "sf_sfclay_physics": 5,
+    "thompson_fork_snow_fall": "blend",
+    "thompson_version": "wrf_461",
+    "wif_input_opt": 0
+   },
+   "surface": {
+    "soil_moisture_scale": 1.0636,
+    "sst_offset_k": 0.081
+   },
+   "wind": 0.5
+  }
+ ],
+ "physics_arms": [
+  [
+   "base",
+   {}
+  ],
+  [
+   "thompson-ysu",
+   {
+    "aer_init_opt": 0,
+    "bl_pbl_physics": 1,
+    "mp_physics": 8,
+    "scalar_pblmix": 0,
+    "sf_sfclay_physics": 91,
+    "thompson_fork_snow_fall": "blend",
+    "thompson_version": "wrf_461",
+    "wif_input_opt": 0
+   }
+  ],
+  [
+   "thompson-mynn",
+   {
+    "aer_init_opt": 0,
+    "bl_pbl_physics": 5,
+    "mp_physics": 8,
+    "scalar_pblmix": 0,
+    "sf_sfclay_physics": 5,
+    "thompson_fork_snow_fall": "blend",
+    "thompson_version": "wrf_461",
+    "wif_input_opt": 0
+   }
+  ],
+  [
+   "thompson-myj",
+   {
+    "aer_init_opt": 0,
+    "bl_pbl_physics": 2,
+    "mp_physics": 8,
+    "scalar_pblmix": 0,
+    "sf_sfclay_physics": 2,
+    "thompson_fork_snow_fall": "blend",
+    "thompson_version": "wrf_461",
+    "wif_input_opt": 0
+   }
+  ],
+  [
+   "nssl2m-ysu",
+   {
+    "aer_init_opt": 0,
+    "bl_pbl_physics": 1,
+    "mp_physics": 18,
+    "scalar_pblmix": 0,
+    "sf_sfclay_physics": 91,
+    "thompson_fork_snow_fall": "blend",
+    "thompson_version": "wrf_461",
+    "wif_input_opt": 0
+   }
+  ],
+  [
+   "nssl2m-mynn",
+   {
+    "aer_init_opt": 0,
+    "bl_pbl_physics": 5,
+    "mp_physics": 18,
+    "scalar_pblmix": 0,
+    "sf_sfclay_physics": 5,
+    "thompson_fork_snow_fall": "blend",
+    "thompson_version": "wrf_461",
+    "wif_input_opt": 0
+   }
+  ],
+  [
+   "morrison-myj",
+   {
+    "aer_init_opt": 0,
+    "bl_pbl_physics": 2,
+    "mp_physics": 10,
+    "scalar_pblmix": 0,
+    "sf_sfclay_physics": 2,
+    "thompson_fork_snow_fall": "blend",
+    "thompson_version": "wrf_461",
+    "wif_input_opt": 0
+   }
+  ],
+  [
+   "wsm6-ysu",
+   {
+    "aer_init_opt": 0,
+    "bl_pbl_physics": 1,
+    "mp_physics": 6,
+    "scalar_pblmix": 0,
+    "sf_sfclay_physics": 91,
+    "thompson_fork_snow_fall": "blend",
+    "thompson_version": "wrf_461",
+    "wif_input_opt": 0
+   }
+  ]
+ ],
+ "provenance": [
+  {
+   "cycle": "2026-08-20T12",
+   "donor": {},
+   "family": "gfs",
+   "family_weight": 1.0,
+   "label": "{\"cycle\":\"2026-08-20T12\",\"donor\":{},\"family\":\"gfs\",\"family_weight\":1.0,\"lag_hours\":0,\"member\":0,\"model_key\":\"gfs\",\"parent_family\":\"physics\",\"perturbation_recipe\":{\"lag_hours\":0,\"physics_arm\":\"base\",\"rung\":\"source-member\",\"seed\":8983866791529746462},\"physics_arm\":\"base\",\"rung\":\"source-member\",\"schema\":\"gpuwm-member-provenance.v2\",\"seed\":8983866791529746462,\"source\":\"gfs\",\"weight_revision\":{\"status\":\"declared\",\"upstream_model_id\":\"gfs\"}}",
+   "lag_hours": 0,
+   "member": 0,
+   "model_key": "gfs",
+   "parent_family": "physics",
+   "perturbation_recipe": {
+    "lag_hours": 0,
+    "physics_arm": "base",
+    "rung": "source-member",
+    "seed": 8983866791529746462
+   },
+   "physics_arm": "base",
+   "rung": "source-member",
+   "schema": "gpuwm-member-provenance.v2",
+   "seed": 8983866791529746462,
+   "source": "gfs",
+   "weight_revision": {
+    "status": "declared",
+    "upstream_model_id": "gfs"
+   }
+  },
+  {
+   "cycle": "2026-08-20T06",
+   "donor": {},
+   "family": "gfs",
+   "family_weight": 1.0,
+   "label": "{\"cycle\":\"2026-08-20T06\",\"donor\":{},\"family\":\"gfs\",\"family_weight\":1.0,\"lag_hours\":6,\"member\":1,\"model_key\":\"gfs\",\"parent_family\":\"physics\",\"perturbation_recipe\":{\"lag_hours\":6,\"physics_arm\":\"base\",\"rung\":\"time-lagged\",\"seed\":9323974106436008048},\"physics_arm\":\"base\",\"rung\":\"time-lagged\",\"schema\":\"gpuwm-member-provenance.v2\",\"seed\":9323974106436008048,\"source\":\"gfs\",\"weight_revision\":{\"status\":\"declared\",\"upstream_model_id\":\"gfs\"}}",
+   "lag_hours": 6,
+   "member": 1,
+   "model_key": "gfs",
+   "parent_family": "physics",
+   "perturbation_recipe": {
+    "lag_hours": 6,
+    "physics_arm": "base",
+    "rung": "time-lagged",
+    "seed": 9323974106436008048
+   },
+   "physics_arm": "base",
+   "rung": "time-lagged",
+   "schema": "gpuwm-member-provenance.v2",
+   "seed": 9323974106436008048,
+   "source": "gfs",
+   "weight_revision": {
+    "status": "declared",
+    "upstream_model_id": "gfs"
+   }
+  },
+  {
+   "cycle": "2026-08-20T00",
+   "donor": {},
+   "family": "gfs",
+   "family_weight": 1.0,
+   "label": "{\"cycle\":\"2026-08-20T00\",\"donor\":{},\"family\":\"gfs\",\"family_weight\":1.0,\"lag_hours\":12,\"member\":2,\"model_key\":\"gfs\",\"parent_family\":\"physics\",\"perturbation_recipe\":{\"lag_hours\":12,\"physics_arm\":\"base\",\"rung\":\"time-lagged\",\"seed\":6163233470546079041},\"physics_arm\":\"base\",\"rung\":\"time-lagged\",\"schema\":\"gpuwm-member-provenance.v2\",\"seed\":6163233470546079041,\"source\":\"gfs\",\"weight_revision\":{\"status\":\"declared\",\"upstream_model_id\":\"gfs\"}}",
+   "lag_hours": 12,
+   "member": 2,
+   "model_key": "gfs",
+   "parent_family": "physics",
+   "perturbation_recipe": {
+    "lag_hours": 12,
+    "physics_arm": "base",
+    "rung": "time-lagged",
+    "seed": 6163233470546079041
+   },
+   "physics_arm": "base",
+   "rung": "time-lagged",
+   "schema": "gpuwm-member-provenance.v2",
+   "seed": 6163233470546079041,
+   "source": "gfs",
+   "weight_revision": {
+    "status": "declared",
+    "upstream_model_id": "gfs"
+   }
+  },
+  {
+   "cycle": "2026-08-19T18",
+   "donor": {},
+   "family": "gfs",
+   "family_weight": 1.0,
+   "label": "{\"cycle\":\"2026-08-19T18\",\"donor\":{},\"family\":\"gfs\",\"family_weight\":1.0,\"lag_hours\":18,\"member\":3,\"model_key\":\"gfs\",\"parent_family\":\"physics\",\"perturbation_recipe\":{\"lag_hours\":18,\"physics_arm\":\"base\",\"rung\":\"time-lagged\",\"seed\":441489781615122066},\"physics_arm\":\"base\",\"rung\":\"time-lagged\",\"schema\":\"gpuwm-member-provenance.v2\",\"seed\":441489781615122066,\"source\":\"gfs\",\"weight_revision\":{\"status\":\"declared\",\"upstream_model_id\":\"gfs\"}}",
+   "lag_hours": 18,
+   "member": 3,
+   "model_key": "gfs",
+   "parent_family": "physics",
+   "perturbation_recipe": {
+    "lag_hours": 18,
+    "physics_arm": "base",
+    "rung": "time-lagged",
+    "seed": 441489781615122066
+   },
+   "physics_arm": "base",
+   "rung": "time-lagged",
+   "schema": "gpuwm-member-provenance.v2",
+   "seed": 441489781615122066,
+   "source": "gfs",
+   "weight_revision": {
+    "status": "declared",
+    "upstream_model_id": "gfs"
+   }
+  },
+  {
+   "cycle": "2026-08-19T12",
+   "donor": {},
+   "family": "gfs",
+   "family_weight": 1.0,
+   "label": "{\"cycle\":\"2026-08-19T12\",\"donor\":{},\"family\":\"gfs\",\"family_weight\":1.0,\"lag_hours\":24,\"member\":4,\"model_key\":\"gfs\",\"parent_family\":\"physics\",\"perturbation_recipe\":{\"lag_hours\":24,\"physics_arm\":\"base\",\"rung\":\"time-lagged\",\"seed\":9214946943652127769},\"physics_arm\":\"base\",\"rung\":\"time-lagged\",\"schema\":\"gpuwm-member-provenance.v2\",\"seed\":9214946943652127769,\"source\":\"gfs\",\"weight_revision\":{\"status\":\"declared\",\"upstream_model_id\":\"gfs\"}}",
+   "lag_hours": 24,
+   "member": 4,
+   "model_key": "gfs",
+   "parent_family": "physics",
+   "perturbation_recipe": {
+    "lag_hours": 24,
+    "physics_arm": "base",
+    "rung": "time-lagged",
+    "seed": 9214946943652127769
+   },
+   "physics_arm": "base",
+   "rung": "time-lagged",
+   "schema": "gpuwm-member-provenance.v2",
+   "seed": 9214946943652127769,
+   "source": "gfs",
+   "weight_revision": {
+    "status": "declared",
+    "upstream_model_id": "gfs"
+   }
+  },
+  {
+   "branch": {
+    "kind": "initialized-checkpoint",
+    "model_elapsed_seconds": 0
+   },
+   "cycle": "2026-08-20T12",
+   "donor": {},
+   "family": "gfs",
+   "family_weight": 1.0,
+   "label": "{\"branch\":{\"kind\":\"initialized-checkpoint\",\"model_elapsed_seconds\":0},\"cycle\":\"2026-08-20T12\",\"donor\":{},\"family\":\"gfs\",\"family_weight\":1.0,\"lag_hours\":0,\"member\":5,\"model_key\":\"gfs\",\"parent_family\":\"physics\",\"perturbation\":{\"amplitude_m_s\":0.5,\"applied\":\"after initialized parent checkpoint restore, before the first branch step\",\"kind\":\"uniform-wind\",\"spread\":\"uncalibrated: one seeded constant U and V offset per member\"},\"perturbation_recipe\":{\"branch\":{\"kind\":\"initialized-checkpoint\",\"model_elapsed_seconds\":0},\"lag_hours\":0,\"perturbation\":{\"amplitude_m_s\":0.5,\"applied\":\"after initialized parent checkpoint restore, before the first branch step\",\"kind\":\"uniform-wind\",\"spread\":\"uncalibrated: one seeded constant U and V offset per member\"},\"physics\":{\"aer_init_opt\":0,\"bl_pbl_physics\":1,\"mp_physics\":8,\"scalar_pblmix\":0,\"sf_sfclay_physics\":91,\"thompson_fork_snow_fall\":\"blend\",\"thompson_version\":\"wrf_461\",\"wif_input_opt\":0},\"physics_arm\":\"thompson-ysu\",\"rung\":\"perturbation\",\"seed\":15849053686252206139,\"surface\":{\"soil_moisture_scale\":1.0165,\"sst_offset_k\":-0.123}},\"physics\":{\"aer_init_opt\":0,\"bl_pbl_physics\":1,\"mp_physics\":8,\"scalar_pblmix\":0,\"sf_sfclay_physics\":91,\"thompson_fork_snow_fall\":\"blend\",\"thompson_version\":\"wrf_461\",\"wif_input_opt\":0},\"physics_arm\":\"thompson-ysu\",\"rung\":\"perturbation\",\"schema\":\"gpuwm-member-provenance.v2\",\"seed\":15849053686252206139,\"source\":\"gfs\",\"surface\":{\"soil_moisture_scale\":1.0165,\"sst_offset_k\":-0.123},\"weight_revision\":{\"status\":\"declared\",\"upstream_model_id\":\"gfs\"}}",
+   "lag_hours": 0,
+   "member": 5,
+   "model_key": "gfs",
+   "parent_family": "physics",
+   "perturbation": {
+    "amplitude_m_s": 0.5,
+    "applied": "after initialized parent checkpoint restore, before the first branch step",
+    "kind": "uniform-wind",
+    "spread": "uncalibrated: one seeded constant U and V offset per member"
+   },
+   "perturbation_recipe": {
+    "branch": {
+     "kind": "initialized-checkpoint",
+     "model_elapsed_seconds": 0
+    },
+    "lag_hours": 0,
+    "perturbation": {
+     "amplitude_m_s": 0.5,
+     "applied": "after initialized parent checkpoint restore, before the first branch step",
+     "kind": "uniform-wind",
+     "spread": "uncalibrated: one seeded constant U and V offset per member"
+    },
+    "physics": {
+     "aer_init_opt": 0,
+     "bl_pbl_physics": 1,
+     "mp_physics": 8,
+     "scalar_pblmix": 0,
+     "sf_sfclay_physics": 91,
+     "thompson_fork_snow_fall": "blend",
+     "thompson_version": "wrf_461",
+     "wif_input_opt": 0
+    },
+    "physics_arm": "thompson-ysu",
+    "rung": "perturbation",
+    "seed": 15849053686252206139,
+    "surface": {
+     "soil_moisture_scale": 1.0165,
+     "sst_offset_k": -0.123
+    }
+   },
+   "physics": {
+    "aer_init_opt": 0,
+    "bl_pbl_physics": 1,
+    "mp_physics": 8,
+    "scalar_pblmix": 0,
+    "sf_sfclay_physics": 91,
+    "thompson_fork_snow_fall": "blend",
+    "thompson_version": "wrf_461",
+    "wif_input_opt": 0
+   },
+   "physics_arm": "thompson-ysu",
+   "rung": "perturbation",
+   "schema": "gpuwm-member-provenance.v2",
+   "seed": 15849053686252206139,
+   "source": "gfs",
+   "surface": {
+    "soil_moisture_scale": 1.0165,
+    "sst_offset_k": -0.123
+   },
+   "weight_revision": {
+    "status": "declared",
+    "upstream_model_id": "gfs"
+   }
+  },
+  {
+   "branch": {
+    "kind": "initialized-checkpoint",
+    "model_elapsed_seconds": 0
+   },
+   "cycle": "2026-08-20T06",
+   "donor": {},
+   "family": "gfs",
+   "family_weight": 1.0,
+   "label": "{\"branch\":{\"kind\":\"initialized-checkpoint\",\"model_elapsed_seconds\":0},\"cycle\":\"2026-08-20T06\",\"donor\":{},\"family\":\"gfs\",\"family_weight\":1.0,\"lag_hours\":6,\"member\":6,\"model_key\":\"gfs\",\"parent_family\":\"physics\",\"perturbation\":{\"amplitude_m_s\":0.5,\"applied\":\"after initialized parent checkpoint restore, before the first branch step\",\"kind\":\"uniform-wind\",\"spread\":\"uncalibrated: one seeded constant U and V offset per member\"},\"perturbation_recipe\":{\"branch\":{\"kind\":\"initialized-checkpoint\",\"model_elapsed_seconds\":0},\"lag_hours\":6,\"perturbation\":{\"amplitude_m_s\":0.5,\"applied\":\"after initialized parent checkpoint restore, before the first branch step\",\"kind\":\"uniform-wind\",\"spread\":\"uncalibrated: one seeded constant U and V offset per member\"},\"physics\":{\"aer_init_opt\":0,\"bl_pbl_physics\":5,\"mp_physics\":8,\"scalar_pblmix\":0,\"sf_sfclay_physics\":5,\"thompson_fork_snow_fall\":\"blend\",\"thompson_version\":\"wrf_461\",\"wif_input_opt\":0},\"physics_arm\":\"thompson-mynn\",\"rung\":\"perturbation\",\"seed\":14961407050100697913,\"surface\":{\"soil_moisture_scale\":1.0649,\"sst_offset_k\":-0.49}},\"physics\":{\"aer_init_opt\":0,\"bl_pbl_physics\":5,\"mp_physics\":8,\"scalar_pblmix\":0,\"sf_sfclay_physics\":5,\"thompson_fork_snow_fall\":\"blend\",\"thompson_version\":\"wrf_461\",\"wif_input_opt\":0},\"physics_arm\":\"thompson-mynn\",\"rung\":\"perturbation\",\"schema\":\"gpuwm-member-provenance.v2\",\"seed\":14961407050100697913,\"source\":\"gfs\",\"surface\":{\"soil_moisture_scale\":1.0649,\"sst_offset_k\":-0.49},\"weight_revision\":{\"status\":\"declared\",\"upstream_model_id\":\"gfs\"}}",
+   "lag_hours": 6,
+   "member": 6,
+   "model_key": "gfs",
+   "parent_family": "physics",
+   "perturbation": {
+    "amplitude_m_s": 0.5,
+    "applied": "after initialized parent checkpoint restore, before the first branch step",
+    "kind": "uniform-wind",
+    "spread": "uncalibrated: one seeded constant U and V offset per member"
+   },
+   "perturbation_recipe": {
+    "branch": {
+     "kind": "initialized-checkpoint",
+     "model_elapsed_seconds": 0
+    },
+    "lag_hours": 6,
+    "perturbation": {
+     "amplitude_m_s": 0.5,
+     "applied": "after initialized parent checkpoint restore, before the first branch step",
+     "kind": "uniform-wind",
+     "spread": "uncalibrated: one seeded constant U and V offset per member"
+    },
+    "physics": {
+     "aer_init_opt": 0,
+     "bl_pbl_physics": 5,
+     "mp_physics": 8,
+     "scalar_pblmix": 0,
+     "sf_sfclay_physics": 5,
+     "thompson_fork_snow_fall": "blend",
+     "thompson_version": "wrf_461",
+     "wif_input_opt": 0
+    },
+    "physics_arm": "thompson-mynn",
+    "rung": "perturbation",
+    "seed": 14961407050100697913,
+    "surface": {
+     "soil_moisture_scale": 1.0649,
+     "sst_offset_k": -0.49
+    }
+   },
+   "physics": {
+    "aer_init_opt": 0,
+    "bl_pbl_physics": 5,
+    "mp_physics": 8,
+    "scalar_pblmix": 0,
+    "sf_sfclay_physics": 5,
+    "thompson_fork_snow_fall": "blend",
+    "thompson_version": "wrf_461",
+    "wif_input_opt": 0
+   },
+   "physics_arm": "thompson-mynn",
+   "rung": "perturbation",
+   "schema": "gpuwm-member-provenance.v2",
+   "seed": 14961407050100697913,
+   "source": "gfs",
+   "surface": {
+    "soil_moisture_scale": 1.0649,
+    "sst_offset_k": -0.49
+   },
+   "weight_revision": {
+    "status": "declared",
+    "upstream_model_id": "gfs"
+   }
+  },
+  {
+   "branch": {
+    "kind": "initialized-checkpoint",
+    "model_elapsed_seconds": 0
+   },
+   "cycle": "2026-08-20T00",
+   "donor": {},
+   "family": "gfs",
+   "family_weight": 1.0,
+   "label": "{\"branch\":{\"kind\":\"initialized-checkpoint\",\"model_elapsed_seconds\":0},\"cycle\":\"2026-08-20T00\",\"donor\":{},\"family\":\"gfs\",\"family_weight\":1.0,\"lag_hours\":12,\"member\":7,\"model_key\":\"gfs\",\"parent_family\":\"physics\",\"perturbation\":{\"amplitude_m_s\":0.5,\"applied\":\"after initialized parent checkpoint restore, before the first branch step\",\"kind\":\"uniform-wind\",\"spread\":\"uncalibrated: one seeded constant U and V offset per member\"},\"perturbation_recipe\":{\"branch\":{\"kind\":\"initialized-checkpoint\",\"model_elapsed_seconds\":0},\"lag_hours\":12,\"perturbation\":{\"amplitude_m_s\":0.5,\"applied\":\"after initialized parent checkpoint restore, before the first branch step\",\"kind\":\"uniform-wind\",\"spread\":\"uncalibrated: one seeded constant U and V offset per member\"},\"physics\":{\"aer_init_opt\":0,\"bl_pbl_physics\":2,\"mp_physics\":8,\"scalar_pblmix\":0,\"sf_sfclay_physics\":2,\"thompson_fork_snow_fall\":\"blend\",\"thompson_version\":\"wrf_461\",\"wif_input_opt\":0},\"physics_arm\":\"thompson-myj\",\"rung\":\"perturbation\",\"seed\":7124257954156237962,\"surface\":{\"soil_moisture_scale\":0.9786,\"sst_offset_k\":-0.236}},\"physics\":{\"aer_init_opt\":0,\"bl_pbl_physics\":2,\"mp_physics\":8,\"scalar_pblmix\":0,\"sf_sfclay_physics\":2,\"thompson_fork_snow_fall\":\"blend\",\"thompson_version\":\"wrf_461\",\"wif_input_opt\":0},\"physics_arm\":\"thompson-myj\",\"rung\":\"perturbation\",\"schema\":\"gpuwm-member-provenance.v2\",\"seed\":7124257954156237962,\"source\":\"gfs\",\"surface\":{\"soil_moisture_scale\":0.9786,\"sst_offset_k\":-0.236},\"weight_revision\":{\"status\":\"declared\",\"upstream_model_id\":\"gfs\"}}",
+   "lag_hours": 12,
+   "member": 7,
+   "model_key": "gfs",
+   "parent_family": "physics",
+   "perturbation": {
+    "amplitude_m_s": 0.5,
+    "applied": "after initialized parent checkpoint restore, before the first branch step",
+    "kind": "uniform-wind",
+    "spread": "uncalibrated: one seeded constant U and V offset per member"
+   },
+   "perturbation_recipe": {
+    "branch": {
+     "kind": "initialized-checkpoint",
+     "model_elapsed_seconds": 0
+    },
+    "lag_hours": 12,
+    "perturbation": {
+     "amplitude_m_s": 0.5,
+     "applied": "after initialized parent checkpoint restore, before the first branch step",
+     "kind": "uniform-wind",
+     "spread": "uncalibrated: one seeded constant U and V offset per member"
+    },
+    "physics": {
+     "aer_init_opt": 0,
+     "bl_pbl_physics": 2,
+     "mp_physics": 8,
+     "scalar_pblmix": 0,
+     "sf_sfclay_physics": 2,
+     "thompson_fork_snow_fall": "blend",
+     "thompson_version": "wrf_461",
+     "wif_input_opt": 0
+    },
+    "physics_arm": "thompson-myj",
+    "rung": "perturbation",
+    "seed": 7124257954156237962,
+    "surface": {
+     "soil_moisture_scale": 0.9786,
+     "sst_offset_k": -0.236
+    }
+   },
+   "physics": {
+    "aer_init_opt": 0,
+    "bl_pbl_physics": 2,
+    "mp_physics": 8,
+    "scalar_pblmix": 0,
+    "sf_sfclay_physics": 2,
+    "thompson_fork_snow_fall": "blend",
+    "thompson_version": "wrf_461",
+    "wif_input_opt": 0
+   },
+   "physics_arm": "thompson-myj",
+   "rung": "perturbation",
+   "schema": "gpuwm-member-provenance.v2",
+   "seed": 7124257954156237962,
+   "source": "gfs",
+   "surface": {
+    "soil_moisture_scale": 0.9786,
+    "sst_offset_k": -0.236
+   },
+   "weight_revision": {
+    "status": "declared",
+    "upstream_model_id": "gfs"
+   }
+  },
+  {
+   "branch": {
+    "kind": "initialized-checkpoint",
+    "model_elapsed_seconds": 0
+   },
+   "cycle": "2026-08-19T18",
+   "donor": {},
+   "family": "gfs",
+   "family_weight": 1.0,
+   "label": "{\"branch\":{\"kind\":\"initialized-checkpoint\",\"model_elapsed_seconds\":0},\"cycle\":\"2026-08-19T18\",\"donor\":{},\"family\":\"gfs\",\"family_weight\":1.0,\"lag_hours\":18,\"member\":8,\"model_key\":\"gfs\",\"parent_family\":\"physics\",\"perturbation\":{\"amplitude_m_s\":0.5,\"applied\":\"after initialized parent checkpoint restore, before the first branch step\",\"kind\":\"uniform-wind\",\"spread\":\"uncalibrated: one seeded constant U and V offset per member\"},\"perturbation_recipe\":{\"branch\":{\"kind\":\"initialized-checkpoint\",\"model_elapsed_seconds\":0},\"lag_hours\":18,\"perturbation\":{\"amplitude_m_s\":0.5,\"applied\":\"after initialized parent checkpoint restore, before the first branch step\",\"kind\":\"uniform-wind\",\"spread\":\"uncalibrated: one seeded constant U and V offset per member\"},\"physics\":{\"aer_init_opt\":0,\"bl_pbl_physics\":1,\"mp_physics\":18,\"scalar_pblmix\":0,\"sf_sfclay_physics\":91,\"thompson_fork_snow_fall\":\"blend\",\"thompson_version\":\"wrf_461\",\"wif_input_opt\":0},\"physics_arm\":\"nssl2m-ysu\",\"rung\":\"perturbation\",\"seed\":16655095019939535912,\"surface\":{\"soil_moisture_scale\":1.0589,\"sst_offset_k\":-0.423}},\"physics\":{\"aer_init_opt\":0,\"bl_pbl_physics\":1,\"mp_physics\":18,\"scalar_pblmix\":0,\"sf_sfclay_physics\":91,\"thompson_fork_snow_fall\":\"blend\",\"thompson_version\":\"wrf_461\",\"wif_input_opt\":0},\"physics_arm\":\"nssl2m-ysu\",\"rung\":\"perturbation\",\"schema\":\"gpuwm-member-provenance.v2\",\"seed\":16655095019939535912,\"source\":\"gfs\",\"surface\":{\"soil_moisture_scale\":1.0589,\"sst_offset_k\":-0.423},\"weight_revision\":{\"status\":\"declared\",\"upstream_model_id\":\"gfs\"}}",
+   "lag_hours": 18,
+   "member": 8,
+   "model_key": "gfs",
+   "parent_family": "physics",
+   "perturbation": {
+    "amplitude_m_s": 0.5,
+    "applied": "after initialized parent checkpoint restore, before the first branch step",
+    "kind": "uniform-wind",
+    "spread": "uncalibrated: one seeded constant U and V offset per member"
+   },
+   "perturbation_recipe": {
+    "branch": {
+     "kind": "initialized-checkpoint",
+     "model_elapsed_seconds": 0
+    },
+    "lag_hours": 18,
+    "perturbation": {
+     "amplitude_m_s": 0.5,
+     "applied": "after initialized parent checkpoint restore, before the first branch step",
+     "kind": "uniform-wind",
+     "spread": "uncalibrated: one seeded constant U and V offset per member"
+    },
+    "physics": {
+     "aer_init_opt": 0,
+     "bl_pbl_physics": 1,
+     "mp_physics": 18,
+     "scalar_pblmix": 0,
+     "sf_sfclay_physics": 91,
+     "thompson_fork_snow_fall": "blend",
+     "thompson_version": "wrf_461",
+     "wif_input_opt": 0
+    },
+    "physics_arm": "nssl2m-ysu",
+    "rung": "perturbation",
+    "seed": 16655095019939535912,
+    "surface": {
+     "soil_moisture_scale": 1.0589,
+     "sst_offset_k": -0.423
+    }
+   },
+   "physics": {
+    "aer_init_opt": 0,
+    "bl_pbl_physics": 1,
+    "mp_physics": 18,
+    "scalar_pblmix": 0,
+    "sf_sfclay_physics": 91,
+    "thompson_fork_snow_fall": "blend",
+    "thompson_version": "wrf_461",
+    "wif_input_opt": 0
+   },
+   "physics_arm": "nssl2m-ysu",
+   "rung": "perturbation",
+   "schema": "gpuwm-member-provenance.v2",
+   "seed": 16655095019939535912,
+   "source": "gfs",
+   "surface": {
+    "soil_moisture_scale": 1.0589,
+    "sst_offset_k": -0.423
+   },
+   "weight_revision": {
+    "status": "declared",
+    "upstream_model_id": "gfs"
+   }
+  },
+  {
+   "branch": {
+    "kind": "initialized-checkpoint",
+    "model_elapsed_seconds": 0
+   },
+   "cycle": "2026-08-19T12",
+   "donor": {},
+   "family": "gfs",
+   "family_weight": 1.0,
+   "label": "{\"branch\":{\"kind\":\"initialized-checkpoint\",\"model_elapsed_seconds\":0},\"cycle\":\"2026-08-19T12\",\"donor\":{},\"family\":\"gfs\",\"family_weight\":1.0,\"lag_hours\":24,\"member\":9,\"model_key\":\"gfs\",\"parent_family\":\"physics\",\"perturbation\":{\"amplitude_m_s\":0.5,\"applied\":\"after initialized parent checkpoint restore, before the first branch step\",\"kind\":\"uniform-wind\",\"spread\":\"uncalibrated: one seeded constant U and V offset per member\"},\"perturbation_recipe\":{\"branch\":{\"kind\":\"initialized-checkpoint\",\"model_elapsed_seconds\":0},\"lag_hours\":24,\"perturbation\":{\"amplitude_m_s\":0.5,\"applied\":\"after initialized parent checkpoint restore, before the first branch step\",\"kind\":\"uniform-wind\",\"spread\":\"uncalibrated: one seeded constant U and V offset per member\"},\"physics\":{\"aer_init_opt\":0,\"bl_pbl_physics\":5,\"mp_physics\":18,\"scalar_pblmix\":0,\"sf_sfclay_physics\":5,\"thompson_fork_snow_fall\":\"blend\",\"thompson_version\":\"wrf_461\",\"wif_input_opt\":0},\"physics_arm\":\"nssl2m-mynn\",\"rung\":\"perturbation\",\"seed\":4372686387872986879,\"surface\":{\"soil_moisture_scale\":1.0636,\"sst_offset_k\":0.081}},\"physics\":{\"aer_init_opt\":0,\"bl_pbl_physics\":5,\"mp_physics\":18,\"scalar_pblmix\":0,\"sf_sfclay_physics\":5,\"thompson_fork_snow_fall\":\"blend\",\"thompson_version\":\"wrf_461\",\"wif_input_opt\":0},\"physics_arm\":\"nssl2m-mynn\",\"rung\":\"perturbation\",\"schema\":\"gpuwm-member-provenance.v2\",\"seed\":4372686387872986879,\"source\":\"gfs\",\"surface\":{\"soil_moisture_scale\":1.0636,\"sst_offset_k\":0.081},\"weight_revision\":{\"status\":\"declared\",\"upstream_model_id\":\"gfs\"}}",
+   "lag_hours": 24,
+   "member": 9,
+   "model_key": "gfs",
+   "parent_family": "physics",
+   "perturbation": {
+    "amplitude_m_s": 0.5,
+    "applied": "after initialized parent checkpoint restore, before the first branch step",
+    "kind": "uniform-wind",
+    "spread": "uncalibrated: one seeded constant U and V offset per member"
+   },
+   "perturbation_recipe": {
+    "branch": {
+     "kind": "initialized-checkpoint",
+     "model_elapsed_seconds": 0
+    },
+    "lag_hours": 24,
+    "perturbation": {
+     "amplitude_m_s": 0.5,
+     "applied": "after initialized parent checkpoint restore, before the first branch step",
+     "kind": "uniform-wind",
+     "spread": "uncalibrated: one seeded constant U and V offset per member"
+    },
+    "physics": {
+     "aer_init_opt": 0,
+     "bl_pbl_physics": 5,
+     "mp_physics": 18,
+     "scalar_pblmix": 0,
+     "sf_sfclay_physics": 5,
+     "thompson_fork_snow_fall": "blend",
+     "thompson_version": "wrf_461",
+     "wif_input_opt": 0
+    },
+    "physics_arm": "nssl2m-mynn",
+    "rung": "perturbation",
+    "seed": 4372686387872986879,
+    "surface": {
+     "soil_moisture_scale": 1.0636,
+     "sst_offset_k": 0.081
+    }
+   },
+   "physics": {
+    "aer_init_opt": 0,
+    "bl_pbl_physics": 5,
+    "mp_physics": 18,
+    "scalar_pblmix": 0,
+    "sf_sfclay_physics": 5,
+    "thompson_fork_snow_fall": "blend",
+    "thompson_version": "wrf_461",
+    "wif_input_opt": 0
+   },
+   "physics_arm": "nssl2m-mynn",
+   "rung": "perturbation",
+   "schema": "gpuwm-member-provenance.v2",
+   "seed": 4372686387872986879,
+   "source": "gfs",
+   "surface": {
+    "soil_moisture_scale": 1.0636,
+    "sst_offset_k": 0.081
+   },
+   "weight_revision": {
+    "status": "declared",
+    "upstream_model_id": "gfs"
+   }
+  }
+ ],
+ "trajectories": [
+  {
+   "cycle": "2026-08-20T12",
+   "source": "gfs"
+  },
+  {
+   "cycle": "2026-08-20T06",
+   "source": "gfs"
+  },
+  {
+   "cycle": "2026-08-20T00",
+   "source": "gfs"
+  },
+  {
+   "cycle": "2026-08-19T18",
+   "source": "gfs"
+  },
+  {
+   "cycle": "2026-08-19T12",
+   "source": "gfs"
+  },
+  {
+   "cycle": "2026-08-20T12",
+   "source": "gfs"
+  },
+  {
+   "cycle": "2026-08-20T06",
+   "source": "gfs"
+  },
+  {
+   "cycle": "2026-08-20T00",
+   "source": "gfs"
+  },
+  {
+   "cycle": "2026-08-19T18",
+   "source": "gfs"
+  },
+  {
+   "cycle": "2026-08-19T12",
+   "source": "gfs"
+  }
+ ]
+}

@@ -31,13 +31,17 @@ def test_294_source_set_is_admitted_on_the_ordinary_route():
 #: measured at the 2.9.11 public commit 82e16d580a.
 #: gpuwm 3.0.0 (rel/3.0.0 15370d23f9) carries the six helper sources of engine-2.9.12-source byte for byte
 #: (measured on the installed 3.0.0 wheel, 2026-11-10), so the 3.0.0 floor needs no new row.
+#: gpuwm 3.0.8, the 0.7.0 floor, was not cut when this row was written. Its candidate tree (rel/3.0.8-candidate
+#: 1374e9960b) and the 3.0.7 candidate wheel (rel/3.0.7 1bdf5b8d48) both carry the same six sources byte for byte
+#: (measured 2026-11-26), so the 3.0.8 floor is expected to need no new row. MEASURE AGAIN on the published 3.0.8
+#: wheel at the cut; the forecast door refuses by name if they moved.
 FLOOR_HELPER_SET = {"2.9.10": "engine-2.9.7-source", "2.9.11": "engine-2.9.11-source", "2.9.12": "engine-2.9.12-source",
-                    "3.0.0": "engine-2.9.12-source"}
+                    "3.0.0": "engine-2.9.12-source", "3.0.8": "engine-2.9.12-source"}
 
 
 def test_the_floor_engine_has_an_admitted_helper_set():
     floor = engine_pin.gpuwm_floor()
     # The patch candidate advances the declared engine floor.
-    assert floor == "3.0.0"
+    assert floor == "3.0.8"
     assert FLOOR_HELPER_SET[floor] in scope.ADMITTED_SOURCE_SETS
     assert FLOOR_HELPER_SET[floor] in scope.PUBLISHED_MODES

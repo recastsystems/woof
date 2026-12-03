@@ -65,8 +65,12 @@ def test_layouts_agree_and_v325_init_differs_only_in_roverrv():
 
 def test_ctx_layouts():
     assert tr.ctx_dtype("v3.0.3") is tr.CTX_DTYPE
-    assert tr.ctx_dtype("v3.2.5").names[-2:] == ("hailhyperaware_flag", "diagnostic_aerosols_flag")
+    assert tr.ctx_dtype("v3.2.5").names[-4:] == ("hailhyperaware_flag", "diagnostic_aerosols_flag",
+                                                 "rain_snow_closed_flag", "semi_sedi_decfl")
+    assert tr.ctx_dtype("v3.0.3").names[-2:] == ("rain_snow_closed_flag", "semi_sedi_decfl")
     assert tr.ctx_dtype("v3.2.5").itemsize == tr.CTX_DTYPE.itemsize + 8
+    # The C compiler lays TempoCtx out in whole doubles; the host struct must match it.
+    assert tr.ctx_dtype("v3.0.3").itemsize % 8 == 0 and tr.ctx_dtype("v3.2.5").itemsize % 8 == 0
 
 
 def test_pinned_generation_keeps_its_headers():

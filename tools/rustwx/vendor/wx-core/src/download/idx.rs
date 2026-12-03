@@ -33,7 +33,7 @@ pub struct SearchCriteria {
     pub level: Option<String>,
     /// Level type category: "surface", "pressure", "height", "atmosphere".
     pub level_type: Option<String>,
-    /// Forecast hour filter, matches entries whose forecast field contains this hour.
+    /// Forecast hour filter — matches entries whose forecast field contains this hour.
     pub forecast_hour: Option<u32>,
     /// Statistical process filter: "acc", "avg", "max", "min", "inst".
     pub statistical: Option<String>,
@@ -144,7 +144,7 @@ fn parse_time_range(forecast: &str) -> Option<(u32, u32)> {
 
 /// Find entries matching a search pattern.
 ///
-/// Pattern format: `"VAR:level"`, matches variable name exactly and level as a substring.
+/// Pattern format: `"VAR:level"` — matches variable name exactly and level as a substring.
 /// If the pattern contains no colon, it matches only the variable name.
 ///
 /// Examples:
@@ -181,9 +181,9 @@ pub fn find_entries<'a>(entries: &'a [IdxEntry], pattern: &str) -> Vec<&'a IdxEn
 /// all fields simultaneously.
 ///
 /// Examples:
-/// - `"TMP.*surface"`, temperature at surface
-/// - `"(?i)apcp.*acc"`, accumulated precipitation (case-insensitive)
-/// - `"(UGRD|VGRD):10 m"`, wind components at 10m
+/// - `"TMP.*surface"` — temperature at surface
+/// - `"(?i)apcp.*acc"` — accumulated precipitation (case-insensitive)
+/// - `"(UGRD|VGRD):10 m"` — wind components at 10m
 pub fn find_entries_regex<'a>(entries: &'a [IdxEntry], pattern: &str) -> Vec<&'a IdxEntry> {
     // Use a simple regex-like matching without pulling in the regex crate.
     // We implement common patterns: "|" for alternation, ".*" for wildcard,

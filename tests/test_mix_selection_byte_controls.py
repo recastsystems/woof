@@ -17,7 +17,9 @@ from woof.fortran_namelist import parse_namelist_text
 from woof.hrrr_route_inputs import render_namelist_input
 from woof.namelist_import import import_namelists, import_parsed_namelists
 from ishmael_retirement import requested_by_own_number, without_retired_line
+from test_audit_parent_generic_bytes import without_import_capability_lines
 from wrf_clock_lines import WRF_CLOCK_BLOCK, without_wrf_clock_lines
+from woof_engine_spelling import engine_spelling
 from woof.physics_source_defaults import (
     read_physics_selector_comment, with_physics_selector_comment)
 
@@ -79,7 +81,10 @@ def test_generic_mix_bytes_match_exact_original_parent(case, parsed, tmp_path):
     assert hashlib.sha256(old).hexdigest() == expected["sha256"]
     emitted, report = import_documents(tmp_path, documents(case), parsed=parsed)
     assert WRF_CLOCK_BLOCK in emitted
-    assert without_wrf_clock_lines(emitted).encode("utf-8") == without_retired_line(old)
+    # ... plus the eclipse and HAILCAST lines every import states since
+    # d4ce97c6bbc and 97e9a3ca061, once each (test_audit_parent_generic_bytes).
+    assert engine_spelling(without_wrf_clock_lines(without_import_capability_lines(
+        emitted))).encode("utf-8") == without_retired_line(old)
     exp = build_experiment(tomllib.loads(emitted), source="generic mixing bytes")
     assert [domain.run.mix_full_fields for domain in exp.domains] == [True, True]
     substitutions = [row for row in report.substitutions if row.key == "mix_full_fields"]

@@ -1,0 +1,21 @@
+{
+  "source": "tools/ad/cuda-ad-gen/tests/golden/column_relax.cu",
+  "source_sha256": "0000000000000000000000000000000000000000000000000000000000000000",
+  "scalar_type": "real",
+  "kernels": [
+    {
+      "name": "column_relax",
+      "tl_name": "column_relax_tl",
+      "ad_name": "column_relax_ad",
+      "args": [
+        {"name": "t", "type": "real", "role": "in", "array_id": 0},
+        {"name": "q", "type": "real", "role": "in", "array_id": 1},
+        {"name": "qout", "type": "real", "role": "out"},
+        {"name": "rate", "type": "real", "role": "out"},
+        {"name": "tau", "type": "real", "role": "passive_scalar"},
+        {"name": "nz", "type": "int", "role": "passive_scalar"},
+        {"name": "ncol", "type": "int", "role": "passive_scalar"}
+      ]
+    }
+  ]
+}

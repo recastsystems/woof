@@ -11,7 +11,11 @@ def fake_compiler(monkeypatch, fails=False):
     calls = []
     def compile(*args):
         calls.append(args)
-        assert numerics._mode == 'strict'
+        # The parent bound the final options (strict and fast recipes can
+        # share one pool, 6501d67c2e); inside the worker's compile a fast
+        # process must not strip a bound no-contraction pin again.
+        assert numerics._mode == 'fast'
+        assert numerics.effective_options(('--fmad=false',)) == ('--fmad=false',)
         if fails:
             raise RuntimeError('original compile failure')
         return b'image', None
@@ -43,6 +47,7 @@ def test_worker_interval_is_optional_and_preserves_compile(monkeypatch, trace):
     assert result == (b'image', None) and len(calls)==1
     assert calls[0] == ('exact', ('ordered',), '120', 'owned.cu', ['k'], None, False, None, None)
     assert compiler._get_arch_for_options_for_nvrtc is selector and numerics._mode=='fast'
+    assert '--fmad=false' not in numerics.effective_options(('--fmad=false',))
     if trace:
         assert timing['compile_begin_mono_ns']==123000 and timing['compile_end_mono_ns']==456000
     else:
@@ -54,6 +59,7 @@ def test_failed_compile_keeps_original_error_and_restores_globals(monkeypatch):
     with pytest.raises(RuntimeError, match='original compile failure'):
         worker.compile_request(args, '120', {'compiler':'bound'}, trace=True)
     assert compiler._get_arch_for_options_for_nvrtc is selector and numerics._mode=='fast'
+    assert '--fmad=false' not in numerics.effective_options(('--fmad=false',))
 
 
 def record():

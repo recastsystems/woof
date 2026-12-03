@@ -88,6 +88,90 @@ name = "ice_temperature"
 variable = "lict"
 units = "K"
 
+# Observed lake surface temperature anywhere on Earth: NOAA ACSPO VIIRS and AVHRR super-collated L3S, 0.02 degree,
+# daily, clear-sky pixels of quality 5 only (cloud and land are NaN), so a lake under cloud that day keeps the
+# forcing's lake state. Not automatic: chosen by lake_state_source = "acspo-l3s" or --lake-state acspo-l3s. Measured
+# 2026-11-23/24 over Minnesota: Mille Lacs 6.8 C and 6.3 C, where the RRFS start has 5.0 C and 2.1 C
+# (CoastWatch and RRFS files of those days). The near-real-time archive holds about one year.
+[[source]]
+id = "acspo-l3s"
+automatic = false
+analysis_hour = 12
+licence = "US Government work (NOAA/NESDIS/STAR); GHRSST protocol describes data use as free and open"
+licence_url = "https://coastwatch.noaa.gov/erddap/info/noaacwLEOACSPOSSTL3SnrtCDaily/index.json"
+citation = "NOAA CoastWatch, ACSPO Daily Global 0.02 degree Gridded Super-collated SST (L3S-LEO), near real time"
+research_only = false
+latitude = "latitude"
+longitude = "longitude"
+time = "time"
+max_age_hours = 48
+# Its axes are float32 copies of a 0.02 degree grid whose centres are exact to 2 decimals.
+coordinate_decimals = 2
+[[source.field]]
+name = "water_temperature"
+variable = "sea_surface_temperature"
+units = "degree_C"
+scale = 1.0
+offset = 273.15
+dataset = "noaacwLEOACSPOSSTL3SnrtCDaily"
+# Its latitude axis runs north to south, and ERDDAP takes a range in axis order. A request the server does not
+# answer is tried again on fresh connections (lake_state.FETCH_RETRY_DELAYS). No independent public mirror of this
+# product was found (26 Nov 2026): the CoastWatch West Coast node's copy of the same dataset id redirects every request
+# to this server, and NOAA STAR's file server holds only the 420 MB global files. A mirror, when one exists, is one
+# line here: mirrors = ["https://.../{dataset}.nc?..."].
+url = "https://coastwatch.noaa.gov/erddap/griddap/{dataset}.nc?{variable}[({time})][({north}):1:({south})][({west}):1:({east})]"
+
+# The same ACSPO L3S product from our own daily copy: the North America cut (20 to 72 N, 170 to 50 W) of NOAA STAR's
+# global file, quality-5 pixels only, in degrees C, written once a day by the site that runs the forecasts. The copy
+# is asked only where GPUWM_LAKE_STATE_COPY_ROOT names its folder (a file:// or https:// prefix holding
+# acspo-l3s-na-YYYYMMDD.nc); elsewhere, and if the copy lacks the day, NOAA STAR's raw global file is asked (it says at
+# once when a day is not posted), then CoastWatch's ERDDAP once (it was down for hours on 25 and 26 Nov 2026).
+# A lake (a 4-connected set of lake cells) the satellite saw on at least a quarter of its cells is started from it
+# whole, a cell under cloud at its lake's median; a lake it saw less of keeps the next source (lake_fill).
+# THE DEFAULT FLIPS HERE: automatic = true makes `auto` combine it with GLSEA (GLSEA first, on the Great Lakes).
+[[source]]
+id = "acspo-l3s-na"
+automatic = false
+analysis_hour = 12
+south = 20.0
+north = 72.0
+west = -170.0
+east = -50.0
+licence = "US Government work (NOAA/NESDIS/STAR); GHRSST protocol describes data use as free and open"
+licence_url = "https://coastwatch.noaa.gov/erddap/info/noaacwLEOACSPOSSTL3SnrtCDaily/index.json"
+citation = "NOAA STAR ACSPO Daily Global 0.02 degree Super-collated SST (L3S-LEO), North America cut, our daily copy"
+research_only = false
+latitude = "latitude"
+longitude = "longitude"
+time = "time"
+max_age_hours = 48
+coordinate_decimals = 2
+lake_fill = "median"
+lake_fill_min_coverage = 0.25
+[[source.field]]
+name = "water_temperature"
+variable = "sea_surface_temperature"
+units = "degree_C"
+scale = 1.0
+offset = 273.15
+dataset = "acspo-l3s-na"
+url = "{copy_root}/acspo-l3s-na-{ymd}.nc"
+mirrors = [
+  { url = "https://www.star.nesdis.noaa.gov/pub/socd2/coastwatch/sst/nrt/l3s/leo/daily/{year}/{doy}/{ymd}120000-STAR-L3S_GHRSST-SSTsubskin-LEO_Daily-ACSPO_V2.81-v02.0-fv01.0.nc", latitude = "lat", longitude = "lon", units = "kelvin", unit_aliases = ["K"], offset = 0.0, quality_variable = "quality_level", quality_values = [5], html_404_is_missing = true },
+  { url = "https://coastwatch.noaa.gov/erddap/griddap/noaacwLEOACSPOSSTL3SnrtCDaily.nc?{variable}[({time})][({north}):1:({south})][({west}):1:({east})]", tries = 1 },
+]
+
+# Lakes from observations, by region: GLSEA where it covers a lake (the Great Lakes), our satellite copy on every
+# other lake it saw, the forcing on the rest. Opt-in by name (lake_state_source = "observed" or --lake-state observed)
+# until acspo-l3s-na is automatic, when `auto` is this same list.
+[[source]]
+id = "observed"
+sources = ["glsea", "acspo-l3s-na"]
+licence = "per source: see glsea and acspo-l3s-na"
+licence_url = ""
+citation = "GLSEA on the Great Lakes, ACSPO L3S on other lakes, the forcing elsewhere"
+research_only = false
+
 # A water temperature stated for one water body by whoever runs the forecast (a venue's lake): a small CF file
 # that covers that body only. Its attributes say where the value was read. Never automatic.
 [[source]]

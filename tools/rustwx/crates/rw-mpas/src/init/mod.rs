@@ -414,6 +414,9 @@ pub struct InitReceipt {
     /// Counted in both modes.  A non-zero count here is the whole reason the
     /// switch exists.
     pub oned_underflow_sites: u64,
+    /// First-guess RH values the horizontal pass returned below zero and the
+    /// vertical pass read as zero (`hinterp::zero_negative_relhum`).
+    pub relhum_negative_zeroed: u64,
     pub hydrostatic_iterations_max: u32,
     pub hydrostatic_iterations_mean: f64,
     pub hydrostatic_cells_hitting_the_cap: usize,
@@ -894,6 +897,7 @@ pub fn build_init(cfg: &InitConfig) -> MpasResult<InitReceipt> {
     let n_edges = mesh.n_edges;
     let nfg = fg.vert_level.len();
 
+    receipt.relhum_negative_zeroed = hinterp::zero_negative_relhum(&mut fg.rh);
     let (t2m,rh2,_first_q2) = prepare_vertical_pass(&mut fg);
 
     // Vertical interpolation, cell by cell.

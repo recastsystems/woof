@@ -20,7 +20,7 @@
  "gpu": "NVIDIA RTX PRO 6000 Blackwell Server Edition",
  "installed": true,
  "kernels_captured": {
-  "advection": "075f8edde330612422da3a096fb83f882920449da97162d51d9c0a7b3457211d",
+  "advection": "f7f458502a7c9c4f687ebc147351f913afd47d02369656e1c280ea4c2e216ae3",
   "openbc": "5bf7babe4a953b1a12f8ddca403f04d86fa0aed0f7684992b5eabb5d82cbca57",
   "pd_advection": "59139c1b2c592a4f3b098976ef11d5a749d93f7ec29f2cd7b2c7332db5767766",
   "pd_vertical_sl": "dad6c8c0d6c5bf32a602d324c88685dd788faedfe2a44368df32623782cd9733"

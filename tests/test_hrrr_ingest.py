@@ -591,20 +591,41 @@ def check_identity_copy(mapped, snapshot, landmask, flipped_to_land,
                         flipped_to_water, host=np.asarray):
     """Every mass field, hydrometeor and soil column is a bit-for-bit copy
     of the source cell (target water: the documented fill; a target land
-    cell over source water: the nearest source land cell).  Returns the
-    count of compared arrays.  Shared with the GPU proof script."""
+    cell over source water: the nearest source land cell); the coastal
+    surface fields are copies wherever the two land masks agree.  Returns
+    the count of compared arrays.  Shared with the GPU proof script."""
     source = snapshot.fields
     compared = 0
-    for name in ("PRES", "HGT", "TT", "SPFH", "PSFC", "SOILHGT", "SKINTEMP",
-                 "SNOW", "SNOWH", "T2", "Q2", "QC", "QI", "QR", "QS", "QG",
-                 "XICE"):
+    land = landmask >= 0.5
+    source_land = source["LANDSEA"] >= 0.5
+    for name in ("PRES", "HGT", "TT", "SPFH", "PSFC", "SOILHGT",
+                 "QC", "QI", "QR", "QS", "QG"):
         got = np.asarray(host(mapped.fields[name]), dtype=np.float32)
         assert got.tobytes() == source[name].tobytes(), name
         compared += 1
-    land = landmask >= 0.5
-    source_land = source["LANDSEA"] >= 0.5
+    # The surface anchors, skin, snow and sea ice keep coastal land/water
+    # support (f07c260727, WPS METGRID.TBL's masked interpolation): where
+    # the model's land mask agrees with HRRR's they are still the source
+    # cell's own bits; where it does not, the cell takes the matching
+    # surface's support, so a lake cell made land reads land skin, never
+    # the lake's.  That value is one of the matching surface's (or the
+    # snow's water fill, zero).
+    flipped = [*flipped_to_land, *flipped_to_water]
+    agree = land == source_land
+    assert sorted(map(tuple, np.argwhere(~agree))) == sorted(flipped)
+    for name in ("SKINTEMP", "SNOW", "SNOWH", "T2", "Q2", "XICE"):
+        got = np.asarray(host(mapped.fields[name]), dtype=np.float32)
+        want = source[name]
+        assert got[agree].tobytes() == want[agree].tobytes(), name
+        for row, col in flipped:
+            matching = want[source_land == land[row, col]]
+            assert matching.min() <= got[row, col] <= matching.max(), (
+                name, row, col, got[row, col])
+        compared += 1
     same = land & source_land
-    skin = source["SKINTEMP"]
+    # SOILT's water fill is the MAPPED skin temperature, as the soil stencil
+    # takes it (woof.ingest.hrrr: water_fill = out["SKINTEMP"]).
+    skin = np.asarray(host(mapped.fields["SKINTEMP"]), dtype=np.float32)
     for name, fill in (("SOILT", skin), ("SOILW", np.float32(1.0))):
         got = np.asarray(host(mapped.fields[name]), dtype=np.float32)
         want = source[name]
@@ -634,7 +655,9 @@ def test_the_identity_route_maps_the_whole_native_grid_bit_for_bit():
     """The whole route on the whole native grid, as the HRRR preparation
     calls it: the land stencil is built (it refused the last column and
     row as leaving the window), and every mass field, hydrometeor and
-    soil column comes out a copy of its own source cell."""
+    soil column comes out a copy of its own source cell (the surface fields
+    on the five cells the model's land mask reclassifies take their matching
+    surface instead; see check_identity_copy)."""
     from test_hrrr_island_donor import _HostBackend
 
     from woof.ingest.hrrr import interpolate_hrrr_to_lambert

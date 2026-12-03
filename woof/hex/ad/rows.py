@@ -28,6 +28,7 @@ import copy
 import hashlib
 import json
 import os
+import re
 import shlex
 import shutil
 import subprocess
@@ -38,6 +39,76 @@ ROWS_ENV = "WOOF_HEX_AD_ROWS"
 MESH_PATH_ENV = "WOOF_HEX_AD_MESH_PATH"
 IMAGE_BUILDER_ENV = "WOOF_HEX_AD_IMAGE_BUILDER"
 KSET_REPIN_ENV = "WOOF_HEX_AD_KSET_REPIN"
+
+#: Suites a forecast can run that have no tangent-linear or adjoint, each with the reason the door prints. THE BREAKAGE
+#: THIS PREVENTS: the doors refused these as "the table makes rows for hrrrv5, ...", which names no reason, and a row
+#: made by hand for one of them would replay a derivative of another forward. gfs_v17 (opt-in, 1 Dec 2026) adds schemes
+#: that may lack a derivative (the engine's coverage names each slot); the ArWen-route column suites run the engine's TEMPO
+#: (one call a step; its semi-Lagrangian sedimentation and inner step are opt-in words of the engine):
+#: the taped TEMPO image here differentiates hex's MPAS-route TEMPO (hrrrv5), a different source, and no image
+#: differentiates the engine's. A suite leaves this table when its derivative rows are added to data/ad-doors.v1.json.
+NO_DERIVATIVE_SUITES = {
+    "gfs_v17": ("the installed woof has no GFS v17 derivative package (woof.ad.gfs_v17), or it cannot be imported "
+                "here (it needs CuPy and a card); gfs_v17's derivative doors run its coupled step's window "
+                "(--suite gfs_v17 --mesh MESH --init INIT) with woof 3.0.8 or newer"),
+}
+#: The reason for every ArWen-route column suite (woof.hex.physics_suites.suite_names()).
+#: THE BREAKAGE ITS WORDING PREVENTS (0.7.0 candidate, 1 Dec 2026): it said the engine's TEMPO is "sub-cycled inside a
+#: step longer than 150 s by default". gpuwm 3.0.8 does not: the default step is capped at 150 s with one TEMPO call,
+#: an explicit longer step is refused by name, and the engine's inner step and semi-Lagrangian sedimentation are
+#: opt-in (tests/test_tempo_substep_door.py holds the sentence to the door).
+COLUMN_SUITE_REASON = ("a WOOF-ArWen-route column suite, whose whole step has no tangent-linear or adjoint: its TEMPO is "
+                       "the engine's (one call a step; an inner step and semi-Lagrangian sedimentation only when "
+                       "asked for), and no derivative image is of that TEMPO (the taped TEMPO here "
+                       "is hex's MPAS-route TEMPO of hrrrv5); SA-TKE-EDMF's kernels alone are checked by "
+                       "--ad-backend livetape on tempo_edmf")
+
+
+def gfs_v17_coverage() -> dict | None:
+    """The engine's account of the gfs_v17 step's twins (woof.ad.gfs_v17.coverage), or None when the installed engine
+    has no gfs_v17 derivative package."""
+    try:
+        from woof.ad.gfs_v17 import step as _gfs_ad
+        return _gfs_ad.coverage()
+    except ImportError:   # an engine without the package, or without the card's libraries: the static reason stands
+        return None
+
+
+def _gfs_v17_reason() -> str | None:
+    """THE BREAKAGE THIS PREVENTS: the refusal must say exactly how far the gfs_v17 twins go, so a twin that lands
+    is seen at the door the same day and nothing missing is passed over: the slots with a twin, and every slot with
+    none, naming each scheme and what is missing (the engine's coverage); when none is missing and the dynamics coupling
+    exists, returns None so the gfs_v17 refusal lifts."""
+    cov = gfs_v17_coverage()
+    if cov is None:
+        return NO_DERIVATIVE_SUITES["gfs_v17"]
+    if not cov["missing"]:
+        return None
+    from woof.ad.gfs_v17.step import refusal_text
+    total = len(cov["have"]) + len(cov["missing"])
+    return (f"GFS v17 physics has no whole-step tangent-linear or adjoint yet: the engine's twins cover "
+            f"{len(cov['have'])} of {total} pieces of the step ({', '.join(cov['have']) or 'none'}); no derivative "
+            f"yet for: {refusal_text(cov)} (NSST is sfc_nst_pre/sfc_nst/sfc_nst_post). The existing twins' gates "
+            "run on real columns: woof adjoint-test --suite gfs_v17 --columns POOL")
+
+
+def no_derivative_reason(suite_name: str) -> str | None:
+    """Why ``suite_name`` has no derivative rows, or None when this table does not know the suite."""
+    if suite_name == "gfs_v17":
+        return _gfs_v17_reason()
+    if suite_name in NO_DERIVATIVE_SUITES:
+        return NO_DERIVATIVE_SUITES[suite_name]
+    try:
+        from ..physics_suites import mpas_suite_names, suite_names
+        columns, mpas = suite_names(), mpas_suite_names()
+    except Exception:   # the suite table is not readable here: the plain refusal below still names the suite
+        return None
+    if suite_name in columns:
+        return COLUMN_SUITE_REASON
+    if suite_name in mpas:
+        return (f"MPAS-A suite {suite_name} has no derivative rows: only NOAA's hrrrv5 deck (--suite hrrrv5) is "
+                "differentiated")
+    return None
 ROW_SCHEMA = "gpuwm-hex.ad-row/v1"
 IMAGES_SCHEMA = "gpuwm-hex.ad-row-images/v1"
 
@@ -63,31 +134,32 @@ def arch_of(compute_capability: str) -> str:
     return f"sm_{int(major)}{int(minor or 0)}"
 
 
-#: NVIDIA card families by compute architecture, with cards of each, for refusals in plain words.
-#: THE BREAKAGE THIS PREVENTS: on an H100 the README's command said only "its derivative images are built for sm_120
-#: and the row names no image recipe for sm_90": compiler words that name neither the cards that run the row nor what
-#: to do (two 0.6.0 builds).
+#: NVIDIA card families by compute architecture, for refusals in plain words (the family and its compute capability,
+#: never a product name).
+#: THE BREAKAGE THIS PREVENTS: on a compute capability 9.0 card the README's command said only "its derivative images
+#: are built for sm_120 and the row names no image recipe for sm_90": compiler words that name neither the cards that
+#: run the row nor what to do (two 0.6.0 builds).
 CARD_FAMILIES = {
-    "sm_70": ("Volta", "V100"),
-    "sm_72": ("Volta", "Jetson AGX Xavier"),
-    "sm_75": ("Turing", "GeForce RTX 20 series, T4"),
-    "sm_80": ("Ampere", "A100, A30"),
-    "sm_86": ("Ampere", "GeForce RTX 30 series, A10, A40, RTX A6000"),
-    "sm_87": ("Ampere", "Jetson Orin"),
-    "sm_89": ("Ada Lovelace", "GeForce RTX 40 series, L4, L40S, RTX 6000 Ada"),
-    "sm_90": ("Hopper", "H100, H200, GH200"),
-    "sm_100": ("Blackwell data-centre", "B200, GB200"),
-    "sm_103": ("Blackwell Ultra data-centre", "B300, GB300"),
-    "sm_110": ("Blackwell", "Jetson Thor"),
-    "sm_120": ("Blackwell", "GeForce RTX 50 series, RTX PRO Blackwell"),
-    "sm_121": ("Blackwell", "DGX Spark"),
+    "sm_70": "Volta",
+    "sm_72": "Volta (embedded)",
+    "sm_75": "Turing",
+    "sm_80": "Ampere",
+    "sm_86": "Ampere",
+    "sm_87": "Ampere (embedded)",
+    "sm_89": "Ada Lovelace",
+    "sm_90": "Hopper",
+    "sm_100": "Blackwell data-centre",
+    "sm_103": "Blackwell Ultra data-centre",
+    "sm_110": "Blackwell (embedded)",
+    "sm_120": "Blackwell",
+    "sm_121": "Blackwell",
 }
 
-#: The cards of a family the rows were measured on, with their memory in GB and the MiB the driver reports for the
+#: The card memory classes of a family the rows were measured on: memory in GB and the MiB the driver reports for the
 #: whole card, to name one that holds a row. THE BREAKAGE THIS PREVENTS: a card was offered when its GB x 1000 covered
 #: the need, so a row that needs 96,600 MiB (the 3 km default route's measured peak) named no card at all, though a
 #: 96 GB card has 97,887 MiB.
-MEASURED_CARDS = {"sm_120": (("GeForce RTX 5090", 32, 32607), ("RTX PRO 6000 Blackwell", 96, 97887))}
+MEASURED_CARDS = {"sm_120": ((32, 32607), (96, 97887))}
 
 
 def capability_of(arch: str) -> str:
@@ -97,20 +169,20 @@ def capability_of(arch: str) -> str:
 
 
 def family_words(arch: str) -> str:
-    """'sm_90' -> 'a Hopper card (compute capability 9.0, as H100, H200, GH200)'."""
-    family, cards = CARD_FAMILIES.get(arch, (None, None))
+    """'sm_90' -> 'a Hopper card (compute capability 9.0)'."""
+    family = CARD_FAMILIES.get(arch)
     if family is None:
         return f"a card of compute capability {capability_of(arch)}"
-    return f"a{'n' if family[0] in 'AEIOU' else ''} {family} card (compute capability {capability_of(arch)}, as {cards})"
+    return f"a{'n' if family[0] in 'AEIOU' else ''} {family} card (compute capability {capability_of(arch)})"
 
 
 def runs_on_words(name: str, shipped: list[str], need_mib: int | None, arch: str, card: str | None = None) -> str:
     """The plain words of a card the row has no images for: which cards run it, which this one is, what to do."""
-    families = [f"{CARD_FAMILIES[a][0]} cards of compute capability {capability_of(a)} ({CARD_FAMILIES[a][1]})"
+    families = [f"{CARD_FAMILIES[a]} cards of compute capability {capability_of(a)}"
                 if a in CARD_FAMILIES else f"cards of compute capability {capability_of(a)}" for a in shipped]
     this = f"card {card}" if card is not None else "this card"
     need = f" with at least {int(need_mib):,} MiB free" if need_mib else ""
-    fits = [f"{label} ({gb} GB)" for a in shipped for label, gb, mib in MEASURED_CARDS.get(a, ())
+    fits = [f"a {gb} GB card" for a in shipped for gb, mib in MEASURED_CARDS.get(a, ())
             if not need_mib or mib >= int(need_mib)]
     example = f", for example {' or '.join(fits)}" if fits else ""
     return (f"row {name} runs on NVIDIA {' or '.join(families)} only, and {this} is {family_words(arch)}. To run it, "
@@ -377,6 +449,8 @@ def class_floor_mib(table: dict, row: dict) -> int | None:
     class, looked up in the table, not in the row), or None for a shipped row or one whose class the table no longer
     holds. A row's own ``need_free_mib`` is a copy of this when the row is made."""
     made = row.get("generated") or {}
+    if not isinstance(made, dict):   # a hand-made row with "generated": true names no class
+        return None
     suite = (table.get("suites") or {}).get(made.get("suite") or "")
     if not suite or not row.get("cells"):
         return None
@@ -438,7 +512,22 @@ def make_row(table: dict, suite_name: str, mesh: dict, *, init: Path | None = No
     """
     suites = table.get("suites") or {}
     if suite_name not in suites:
-        raise AdRowError(f"--suite {suite_name!r}: the table makes rows for {', '.join(sorted(suites)) or 'no suite'}")
+        why = no_derivative_reason(suite_name)
+        if why is None and suite_name == "gfs_v17":
+            name = row_name(suite_name, mesh["mesh"])
+            return name, {
+                "schema": ROW_SCHEMA,
+                "suite": "gfs_v17",
+                "backend": "gfs_v17_coupled",
+                "mesh": mesh["mesh"],
+                "grid": mesh.get("grid"),
+                "oro": mesh.get("oro"),
+                # the doors run this suite in woof.hex.ad.gfs_v17_door (the coupled step's window), not on a row of
+                # the plan route; the row only names it. A dict, as every reader of "generated" expects.
+                "generated": {"suite": "gfs_v17", "backend": "gfs_v17_coupled", "door": "hexcore.ad.gfs_v17_door"},
+            }
+        raise AdRowError(f"--suite {suite_name!r}: " + (f"no derivative: {why}. " if why else "")
+                         + f"the table makes rows for {', '.join(sorted(suites)) or 'no suite'}")
     suite = suites[suite_name]
     name = row_name(suite_name, mesh["mesh"])
     template = table["rows"][suite["template_row"]]
@@ -677,6 +766,197 @@ def assemble_bundle(src: Path, built: Path, arch: str, out: Path, *, shipped_arc
     files = sorted(p for p in out.rglob("*") if p.is_file() and not p.name.startswith("SHA256SUMS"))
     (out / "SHA256SUMS").write_text("".join(f"{_sha256(p)}  ./{p.relative_to(out).as_posix()}\n" for p in files))
     return {"images": done, "kept_fatbins": kept, "dropped": dropped}
+
+
+#: A row's files for another card family come from the table's ``arch_packs`` block: per compute architecture, the
+#: pinned files that hold that family's derivative images (``pinned_in``), a map from the asset-root paths the rows
+#: name to the paths of the same files built for that family (``paths``, longest prefix wins), and the rows proven on
+#: a card of that family (``proven``: row name -> the doors run there and the receipt of each). THE BREAKAGE THIS
+#: PREVENTS: every row named its images by path, so a set built and proven for compute capability 9.0 could only be
+#: shipped by copying every row with new paths, and the door refused 9.0 by the row's one shipped family anyway.
+#:
+#: Three more words of a pack, each for a way the other family's files differ from the row's own:
+#: ``pins`` (sha256 the row pins -> sha256 of that family's file: an image item's ``sha256`` and a parameter bundle's
+#: ``sha256sums_sha256``), ``image_names`` (the name of an image inside a scheme bundle -> its name in that family's
+#: bundle, where the bundle names its images by family), and per proven row ``steps_max`` (door -> the longest window
+#: proven there, with ``steps_why`` saying what a longer one read). THE BREAKAGE THIS PREVENTS: a 9.0 card given the
+#: mapped files was refused at the first pinned image ("is not the build the table pins": the pin was the sm_120
+#: file's), a route's radiation images were laid over names the 9.0 bundle does not hold, and a window of two steps,
+#: which read +355.9 roundings on the whole-state dot against a bar of 4 on such a card, ran under a one-step proof.
+#: A proven row may also give ``card_peak_mib`` (door -> window length -> the card memory that proof run held):
+#: the door then asks for that much free memory on such a card (door_card_need). A row gives the same key for the
+#: family it ships images for, from that family's door receipts; on another family the pack's figures replace it.
+#: ``stand_ins`` is a record, not read by the door: the paths where that family runs the build of another shipped
+#: image than the path's own (tools/ad_arch_pack.py says when that is taken), each with both images' sha256 and why.
+ARCH_PACKS_KEY = "arch_packs"
+
+
+def _pack_path(paths: dict[str, str], value: str) -> str | None:
+    """VALUE with its longest mapped prefix replaced (a prefix ending in '/' is a folder, named with or without its
+    slash, as a row names its plan; any other prefix is a whole path)."""
+    best = None
+    for old in paths:
+        if value == old or (old.endswith("/") and (value.startswith(old) or value + "/" == old)):
+            if best is None or len(old) > len(best):
+                best = old
+    if best is None:
+        return None
+    return paths[best].rstrip("/") if value + "/" == best else paths[best] + value[len(best):]
+
+
+def _rewrite(node, paths: dict[str, str], shipped: list[str], arch: str, names: dict[str, str] | None = None,
+             pins: dict[str, str] | None = None):
+    names, pins = names or {}, pins or {}
+    if isinstance(node, str):
+        return _pack_path(paths, node) or node
+    if isinstance(node, list):
+        return [_rewrite(v, paths, shipped, arch, names, pins) for v in node]
+    if isinstance(node, dict):
+        out = {names.get(k, k): _rewrite(v, paths, shipped, arch, names, pins) for k, v in node.items()}
+        # a pin of the row's own file becomes the pin of this family's file; a pin the pack does not name stays, so a
+        # file the pack holds without its pin is refused by name where it is read (never run unpinned)
+        for key in ("sha256", "sha256sums_sha256"):
+            if isinstance(node.get(key), str) and node[key] in pins:
+                out[key] = pins[node[key]]
+        # an image item ({path, arch}) whose file the pack holds is that family's file now; one it does not hold keeps
+        # its family, so the route that needs it is refused by name on this card (refuse_route_card_family)
+        if (isinstance(node.get("path"), str) and node.get("arch") in shipped
+                and _pack_path(paths, node["path"]) is not None):
+            out["arch"] = arch
+        return out
+    return node
+
+
+def pack_kernel_sets(paths: dict) -> dict[str, str]:
+    """The kernel sets a pack serves from ANOTHER set's folder: {the set a row or route names: the set whose images
+    run on that family}."""
+    out = {}
+    for old, new in paths.items():
+        a, b = old.split("/"), new.split("/")
+        if len(a) > 2 and a[:2] == ["latest", "kset"] and "kset" in b[:-1]:
+            served = b[b.index("kset") + 1]
+            if served and served != a[2]:
+                out[a[2]] = served
+    return dict(sorted(out.items()))
+
+
+def served_kernel_set_words(row: dict, text: str | None) -> str | None:
+    """What a route's line must add on a card family whose pack serves the kernel set the line names from another
+    set's folder; None when the line names no such set. THE BREAKAGE THIS PREVENTS: on a compute capability 9.0 card
+    the 3 km row's default route printed 'this route runs the kernel set storm-bs5-lean2-astra2-dynE5-sp74-ddr (...,
+    27 rewritten backward kernels ...)' while the pack handed that route storm-bs5-lean2-astra2-dyn6's images."""
+    pack = row.get("arch_pack") or {}
+    sets = pack.get("kernel_sets") or {}
+    named = [a for a in sorted(sets) if re.search(rf"(?<![\w-]){re.escape(a)}(?![\w-])", text or "")]
+    if not named:
+        return None
+    served = sorted({sets[a] for a in named})
+    return (f"on this card's family ({pack.get('arch')}) the release's images serve kernel set"
+            f"{'s' if len(named) > 1 else ''} {', '.join(named)} from kernel set {', '.join(served)}: the route runs "
+            f"{', '.join(served)} there, without the rewritten kernels the line above names")
+
+
+def pack_card_need(peaks: dict | None, steps: int | None) -> dict | None:
+    """The card memory a door's runs held on a card family, for a window of ``steps``: the run of that length, else
+    the next longer one that was run (``{"mib", "steps"}``: that run's length, and the most any run of that length
+    or a shorter one held, so a window is never priced under a shorter one that was measured); None when no run of
+    that length or longer was measured.
+    THE BREAKAGE THIS PREVENTS: on a 143,771 MiB card of compute capability 9.0 the 3 km row's adjoint-test held
+    141,818 MiB over fifteen steps while the door admitted the card on the row's 12.0 figure, 96,600 MiB free; a
+    96 GB card of that family would have been admitted and run out of memory inside the window. On a card of
+    compute capability 12.0 the 12 km row's adjoint-test held 28,574 MiB over six steps and 27,194 MiB over fifteen:
+    a window of seven priced at the fifteen-step run alone would have been priced under the six-step one."""
+    if not peaks or steps is None:
+        return None
+    lengths = sorted(int(k) for k in peaks if int(k) >= int(steps))
+    if not lengths:
+        return None
+    return {"mib": max(int(v) for k, v in peaks.items() if int(k) <= lengths[0]), "steps": lengths[0]}
+
+
+def door_card_need(row: dict, door: str | None, steps: int | None) -> dict:
+    """The row priced for a window of ``steps`` through ``door`` on the card family it runs on: its
+    ``card_peak_mib`` (door -> window length -> the card memory a run of that length held on that family; on the
+    family the row ships images for, the row's own, read from that family's door receipts; on another family the
+    pack's proof figures, which arch_row puts in its place) gives the figure (pack_card_need), and the row asks for it
+    where it is more than its own figure; the row's figure stands where no run of that length or longer was measured.
+    The row comes back with ``card_held_mib`` ({"door", "steps", "mib"}) where a run was read, so the door's line can
+    say what it held. A row with no such run is returned unchanged (the same object).
+    THE BREAKAGE THIS PREVENTS: the door priced every door and window length of a row by one figure, so a window
+    whose measured run held more than that figure was admitted on a card it could not run on."""
+    held = pack_card_need((row.get("card_peak_mib") or {}).get(door) if door is not None else None, steps)
+    if not held:
+        return row
+    out = dict(row)
+    out["card_held_mib"] = {"door": door, **held}
+    out["need_free_mib"] = max(int(row.get("need_free_mib") or 0), held["mib"])
+    return out
+
+
+def arch_row(table: dict, name: str, row: dict, compute_capability: str | None, door: str | None = None,
+             steps: int | None = None, own_plan: bool = True, card: str | None = None) -> dict:
+    """The row as it runs on a card of ``compute_capability``: unchanged on a family it ships images for or one the
+    table carries no images for (the refusals below name that card), else its files mapped to the table's pack for
+    that family. A pack is admitted only for a row proven on such a card (a row made on demand counts its template
+    row's proof), only for the doors that proof ran, and only up to the window length each door was proven over
+    (``steps_max``); any other row, door or longer window is refused by name, before any download. A command that
+    brings no plan of its own (``own_plan`` false) is refused the same way when the pack holds no plan of the row
+    recorded on such a card: the row's example plan replays only on the family it was recorded on.
+    """
+    if not compute_capability:
+        return row
+    arch = arch_of(compute_capability)
+    shipped = row.get("image_archs") or [arch_of(cc) for cc in row.get("compute_capability", [])]
+    if not shipped or arch in shipped:
+        return row
+    pack = (table.get(ARCH_PACKS_KEY) or {}).get(arch)
+    if not isinstance(pack, dict) or not pack.get("paths"):
+        return row
+    proven = pack.get("proven") or {}
+    key = name if name in proven else (row.get("generated") or {}).get("from_row")
+    words = runs_on_words(name, shipped, row.get("need_free_mib"), arch, card)
+    if key not in proven:
+        raise AdRowError(f"{words}. This release's {arch} derivative images were proven on such a card for "
+                         f"{', '.join(sorted(proven)) or 'no row'} only, and row {name} was not run there, so it is "
+                         "refused on this card. Nothing was downloaded")
+    proof = proven[key]
+    doors = proof.get("doors") or {}
+    if door is not None and door not in doors:
+        raise AdRowError(f"{words}. This release's {arch} derivative images were proven for row {key} on such a "
+                         f"card by {', '.join(sorted(doors)) or 'no door'}; the {door} door was not run there, so it "
+                         "is refused on this card. Nothing was downloaded")
+    limit = (proof.get("steps_max") or {}).get(door) if door is not None else None
+    if limit is not None and steps is not None and int(steps) > int(limit):
+        why = (proof.get("steps_why") or {}).get(door)
+        raise AdRowError(f"{words}. This release's {arch} derivative images were proven for row {key} on such a card "
+                         f"by {door} over {int(limit)} step{'' if int(limit) == 1 else 's'} at most"
+                         + (f" ({why})" if why else "") + f"; a window of {int(steps)} steps was not proven there, so "
+                         f"it is refused on this card. Run it with --steps {int(limit)}. Nothing was downloaded")
+    plan = row.get("example_plan")
+    if not own_plan and plan and _pack_path(dict(pack["paths"]), plan) is None:
+        case = row.get("example_case")
+        start = (f" (this row's own start, under the asset root: --init {case.rsplit('/', 1)[0]}/init.nc --case {case})"
+                 if case else "")
+        raise AdRowError(f"{words}. This release's {arch} derivative images hold no plan of row {key} recorded on such "
+                         f"a card, and the row's example plan ({plan}) replays only on the card family it was recorded "
+                         f"on: record one on this card with --init{start}, or name one recorded on such a card with "
+                         "--plan. Nothing was downloaded")
+    out = _rewrite(copy.deepcopy(row), dict(pack["paths"]), list(shipped), arch, dict(pack.get("image_names") or {}),
+                   dict(pack.get("pins") or {}))
+    out["image_archs"] = list(shipped) + [arch]
+    out["arch_pack"] = {"arch": arch, "proven_row": key, "pinned_in": list(pack.get("pinned_in") or []),
+                        "doors": {d: doors[d] for d in sorted(doors)}, "card": proof.get("card"),
+                        "steps_max": dict(proof.get("steps_max") or {}),
+                        "kernel_sets": pack_kernel_sets(dict(pack["paths"]))}
+    # the card memory this door's proof runs held on such a card (proven.<row>.card_peak_mib.<door>.<steps>) takes the
+    # place of the shipped family's figures (the row's own card_peak_mib): the row asks for it where it is more than
+    # the row's own figure, so a smaller card is refused before the window starts
+    out["card_peak_mib"] = copy.deepcopy(proof.get("card_peak_mib") or {})
+    out.pop("card_held_mib", None)
+    out = door_card_need(out, door, steps)
+    if out.get("card_held_mib"):
+        out["arch_pack"]["card_held_mib"] = {"mib": out["card_held_mib"]["mib"], "steps": out["card_held_mib"]["steps"]}
+    return out
 
 
 def refuse_arch_without_images(name: str, row: dict, arch: str, needed: set[str] | None = None,

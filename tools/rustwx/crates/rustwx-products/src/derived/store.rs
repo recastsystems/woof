@@ -7,8 +7,8 @@
 //! volume, height-AGL assembly, grid spacing) once for all recipes, and
 //! [`derived_query_field_from_computed`] maps each recipe to its grid and
 //! units. Heavy: [`prepare_heavy_volume`] +
-//! [`compute_ecape_map_fields_with_prepared_volume`]: the exact prep +
-//! kernel dispatch the ECAPE/heavy render lane runs: produce the panel
+//! [`compute_ecape_map_fields_with_prepared_volume`] — the exact prep +
+//! kernel dispatch the ECAPE/heavy render lane runs — produce the panel
 //! fields, which are mapped to recipe slugs by their artifact slugs (the
 //! two namespaces are identical for heavy recipes). Grids stored at ingest
 //! are therefore bit-identical to what the corresponding render lane would
@@ -79,7 +79,7 @@ pub fn compute_store_derived_grids(
 }
 
 /// One derived grid in its stored form: the recipe slug, display units,
-/// and f32 values, the exact `as f32` cast the render lane applies when
+/// and f32 values — the exact `as f32` cast the render lane applies when
 /// it builds its raster input, applied per recipe so the full f64 grid set
 /// is never duplicated.
 #[derive(Debug, Clone)]
@@ -94,7 +94,7 @@ pub struct StoreDerivedGridF32 {
 ///
 /// Memory shape: both lanes assemble bit-identical height-AGL volumes from
 /// `gh_m_3d` (same `(gh - orog).max(0)` element op, same +1 m monotonic
-/// sweep, see [`prepare_store_compute_inputs`]), and neither lane reads
+/// sweep — see [`prepare_store_compute_inputs`]), and neither lane reads
 /// `gh_m_3d` for anything else. Building the volume once by transforming
 /// gh IN PLACE removes both the per-lane 580 MB assembly and gh's own
 /// residency across the compute window. The proxy-orography case (no orog
@@ -123,7 +123,7 @@ impl StoreComputeInputs {
 /// height-AGL volume both compute lanes consume.
 ///
 /// Bit-identity: the per-element arithmetic is exactly the assembly both
-/// lanes run today, `(gh - orog_m[ij]).max(0.0)` per cell, then for each
+/// lanes run today — `(gh - orog_m[ij]).max(0.0)` per cell, then for each
 /// level above the first, `value = max(value, below + 1.0)` expressed as
 /// the same compare-and-set. Each output element depends only on its own
 /// column inputs, so the parallel sweep cannot reorder any float op.
@@ -171,13 +171,13 @@ pub fn prepare_store_compute_inputs(
 }
 
 /// [`compute_store_derived_grids`] through the shared inputs, emitting f32
-/// grids recipe by recipe (take semantics, each computed f64 grid is
+/// grids recipe by recipe (take semantics — each computed f64 grid is
 /// freed as soon as its f32 twin exists). Identical kernels, identical
-/// recipe order, identical stored values: pinned bit-exactly against the
+/// recipe order, identical stored values — pinned bit-exactly against the
 /// generic path by `phased_store_derived_compute_matches_generic_path`.
 ///
 /// Memory shape: the compute runs PHASED (see
-/// [`compute_store_derived_fields_phased`]), every wind-consuming kernel
+/// [`compute_store_derived_fields_phased`]) — every wind-consuming kernel
 /// first, after which the u/v f64 volumes (~1.13 GB at HRRR size) leave
 /// RAM for the rest of the derived window when `keep_winds` is false (the
 /// no-heavy ingest). With `keep_winds` true the volumes return to
@@ -232,7 +232,7 @@ pub struct StoreHeavySkip {
 }
 
 /// Where the heavy stage's wall time went: the shared height-AGL prep plus
-/// the per-kernel breakdown from the ECAPE lane. Observation only: the
+/// the per-kernel breakdown from the ECAPE lane. Observation only — the
 /// kernels and their order are identical to the untimed render path.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct StoreHeavyTiming {
@@ -242,7 +242,7 @@ pub struct StoreHeavyTiming {
 
 /// Output of [`compute_store_heavy_grids`]: realized heavy recipe grids in
 /// inventory order, recipes skipped with reasons, the ECAPE triplet's
-/// per-column failure count (cells whose parcel ascent failed, those carry
+/// per-column failure count (cells whose parcel ascent failed — those carry
 /// NaN in the grids, same as the render lane), and the stage timing.
 #[derive(Debug, Clone)]
 pub struct StoreHeavyGrids {
@@ -335,7 +335,7 @@ pub fn compute_store_heavy_grids(
     })
 }
 
-/// Output of [`compute_store_heavy_grids_f32`]: the f32 sibling of
+/// Output of [`compute_store_heavy_grids_f32`] — the f32 sibling of
 /// [`StoreHeavyGrids`], same realized order / skip semantics / timing.
 #[derive(Debug, Clone)]
 pub struct StoreHeavyGridsF32 {
@@ -447,7 +447,7 @@ mod tests {
     const NX: usize = 3;
     const NY: usize = 2;
     const NXY: usize = NX * NY;
-    /// Descending pressure (ground up), the order the decode lane aligns
+    /// Descending pressure (ground up) — the order the decode lane aligns
     /// to. 850/700/500 are present so the advection and lapse recipes
     /// realize.
     const LEVELS: [u16; 5] = [1000, 925, 850, 700, 500];
@@ -528,7 +528,7 @@ mod tests {
 
     /// The phased store compute (wind kernels first, winds freed or handed
     /// back before the parcel pass) must be bit-identical to the generic
-    /// single-join path, in BOTH wind modes, across all 29 recipes: this
+    /// single-join path, in BOTH wind modes, across all 29 recipes — this
     /// is the determinism contract behind the early wind free.
     #[test]
     fn phased_store_derived_compute_matches_generic_path() {

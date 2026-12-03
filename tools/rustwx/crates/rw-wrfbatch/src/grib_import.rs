@@ -1,10 +1,10 @@
-//! Local GRIB Edition 1 import: the GDEX "past" datasets (ERA-20C et al.).
+//! Local GRIB Edition 1 import — the GDEX "past" datasets (ERA-20C et al.).
 //!
 //! One GRIB1 file carries ONE parameter across MANY timesteps (the owner's
 //! ERA-20C surface stream is 2,928 three-hourly analyses spanning a year in a
 //! single 450 MB file), so this importer inverts `local_import`'s
 //! one-file-one-hour shape: it indexes every message's byte range and header
-//! once, then decodes lazily (one 320x160 plane at a time) writing each
+//! once, then decodes lazily — one 320x160 plane at a time — writing each
 //! timestep as its own forecast-hour slot via
 //! `rw_store::write_hour_from_grid_with_derived` and dropping the plane
 //! before the next. Peak decoded state is one timestep's fields, never the
@@ -16,7 +16,7 @@
 //! `grib_core::grib1::Grib1File`. What lives HERE is the app seam grib-core
 //! does not provide:
 //! - a streaming message INDEX (grib-core's `from_bytes` eagerly clones every
-//!   section of every message: 2x file size in RAM for a 450 MB file);
+//!   section of every message — 2x file size in RAM for a 450 MB file);
 //! - ECMWF table-128 STORE naming: readable slugs and canonical selectors
 //!   (grib-core's version-aware `parameter_entry` resolves ECMWF names and
 //!   units now, but the store slug/selector plan stays an app concern);
@@ -26,7 +26,7 @@
 //! - scan-mode normalization: +/-i rows become one eastward row-major layout;
 //!   column-major modes and GRIB1's reserved bits (including `0x10`) fail closed;
 //! - global-grid longitude normalization (columns rotated so longitudes run
-//!   -180..180 monotonic: the map layer's inverse LUT does not wrap, so a
+//!   -180..180 monotonic — the map layer's inverse LUT does not wrap, so a
 //!   raw 0..360 grid would blank the western hemisphere).
 //!
 //! Hour keys are HOURS SINCE THE FIRST TIMESTEP (0, 3, 6, ... 8781 for a
@@ -36,8 +36,8 @@
 //! `YYYYMMDD_HHz`-shaped;
 //! timeline consumers would otherwise pull a year-long 2004 reanalysis into
 //! a wall-clock timeline. Reanalysis runs are reached through
-//! the run browser tree. The store model slug is `wrf`: the same
-//! slug both existing import paths stamp (including GDEX climate wrfouts),
+//! the run browser tree. The store model slug is `wrf` — the same
+//! slug both existing import paths stamp (including GDEX climate wrfouts) —
 //! because the Solar-fallback styling, label translation, and native-plot
 //! paths all key on it; a new slug would render every field styleless.
 
@@ -55,7 +55,7 @@ use crate::local_import::{
     capture_source_set_identity, verify_source_set_unchanged,
 };
 
-/// Standard gravity (m/s^2): converts ECMWF geopotential (m^2/s^2) to the
+/// Standard gravity (m/s^2) — converts ECMWF geopotential (m^2/s^2) to the
 /// geopotential height (gpm) every other height field in the store speaks.
 const STANDARD_GRAVITY: f64 = 9.80665;
 
@@ -94,7 +94,7 @@ fn ensure_message_index_capacity(current: usize) -> Result<(), String> {
 }
 
 /// Extension gate: GRIB1 containers only. `.grb2`/`.grib2` deliberately stay
-/// unsupported here: MRMS/HRRR GRIB2 arrive through their own feeds, and a
+/// unsupported here — MRMS/HRRR GRIB2 arrive through their own feeds, and a
 /// GRIB2 message inside a `.grb` file gets a clear edition error at index
 /// time instead of silently decoding garbage.
 pub fn is_grib1_file(path: &Path) -> bool {
@@ -113,7 +113,7 @@ pub fn is_grib1_file(path: &Path) -> bool {
 
 /// One GRIB1 message's byte range plus the PDS/GDS header facts the import
 /// plan needs. Built by [`index_grib1_file`] from ~120 header bytes per
-/// message: values stay packed on disk until the write loop asks.
+/// message — values stay packed on disk until the write loop asks.
 #[derive(Debug, Clone)]
 pub(crate) struct IndexedMessage {
     pub offset: u64,
@@ -286,14 +286,14 @@ pub(crate) fn index_grib1_file(path: &Path) -> Result<Vec<IndexedMessage>, Strin
         let edition = header[7];
         if edition != 1 {
             return Err(format!(
-                "{name}: GRIB edition {edition} message at byte {pos}, this importer handles \
+                "{name}: GRIB edition {edition} message at byte {pos} — this importer handles \
                  GRIB1 only (GRIB2 products arrive through their own feeds)"
             ));
         }
         if total_len < 40 || pos + total_len as u64 > file_len {
             return Err(format!(
                 "{name}: message at byte {pos} claims {total_len} bytes but the file holds \
-                 {file_len}, truncated download?"
+                 {file_len} — truncated download?"
             ));
         }
 
@@ -309,7 +309,7 @@ pub(crate) fn index_grib1_file(path: &Path) -> Result<Vec<IndexedMessage>, Strin
         let gds_present = pds[7] & 0x80 != 0;
         if !gds_present {
             return Err(format!(
-                "{name}: message at byte {pos} has no Grid Description Section, cannot place \
+                "{name}: message at byte {pos} has no Grid Description Section — cannot place \
                  its values on a grid"
             ));
         }
@@ -371,7 +371,7 @@ pub(crate) fn index_grib1_file(path: &Path) -> Result<Vec<IndexedMessage>, Strin
         let nj = ((gds_header[8] as u16) << 8) | gds_header[9] as u16;
         if ni == 0xFFFF {
             return Err(format!(
-                "{name}: message at byte {pos} uses a quasi-regular (reduced) grid, download \
+                "{name}: message at byte {pos} uses a quasi-regular (reduced) grid — download \
                  the regular-grid product (e.g. regn80sc) instead"
             ));
         }
@@ -387,7 +387,7 @@ pub(crate) fn index_grib1_file(path: &Path) -> Result<Vec<IndexedMessage>, Strin
             .map_err(|err| format!("{name}: {err}"))?;
         if &end != b"7777" {
             return Err(format!(
-                "{name}: message at byte {pos} does not end in '7777', corrupt or truncated"
+                "{name}: message at byte {pos} does not end in '7777' — corrupt or truncated"
             ));
         }
 
@@ -420,7 +420,7 @@ pub(crate) fn index_grib1_file(path: &Path) -> Result<Vec<IndexedMessage>, Strin
 // ---------------------------------------------------------------------------
 
 /// One ECMWF table-128 parameter: GDEX short name, store slug, human label,
-/// units as stored (ERA native units, no conversion beyond geopotential).
+/// units as stored (ERA native units — no conversion beyond geopotential).
 pub(crate) struct EraParam {
     pub short: &'static str,
     pub slug: &'static str,
@@ -569,7 +569,7 @@ impl PlannedField {
 }
 
 /// Level suffix for store names, following the iso naming contract
-/// (`temperature_850`, `color_tables::iso_levels`): isobaric levels append
+/// (`temperature_850` — `color_tables::iso_levels`): isobaric levels append
 /// the bare hPa value, heights append metres, everything else stays explicit
 /// about its GRIB level type rather than pretending to be a surface field.
 fn level_suffix(level_type: u8, level_value: u16) -> String {
@@ -587,7 +587,7 @@ fn level_suffix(level_type: u8, level_value: u16) -> String {
 
 /// Map one indexed message to its store field. Canonical selectors are
 /// assigned ONLY where the ERA native units match what the WRF import
-/// precedent stores for that selector (K, m/s, Pa, gpm, %): a canonical
+/// precedent stores for that selector (K, m/s, Pa, gpm, %) — a canonical
 /// selector with off-units would let a production style apply its unit
 /// arithmetic to the wrong quantity. Geopotential (129) is divided by g and
 /// stored as height in gpm, matching every other height field.
@@ -926,7 +926,7 @@ pub(crate) fn build_grid_plan(msg: &Grib1Message) -> Result<GridPlan, String> {
         } => (*ni as usize, *nj as usize, *scanning_mode),
         other => {
             return Err(format!(
-                "unsupported GRIB1 grid type {other:?}: this importer handles regular \
+                "unsupported GRIB1 grid type {other:?} — this importer handles regular \
                  lat/lon and Gaussian grids"
             ));
         }
@@ -1197,7 +1197,7 @@ fn preflight_hour_fields(
 
 /// The GDEX filename grammar
 /// (`e20c.oper.an.sfc.3hr.{table}_{param}_{short}.regn80sc.{start}_{end}.grb`)
-/// carries the dataset short name: use it when it parses, fall back to the
+/// carries the dataset short name — use it when it parses, fall back to the
 /// parameter table otherwise.
 fn era_short_from_filename(path: &Path) -> Option<String> {
     let stem = path.file_stem()?.to_str()?;
@@ -1250,7 +1250,7 @@ pub(crate) fn import_grib1_files(
     }
     let source_snapshot = capture_source_set_identity(paths)?;
 
-    // ---- Index every file (headers only: values stay on disk). ----
+    // ---- Index every file (headers only — values stay on disk). ----
     let mut indexed: Vec<(usize, IndexedMessage)> = Vec::new();
     for (file_idx, path) in paths.iter().enumerate() {
         progress(format!(
@@ -1412,7 +1412,7 @@ pub(crate) fn import_grib1_files(
         canonical.extend(speeds);
 
         progress(format!(
-            "GRIB1 {run}: timestep {}/{total_hours} (f{hour:03}, {}), {} field(s)",
+            "GRIB1 {run}: timestep {}/{total_hours} (f{hour:03}, {}) — {} field(s)",
             step + 1,
             format_utc(first_valid + i64::from(hour) * 3_600),
             canonical.len() + derived.len(),
@@ -1484,7 +1484,7 @@ mod tests {
     /// First message (bytes 0..153,708) of the owner's real ERA-20C file
     /// `e20c.oper.an.sfc.3hr.128_244_fsr.regn80sc.2004010100_2004123121.grb`
     /// (ECMWF, table 128, param 244 fsr, N80 Gaussian 320x160, 24-bit simple
-    /// packing): vendored whole so the regression runs the exact bytes the
+    /// packing) — vendored whole so the regression runs the exact bytes the
     /// import path sees.
     fn fixture_path() -> PathBuf {
         Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/e20c_fsr_2004010100_msg0.grb")
@@ -1817,7 +1817,7 @@ mod tests {
         assert!((lat0 - 89.1416).abs() < 0.01, "lat0 = {lat0}");
         let lat_last = f64::from(plan.grid.lat_deg[(160 - 1) * 320]);
         assert!((lat_last + 89.1416).abs() < 0.01, "lat_last = {lat_last}");
-        // Longitudes: -180 .. 178.875 step 1.125, strictly ascending: the
+        // Longitudes: -180 .. 178.875 step 1.125, strictly ascending — the
         // map layer's inverse LUT does not wrap 0..360 grids.
         let lons: Vec<f32> = plan.grid.lon_deg[..320].to_vec();
         assert!(
@@ -1907,7 +1907,7 @@ mod tests {
             }
             other => panic!("z500 must be canonical height, got {other:?}"),
         }
-        // fsr: no canonical mapping, derived slug with ERA units.
+        // fsr: no canonical mapping — derived slug with ERA units.
         match plan_field(&indexed(244, 1, 0)) {
             PlannedField::Derived { name, units, .. } => {
                 assert_eq!(name, "forecast_surface_roughness");

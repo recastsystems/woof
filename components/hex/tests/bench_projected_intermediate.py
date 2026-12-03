@@ -14,7 +14,7 @@ from types import SimpleNamespace
 import time
 
 from woof.hex import hrrr_intermediate as hi
-from projected_reference import regrid_hour as reference_regrid, reference_window
+from projected_reference import native_soil_blend, regrid_hour as reference_regrid, reference_window
 
 
 def evict(paths):
@@ -59,13 +59,13 @@ def evict(paths):
 
 def reference_build(request, workers, log):
     """The predecessor whole-series decode then Python regrid/write schedule."""
-    from woof.ingest import hrrr, soil
+    from woof.ingest import hrrr
     out=request.out_dir
     out.mkdir()
     pieces=hi._engine_pieces(request.source)
     pieces.update(load=hrrr.load_hrrr_pipeline_ready_window,
                   plan=hrrr._ProjectedCpuPlan, rotation=hrrr._source_window_rotation,
-                  ranges=hrrr._require_source_physical_ranges, interp_nodes=soil._interp_nodes)
+                  ranges=hrrr._require_source_physical_ranges, interp_nodes=native_soil_blend)
     ledger=out / "timeline.jsonl"
     hi._ledger_emit(ledger,"prep.intermediate.decode","begin",{"hours":len(request.hours),"workers":workers})
     decoded=hi.decode_window(request.source,decoder=hi.resolve_decoder(request.source),
@@ -159,10 +159,10 @@ def main():
         receipt = hi.build_intermediates(request)
         native_wall = time.perf_counter()-started
         hi._ledger_emit(args.out / "timeline.jsonl","finish","mark",{"basis":"prep-only proxy"})
-    from woof.ingest import hrrr, soil
+    from woof.ingest import hrrr
     pieces = hi._engine_pieces(request.source)
     pieces.update(load=hrrr.load_hrrr_pipeline_ready_window,
-                  ranges=hrrr._require_source_physical_ranges, interp_nodes=soil._interp_nodes,
+                  ranges=hrrr._require_source_physical_ranges, interp_nodes=native_soil_blend,
                   plan=hrrr._ProjectedCpuPlan, rotation=hrrr._source_window_rotation)
     # Independent NumPy reference, even when the installed CPU bridge has a
     # Rust donor entry. It is test code, never a production fallback.

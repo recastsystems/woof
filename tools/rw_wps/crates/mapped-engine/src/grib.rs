@@ -1,7 +1,7 @@
 //! GRIB records, decoded in process.
 //!
 //! Port of `mapped_source._grib2_inventory` / `_grib2_records` /
-//! `_regular_latlon_frame` / `_selector_matches_record`, with the
+//! `_regular_latlon_frame` / `_selector_matches_record` — with the
 //! subprocess and its TSV removed.  The numbers are unchanged: the Python
 //! engine's TSV carried `grib-core`'s own struct fields through Rust's
 //! shortest-round-trip `Display` and Python's exact `float()`, so reading
@@ -19,7 +19,7 @@ use ndarray::{ArrayD, IxDyn};
 use crate::model::{FieldSpec, GridDeclaration, Mapping, GRIB2_GRID_RELATIVE_WIND_BIT};
 use crate::refusal::{decode_failed, grid_mismatch, Result};
 
-/// One decoded GRIB record: `mapped_source._GribRecord`.
+/// One decoded GRIB record — `mapped_source._GribRecord`.
 #[derive(Debug, Clone)]
 pub struct GribRecord {
     /// The path provenance is bound to: the object acquisition delivered,
@@ -58,7 +58,7 @@ pub struct GribRecord {
     pub plane_ladder_hpa: Option<f64>,
 }
 
-/// The selector-visible identity of a record, without its bytes: the
+/// The selector-visible identity of a record, without its bytes — the
 /// lightweight record `_grib2_wanted_indices` builds from an inventory row.
 #[derive(Debug, Clone)]
 pub struct RecordIdentity {
@@ -463,7 +463,7 @@ pub fn regular_latlon_frame(
     Ok((latitude, longitude, values))
 }
 
-/// `grib2_inventory::validate_envelopes`: the envelope hygiene the
+/// `grib2_inventory::validate_envelopes` — the envelope hygiene the
 /// subprocess route ran before any parse.
 pub fn validate_grib2_envelopes(bytes: &[u8], label: &str) -> Result<usize> {
     if bytes.is_empty() {
@@ -1061,8 +1061,8 @@ fn jpeg2000_may_decode_ht(data: &[u8]) -> bool {
 /// it to inventory it: the byte-taking spelling this replaces parsed
 /// the same half-gigabyte file a second time and held both copies.
 ///
-/// Message decode is pure per-message work (unpack a byte range into a
-/// fresh array, read the grid octets, build the frame) so the messages
+/// Message decode is pure per-message work — unpack a byte range into a
+/// fresh array, read the grid octets, build the frame — so the messages
 /// of one object are independent. They are decoded into pre-assigned
 /// slots (`crate::threads`) and drained in `wanted` order, so the
 /// returned vector, and the refusal if one is raised, are exactly what

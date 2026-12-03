@@ -1350,6 +1350,60 @@ def bundle_url(pins: BridgePins, bundle: BundlePin) -> str:
     return f"{asset_url_base(pins)}/{bundle.filename}"
 
 
+def local_bundle_archive(bundle: BundlePin) -> Path | None:
+    """The bundle on this machine that :data:`ASSET_URL_BASE_ENV` names, or None.
+
+    ``WOOF_BRIDGE_ASSET_URL_BASE`` may name a local folder (a path, or a
+    ``file://`` URL) holding this release's bundle archive, or the archive
+    itself.  Breakage it closes: the tools a platform wheel fetches on
+    demand (``rw_soundings`` and the other renderer launchers) are read by
+    HTTP byte range from the release, so an offline site, and every site
+    before the release's assets are published, wrote no column store
+    ("HTTP Error 404", 3.0.8 usability round, rows 10 and 11), and the
+    override could not help: a range read needs an HTTP server.  The local
+    archive is read in place, under the same pins.  ``None`` when the
+    variable is unset or names a remote URL.
+    """
+
+    value = os.environ.get(ASSET_URL_BASE_ENV, "").strip()
+    if not value:
+        return None
+    if value.lower().startswith("file://"):
+        from urllib.parse import urlparse
+        from urllib.request import url2pathname
+        path = Path(url2pathname(urlparse(value).path))
+    elif "://" in value:
+        return None
+    else:
+        path = Path(value).expanduser()
+    return path if path.is_file() else path / bundle.filename
+
+
+def verified_local_archive(bundle: BundlePin) -> Path | None:
+    """:func:`local_bundle_archive`, refused unless it is this release's bundle."""
+
+    archive = local_bundle_archive(bundle)
+    if archive is None:
+        return None
+    if not archive.is_file():
+        raise BridgeAssetError(
+            f"{ASSET_URL_BASE_ENV} names {os.environ[ASSET_URL_BASE_ENV].strip()}, "
+            f"where there is no {archive}; copy this release's "
+            f"{bundle.filename} there, or unset the variable to download it")
+    verify_pinned_file(archive, expected_bytes=bundle.bytes,
+                       expected_sha256=bundle.sha256, label=str(archive))
+    return archive
+
+
+def offline_bundle_remedy(bundle: BundlePin | None) -> str:
+    """The way an offline or pre-publication site points woof at a local bundle."""
+
+    name = bundle.filename if bundle is not None else "this release's bridges bundle"
+    return (f"an offline site, or one ahead of this release's published "
+            f"assets, sets {ASSET_URL_BASE_ENV} to a folder holding {name} "
+            f"(or runs woof fetch-bridges --from that folder)")
+
+
 # ---------------------------------------------------------------------------
 # Verification
 # ---------------------------------------------------------------------------
@@ -2342,9 +2396,14 @@ def stage_from_loose_files(source_dir: Path, bundle: BundlePin, dest: Path,
 
 def stage_from_dir(source_dir: Path, bundle: BundlePin, dest: Path,
                    *, progress) -> list[Path]:
-    """``--from DIR``: the bundle archive if it is there, else the files."""
+    """``--from DIR``: the bundle archive if it is there, else the files.
 
-    archive = source_dir / bundle.filename
+    ``DIR`` may also be the bundle archive's own path: the path a user has
+    after downloading the zip used to be refused with every pinned name
+    listed as missing, because it was read as a folder.
+    """
+
+    archive = source_dir if source_dir.is_file() else source_dir / bundle.filename
     if archive.is_file():
         verify_pinned_file(archive, expected_bytes=bundle.bytes,
                            expected_sha256=bundle.sha256,
@@ -2461,6 +2520,11 @@ def fetch_bundle(pins: BridgePins, bundle: BundlePin, dest: Path, *,
 
 def _fetch_bundle_owned(pins: BridgePins, bundle: BundlePin, dest: Path, *,
                         keep_bundle: bool, progress, urlopen_fn) -> list[Path]:
+    local = verified_local_archive(bundle)
+    if local is not None:
+        progress(f"woof fetch-bridges: staging from {local} "
+                 f"({ASSET_URL_BASE_ENV}); nothing is downloaded")
+        return stage_from_bundle(local, bundle, dest, progress=progress)
     archive_dir = dest / ARCHIVE_SUBDIR
     archive_dir.mkdir(parents=True, exist_ok=True)
     archive = archive_dir / bundle.filename
@@ -2685,10 +2749,17 @@ def _fetch_bridges_main(args) -> int:
     try:
         with bridge_owner(dest, progress=print):
             if getattr(args, "partial", False):
-                if getattr(args, "from_dir", None) or getattr(args, "keep_bundle", False):
-                    raise BridgeAssetError("--partial cannot be combined with --from or --keep-bundle; partial fetch installs pinned members through HTTP ranges")
+                if getattr(args, "keep_bundle", False):
+                    raise BridgeAssetError("--partial cannot be combined with --keep-bundle; partial fetch keeps no archive")
                 from .bridge_partial import fetch_partial
-                fetch_partial(pins, bundle, dest, getattr(args, "artifact", None))
+                source = getattr(args, "from_dir", None)
+                if source is not None:
+                    source = Path(source)
+                    source = source if source.is_file() else source / bundle.filename
+                    if not source.is_file():
+                        raise BridgeAssetError(f"--from names no {bundle.filename}: {source}")
+                fetch_partial(pins, bundle, dest, getattr(args, "artifact", None),
+                              source_archive=source)
                 return 0
             if getattr(args, "artifact", None):
                 raise BridgeAssetError("--artifact requires --partial")
@@ -2896,7 +2967,8 @@ def register_cli(subparsers) -> None:
         "--from", dest="from_dir", metavar="DIR", default=None,
         help="stage from a local directory instead of downloading "
              "(offline installs): either the bundle archive or the "
-             "artifacts loose in it; verification is identical")
+             "artifacts loose in it, or the bundle archive's own path; "
+             "verification is identical")
     parser.add_argument(
         "--dest", metavar="DIR", default=None,
         help="stage into DIR instead of this release's own "
@@ -2905,8 +2977,10 @@ def register_cli(subparsers) -> None:
              "per-artifact environment variables)")
     parser.add_argument(
         "--partial", action="store_true",
-        help="fetch only missing or stale pinned binaries with HTTP byte ranges; "
-             "map assets require a full fetch and servers must support ranges")
+        help="fetch only missing or stale pinned binaries with HTTP byte ranges, "
+             "or read them from the local bundle --from or "
+             f"{ASSET_URL_BASE_ENV} names; map assets require a full fetch and "
+             "servers must support ranges")
     parser.add_argument(
         "--artifact", action="append", metavar="NAME",
         help="with --partial, select this artifact (repeatable); renderer "

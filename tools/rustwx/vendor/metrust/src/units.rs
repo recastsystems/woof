@@ -1,4 +1,4 @@
-// Unit conversion module: a lightweight, zero-cost alternative to Python's
+// Unit conversion module — a lightweight, zero-cost alternative to Python's
 // `pint` library, covering the meteorological units used by MetPy.
 
 /// Meteorological unit identifiers.

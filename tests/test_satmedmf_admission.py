@@ -24,7 +24,7 @@ def test_distinct_non_wrf_selector_and_dispatch():
     row=document["components"]["pbl"]["options"]["ccpp-tke-edmf"]
     assert row["selectors"]=={"bl_pbl_physics":901}
     assert row["wrf_counterpart"]["exists"] is False
-    assert row["constraints"]["required_settings"]["bldt"]==0
+    assert "bldt" not in row["constraints"]["required_settings"]
 
 def test_carrier_allocated_and_inventoried():
     c=cfg();state=DomainState(c,array_module=np)
@@ -36,7 +36,6 @@ def test_carrier_allocated_and_inventoried():
 
 @pytest.mark.parametrize("change,reason",[
     ({"moist":False,"mp_physics":0},"moist=true"),
-    ({"bldt":1.},"positive cadence"),
     ({"sf_sfclay_physics":5},"fm/fh"),
     ({"nz":4},"mass-flux searches")])
 def test_refusal_names_breakage(change,reason):
@@ -99,3 +98,14 @@ def test_measured_sm89_frame_keeps_its_platform_provenance():
     assert row is not None
     assert row.frames.get("satmedmf") == 112
     assert not row.complete
+
+def test_positive_bldt_is_admitted_and_holds_named_rates():
+    # The hex column seam runs bldt = dt (one model step); ArWen may hold
+    # longer.  Both validate, and the held inventory is tke_edmf plus the
+    # extra species, empty at bldt=0 (rebuilt every step, not carried).
+    from woof.core.physics import satmedmf_held_scalar_names
+    for bldt in (1./60.,1.):
+        c=cfg(bldt=bldt);validate_run_config(c)
+        names=satmedmf_held_scalar_names(c,DomainState(c,array_module=np))
+        assert names[0]=="tke_edmf" and not set(names)&{"qv","qc","qr","qi"}
+    c=cfg();assert satmedmf_held_scalar_names(c,DomainState(c,array_module=np))==()

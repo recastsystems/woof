@@ -69,7 +69,7 @@ pub fn checked_in_natural_earth_10m_root() -> Option<PathBuf> {
     workspace_basemap_subdir("natural_earth_10m")
 }
 
-/// Checked-in US Census Cartographic Boundary counties at 1:5,000,000, the
+/// Checked-in US Census Cartographic Boundary counties at 1:5,000,000 — the
 /// detail level NWS-style CONUS maps draw county borders at. Public-domain
 /// TIGER/Line data (`cb_2023_us_county_5m.*`).
 pub fn checked_in_us_counties_5m_root() -> Option<PathBuf> {
@@ -167,7 +167,7 @@ pub fn default_conus_feature_paths() -> Vec<PathBuf> {
 }
 
 /// Load multi-ring polygons from a shapefile. Each returned polygon is a list
-/// of rings: the first ring is the outer boundary, subsequent rings are
+/// of rings — the first ring is the outer boundary, subsequent rings are
 /// holes. Ring winding direction from the shapefile is preserved; the fill
 /// routine uses an even-odd rule so orientation doesn't matter.
 pub fn load_polygons_from_shapefile(path: &Path) -> Result<Vec<LonLatPolygon>, shapefile::Error> {
@@ -284,8 +284,8 @@ fn load_styled_global_polygons_for(style: BasemapStyle) -> Vec<StyledLonLatPolyg
 }
 
 fn build_conus_polygons(style: BasemapStyle) -> Vec<StyledLonLatPolygonLayer> {
-    // Each candidate is (root, resolution_tag). We try 10m first (crisper
-    // lines at CONUS zoom) then 110m, then cartopy's cache as a last resort.
+    // Each candidate is (root, resolution_tag). We try 10m first — crisper
+    // lines at CONUS zoom — then 110m, then cartopy's cache as a last resort.
     let candidates: Vec<(PathBuf, &'static str)> = [
         checked_in_natural_earth_10m_root().map(|r| (r, "10m")),
         checked_in_natural_earth_110m_root().map(|r| (r, "110m")),
@@ -741,7 +741,7 @@ fn feature_widths(style: BasemapStyle) -> FeatureWidths {
 
 // Basemap palette. Kept as module constants so a styling pass has one obvious dial.
 //
-// Design target: weathermodels.com ECMWF / NOAA Blend reference look, cool-beige
+// Design target: weathermodels.com ECMWF / NOAA Blend reference look — cool-beige
 // land, pale cool-blue ocean, thin crisp dark linework.
 pub const BASEMAP_LAND_FILL: Rgba = Rgba {
     r: 238,

@@ -31,6 +31,14 @@ from woof.live_products import LiveProducts
 from woof.offline_child_run import _ChildProgress
 from woof.runplan import WARNING_CODES, RunObserver, EventStream, read_events
 
+
+@pytest.fixture(autouse=True)
+def _no_column_store(monkeypatch):
+    """These tests are about the pictures. A finished child now fails on an hour without a sounding
+    (woof.live_columns.require_complete), and these synthetic frames carry no column state, so the store is
+    switched off by its own name here; tests/test_live_columns.py tests the store."""
+    monkeypatch.setenv("WOOF_COLUMNS", "off")
+
 _START = datetime(1974, 4, 3, 12)
 _DRAWN = ("first_products_ready", "live_products_ready")
 
@@ -191,7 +199,12 @@ def test_each_child_frame_is_drawn_as_it_is_committed(child, monkeypatch):
         ("output_committed", frames[2].name),
         ("live_products_ready", frames[2].name),
     ]
-    assert renderer.frames == [frame.name for frame in frames]
+    # The analysis is the early render's one command. Every later frame is
+    # drawn in two passes since the priority maps were published first
+    # (woof.product_publish.PRIORITY_PRODUCTS, then the whole request), as
+    # tests/test_live_products.py counts them; this list said one.
+    assert renderer.frames == [frames[0].name] + [
+        frame.name for frame in frames[1:] for _ in range(2)]
     # Published into the layout the finalize render uses, and recorded.
     for frame in frames:
         assert (outdir / "png" / "d02-250m" / "composite_reflectivity"
@@ -301,6 +314,19 @@ def test_the_child_route_draws_as_it_lands_and_finalize_draws_the_rest(
     assert _workers(before) == []
 
 
+class _RoomyMemory:
+    """A host memory reading with room for every live render slot."""
+
+    def available(self):
+        return 1 << 40
+
+    def total(self):
+        return 1 << 40
+
+    def sample(self, render_pids):
+        return None, {}
+
+
 @pytest.mark.parametrize("width", [3])
 def test_a_stopped_child_draws_nothing_more(tmp_path, monkeypatch, width):
     """A stop: the frame in flight publishes nothing and the queue is dropped.
@@ -316,6 +342,13 @@ def test_a_stopped_child_draws_nothing_more(tmp_path, monkeypatch, width):
     # it ends a real render's process.  A fixed hold ran out first on a
     # loaded machine, and the render then finished and published.
     monkeypatch.setattr(live_products, "_render_concurrency", lambda: width)
+    # Memory with room for every slot. The memory admission prices each
+    # stand-in frame at a real render's 4 GiB default peak and keeps the
+    # model's floor (on a host under 64 GiB, 40% of it) free, so on a
+    # 30 GiB host running stage 1 it held the second and third renders back,
+    # as it should for real ones, and the slots this test stops were never
+    # filled. The admission has its own tests; this one is about the stop.
+    monkeypatch.setattr(live_products, "_HostMemoryProbe", _RoomyMemory)
     held = {(_START + timedelta(hours=hour)).strftime("wrfout_d02_%Y-%m-%d_%H_%M_%S")
             for hour in range(1, width + 1)}
     renderer = _Renderer(hold=held)
@@ -341,7 +374,7 @@ def test_a_stopped_child_draws_nothing_more(tmp_path, monkeypatch, width):
             progress.output_committed(domain=2, valid_time=_valid(hour),
                                       path=str(frame), bytes=1)
         # All live slots are occupied, with one further frame queued.
-        reached.append(_wait_for(lambda: held <= set(renderer.frames), timeout=10))
+        reached.append(_wait_for(lambda: held <= set(renderer.frames)))
         stopped_at.append(time.monotonic())
         raise KeyboardInterrupt
 

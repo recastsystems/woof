@@ -115,6 +115,30 @@ _SM_SHIFT_BY_LAYOUT = {(0x33, 7): 0, (0x41, 8): 8}
 _PROBE_BYTES = _HASH_PREFIX_BYTES + _ELF_FLAGS_OFFSET + 4
 
 
+def _bridge_counts() -> dict | None:
+    """The image bridge's served/compiled counts when it is installed in this process (woof.kernel_aot), else None."""
+
+    import sys
+    module = sys.modules.get("woof.kernel_aot")
+    counts = getattr(module, "bridge_counts", None)
+    try:
+        return counts() if callable(counts) else None
+    except Exception:  # noqa: BLE001 - telemetry never fails a run
+        return None
+
+
+def _whole_first_run_pack() -> str | None:
+    """The file name of this compiler's whole first-run pack when it is on this machine (woof.kernel_images)."""
+
+    try:
+        from woof.kernel_aot import compiler_identity
+        from woof.kernel_images import on_this_machine
+        path = on_this_machine(compiler_identity())
+    except Exception:  # noqa: BLE001 - telemetry never fails a run
+        return None
+    return None if path is None else path.name
+
+
 def cupy_kernel_cache_dir() -> Path:
     """Where CuPy keeps compiled kernels, by CuPy's own resolution order."""
 
@@ -203,10 +227,27 @@ class KernelCacheState:
     architectures: dict[str, int]
 
     @property
+    def compiling(self) -> bool:
+        """Whether the coming run is expected to compile its kernels: a cold or wrong-card cache, and no whole
+        first-run pack on this machine to load them from (the status flips to COMPILING only then)."""
+
+        if self.reason == COLD_CACHE:
+            return _whole_first_run_pack() is None
+        return self.reason is not None
+
+    @property
     def notice(self) -> str | None:
         """The one line to print, or ``None`` when silence is right."""
 
         if self.reason == COLD_CACHE:
+            whole = _whole_first_run_pack()
+            if whole is not None:
+                # The kernels come from prebuilt images: saying "compiling
+                # GPU kernels" here was false (3.0.8, the whole pack in use).
+                return (
+                    "forecast: first run on this machine -- GPU kernels "
+                    f"load from the prebuilt images ({whole}); any they do "
+                    "not hold compile now and are cached for later runs")
             return (
                 "forecast: first run on this machine -- compiling GPU "
                 "kernels for the local card (typically 1-3 minutes with "
@@ -378,14 +419,40 @@ _compile_tally = {"modules": 0, "seconds": 0.0}
 DIRECT_NVRTC_SUBDIR = "gpuwm-direct-nvrtc"
 
 
+#: directory -> (its mtime_ns, its file count) when last counted.
+_cache_counts: dict[str, tuple[int, int]] = {}
+
+
 def _cache_file_count(directory: Path) -> int:
-    """Files in the kernel cache, without opening any of them."""
+    """Files in the kernel cache, without opening any of them.
+
+    A directory's mtime changes whenever an entry is added, removed or
+    renamed, so a count is kept per directory and the scan runs again only
+    after the mtime moved.  A warm cache holds tens of thousands of entries
+    (38,145 entries: 18 ms to scan both levels), and every module load
+    counts it twice.  A directory modified in the last two seconds is not
+    kept: on a file system with coarse timestamps a write in the same tick
+    would leave the mtime where it was.
+    """
 
     try:
-        with os.scandir(directory) as scan:
-            return sum(1 for entry in scan if entry.is_file())
+        stamp = os.stat(directory).st_mtime_ns
     except OSError:
         return 0
+    key = os.fspath(directory)
+    known = _cache_counts.get(key)
+    if known is not None and known[0] == stamp:
+        return known[1]
+    try:
+        with os.scandir(directory) as scan:
+            count = sum(1 for entry in scan if entry.is_file())
+    except OSError:
+        return 0
+    if time.time_ns() - stamp > 2_000_000_000:
+        _cache_counts[key] = (stamp, count)
+    else:
+        _cache_counts.pop(key, None)
+    return count
 
 
 @contextlib.contextmanager
@@ -396,7 +463,10 @@ def observe_module_compile(module_key: str):
     (:func:`woof.progress.event_sink`), so a forecast nobody watches pays
     nothing.  Watched, the cache is counted before and after: entries
     written means NVRTC ran, and the event carries the module, its seconds
-    and the running totals, under :data:`COMPILE_PROGRESS_CODE`.
+    and the running totals, under :data:`COMPILE_PROGRESS_CODE`.  With the
+    image bridge installed its own counts decide instead: a module served
+    from prebuilt images publishes nothing, although its image is written
+    to the cache too.
     """
 
     from woof import progress
@@ -412,13 +482,36 @@ def observe_module_compile(module_key: str):
     # surface layer compiled for 110 s inside step 1 with no progress event.
     direct = directory / DIRECT_NVRTC_SUBDIR
     before = _cache_file_count(directory) + _cache_file_count(direct)
+    bridged = _bridge_counts()
     started = time.perf_counter()
     yield
     seconds = time.perf_counter() - started
     written = (_cache_file_count(directory) + _cache_file_count(direct)
                - before)
+    after = _bridge_counts() if bridged is not None else None
+    if after is not None:
+        # The image bridge (woof.kernel_aot) knows what this thread's requests
+        # were served from and what it sent to NVRTC.  A served image is still
+        # written to the cache, and the plan loads modules on several threads
+        # at once, so the file count said "compiling GPU kernels" for modules
+        # that compiled nothing (3.0.8: every served module of row 7).
+        compiled = after.get("jit", 0) - bridged.get("jit", 0)
+        if compiled <= 0:
+            return
+        _publish_compile(module_key, seconds, written=written, compiled=compiled,
+                         served=after.get("aot", 0) - bridged.get("aot", 0))
+        return
     if written <= 0:
         return
+    _publish_compile(module_key, seconds, written=written)
+
+
+def _publish_compile(module_key: str, seconds: float, *, written: int,
+                     compiled: int | None = None, served: int | None = None) -> None:
+    """One ``kernel_compile_progress`` event for a module NVRTC compiled."""
+
+    from woof import progress
+
     with _compile_tally_lock:
         _compile_tally["modules"] += 1
         _compile_tally["seconds"] += seconds
@@ -429,7 +522,9 @@ def observe_module_compile(module_key: str):
         message=COMPILE_PROGRESS_LABEL, phase=COMPILE_PROGRESS_LABEL,
         module=module_key, seconds=round(seconds, 3),
         cache_entries_written=int(written), modules_compiled=modules,
-        compile_seconds=round(total, 3))
+        compile_seconds=round(total, 3),
+        **({} if compiled is None else {"nvrtc_requests": int(compiled),
+                                        "prebuilt_images_loaded": int(served or 0)}))
 
 
 __all__ = [

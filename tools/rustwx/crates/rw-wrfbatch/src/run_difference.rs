@@ -201,7 +201,7 @@ fn import_side(
     let title_provenance = TitleProvenance::LocalImport {
         grid_label: domain_title_label(&identity),
     };
-    let imported = import_run(inputs, &store_root, products, heavy, false)
+    let imported = import_run(inputs, &store_root, products, heavy, crate::keep_profile::KeepProfile::All, &[], false)
         .map_err(|err| format!("run {label}: {err}"))?;
     let slot = imported
         .stored_slots
@@ -316,7 +316,7 @@ pub(super) fn run(mut args: Args) -> Result<(), String> {
         &a.imported.run,
         &[a.slot],
     )?;
-    let product_spec = expand_catalog_keywords(&args.products, &catalog_a)?;
+    let product_spec = expand_catalog_keywords(&args.products, &catalog_a, args.heavy)?;
     println!(
         "CATALOG products={} stored_hours={:?}",
         catalog_a.products.len(),

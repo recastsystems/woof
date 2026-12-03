@@ -576,8 +576,12 @@ impl ConservativeWeights {
 /// Everything a product conversion needs beyond the nearest map.
 pub struct ProductRemap<'a> {
     pub nearest: &'a NearestCellWeights,
+    /// `--remap cells`: each field its cell's own value, but for [`crate::fieldmap::CELL_LINEAR_FIELDS`].
+    pub cells: bool,
     pub linear: LinearWeights,
     pub conservative: ConservativeWeights,
+    /// False for [`ProductRemap::cells_only`]: `conservative` is empty and the frame's remap record says so.
+    pub conservative_built: bool,
     pub area_unit: Vec<f64>,
     pub sha256: String,
     pub build_seconds: f64,
@@ -623,12 +627,61 @@ impl<'a> ProductRemap<'a> {
         let sha256 = remap_digest(&nearest.weights_sha256, &linear, &conservative);
         Ok(ProductRemap {
             nearest,
+            cells: false,
             linear,
             conservative,
+            conservative_built: true,
             area_unit: topology.area_unit.clone(),
             sha256,
             build_seconds: started.elapsed().as_secs_f64(),
         })
+    }
+
+    /// The cells remap with no conservative weights: the nearest map and the triangle weights built beside it
+    /// (`keep::maps::prepare_view`).
+    ///
+    /// THE COST THIS REMOVES (hex store keep, 27 Nov 2026): under `--remap cells` no field takes the conservative
+    /// class ([`ProductRemap::class_of`]), so its 64-or-more-samples-a-point weights fed only the receipt's BUDGET line,
+    /// and were rebuilt every view and every hour (25,977,600 k-d queries for the 60 km globe view). Every variable of
+    /// the frame is the same words; the frame's `MPAS_PRODUCT_REMAP` record says `"conservative": null` and its digest
+    /// covers the nearest map and the triangle weights only.
+    pub fn cells_only(
+        nearest: &'a NearestCellWeights,
+        linear: LinearWeights,
+        area_unit: Vec<f64>,
+        build_seconds: f64,
+    ) -> ProductRemap<'a> {
+        let conservative = ConservativeWeights {
+            offsets: vec![0],
+            cells: Vec::new(),
+            overlap: Vec::new(),
+            pixel_area: Vec::new(),
+            samples_min: 0,
+            samples_max: 0,
+            samples_total: 0,
+            sampled_cell_area: Vec::new(),
+        };
+        let sha256 = remap_digest(&nearest.weights_sha256, &linear, &conservative);
+        ProductRemap {
+            nearest,
+            cells: true,
+            linear,
+            conservative,
+            conservative_built: false,
+            area_unit,
+            sha256,
+            build_seconds,
+        }
+    }
+
+    /// The remap a field takes: its quantity's class, or under `cells` its cell's own value unless the renderer
+    /// differentiates it.
+    pub fn class_of(&self, wrf_name: &str) -> RemapClass {
+        if self.cells {
+            if crate::fieldmap::CELL_LINEAR_FIELDS.contains(&wrf_name) { RemapClass::Linear } else { RemapClass::Nearest }
+        } else {
+            crate::fieldmap::remap_class(wrf_name)
+        }
     }
 
     /// One field through its class's remap, `(levels, ny, nx)`, with the
@@ -677,6 +730,18 @@ impl<'a> ProductRemap<'a> {
 
     fn json(&self, build_seconds: Option<f64>) -> String {
         let c = &self.conservative;
+        if !self.conservative_built {
+            let build = match build_seconds {
+                Some(seconds) => format!(" \"build_seconds\": {seconds:.3},"),
+                None => String::new(),
+            };
+            return format!(
+                "{{\"schema\": \"{PRODUCT_REMAP_SCHEMA}\", \"sha256\": \"{}\",{} \
+                 \"linear\": {{\"contained\": {}, \"widened\": {}, \"clamped\": {}}}, \
+                 \"conservative\": null}}",
+                self.sha256, build, self.linear.contained, self.linear.widened, self.linear.clamped
+            );
+        }
         let covered: f64 =
             c.sampled_cell_area.iter().sum::<f64>() / self.area_unit.iter().sum::<f64>();
         let build = match build_seconds {

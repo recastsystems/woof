@@ -1,0 +1,74 @@
+[
+ {
+  "file": "tileSG-007-015_3-4.tif",
+  "offset": 0,
+  "length": 4096,
+  "total": 406511,
+  "asked": 4096,
+  "status": 206,
+  "blob_offset": 0
+ },
+ {
+  "file": "tileSG-007-015_2-4.tif",
+  "offset": 0,
+  "length": 4096,
+  "total": 406511,
+  "asked": 4096,
+  "status": 206,
+  "blob_offset": 4096
+ },
+ {
+  "file": "tileSG-007-015_3-3.tif",
+  "offset": 0,
+  "length": 4096,
+  "total": 357871,
+  "asked": 4096,
+  "status": 206,
+  "blob_offset": 8192
+ },
+ {
+  "file": "tileSG-007-015_2-3.tif",
+  "offset": 0,
+  "length": 4096,
+  "total": 388513,
+  "asked": 4096,
+  "status": 206,
+  "blob_offset": 12288
+ },
+ {
+  "file": "tileSG-007-015_2-4.tif",
+  "offset": 390311,
+  "length": 16200,
+  "total": 406511,
+  "asked": 16200,
+  "status": 206,
+  "blob_offset": 16384
+ },
+ {
+  "file": "tileSG-007-015_3-3.tif",
+  "offset": 1471,
+  "length": 15840,
+  "total": 357871,
+  "asked": 15840,
+  "status": 206,
+  "blob_offset": 32584
+ },
+ {
+  "file": "tileSG-007-015_3-4.tif",
+  "offset": 1511,
+  "length": 16200,
+  "total": 406511,
+  "asked": 16200,
+  "status": 206,
+  "blob_offset": 48424
+ },
+ {
+  "file": "tileSG-007-015_2-3.tif",
+  "offset": 373033,
+  "length": 15480,
+  "total": 388513,
+  "asked": 15480,
+  "status": 206,
+  "blob_offset": 64624
+ }
+]

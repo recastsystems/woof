@@ -281,6 +281,10 @@ def _mesh(path: Path, lat_deg, lon_deg) -> Path:
         dataset.createDimension("nCells", len(lat_deg))
         dataset.createVariable("latCell", "f8", ("nCells",))[:] = np.radians(np.asarray(lat_deg, dtype=float))
         dataset.createVariable("lonCell", "f8", ("nCells",))[:] = np.radians(np.asarray(lon_deg, dtype=float) % 360.0)
+        # An MPAS mesh carries its edges too, and the box covers them (u is interpolated there); one on each cell.
+        dataset.createDimension("nEdges", len(lat_deg))
+        dataset.createVariable("latEdge", "f8", ("nEdges",))[:] = np.radians(np.asarray(lat_deg, dtype=float))
+        dataset.createVariable("lonEdge", "f8", ("nEdges",))[:] = np.radians(np.asarray(lon_deg, dtype=float) % 360.0)
     return path
 
 

@@ -2,14 +2,14 @@
 //!
 //! * EXACT, for hours that already exist: [`walk_hour_sizes`] parses one
 //!   `.rws` file's header + meta + chunk index (the payload is never read)
-//!   and reports the exact compressed bytes per variable: the same walk
+//!   and reports the exact compressed bytes per variable — the same walk
 //!   `rw_bench` prints in its size table.
 //! * PREDICTIVE, for planned ingests: [`estimate`] prices an
 //!   [`IngestProfile`](super::ingest_profile::IngestProfile) against a
 //!   [`Calibration`] table (per-2D-variable bytes/hour and per-volume
 //!   bytes/LEVEL/hour) built from any existing hour file(s) of the same
 //!   model + grid via [`Calibration::from_hour_files`], falling back to
-//!   [`Calibration::builtin_default`]: real numbers measured from the
+//!   [`Calibration::builtin_default`] — real numbers measured from the
 //!   2026-06-08 00z HRRR store on disk.
 //!
 //! Overhead is modeled, not guessed: the chunk index is 64 bytes per chunk
@@ -21,7 +21,7 @@
 //! Download estimates assume the current full-file fetch of the `prs` and
 //! `sfc` family files (a profile that needs neither volumes, prs planes,
 //! nor compute stages skips the prs bytes). An `.idx`-driven byte-range
-//! subset fetch would shrink downloads dramatically for small profiles:
+//! subset fetch would shrink downloads dramatically for small profiles —
 //! noted as a future refinement, not priced here.
 
 use std::collections::BTreeMap;
@@ -67,7 +67,7 @@ pub struct HourSizes {
 
 /// EXACT mode: walk one `.rws` hour file's header + meta + chunk index and
 /// sum compressed payload bytes per variable. Only the header, meta JSON,
-/// and index region are read, never the payload.
+/// and index region are read — never the payload.
 pub fn walk_hour_sizes(path: &Path) -> Result<HourSizes, Box<dyn std::error::Error>> {
     let mut file = File::open(path).map_err(|err| format!("open {}: {err}", path.display()))?;
     let file_bytes = file.metadata()?.len();
@@ -298,7 +298,7 @@ const BUILTIN_SFC_FILE_BYTES: u64 = 149_987_245;
 // Same header+index walk as the HRRR table above.
 //
 // Grid: 1440 × 721 (0.25° global, lat 90→−90, lon 0→359.75).
-// Profile: sounding (no derived, no heavy, GFS v1 also excludes apcp_1h,
+// Profile: sounding (no derived, no heavy — GFS v1 also excludes apcp_1h,
 // UH-max, and wind-speed-max-1h which rely on the HRRR trailing-window trick).
 //
 // 2D surface variables measured (average bytes over the 3 hours):
@@ -334,7 +334,7 @@ const GFS_BUILTIN_GRID_FILE_BYTES: u64 = 7_370;
 /// Full `pgrb2.0p25` per-hour download size: average of f001/f002/f003 for
 /// 20260611 00z (512 MB / 538 MB / 543 MB / 544 MB range; f001-f003 average
 /// 542,140,336 bytes ≈ 517 MiB). The single GFS file serves both the
-/// surface and pressure roles: no separate prs/sfc split.
+/// surface and pressure roles — no separate prs/sfc split.
 const GFS_BUILTIN_PGRB2_FILE_BYTES: u64 = 542_140_336;
 
 // ─── RRFS-A builtin calibration ──────────────────────────────────────────────
@@ -344,12 +344,12 @@ const GFS_BUILTIN_PGRB2_FILE_BYTES: u64 = 542_140_336;
 // hour: no trailing 1 h window fields, slightly smaller). Same header+index
 // walk as the HRRR/GFS tables above.
 //
-// Grid: 2938 × 1739 (≈5.1 M cells), the NA rotated-pole grid (4881×2961)
+// Grid: 2938 × 1739 (≈5.1 M cells) — the NA rotated-pole grid (4881×2961)
 // cropped at ingest to the CONUS box (−134.5, −60.5, 21.0, 53.5).
 // Profile: full (all 2D + derived + heavy + 5 isobaric volumes @ 37 levels).
 //
 // DOWNLOAD PRICING IS SUBSET PRICING: RRFS-A fetches via `.idx` message
-// subsetting (the NA pair is 4.4 + 9.2 GB whole-file, see the fetch plan in
+// subsetting (the NA pair is 4.4 + 9.2 GB whole-file — see the fetch plan in
 // `crate::fetch_plan`), so `prs/sfc_file_bytes` below are the measured
 // SUBSET bytes actually transferred (f001-f003 average), NOT the full file
 // sizes. Estimating with full-file sizes would over-state the download ~4×.
@@ -480,7 +480,7 @@ const RRFS_A_BUILTIN_BYTES_3D_PER_LEVEL: &[(&str, u64)] = &[
 const RRFS_A_BUILTIN_META_BYTES_PER_VAR: u64 = 171;
 
 /// Measured RRFS-A `grid.rwg` (2938×1739 cropped curvilinear grid with full
-/// per-cell lat/lon: much larger than HRRR's because the cropped rotated
+/// per-cell lat/lon — much larger than HRRR's because the cropped rotated
 /// grid stores both coordinate planes at 5.1 M cells).
 const RRFS_A_BUILTIN_GRID_FILE_BYTES: u64 = 34_861_339;
 
@@ -554,7 +554,7 @@ impl Calibration {
     /// The measured 2026-06-11 16z RRFS-A defaults (see the `RRFS_A_BUILTIN_*`
     /// consts above), from the full-profile crop-at-ingest store. RRFS-A keeps
     /// the two-file prs+sfc plan shape (`prs-na` + `nat-na`), so the standard
-    /// two-entry download rule applies, but **both download constants are the
+    /// two-entry download rule applies — but **both download constants are the
     /// measured `.idx`-SUBSET transfer sizes**, not the multi-GB whole files
     /// (the provenance string discloses this).
     pub fn builtin_rrfs_a_default() -> Self {
@@ -593,8 +593,8 @@ impl Calibration {
 
     /// Calibrate from one or more existing hour files of the same
     /// model + grid: per-variable bytes are averaged across the files
-    /// (per-LEVEL for volumes). Quantities a store hour cannot carry
-    /// (the download file sizes) stay at the built-in measured values for
+    /// (per-LEVEL for volumes). Quantities a store hour cannot carry —
+    /// the download file sizes — stay at the built-in measured values for
     /// `model`, as does the grid file size unless a sibling `grid.rwg` exists.
     pub fn from_hour_files(
         paths: &[std::path::PathBuf],
@@ -1199,7 +1199,7 @@ mod tests {
 
     /// HRRR full-profile estimate is byte-for-byte unchanged after the GFS
     /// calibration table was added.  This pins the HRRR path against
-    /// regression: the measured average is the anchor value from before.
+    /// regression — the measured average is the anchor value from before.
     #[test]
     fn hrrr_full_profile_estimate_is_unchanged_after_gfs_table_added() {
         let calibration = Calibration::builtin_default();
@@ -1225,8 +1225,8 @@ mod tests {
     /// RRFS-A builtin pricing is accurate about subsetting: the download
     /// estimate for a full-profile hour must equal the measured prs+nat
     /// `.idx`-SUBSET bytes (the two-entry plan rule prices sfc always and
-    /// prs when the profile needs isobaric data) (a tiny fraction of the
-    /// 13+ GB whole-file pair) and the provenance string must disclose the
+    /// prs when the profile needs isobaric data) — a tiny fraction of the
+    /// 13+ GB whole-file pair — and the provenance string must disclose the
     /// subset pricing. HRRR's table stays untouched (pinned elsewhere by
     /// `hrrr_full_profile_estimate_is_unchanged_after_gfs_table_added`).
     #[test]
@@ -1275,7 +1275,7 @@ mod tests {
 
         let calibration =
             Calibration::from_hour_files(&store_paths, ModelId::RrfsA).expect("calibrate");
-        // Full profile at the 25 hPa step, exactly the live ingest shape
+        // Full profile at the 25 hPa step — exactly the live ingest shape
         // (37 realized levels).
         let profile = IngestProfile::full();
         let estimate = estimate(&profile, ModelId::RrfsA, 1, &calibration);

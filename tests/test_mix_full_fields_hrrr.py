@@ -653,8 +653,12 @@ def test_read_wrfinput_refuses_a_nonzero_profile_and_admits_zeros(tmp_path):
             dataset.variables["U_BASE"][...] = np.asarray(
                 [[0.0, u_base]], dtype=np.float32)
 
+    # The reader pins the trajectory axis to num_traj (c60e44fefb) and asks
+    # sf_surface_physics whether PX land needs its category axes
+    # (7e22f0f656): both at their RunConfig defaults.
     cfg = SimpleNamespace(moist=True, mp_physics=18, diff_opt=2,
-                          mix_full_fields=False, bl_pbl_physics=5, km_opt=4)
+                          mix_full_fields=False, bl_pbl_physics=5, km_opt=4,
+                          num_traj=1000, sf_surface_physics=0)
     real = tmp_path / "wrfinput_real"
     write(real, 0.0)
     restored = read_wrfinput(real, require_complete=False, cfg=cfg, check_schemes=False,

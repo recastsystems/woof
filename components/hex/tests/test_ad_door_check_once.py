@@ -287,6 +287,37 @@ def test_no_self_dot_claims_no_verdict_and_keeps_none(op):
     assert _run(ctx)[0]["how"] == "own" and calls
 
 
+def test_no_self_dot_reads_a_kept_failing_verdict_and_the_receipt_is_not_passed(op, capsys):
+    """A failed whole-state verdict kept for this operator is read under --no-self-dot: the sensitivity receipt reads
+    valid false and passed false, and no window runs. A kept pass leaves --no-self-dot's receipt not checked."""
+    first, calls = _door(op, "sensitivity", value=3.2e-4)          # 670 roundings: over the bar, kept as a fail
+    check, rec = _run(first)
+    assert calls == ["selfdot", "selfdot-proof"] and check["pass"] is False and rec["valid"] is False
+    kept = Path(rec["strict_check"]["kept_as"])
+    assert json.loads(kept.read_text())["pass"] is False
+    capsys.readouterr()
+    ctx, calls = _door(op, "sensitivity")
+    check = d.strict_check(ctx, no_self_dot=True)
+    rec = d.Context.receipt(ctx, {}, True, check)
+    assert calls == [], "--no-self-dot ran a window"
+    assert check["how"] == "kept fail" and check["pass"] is False and check["kept_fail"]["verdict"] == str(kept)
+    assert rec["valid"] is False and rec["passed"] is False
+    on_disk = json.loads((ctx.out / "receipt.json").read_text())
+    assert on_disk["passed"] is False and on_disk["valid"] is False
+    assert "this receipt is not valid" in capsys.readouterr().err
+    d.print_strict(check)
+    assert "FAILED" in capsys.readouterr().out
+    assert d.strict_check(_door(op, "sensitivity")[0])["how"] == "own"   # a failed verdict is never taken: it runs
+
+
+def test_no_self_dot_with_a_kept_pass_still_claims_no_check(op):
+    _run(_door(op, "sensitivity")[0])
+    ctx, calls = _door(op, "sensitivity")
+    check = d.strict_check(ctx, no_self_dot=True)
+    rec = d.Context.receipt(ctx, {}, True, check)
+    assert calls == [] and check["how"] == "not run" and rec["valid"] is None and rec["passed"] is True
+
+
 def test_a_cache_that_cannot_be_written_is_said_and_the_receipt_keeps_nothing(op, monkeypatch, capsys):
     blocker = op.tmp / "a-file"
     blocker.write_text("")

@@ -114,6 +114,15 @@ tools/hydro_world_params/proof/**
 tools/hydro_world_door/node4_run.py
 tools/jax_shape/**
 tests/test_gui_failure_text.py
+tests/test_gui_any_date.py
+tests/test_gui_async.py
+tests/test_gui_fetch_window.py
+tests/test_gui_following_layout.py
+tests/test_gui_wiki.py
+tests/test_fit_memory_record.py
+tests/test_canonical_scope.py
+tests/test_real74_rungs.py
+tests/test_real74_nssl2_500m_uploader.py
 tests/test_launchpad_api.py
 tests/test_tui_cli.py
 tests/test_publish_preflight.py
@@ -122,3 +131,5 @@ tests/test_ci_workflow.py
 tests/test_public_ci_contract.py
 tests/test_workflow_rehearsals.py
 docs/licence-audit-20261101.md
+docs/TEMPO-PORT.md
+docs/conus-strict461.md

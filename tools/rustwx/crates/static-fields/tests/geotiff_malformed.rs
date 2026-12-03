@@ -1,7 +1,7 @@
-//! GeoTIFF decode refusals for malformed geometry: audit dat-02-04, the
+//! GeoTIFF decode refusals for malformed geometry — audit dat-02-04, the
 //! half of `bug-dat-02-02` the earlier defect pass left open.
 //!
-//! The module docstring of `raster::geotiff` promises to "refuse (by name)
+//! The module docstring of `raster::geotiff` promises to "refuse — by name —
 //! anything outside that envelope rather than misread it", and it keeps that
 //! promise for the type, compression and CRS enumerations.  It did not keep
 //! it for the SIZES: an IFD entry count, a tag value count and the

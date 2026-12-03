@@ -64,7 +64,7 @@
       "sha256": "d061db6776777a845c851ee14775a82278f9d8c95166fe21cf076b5e8a4a3bae",
       "source": "mrms",
       "stub_reason": "",
-      "uri": "~/ptop-ab-20260824/obs/mrms/.cache/mrms/noaa-mrms-pds/CONUS/MergedReflectivityQCComposite_00.50/20260824/MRMS_MergedReflectivityQCComposite_00.50_20260824-195839.grib2.gz"
+      "uri": "ptop-ab-20260824/obs/mrms/.cache/mrms/noaa-mrms-pds/CONUS/MergedReflectivityQCComposite_00.50/20260824/MRMS_MergedReflectivityQCComposite_00.50_20260824-195839.grib2.gz"
     },
     {
       "fetched_at": "2026-08-25T22:09:10",
@@ -73,7 +73,7 @@
       "sha256": "2f53e60134f3da9c487d9a29ce0d8db3e23ae9e02562dd71766e9315561efb0e",
       "source": "mrms",
       "stub_reason": "",
-      "uri": "~/ptop-ab-20260824/obs/mrms/.cache/mrms/noaa-mrms-pds/CONUS/MergedReflectivityQCComposite_00.50/20260824/MRMS_MergedReflectivityQCComposite_00.50_20260824-205838.grib2.gz"
+      "uri": "ptop-ab-20260824/obs/mrms/.cache/mrms/noaa-mrms-pds/CONUS/MergedReflectivityQCComposite_00.50/20260824/MRMS_MergedReflectivityQCComposite_00.50_20260824-205838.grib2.gz"
     },
     {
       "fetched_at": "2026-08-25T22:09:11",
@@ -82,7 +82,7 @@
       "sha256": "96d1992e0dc3a259aa240ff1b6245ad4fe5a6b5472a79a3cd27b4a3ba81129b0",
       "source": "mrms",
       "stub_reason": "",
-      "uri": "~/ptop-ab-20260824/obs/mrms/.cache/mrms/noaa-mrms-pds/CONUS/MergedReflectivityQCComposite_00.50/20260824/MRMS_MergedReflectivityQCComposite_00.50_20260824-215842.grib2.gz"
+      "uri": "ptop-ab-20260824/obs/mrms/.cache/mrms/noaa-mrms-pds/CONUS/MergedReflectivityQCComposite_00.50/20260824/MRMS_MergedReflectivityQCComposite_00.50_20260824-215842.grib2.gz"
     },
     {
       "fetched_at": "2026-08-25T22:09:14",
@@ -91,7 +91,7 @@
       "sha256": "b128ecb852d418b172ad6d72650e62b569766e9c6f9ab3906f9fa350779c65d1",
       "source": "mrms",
       "stub_reason": "",
-      "uri": "~/ptop-ab-20260824/obs/mrms/.cache/mrms/noaa-mrms-pds/CONUS/MergedReflectivityQCComposite_00.50/20260824/MRMS_MergedReflectivityQCComposite_00.50_20260824-225837.grib2.gz"
+      "uri": "ptop-ab-20260824/obs/mrms/.cache/mrms/noaa-mrms-pds/CONUS/MergedReflectivityQCComposite_00.50/20260824/MRMS_MergedReflectivityQCComposite_00.50_20260824-225837.grib2.gz"
     },
     {
       "fetched_at": "2026-08-25T22:09:15",
@@ -100,7 +100,7 @@
       "sha256": "57aabca93ebbbbffa9bfcc08b966e034470bbb6d7fd17cdf1b732ed8c35bd69a",
       "source": "mrms",
       "stub_reason": "",
-      "uri": "~/ptop-ab-20260824/obs/mrms/.cache/mrms/noaa-mrms-pds/CONUS/MergedReflectivityQCComposite_00.50/20260824/MRMS_MergedReflectivityQCComposite_00.50_20260824-235839.grib2.gz"
+      "uri": "ptop-ab-20260824/obs/mrms/.cache/mrms/noaa-mrms-pds/CONUS/MergedReflectivityQCComposite_00.50/20260824/MRMS_MergedReflectivityQCComposite_00.50_20260824-235839.grib2.gz"
     },
     {
       "fetched_at": "2026-08-25T22:09:17",
@@ -109,7 +109,7 @@
       "sha256": "46f4ee45839fe55a5e03c95216b64383cd4b73c59d01a41b6e41a76eb9dc39f5",
       "source": "mrms",
       "stub_reason": "",
-      "uri": "~/ptop-ab-20260824/obs/mrms/.cache/mrms/noaa-mrms-pds/CONUS/MergedReflectivityQCComposite_00.50/20260825/MRMS_MergedReflectivityQCComposite_00.50_20260825-005841.grib2.gz"
+      "uri": "ptop-ab-20260824/obs/mrms/.cache/mrms/noaa-mrms-pds/CONUS/MergedReflectivityQCComposite_00.50/20260825/MRMS_MergedReflectivityQCComposite_00.50_20260825-005841.grib2.gz"
     },
     {
       "fetched_at": "2026-08-25T22:09:18",
@@ -118,7 +118,7 @@
       "sha256": "eb14980036c9c97a59a5f245120ad8056cb1fc800d516ce7a4c04e36fb6dd5db",
       "source": "mrms",
       "stub_reason": "",
-      "uri": "~/ptop-ab-20260824/obs/mrms/.cache/mrms/noaa-mrms-pds/CONUS/MergedReflectivityQCComposite_00.50/20260825/MRMS_MergedReflectivityQCComposite_00.50_20260825-015843.grib2.gz"
+      "uri": "ptop-ab-20260824/obs/mrms/.cache/mrms/noaa-mrms-pds/CONUS/MergedReflectivityQCComposite_00.50/20260825/MRMS_MergedReflectivityQCComposite_00.50_20260825-015843.grib2.gz"
     },
     {
       "fetched_at": "2026-08-25T22:09:21",
@@ -127,7 +127,7 @@
       "sha256": "0b28fe86bc69547ea364a798540b4b92abf89247131525e0b5389197fccbc60d",
       "source": "mrms",
       "stub_reason": "",
-      "uri": "~/ptop-ab-20260824/obs/mrms/.cache/mrms/noaa-mrms-pds/CONUS/MergedReflectivityQCComposite_00.50/20260825/MRMS_MergedReflectivityQCComposite_00.50_20260825-025842.grib2.gz"
+      "uri": "ptop-ab-20260824/obs/mrms/.cache/mrms/noaa-mrms-pds/CONUS/MergedReflectivityQCComposite_00.50/20260825/MRMS_MergedReflectivityQCComposite_00.50_20260825-025842.grib2.gz"
     },
     {
       "fetched_at": "2026-08-25T22:09:22",
@@ -136,7 +136,7 @@
       "sha256": "343d2f54dd50ec4cb63f7f5d0af165076f5a11fdef08ca1694a696209def8c7e",
       "source": "mrms",
       "stub_reason": "",
-      "uri": "~/ptop-ab-20260824/obs/mrms/.cache/mrms/noaa-mrms-pds/CONUS/MergedReflectivityQCComposite_00.50/20260825/MRMS_MergedReflectivityQCComposite_00.50_20260825-035837.grib2.gz"
+      "uri": "ptop-ab-20260824/obs/mrms/.cache/mrms/noaa-mrms-pds/CONUS/MergedReflectivityQCComposite_00.50/20260825/MRMS_MergedReflectivityQCComposite_00.50_20260825-035837.grib2.gz"
     },
     {
       "fetched_at": "2026-08-25T22:09:23",
@@ -145,7 +145,7 @@
       "sha256": "5a87df9d303f67fb37cea64bc306214d318b6b9e0b8650bb4d785ed9ce18d9fc",
       "source": "mrms",
       "stub_reason": "",
-      "uri": "~/ptop-ab-20260824/obs/mrms/.cache/mrms/noaa-mrms-pds/CONUS/MergedReflectivityQCComposite_00.50/20260825/MRMS_MergedReflectivityQCComposite_00.50_20260825-045839.grib2.gz"
+      "uri": "ptop-ab-20260824/obs/mrms/.cache/mrms/noaa-mrms-pds/CONUS/MergedReflectivityQCComposite_00.50/20260825/MRMS_MergedReflectivityQCComposite_00.50_20260825-045839.grib2.gz"
     },
     {
       "fetched_at": "2026-08-25T22:09:25",
@@ -154,7 +154,7 @@
       "sha256": "72e64b66867ba4ef4204a062a96ee8b635a9ace7a824275aa65a212986b65649",
       "source": "mrms",
       "stub_reason": "",
-      "uri": "~/ptop-ab-20260824/obs/mrms/.cache/mrms/noaa-mrms-pds/CONUS/MergedReflectivityQCComposite_00.50/20260825/MRMS_MergedReflectivityQCComposite_00.50_20260825-055838.grib2.gz"
+      "uri": "ptop-ab-20260824/obs/mrms/.cache/mrms/noaa-mrms-pds/CONUS/MergedReflectivityQCComposite_00.50/20260825/MRMS_MergedReflectivityQCComposite_00.50_20260825-055838.grib2.gz"
     },
     {
       "fetched_at": "2026-08-25T22:09:26",
@@ -163,7 +163,7 @@
       "sha256": "24134c577bdc06688449b1af6699c1ed8090409fec72192d201652070af90844",
       "source": "mrms",
       "stub_reason": "",
-      "uri": "~/ptop-ab-20260824/obs/mrms/.cache/mrms/noaa-mrms-pds/CONUS/MergedReflectivityQCComposite_00.50/20260825/MRMS_MergedReflectivityQCComposite_00.50_20260825-065838.grib2.gz"
+      "uri": "ptop-ab-20260824/obs/mrms/.cache/mrms/noaa-mrms-pds/CONUS/MergedReflectivityQCComposite_00.50/20260825/MRMS_MergedReflectivityQCComposite_00.50_20260825-065838.grib2.gz"
     },
     {
       "fetched_at": "2026-08-25T22:09:28",
@@ -172,7 +172,7 @@
       "sha256": "9ef66169ef0f3f9c9a109405683cfb54622571bcc0ae8e3f296bbf9590305de0",
       "source": "mrms",
       "stub_reason": "",
-      "uri": "~/ptop-ab-20260824/obs/mrms/.cache/mrms/noaa-mrms-pds/CONUS/MergedReflectivityQCComposite_00.50/20260825/MRMS_MergedReflectivityQCComposite_00.50_20260825-075839.grib2.gz"
+      "uri": "ptop-ab-20260824/obs/mrms/.cache/mrms/noaa-mrms-pds/CONUS/MergedReflectivityQCComposite_00.50/20260825/MRMS_MergedReflectivityQCComposite_00.50_20260825-075839.grib2.gz"
     },
     {
       "fetched_at": "2026-08-25T22:09:29",
@@ -181,7 +181,7 @@
       "sha256": "29208238899db6dc2e45928ad93513707a8d07627c42bda6f213c8cc3675f767",
       "source": "mrms",
       "stub_reason": "",
-      "uri": "~/ptop-ab-20260824/obs/mrms/.cache/mrms/noaa-mrms-pds/CONUS/MergedReflectivityQCComposite_00.50/20260825/MRMS_MergedReflectivityQCComposite_00.50_20260825-085841.grib2.gz"
+      "uri": "ptop-ab-20260824/obs/mrms/.cache/mrms/noaa-mrms-pds/CONUS/MergedReflectivityQCComposite_00.50/20260825/MRMS_MergedReflectivityQCComposite_00.50_20260825-085841.grib2.gz"
     },
     {
       "fetched_at": "2026-08-25T22:09:31",
@@ -190,7 +190,7 @@
       "sha256": "82cb1c6234b98fa2001ba14249f706f1b90476badab774500d78fcb471090b47",
       "source": "mrms",
       "stub_reason": "",
-      "uri": "~/ptop-ab-20260824/obs/mrms/.cache/mrms/noaa-mrms-pds/CONUS/MergedReflectivityQCComposite_00.50/20260825/MRMS_MergedReflectivityQCComposite_00.50_20260825-095834.grib2.gz"
+      "uri": "ptop-ab-20260824/obs/mrms/.cache/mrms/noaa-mrms-pds/CONUS/MergedReflectivityQCComposite_00.50/20260825/MRMS_MergedReflectivityQCComposite_00.50_20260825-095834.grib2.gz"
     },
     {
       "fetched_at": "2026-08-25T22:09:32",
@@ -199,7 +199,7 @@
       "sha256": "30ac7f784d1a71f44c1058df7a0ba22f306546efd05e869c923e9acc5f54bc9f",
       "source": "mrms",
       "stub_reason": "",
-      "uri": "~/ptop-ab-20260824/obs/mrms/.cache/mrms/noaa-mrms-pds/CONUS/MergedReflectivityQCComposite_00.50/20260825/MRMS_MergedReflectivityQCComposite_00.50_20260825-105840.grib2.gz"
+      "uri": "ptop-ab-20260824/obs/mrms/.cache/mrms/noaa-mrms-pds/CONUS/MergedReflectivityQCComposite_00.50/20260825/MRMS_MergedReflectivityQCComposite_00.50_20260825-105840.grib2.gz"
     },
     {
       "fetched_at": "2026-08-25T22:09:33",
@@ -208,7 +208,7 @@
       "sha256": "3905b681fcffda678377119500d3e73800efbb0af2c0fa167f401da4cd1ffdc0",
       "source": "mrms",
       "stub_reason": "",
-      "uri": "~/ptop-ab-20260824/obs/mrms/.cache/mrms/noaa-mrms-pds/CONUS/MergedReflectivityQCComposite_00.50/20260825/MRMS_MergedReflectivityQCComposite_00.50_20260825-115839.grib2.gz"
+      "uri": "ptop-ab-20260824/obs/mrms/.cache/mrms/noaa-mrms-pds/CONUS/MergedReflectivityQCComposite_00.50/20260825/MRMS_MergedReflectivityQCComposite_00.50_20260825-115839.grib2.gz"
     },
     {
       "fetched_at": "2026-08-25T22:09:06",
@@ -217,7 +217,7 @@
       "sha256": "1b4b967f586935b42f23eb5c2e5c1d2f8bcdbe9d3f554856e8e15dad6ae532a5",
       "source": "mrms",
       "stub_reason": "",
-      "uri": "~/ptop-ab-20260824/obs/mrms/.cache/mrms/noaa-mrms-pds/CONUS/MergedReflectivityQCComposite_00.50/20260824/MRMS_MergedReflectivityQCComposite_00.50_20260824-185842.grib2.gz"
+      "uri": "ptop-ab-20260824/obs/mrms/.cache/mrms/noaa-mrms-pds/CONUS/MergedReflectivityQCComposite_00.50/20260824/MRMS_MergedReflectivityQCComposite_00.50_20260824-185842.grib2.gz"
     }
   ],
   "observation_rehash": [
@@ -225,109 +225,109 @@
       "matches": true,
       "rehash_performed": true,
       "sha256": "d061db6776777a845c851ee14775a82278f9d8c95166fe21cf076b5e8a4a3bae",
-      "uri": "~/ptop-ab-20260824/obs/mrms/.cache/mrms/noaa-mrms-pds/CONUS/MergedReflectivityQCComposite_00.50/20260824/MRMS_MergedReflectivityQCComposite_00.50_20260824-195839.grib2.gz"
+      "uri": "ptop-ab-20260824/obs/mrms/.cache/mrms/noaa-mrms-pds/CONUS/MergedReflectivityQCComposite_00.50/20260824/MRMS_MergedReflectivityQCComposite_00.50_20260824-195839.grib2.gz"
     },
     {
       "matches": true,
       "rehash_performed": true,
       "sha256": "2f53e60134f3da9c487d9a29ce0d8db3e23ae9e02562dd71766e9315561efb0e",
-      "uri": "~/ptop-ab-20260824/obs/mrms/.cache/mrms/noaa-mrms-pds/CONUS/MergedReflectivityQCComposite_00.50/20260824/MRMS_MergedReflectivityQCComposite_00.50_20260824-205838.grib2.gz"
+      "uri": "ptop-ab-20260824/obs/mrms/.cache/mrms/noaa-mrms-pds/CONUS/MergedReflectivityQCComposite_00.50/20260824/MRMS_MergedReflectivityQCComposite_00.50_20260824-205838.grib2.gz"
     },
     {
       "matches": true,
       "rehash_performed": true,
       "sha256": "96d1992e0dc3a259aa240ff1b6245ad4fe5a6b5472a79a3cd27b4a3ba81129b0",
-      "uri": "~/ptop-ab-20260824/obs/mrms/.cache/mrms/noaa-mrms-pds/CONUS/MergedReflectivityQCComposite_00.50/20260824/MRMS_MergedReflectivityQCComposite_00.50_20260824-215842.grib2.gz"
+      "uri": "ptop-ab-20260824/obs/mrms/.cache/mrms/noaa-mrms-pds/CONUS/MergedReflectivityQCComposite_00.50/20260824/MRMS_MergedReflectivityQCComposite_00.50_20260824-215842.grib2.gz"
     },
     {
       "matches": true,
       "rehash_performed": true,
       "sha256": "b128ecb852d418b172ad6d72650e62b569766e9c6f9ab3906f9fa350779c65d1",
-      "uri": "~/ptop-ab-20260824/obs/mrms/.cache/mrms/noaa-mrms-pds/CONUS/MergedReflectivityQCComposite_00.50/20260824/MRMS_MergedReflectivityQCComposite_00.50_20260824-225837.grib2.gz"
+      "uri": "ptop-ab-20260824/obs/mrms/.cache/mrms/noaa-mrms-pds/CONUS/MergedReflectivityQCComposite_00.50/20260824/MRMS_MergedReflectivityQCComposite_00.50_20260824-225837.grib2.gz"
     },
     {
       "matches": true,
       "rehash_performed": true,
       "sha256": "57aabca93ebbbbffa9bfcc08b966e034470bbb6d7fd17cdf1b732ed8c35bd69a",
-      "uri": "~/ptop-ab-20260824/obs/mrms/.cache/mrms/noaa-mrms-pds/CONUS/MergedReflectivityQCComposite_00.50/20260824/MRMS_MergedReflectivityQCComposite_00.50_20260824-235839.grib2.gz"
+      "uri": "ptop-ab-20260824/obs/mrms/.cache/mrms/noaa-mrms-pds/CONUS/MergedReflectivityQCComposite_00.50/20260824/MRMS_MergedReflectivityQCComposite_00.50_20260824-235839.grib2.gz"
     },
     {
       "matches": true,
       "rehash_performed": true,
       "sha256": "46f4ee45839fe55a5e03c95216b64383cd4b73c59d01a41b6e41a76eb9dc39f5",
-      "uri": "~/ptop-ab-20260824/obs/mrms/.cache/mrms/noaa-mrms-pds/CONUS/MergedReflectivityQCComposite_00.50/20260825/MRMS_MergedReflectivityQCComposite_00.50_20260825-005841.grib2.gz"
+      "uri": "ptop-ab-20260824/obs/mrms/.cache/mrms/noaa-mrms-pds/CONUS/MergedReflectivityQCComposite_00.50/20260825/MRMS_MergedReflectivityQCComposite_00.50_20260825-005841.grib2.gz"
     },
     {
       "matches": true,
       "rehash_performed": true,
       "sha256": "eb14980036c9c97a59a5f245120ad8056cb1fc800d516ce7a4c04e36fb6dd5db",
-      "uri": "~/ptop-ab-20260824/obs/mrms/.cache/mrms/noaa-mrms-pds/CONUS/MergedReflectivityQCComposite_00.50/20260825/MRMS_MergedReflectivityQCComposite_00.50_20260825-015843.grib2.gz"
+      "uri": "ptop-ab-20260824/obs/mrms/.cache/mrms/noaa-mrms-pds/CONUS/MergedReflectivityQCComposite_00.50/20260825/MRMS_MergedReflectivityQCComposite_00.50_20260825-015843.grib2.gz"
     },
     {
       "matches": true,
       "rehash_performed": true,
       "sha256": "0b28fe86bc69547ea364a798540b4b92abf89247131525e0b5389197fccbc60d",
-      "uri": "~/ptop-ab-20260824/obs/mrms/.cache/mrms/noaa-mrms-pds/CONUS/MergedReflectivityQCComposite_00.50/20260825/MRMS_MergedReflectivityQCComposite_00.50_20260825-025842.grib2.gz"
+      "uri": "ptop-ab-20260824/obs/mrms/.cache/mrms/noaa-mrms-pds/CONUS/MergedReflectivityQCComposite_00.50/20260825/MRMS_MergedReflectivityQCComposite_00.50_20260825-025842.grib2.gz"
     },
     {
       "matches": true,
       "rehash_performed": true,
       "sha256": "343d2f54dd50ec4cb63f7f5d0af165076f5a11fdef08ca1694a696209def8c7e",
-      "uri": "~/ptop-ab-20260824/obs/mrms/.cache/mrms/noaa-mrms-pds/CONUS/MergedReflectivityQCComposite_00.50/20260825/MRMS_MergedReflectivityQCComposite_00.50_20260825-035837.grib2.gz"
+      "uri": "ptop-ab-20260824/obs/mrms/.cache/mrms/noaa-mrms-pds/CONUS/MergedReflectivityQCComposite_00.50/20260825/MRMS_MergedReflectivityQCComposite_00.50_20260825-035837.grib2.gz"
     },
     {
       "matches": true,
       "rehash_performed": true,
       "sha256": "5a87df9d303f67fb37cea64bc306214d318b6b9e0b8650bb4d785ed9ce18d9fc",
-      "uri": "~/ptop-ab-20260824/obs/mrms/.cache/mrms/noaa-mrms-pds/CONUS/MergedReflectivityQCComposite_00.50/20260825/MRMS_MergedReflectivityQCComposite_00.50_20260825-045839.grib2.gz"
+      "uri": "ptop-ab-20260824/obs/mrms/.cache/mrms/noaa-mrms-pds/CONUS/MergedReflectivityQCComposite_00.50/20260825/MRMS_MergedReflectivityQCComposite_00.50_20260825-045839.grib2.gz"
     },
     {
       "matches": true,
       "rehash_performed": true,
       "sha256": "72e64b66867ba4ef4204a062a96ee8b635a9ace7a824275aa65a212986b65649",
-      "uri": "~/ptop-ab-20260824/obs/mrms/.cache/mrms/noaa-mrms-pds/CONUS/MergedReflectivityQCComposite_00.50/20260825/MRMS_MergedReflectivityQCComposite_00.50_20260825-055838.grib2.gz"
+      "uri": "ptop-ab-20260824/obs/mrms/.cache/mrms/noaa-mrms-pds/CONUS/MergedReflectivityQCComposite_00.50/20260825/MRMS_MergedReflectivityQCComposite_00.50_20260825-055838.grib2.gz"
     },
     {
       "matches": true,
       "rehash_performed": true,
       "sha256": "24134c577bdc06688449b1af6699c1ed8090409fec72192d201652070af90844",
-      "uri": "~/ptop-ab-20260824/obs/mrms/.cache/mrms/noaa-mrms-pds/CONUS/MergedReflectivityQCComposite_00.50/20260825/MRMS_MergedReflectivityQCComposite_00.50_20260825-065838.grib2.gz"
+      "uri": "ptop-ab-20260824/obs/mrms/.cache/mrms/noaa-mrms-pds/CONUS/MergedReflectivityQCComposite_00.50/20260825/MRMS_MergedReflectivityQCComposite_00.50_20260825-065838.grib2.gz"
     },
     {
       "matches": true,
       "rehash_performed": true,
       "sha256": "9ef66169ef0f3f9c9a109405683cfb54622571bcc0ae8e3f296bbf9590305de0",
-      "uri": "~/ptop-ab-20260824/obs/mrms/.cache/mrms/noaa-mrms-pds/CONUS/MergedReflectivityQCComposite_00.50/20260825/MRMS_MergedReflectivityQCComposite_00.50_20260825-075839.grib2.gz"
+      "uri": "ptop-ab-20260824/obs/mrms/.cache/mrms/noaa-mrms-pds/CONUS/MergedReflectivityQCComposite_00.50/20260825/MRMS_MergedReflectivityQCComposite_00.50_20260825-075839.grib2.gz"
     },
     {
       "matches": true,
       "rehash_performed": true,
       "sha256": "29208238899db6dc2e45928ad93513707a8d07627c42bda6f213c8cc3675f767",
-      "uri": "~/ptop-ab-20260824/obs/mrms/.cache/mrms/noaa-mrms-pds/CONUS/MergedReflectivityQCComposite_00.50/20260825/MRMS_MergedReflectivityQCComposite_00.50_20260825-085841.grib2.gz"
+      "uri": "ptop-ab-20260824/obs/mrms/.cache/mrms/noaa-mrms-pds/CONUS/MergedReflectivityQCComposite_00.50/20260825/MRMS_MergedReflectivityQCComposite_00.50_20260825-085841.grib2.gz"
     },
     {
       "matches": true,
       "rehash_performed": true,
       "sha256": "82cb1c6234b98fa2001ba14249f706f1b90476badab774500d78fcb471090b47",
-      "uri": "~/ptop-ab-20260824/obs/mrms/.cache/mrms/noaa-mrms-pds/CONUS/MergedReflectivityQCComposite_00.50/20260825/MRMS_MergedReflectivityQCComposite_00.50_20260825-095834.grib2.gz"
+      "uri": "ptop-ab-20260824/obs/mrms/.cache/mrms/noaa-mrms-pds/CONUS/MergedReflectivityQCComposite_00.50/20260825/MRMS_MergedReflectivityQCComposite_00.50_20260825-095834.grib2.gz"
     },
     {
       "matches": true,
       "rehash_performed": true,
       "sha256": "30ac7f784d1a71f44c1058df7a0ba22f306546efd05e869c923e9acc5f54bc9f",
-      "uri": "~/ptop-ab-20260824/obs/mrms/.cache/mrms/noaa-mrms-pds/CONUS/MergedReflectivityQCComposite_00.50/20260825/MRMS_MergedReflectivityQCComposite_00.50_20260825-105840.grib2.gz"
+      "uri": "ptop-ab-20260824/obs/mrms/.cache/mrms/noaa-mrms-pds/CONUS/MergedReflectivityQCComposite_00.50/20260825/MRMS_MergedReflectivityQCComposite_00.50_20260825-105840.grib2.gz"
     },
     {
       "matches": true,
       "rehash_performed": true,
       "sha256": "3905b681fcffda678377119500d3e73800efbb0af2c0fa167f401da4cd1ffdc0",
-      "uri": "~/ptop-ab-20260824/obs/mrms/.cache/mrms/noaa-mrms-pds/CONUS/MergedReflectivityQCComposite_00.50/20260825/MRMS_MergedReflectivityQCComposite_00.50_20260825-115839.grib2.gz"
+      "uri": "ptop-ab-20260824/obs/mrms/.cache/mrms/noaa-mrms-pds/CONUS/MergedReflectivityQCComposite_00.50/20260825/MRMS_MergedReflectivityQCComposite_00.50_20260825-115839.grib2.gz"
     },
     {
       "matches": true,
       "rehash_performed": true,
       "sha256": "1b4b967f586935b42f23eb5c2e5c1d2f8bcdbe9d3f554856e8e15dad6ae532a5",
-      "uri": "~/ptop-ab-20260824/obs/mrms/.cache/mrms/noaa-mrms-pds/CONUS/MergedReflectivityQCComposite_00.50/20260824/MRMS_MergedReflectivityQCComposite_00.50_20260824-185842.grib2.gz"
+      "uri": "ptop-ab-20260824/obs/mrms/.cache/mrms/noaa-mrms-pds/CONUS/MergedReflectivityQCComposite_00.50/20260824/MRMS_MergedReflectivityQCComposite_00.50_20260824-185842.grib2.gz"
     }
   ],
   "precipitation": null,

@@ -843,6 +843,7 @@ def test_the_render_command_names_the_files_the_render_door_takes(
     assert str(history[0]) in command
     assert "--mesh" in command
     assert str(request.grid) in command
+    assert command[command.index("--init") + 1] == str(request.init)
     assert "--out" in command
 
 

@@ -117,7 +117,9 @@ def test_a_program_the_command_stopped_is_said_when_the_command_is_then_refused(
 
 
 @pytest.mark.parametrize("row, steps, most", [(None, 12, 3), ("hrrrv5-full-x1.40962", 4, 3), (STORM, 240, 239)])
-def test_a_step_count_the_example_does_not_cover_is_refused_before_anything(user, tmp_path, row, steps, most):
+def test_a_step_count_the_example_does_not_cover_is_refused_before_anything(user, tmp_path, row, steps, most,
+                                                                          monkeypatch):
+    monkeypatch.setattr(d, "FULL_ROWS_REFUSED", None)   # the full row's own refusal is tested beside its fix
     argv = ["adjoint-test", "--steps", str(steps), "--out", str(tmp_path / "o")] + (["--row", row] if row else [])
     with pytest.raises(d.AdDoorError, match=rf"--steps {steps}: row \S+'s example plan covers windows of 1 to {most} "
                                             rf"steps .*pass --steps from 1 to {most}.*Nothing was downloaded"):

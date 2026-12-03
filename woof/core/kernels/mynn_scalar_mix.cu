@@ -1,13 +1,13 @@
-// WRF v4.6.1 MYNN mixscalars arms: the W4 full-admission lane (GPU half).
+// WRF v4.6.1 MYNN mixscalars arms — the W4 full-admission lane (GPU half).
 //
 // NEW translation unit (the O2 wave of the MYNN port): the frozen
 // kernels/mynn_pbl.cu (byte pin b53ab90e... in tests/test_mp8_frozen.py) is
 // never edited.  This unit implements exactly what the CPU reference module
-// gpuwm/core/mynn_scalar_mix.py implements, the five stock qn-family
+// gpuwm/core/mynn_scalar_mix.py implements — the five stock qn-family
 // tridiagonal solves (module_bl_mynn.F:4654/:4695/:4736/:4778/:4820,
 // nonloc=1.0 parameter at :4123) and the scalar_opt>0 DMP_mf updraft-flux
 // accumulation (:6447-6456 with init :6140-6144, entrain :6213-6217, store
-// :6351-6355 and the :6485-6489 limiter rescale), consuming the plume-edge
+// :6351-6355 and the :6485-6489 limiter rescale) — consuming the plume-edge
 // terms the admitted DMP_mf produces (up_w / PRE-limiter up_a / ent / rhoz /
 // psig_w / plume_active / limiter_adjustment), never recomputing plume
 // dynamics.  One kernel launch handles ONE species over a column batch, so
@@ -104,7 +104,7 @@ __device__ void smx_tridiag2_column(
         x[k] = SMX_SUB(dpw[k], SMX_MUL(cpw[k], x[k + 1]));
 }
 
-// module_bl_mynn.F:4121-4123, parameter, not namelist; 1.0 in stock 4.6.1.
+// module_bl_mynn.F:4121-4123 — parameter, not namelist; 1.0 in stock 4.6.1.
 // Kept as a multiply so the transcription is line-for-line against the CPU
 // reference (an FP32 multiply by 1.0f is exact).
 #define SMX_NONLOC 1.0f
@@ -186,7 +186,7 @@ void scalar_pblmix_columns(
 // dtz/rhoinv/khdz/hdz/dzinv inputs the CPU reference consumes are rebuilt
 // here from the primitive driver arrays with the exact rounded-op sequence
 // mynn_tendencies uses to build them (module_bl_mynn.F:4137-4171, CPU
-// reference gpuwm/core/mynn_pbl.py _mynn_tendencies_core), each op is one
+// reference gpuwm/core/mynn_pbl.py _mynn_tendencies_core) — each op is one
 // round-to-nearest FP32 instruction, so the rebuilt arrays are bit-identical
 // to the consumed ones by construction, and the probe harness measures it.
 // There is NO surface-flux term in any qn RHS, no sd_aw term
@@ -231,7 +231,7 @@ void mynn_mix_scalar_columns(
     MynnColumn<real> dpw = cpw + nz;
     const real delt = delt_c[column];
 
-    // module_bl_mynn.F:4139-4157 rhoz/khdz, :4163-4169 stability floors,
+    // module_bl_mynn.F:4139-4157 rhoz/khdz, :4163-4169 stability floors —
     // the same arrays the admitted mynn_tendencies solve built (the CPU
     // reference consumes them; this rebuild is op-for-op that construction).
     real rhoz = rho[base];
@@ -307,14 +307,14 @@ void mynn_mix_scalar_columns(
 }
 
 // ===========================================================================
-// One species' s_awqn for a column batch: device twin of
+// One species' s_awqn for a column batch — device twin of
 // gpuwm.core.mynn_scalar_mix.dmp_qn_flux_column.  Replays ONLY the qn plume
 // lines (init :6140-6144, entrain :6213-6217, store :6351-6355, accumulate
 // :6447-6456 under scalar_opt>0, limiter rescale :6485-6489) against the
 // plume-edge terms the admitted DMP_mf already produced.  up_a MUST be the
 // PRE-limiter plume area (:6497 scales UPA only after every s_aw* line).
 // plume_active is WRF's NUP2 > 0: when the plume model bailed out the whole
-// :6404-6461 block is skipped and every s_awqn stays exactly zero, the gate
+// :6404-6461 block is skipped and every s_awqn stays exactly zero — the gate
 // cannot be inferred from up_w alone.  One thread owns one column: the
 // entrainment update is a sequential upward recurrence and the FP32
 // addition order into each interface accumulator is WRF's k-outer/i-inner.
@@ -377,7 +377,7 @@ void mynn_dmp_qn_flux_columns(
         }
     }
 
-    // :6447-6456, k outer, plume inner; the extra top term the Fortran
+    // :6447-6456 — k outer, plume inner; the extra top term the Fortran
     // do k=kts,kte loop carries is an exact +0.0 (up_w(kte+1,:) unwritten).
     const real psig = psig_w[column];
     for (int k = 0; k < nz; ++k)
@@ -393,7 +393,7 @@ void mynn_dmp_qn_flux_columns(
                         up_qn[(size_t)k * nup + i]),
                     psig));
 
-    // :6485-6489, the heat-flux limiter scales every s_awqn* alongside the
+    // :6485-6489 — the heat-flux limiter scales every s_awqn* alongside the
     // admitted s_aw* lines; factor exactly 1.0 when it did not fire.
     const real adj = limiter_adjustment[column];
     for (int k = 0; k <= nz; ++k)

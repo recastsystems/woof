@@ -83,6 +83,10 @@ _ALLOWED = {
     # ComputeCache cannot answer one with the other's entry.  Only that
     # exact spelling is admitted; a fixed name here is the A160 exposure.
     "woof/ensemble/batch_mixing.py": '(source, name=key + ".cu", ',
+    # The PyTorch front's pairing test calls a stand-in compiler's program
+    # class with no source at all: it checks that the compile hook refuses a
+    # mismatched PyTorch by name before anything is compiled.
+    "tests/test_ad_torch_front.py": '().compile(("-std=c++17",))',
 }
 
 

@@ -25,6 +25,25 @@ def test_an_empty_junit_cannot_be_a_pass(tmp_path):
         runner().junit_summary(path)
 
 
+def test_a_venv_interpreter_symlink_is_kept_not_followed(tmp_path):
+    # A venv's bin/python is a symlink to the base interpreter. Following it
+    # ran the source probe outside the venv ("No module named woof_data").
+    target = tmp_path / "base" / "python3"
+    target.parent.mkdir()
+    target.write_text("")
+    link = tmp_path / "venv" / "bin" / "python"
+    link.parent.mkdir(parents=True)
+    try:
+        link.symlink_to(target)
+    except OSError:
+        pytest.skip("symlinks are not available here")
+    got = runner().interpreter(link)
+    assert got == link.absolute()
+    assert got != target.resolve()
+    with pytest.raises(FileNotFoundError, match="interpreter not found"):
+        runner().interpreter(tmp_path / "venv" / "bin" / "missing")
+
+
 def test_failed_and_skipped_tests_are_separate_from_passes(tmp_path):
     path = tmp_path / "counts.xml"
     path.write_text('<testsuite><testcase/><testcase><failure/></testcase>'

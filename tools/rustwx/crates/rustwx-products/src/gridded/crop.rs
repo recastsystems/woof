@@ -177,11 +177,11 @@ pub fn crop_latlon_grid(
 
 /// Compute the tightest [`GridCrop`] (contiguous index block) whose cells'
 /// geographic coordinates intersect `bounds = (west, east, south, north)`, on a
-/// per-cell `LatLonGrid` (regular, Lambert, or rotated-pole-unrotated: same
+/// per-cell `LatLonGrid` (regular, Lambert, or rotated-pole-unrotated — same
 /// generic per-cell scan the heavy-compute crop uses). `None` when no cell is
 /// in bounds; the full grid (no crop) is reported as `Some(full)` so callers
 /// can compare. The crop index range is a deterministic pure function of the
-/// grid's per-cell lat/lon (no per-run floating-point branch) so re-ingesting
+/// grid's per-cell lat/lon — no per-run floating-point branch — so re-ingesting
 /// an hour yields a bit-identical cropped grid.
 pub fn grid_crop_for_bounds(grid: &LatLonGrid, bounds: (f64, f64, f64, f64)) -> Option<GridCrop> {
     let nx = grid.shape.nx;
@@ -219,8 +219,8 @@ pub fn grid_crop_for_bounds(grid: &LatLonGrid, bounds: (f64, f64, f64, f64)) -> 
 
 /// Crop a decoded surface+pressure pair by an explicit [`GridCrop`] (the index
 /// block the caller already computed from the store grid), plus the recomputed
-/// `LatLonGrid`. Used by the ingest crop, where ONE crop spec (computed from
-/// the extraction reference grid) must drive both the extracted field planes
+/// `LatLonGrid`. Used by the ingest crop, where ONE crop spec — computed from
+/// the extraction reference grid — must drive both the extracted field planes
 /// AND the derived/heavy compute domain in lock-step.
 pub fn crop_heavy_domain_with(
     surface: &SurfaceFields,

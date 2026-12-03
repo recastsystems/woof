@@ -1,0 +1,34 @@
+{
+  "what": "Tangent-linear and adjoint kernels gpuwm.ad generates from gpuwm's own released kernels for its self-test. Regenerate with python tools/ad/regen.py; tests/test_ad_generated_pins.py fails when a forward source changes under them. strip_comments: the forward source's comments are not copied (the first lines name the source, its sha256 and its notice).",
+  "entries": [
+    {
+      "stem": "coriolis_map",
+      "module": "coriolis_map",
+      "kernels": [
+        "coriolis_curvature"
+      ],
+      "notice": "generated from a transcription of WRF v4.6.1 module_big_step_utilities_em.F (public domain; licenses/LICENSE-WRF-public-domain.txt) and carries that notice",
+      "strip_comments": true,
+      "proven_on": [
+        "sm_89",
+        "sm_90",
+        "sm_120"
+      ]
+    },
+    {
+      "stem": "diffusion",
+      "module": "diffusion",
+      "kernels": [
+        "add_diff2"
+      ],
+      "notice": "generated from gpuwm's own kernel (Apache-2.0, this repository)",
+      "strip_comments": true,
+      "proven_on": [
+        "sm_89",
+        "sm_90",
+        "sm_120"
+      ]
+    }
+  ],
+  "proven_on_means": "every check of gpuwm adjoint-test --kernels (G1 to G4, the window, checkpoints, refusals) passed on the shipped states on each listed card architecture (a 24 GB compute capability 8.9 card, sm_89, and a 16 GB compute capability 12.0 card, sm_120, CuPy 14.2.0, NVRTC 13.4, 26 Nov 2026 UTC; a compute capability 9.0 card, sm_90, under CUDA 13.0, 1 Dec 2026 UTC); the command refuses these kernels on any other architecture unless --allow-unproven-arch"
+}

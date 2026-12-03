@@ -1,0 +1,296 @@
+{
+ "what": "per family of the regional adjoint (gpuwm/ad/regional/families/<family>): the card architectures its card gates passed on, and its kernel files (relative to gpuwm/ad) as they were then; gpuwm/ad/regional/proven.py",
+ "families": {
+  "acoustic_adv": {
+   "proven_on": [
+    "sm_89",
+    "sm_90",
+    "sm_120"
+   ],
+   "checks": [
+    "tests/test_ad_regional_gpu.py::test_regional_gates_small",
+    "tests/test_ad_regional_gpu.py::test_regional_checkpoint_radiation_after_step0",
+    "tests/test_ad_regional_gpu.py::test_a_window_holding_radiation_is_refused_by_name",
+    "tests/test_ad_regional_held_gpu.py",
+    "1 Dec 2026, on a compute capability 9.0 card (sm_90) under CUDA 13.0: the regional proof suites (storm32, storm32_msf, storm32_diff6off, storm32_radstep, les48-{smag,tke}-{kessler,thompson}) passed, and gpuwm sensitivity ran without --allow-unproven-arch; this family's files are the ones hashed here. CUDA 12 was not run on sm_90, so proven_with lists 13 only"
+   ],
+   "files": {
+    "headers/ad_dual_rev.cuh": "661d4eb3da13be0b96f4f785d420f5e1971c5aa9775c4de7c53f2a541b67973b",
+    "regional/families/acoustic_adv/__init__.py": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+    "regional/families/acoustic_adv/acoustic_col_ad.py": "a7e306ef7a397faaa37c11a9e8fa69fac6dbef3a7f64dedac1fdf731bf7e75e9",
+    "regional/families/acoustic_adv/acoustic_simple_ad.py": "d50dacda48983fd249ce9ff3679e9b6cf1aef32f18b766a90466caf49e3fbaff",
+    "regional/families/acoustic_adv/acoustic_uv_ad.py": "878d37ea170acd384062e61f39ddc38cdaa8996b0acba23ef118fb80cfd878cb",
+    "regional/families/acoustic_adv/advection_ad.py": "cf365eb401e46eba3bb891818f614cba216630eb9e24c3812d025b99dc9ad160",
+    "regional/families/acoustic_adv/handlers.py": "d871b77281fe8185ab811e43950256275dbdaae6f521d32becb6c66360082955",
+    "regional/families/acoustic_adv/pd_advection_ad.py": "ce3a9ef92ae9d943569ce5b5c19fa35af33f4ebfe98a671557e0cdc808bb2be8"
+   },
+   "proven_with": {
+    "sm_89": [
+     12,
+     13
+    ],
+    "sm_120": [
+     12,
+     13
+    ],
+    "sm_90": [
+     13
+    ]
+   }
+  },
+  "diff_lbc": {
+   "proven_on": [
+    "sm_89",
+    "sm_90",
+    "sm_120"
+   ],
+   "checks": [
+    "tests/test_ad_regional_gpu.py::test_regional_gates_small",
+    "tests/test_ad_regional_gpu.py::test_regional_checkpoint_radiation_after_step0",
+    "tests/test_ad_regional_gpu.py::test_a_window_holding_radiation_is_refused_by_name",
+    "tests/test_ad_regional_held_gpu.py",
+    "1 Dec 2026, on a compute capability 9.0 card (sm_90) under CUDA 13.0: the regional proof suites (storm32, storm32_msf, storm32_diff6off, storm32_radstep, les48-{smag,tke}-{kessler,thompson}) passed, and gpuwm sensitivity ran without --allow-unproven-arch; this family's files are the ones hashed here. CUDA 12 was not run on sm_90, so proven_with lists 13 only"
+   ],
+   "files": {
+    "headers/ad_dual_rev.cuh": "661d4eb3da13be0b96f4f785d420f5e1971c5aa9775c4de7c53f2a541b67973b",
+    "regional/families/diff_lbc/__init__.py": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+    "regional/families/diff_lbc/diff6_lbc_ad.cu": "b0a065d39bd42996e2d3a65e6f05ea8fdac727cc41b498481de56b0b213910d0",
+    "regional/families/diff_lbc/handlers.py": "9c5f16da3f9ebcff95337bb3c92f1900d6f2b9d7ed61185d5cd119c01b1d7813",
+    "regional/families/diff_lbc/smag2d_ad.cu": "6feb6f4d6d4aba702c8ce7c5dbe354355d36896f42030feee07ecd31563f77b5"
+   },
+   "proven_with": {
+    "sm_89": [
+     12,
+     13
+    ],
+    "sm_120": [
+     12,
+     13
+    ],
+    "sm_90": [
+     13
+    ]
+   }
+  },
+  "dycore_core": {
+   "proven_on": [
+    "sm_89",
+    "sm_90",
+    "sm_120"
+   ],
+   "checks": [
+    "tests/test_ad_regional_gpu.py::test_regional_gates_small",
+    "tests/test_ad_regional_gpu.py::test_regional_checkpoint_radiation_after_step0",
+    "tests/test_ad_regional_gpu.py::test_a_window_holding_radiation_is_refused_by_name",
+    "tests/test_ad_regional_held_gpu.py",
+    "1 Dec 2026, on a compute capability 9.0 card (sm_90) under CUDA 13.0: the regional proof suites (storm32, storm32_msf, storm32_diff6off, storm32_radstep, les48-{smag,tke}-{kessler,thompson}) passed, and gpuwm sensitivity ran without --allow-unproven-arch; this family's files are the ones hashed here. CUDA 12 was not run on sm_90, so proven_with lists 13 only"
+   ],
+   "files": {
+    "headers/ad_dual_rev.cuh": "661d4eb3da13be0b96f4f785d420f5e1971c5aa9775c4de7c53f2a541b67973b",
+    "regional/families/dycore_core/__init__.py": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+    "regional/families/dycore_core/handlers.py": "9ad4be81c5f9c48c7d18345a1ec8be9985fb0f3eac08b142778f4ed5d1ef2e16",
+    "regional/families/dycore_core/kernels_bwd.cu": "433ee837724ecd1de179e297c99dd19c140f664eb750394803fdab03e9158268",
+    "regional/families/dycore_core/kernels_jvp.cu": "37325973f3c474e46f1bda1ae207bb8b3657f1e8b72434de63b330db5811b184"
+   },
+   "proven_with": {
+    "sm_89": [
+     12,
+     13
+    ],
+    "sm_120": [
+     12,
+     13
+    ],
+    "sm_90": [
+     13
+    ]
+   }
+  },
+  "elementwise_glue": {
+   "proven_on": [
+    "sm_89",
+    "sm_90",
+    "sm_120"
+   ],
+   "checks": [
+    "tests/test_ad_regional_gpu.py::test_regional_gates_small",
+    "tests/test_ad_regional_gpu.py::test_regional_checkpoint_radiation_after_step0",
+    "tests/test_ad_regional_gpu.py::test_a_window_holding_radiation_is_refused_by_name",
+    "tests/test_ad_regional_held_gpu.py",
+    "1 Dec 2026, on a compute capability 9.0 card (sm_90) under CUDA 13.0: the regional proof suites (storm32, storm32_msf, storm32_diff6off, storm32_radstep, les48-{smag,tke}-{kessler,thompson}) passed, and gpuwm sensitivity ran without --allow-unproven-arch; this family's files are the ones hashed here. CUDA 12 was not run on sm_90, so proven_with lists 13 only"
+   ],
+   "files": {
+    "headers/ad_dual_rev.cuh": "661d4eb3da13be0b96f4f785d420f5e1971c5aa9775c4de7c53f2a541b67973b",
+    "regional/families/elementwise_glue/__init__.py": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+    "regional/families/elementwise_glue/handlers.py": "3af12c0bf4f6096cb322104d3e9c4ede0126fc5feab7b4214a11b828a667e9a1"
+   },
+   "proven_with": {
+    "sm_89": [
+     12,
+     13
+    ],
+    "sm_120": [
+     12,
+     13
+    ],
+    "sm_90": [
+     13
+    ]
+   }
+  },
+  "les": {
+   "proven_on": [
+    "sm_89",
+    "sm_90",
+    "sm_120"
+   ],
+   "checks": [
+    "29 Nov 2026, int/308-folds a32b08cfb4 (les/handlers.py: the derivative units pass NVRTC one --fmad=false, not the forward module's and their own; regen.py --check green): per kernel on les48-{smag,tke}-{kessler,thompson}, seeds 20261126 and 7331, 14 of 14 LES kernels CORRECT under NVRTC 13.4 and 12.9 on an RTX 5070 Ti (sm_120; dot f64 worst 1.8e-13, wrf_tke_km 0.09 to 1.74 float64 roundings of S, f32 within 1.32 float32 roundings of S) and on an RTX 4090 (sm_89; dot f64 worst 7.7e-14, wrf_tke_km 0.24 to 1.10 float64 roundings of S, f32 within 2.33); also under NVRTC 12.8 (gpuwm[gpu-cu12,torch-cu12]) on both cards, 14 of 14",
+    "gpuwm adjoint-test --steps 1 --directions per-field,smooth-dyn,white-dyn: sm_120 les48-{smag,tke}-{kessler,thompson}[-diff6off] all eight rows PASS under each major; sm_89 les48-{smag,tke}-thompson[-diff6off] all four rows PASS under each major (G1 0 B, G4 0 B, G2 47-62 hold, 0 fail; no G3 direction fails but Kessler qr, refused by name); tests/test_ad_regional_les_gpu.py passed on both cards under each major and under NVRTC 12.8",
+    "rain water with Kessler is refused by name as seed and response (les.RAIN_WATER_REASON)",
+    "1 Dec 2026, on a compute capability 9.0 card (sm_90) under CUDA 13.0: the regional proof suites (storm32, storm32_msf, storm32_diff6off, storm32_radstep, les48-{smag,tke}-{kessler,thompson}) passed, and gpuwm sensitivity ran without --allow-unproven-arch; this family's files are the ones hashed here. CUDA 12 was not run on sm_90, so proven_with lists 13 only"
+   ],
+   "files": {
+    "headers/ad_dual_rev.cuh": "661d4eb3da13be0b96f4f785d420f5e1971c5aa9775c4de7c53f2a541b67973b",
+    "regional/families/les/__init__.py": "801521df1cb9c6cadd691c918c538303ff59f58211a1199153e201fb3938afc2",
+    "regional/families/les/fast_ad.cu": "8e596c92ad648f39de267e5f5109ede4c5e09fbb9a30b37d83eda61e3a443267",
+    "regional/families/les/generated/acoustic_ad.cu": "37fba2348ed8c67eeab8434b343c1023f2188393458a05b5ec50873199b25564",
+    "regional/families/les/generated/acoustic_ad_meta.json": "0b1b770e51f2cc35d4658461c4549c86d4e953e38dc0501bcd48a42f8bb8fec9",
+    "regional/families/les/generated/acoustic_tl.cu": "82c2f5a94d37a974120f69f65b53070a5a8b913b0b4bb3c3750895bac48bd14e",
+    "regional/families/les/generated/kessler_ad.cu": "c007617d8b4cf6bfabaeaa50e832be0a488aa191fdf00202fa026e9dd46074ec",
+    "regional/families/les/generated/kessler_ad_meta.json": "f22a8d135592e8af0c58a80f505a290c299a8317bbf1bbb288cb0a14a8246a59",
+    "regional/families/les/generated/kessler_tl.cu": "5289ade39aadaa8a85f488ddf69b5dad9e44faf647f1fa5bb22567243560e6d1",
+    "regional/families/les/generated/smag2d_ad.cu": "8797c0d82a4f57069023754fe9abbde0bd5979b638fc635f69fd8a95b6489386",
+    "regional/families/les/generated/smag2d_ad_meta.json": "a42d633b4916c639d40d7b27ed20fb2bd86a929a29ef801145232a2518588c19",
+    "regional/families/les/generated/smag2d_tl.cu": "acb6acd341a5e348e635c6397886da2940ac4061c6f013068e808c5b03ebd71b",
+    "regional/families/les/handlers.py": "776d24958c7f60a1cec9f1c446a8d07cdb1af24cedc30079a889bf8c35ec4ef9"
+   },
+   "proven_with": {
+    "sm_89": [
+     12,
+     13
+    ],
+    "sm_120": [
+     12,
+     13
+    ],
+    "sm_90": [
+     13
+    ]
+   }
+  },
+  "pbl_sfclay_noah": {
+   "proven_on": [
+    "sm_89",
+    "sm_90",
+    "sm_120"
+   ],
+   "checks": [
+    "tests/test_ad_regional_gpu.py::test_regional_gates_small",
+    "tests/test_ad_regional_gpu.py::test_regional_checkpoint_radiation_after_step0",
+    "tests/test_ad_regional_gpu.py::test_a_window_holding_radiation_is_refused_by_name",
+    "tests/test_ad_regional_held_gpu.py",
+    "1 Dec 2026, on a compute capability 9.0 card (sm_90) under CUDA 13.0: the regional proof suites (storm32, storm32_msf, storm32_diff6off, storm32_radstep, les48-{smag,tke}-{kessler,thompson}) passed, and gpuwm sensitivity ran without --allow-unproven-arch; this family's files are the ones hashed here. CUDA 12 was not run on sm_90, so proven_with lists 13 only"
+   ],
+   "files": {
+    "headers/ad_dual_rev.cuh": "661d4eb3da13be0b96f4f785d420f5e1971c5aa9775c4de7c53f2a541b67973b",
+    "regional/families/pbl_sfclay_noah/__init__.py": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+    "regional/families/pbl_sfclay_noah/ad_gpuwm_compat.cuh": "c9dbbbe574a103f98cbff4a4f533852c71c0d8a7194bfa99a81cfdbcf854d718",
+    "regional/families/pbl_sfclay_noah/generated/noah_column_ad.cu": "36a21579a1a21bc3e496a67623d7caa75e5904dc1ca0344e0b68cb8b43248fd9",
+    "regional/families/pbl_sfclay_noah/generated/noah_column_ad_meta.json": "d3e14c626dd2cc6f683455873d132b1cc5c36bf91fed3042f5f60b48e1d9477a",
+    "regional/families/pbl_sfclay_noah/generated/noah_column_tl.cu": "9fa6313f6d4beeec560f14fd3238823c463474f9efbb2688221342e88e8c0cfd",
+    "regional/families/pbl_sfclay_noah/generated/sfclay_ad.cu": "da1ab441e63aac274e10dfa21d56519d198c85b253b92c594dc0d1b037ef11d9",
+    "regional/families/pbl_sfclay_noah/generated/sfclay_ad_meta.json": "f8a3054d5cb6b02cbe6860430a2d165fd6083aabad1a9c3c023a2ca905b16a72",
+    "regional/families/pbl_sfclay_noah/generated/sfclay_tl.cu": "1d2c8c4ada0b4265ae35f6358a1bf57a05d343b25cf775395a34e3c8a7be11ba",
+    "regional/families/pbl_sfclay_noah/generated/ysu_480_ad.cu": "5b363121aa9d98c97315ef3825eaccd5e180fdf652e707b32993e44823f3bdd6",
+    "regional/families/pbl_sfclay_noah/generated/ysu_480_ad_meta.json": "b51ac44382b316ab671510f695c5020de9cda16808858fa5716eca8733cf649a",
+    "regional/families/pbl_sfclay_noah/generated/ysu_480_tl.cu": "168d3eb7853545909b67c88844de35c85bf1c33c9c770b837b44cb6df38846c0",
+    "regional/families/pbl_sfclay_noah/handlers.py": "72498c01965f2ac4d5cb736b25d36079a8abf0db1ce4635e66834dac22414691",
+    "regional/families/pbl_sfclay_noah/ysu_held_ad.cu": "1c65d7a6b7883821a093fc5b0a534028083e08c82a64530f3a829ee9c696342b"
+   },
+   "proven_with": {
+    "sm_89": [
+     12,
+     13
+    ],
+    "sm_120": [
+     12,
+     13
+    ],
+    "sm_90": [
+     13
+    ]
+   }
+  },
+  "rrtmgp_rad": {
+   "proven_on": [
+    "sm_89",
+    "sm_90",
+    "sm_120"
+   ],
+   "checks": [
+    "tests/test_ad_regional_gpu.py::test_regional_gates_small",
+    "tests/test_ad_regional_gpu.py::test_regional_checkpoint_radiation_after_step0",
+    "tests/test_ad_regional_gpu.py::test_a_window_holding_radiation_is_refused_by_name",
+    "tests/test_ad_regional_held_gpu.py",
+    "1 Dec 2026, on a compute capability 9.0 card (sm_90) under CUDA 13.0: the regional proof suites (storm32, storm32_msf, storm32_diff6off, storm32_radstep, les48-{smag,tke}-{kessler,thompson}) passed, and gpuwm sensitivity ran without --allow-unproven-arch; this family's files are the ones hashed here. CUDA 12 was not run on sm_90, so proven_with lists 13 only"
+   ],
+   "files": {
+    "headers/ad_dual_rev.cuh": "661d4eb3da13be0b96f4f785d420f5e1971c5aa9775c4de7c53f2a541b67973b",
+    "regional/families/rrtmgp_rad/__init__.py": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+    "regional/families/rrtmgp_rad/handlers.py": "6e691c535c679367105a3893d2b772982ca18df32060bdd369d1d52010c20acf",
+    "regional/families/rrtmgp_rad/rrtmgp_ad_kernels.cu": "eb0f9c19706a0b42056fbf02e81e2b3e27d7d81a38b10952a9f7eabd14695ebb",
+    "regional/families/rrtmgp_rad/rrtmgp_rte_ad.cu": "661ae2e72c9143e6edc342a11b11d160cf99fa481a87f8f6759590b4e470674c"
+   },
+   "proven_with": {
+    "sm_89": [
+     12,
+     13
+    ],
+    "sm_120": [
+     12,
+     13
+    ],
+    "sm_90": [
+     13
+    ]
+   }
+  },
+  "thompson_mp": {
+   "proven_on": [
+    "sm_89",
+    "sm_90",
+    "sm_120"
+   ],
+   "checks": [
+    "tests/test_ad_regional_gpu.py::test_regional_gates_small",
+    "tests/test_ad_regional_gpu.py::test_regional_checkpoint_radiation_after_step0",
+    "tests/test_ad_regional_gpu.py::test_a_window_holding_radiation_is_refused_by_name",
+    "tests/test_ad_regional_held_gpu.py",
+    "re-recorded 26 Nov 2026 (int/308-les-2) for one comment line of generated/thompson_ad_generated.cu (the forward source hash after the LES seam markers in microphysics.py): old and new compile to identical PTX and CUBIN under NVRTC 13.4 and 12.9 for sm_89 and sm_120",
+    "1 Dec 2026, on a compute capability 9.0 card (sm_90) under CUDA 13.0: the regional proof suites (storm32, storm32_msf, storm32_diff6off, storm32_radstep, les48-{smag,tke}-{kessler,thompson}) passed, and gpuwm sensitivity ran without --allow-unproven-arch; this family's files are the ones hashed here. CUDA 12 was not run on sm_90, so proven_with lists 13 only"
+   ],
+   "files": {
+    "headers/ad_dual_rev.cuh": "661d4eb3da13be0b96f4f785d420f5e1971c5aa9775c4de7c53f2a541b67973b",
+    "regional/families/thompson_mp/__init__.py": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+    "regional/families/thompson_mp/generated/thompson_ad_generated.cu": "2a3b6e1369a8052213d4bba016009807b3963d2425bfaaa5758723b94bdab432",
+    "regional/families/thompson_mp/generated/thompson_ad_manifest.json": "99bda152c3315b649c5c54e456643e6ec6c40074aa3afa8934a9dc528d95bb9a",
+    "regional/families/thompson_mp/handlers.py": "05058d976e55f107a02545b615f197ca95f5e2f25350e18ec3e6a1a5265d4f14",
+    "regional/families/thompson_mp/thompson_ad_support.cuh": "8abdf46ea058f56f2a7c0f564deb36c188b4197392167edd740b8421884a9737"
+   },
+   "proven_with": {
+    "sm_89": [
+     12,
+     13
+    ],
+    "sm_120": [
+     12,
+     13
+    ],
+    "sm_90": [
+     13
+    ]
+   }
+  }
+ }
+}

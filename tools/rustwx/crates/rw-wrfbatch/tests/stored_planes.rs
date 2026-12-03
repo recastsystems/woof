@@ -3,7 +3,7 @@
 //!
 //! The concrete breakage these tests prevent: `rw_wrfbatch` imports every
 //! wrfout through the full science route (`wrf_process`), and that route
-//! only ever wrote the fields its two fixed catalogs name: the wrf-core
+//! only ever wrote the fields its two fixed catalogs name — the wrf-core
 //! diagnostic registry and `RAW_EXTRA_CATALOG`. A plane the file carries
 //! but no catalog knows about was silently dropped at import, so
 //! `--products var:wrf_<name>` refused with
@@ -94,7 +94,7 @@ fn user_added_two_d_plane_reaches_the_store_by_default() {
 
 /// The ordinary science suite keeps its own names: the stored-plane pass
 /// adds, it never renames or displaces a catalog field. `T2` is the case
-/// that matters: it is a canonical `temperature_2m` AND a raw plane, and
+/// that matters — it is a canonical `temperature_2m` AND a raw plane, and
 /// a stored-plane pass that shadowed it would replace an earth-relative,
 /// unit-checked field with a raw one.
 #[test]

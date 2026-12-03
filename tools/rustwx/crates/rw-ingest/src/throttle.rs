@@ -6,7 +6,7 @@
 //! Run CPU work inside `pool.install(..)` so nested `par_iter`s ride that pool.
 
 /// Drop only the CALLING THREAD to below-normal priority (Windows; no-op
-/// elsewhere). One cheap syscall: interactive hosts call this at the top
+/// elsewhere). One cheap syscall — interactive hosts call this at the top
 /// of their fetch thread and from [`build_background_pool`]'s start
 /// handler, keeping the process (and its render thread) at normal priority.
 #[cfg(windows)]
@@ -40,7 +40,7 @@ pub fn polite_thread_count(requested: Option<usize>) -> usize {
 /// Build a DEDICATED (non-global) rayon pool for background compute in an
 /// interactive process: capped at the polite thread count, every pool
 /// thread dropped to below-normal priority at spawn. Run work inside
-/// `pool.install(...)`: nested `par_iter`s then ride this pool instead of
+/// `pool.install(...)` — nested `par_iter`s then ride this pool instead of
 /// the global one, so the UI thread keeps two cores and normal priority
 /// even at 100% compute load.
 pub fn build_background_pool(requested: Option<usize>) -> rayon::ThreadPool {

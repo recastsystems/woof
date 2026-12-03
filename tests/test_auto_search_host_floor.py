@@ -97,17 +97,27 @@ def test_host_impossible_streaming_can_keep_that_domain_resident(tmp_path):
     # card (resident inside the margin), and the knob walk moves from 22.25
     # to 22.5 GiB, whose 22.0 GiB budget the 21.97 GiB mixed road fits
     # (measured 22.25: refused; 22.5 to 23.0: this road; 23.25: resident).
+    # 3.0.8's HAILCAST workspace (fix/308-memory-leftovers, merged at
+    # e015559440) takes the stone model's 7,392-B frame out of the child's
+    # backing store and adds its 7 x 49 x 32,768-float workspace: the tree
+    # prices 22.54 -> 22.00 GiB resident.  Read in 0.05 GiB steps at the merge
+    # and at its first parent (which gives the bands above): the auto walk is
+    # inside the margin on 22.0 to 22.45 GiB cards and fits the budget outright
+    # from 22.5, so the card is 22.25 GiB (21.75 GiB budget); the knob walk is
+    # refused to 21.7, takes this road from 21.75 to 22.45 (21.23-21.41 GiB
+    # mixed) and runs resident from 22.5, so its card is 22.0 GiB, whose
+    # 21.5 GiB budget the 21.41 GiB mixed road fits.
     assert st._inbound_stream_tiling(st._config_tree_nodes(exp.domains)[1],
                                      exp.tiles) is None
-    result, rows = _walk(exp, free_gib=22.75)
+    result, rows = _walk(exp, free_gib=22.25)
     assert not rows[1].stream and not rows[2].stream
     assert "inside the" in rows[2].reason and "redundancy limit" in rows[2].reason
     # The road this test is about -- the host-blocked root resident beside
     # a streamed child -- is the one the explicit knob asks for by name.
     exp = replace(exp, tiles=replace(exp.tiles, max_redundancy=False))
-    result, rows = _walk(exp, free_gib=22.5)
+    result, rows = _walk(exp, free_gib=22.0)
     assert not rows[1].stream and rows[2].stream
-    assert result.configured_mixed_envelope_bytes <= int(22.0 * GIB)
+    assert result.configured_mixed_envelope_bytes <= int(21.5 * GIB)
     assert result.host_spent_bytes <= exp.tiles.host_budget_bytes
 
 

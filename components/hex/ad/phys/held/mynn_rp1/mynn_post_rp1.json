@@ -1,0 +1,80 @@
+{
+  "kernel": "mynn_post_rp1",
+  "engine": "hex",
+  "file": "tree/src/hexcore/mpasphys/bl_mynn_v842.py",
+  "line": 218,
+  "route": "hand",
+  "mode": "exact",
+  "launch": {"grid": "capture", "block": "capture", "shared_bytes": 0},
+  "args": [
+    {"name": "count", "field_id": 0, "role": "scalar", "dtype": "i32", "shape": "scalar", "active": false, "inactive_reason": "element count"},
+    {"name": "f_qc", "field_id": 0, "role": "scalar", "dtype": "i32", "shape": "scalar", "active": false, "inactive_reason": "cloud water flag"},
+    {"name": "f_qi", "field_id": 0, "role": "scalar", "dtype": "i32", "shape": "scalar", "active": false, "inactive_reason": "cloud ice flag"},
+    {"name": "f_qs", "field_id": 0, "role": "scalar", "dtype": "i32", "shape": "scalar", "active": false, "inactive_reason": "snow flag"},
+    {"name": "delt", "field_id": 0, "role": "scalar", "dtype": "f32", "shape": "scalar", "active": false, "inactive_reason": "time step"},
+    {"name": "qv", "field_id": 1, "role": "in", "dtype": "f32", "shape": ["count"], "active": true},
+    {"name": "qc", "field_id": 2, "role": "in", "dtype": "f32", "shape": ["count"], "active": true},
+    {"name": "qi", "field_id": 3, "role": "in", "dtype": "f32", "shape": ["count"], "active": true},
+    {"name": "qs", "field_id": 4, "role": "in", "dtype": "f32", "shape": ["count"], "active": true},
+    {"name": "dqv", "field_id": 5, "role": "inout", "dtype": "f32", "shape": ["count"], "active": true, "overwrite": "partial"},
+    {"name": "dqc", "field_id": 6, "role": "inout", "dtype": "f32", "shape": ["count"], "active": true, "overwrite": "partial"},
+    {"name": "dqi", "field_id": 7, "role": "inout", "dtype": "f32", "shape": ["count"], "active": true, "overwrite": "partial"},
+    {"name": "dqs", "field_id": 8, "role": "inout", "dtype": "f32", "shape": ["count"], "active": true, "overwrite": "partial"}
+  ],
+  "saved": [],
+  "branches": [],
+  "tables": [],
+  "refusal": {"nonfinite": false, "named": []},
+  "tape_bytes": 0,
+  "precision": "local partials and accumulations in binary64 from binary32 primal words, rounded once on store (+0.0)",
+  "launch_abi": {
+    "schema": "ad.entry/v1",
+    "launch_order": {"tl": ["tl"], "ad": ["ad"]},
+    "entries": {
+      "tl": {
+        "function": "mynn_post_rp1__tl",
+        "geometry": "forward",
+        "args": [
+          {"bind": "scalar", "arg": "count"}, {"bind": "scalar", "arg": "f_qc"},
+          {"bind": "scalar", "arg": "f_qi"}, {"bind": "scalar", "arg": "f_qs"},
+          {"bind": "scalar", "arg": "delt"},
+          {"bind": "primal", "arg": "qv"}, {"bind": "primal", "arg": "qc"},
+          {"bind": "primal", "arg": "qi"}, {"bind": "primal", "arg": "qs"},
+          {"bind": "primal", "arg": "dqv"}, {"bind": "primal", "arg": "dqc"},
+          {"bind": "primal", "arg": "dqi"}, {"bind": "primal", "arg": "dqs"},
+          {"bind": "tangent", "arg": "qv", "field_id": 1, "io": "in"},
+          {"bind": "tangent", "arg": "qc", "field_id": 2, "io": "in"},
+          {"bind": "tangent", "arg": "qi", "field_id": 3, "io": "in"},
+          {"bind": "tangent", "arg": "qs", "field_id": 4, "io": "in"},
+          {"bind": "tangent", "arg": "dqv", "field_id": 5, "io": "inout"},
+          {"bind": "tangent", "arg": "dqc", "field_id": 6, "io": "inout"},
+          {"bind": "tangent", "arg": "dqi", "field_id": 7, "io": "inout"},
+          {"bind": "tangent", "arg": "dqs", "field_id": 8, "io": "inout"},
+          {"bind": "failure", "slots": 1, "source_ids": ["mynn_post_rp1__tl: nonfinite"]}
+        ]
+      },
+      "ad": {
+        "function": "mynn_post_rp1__ad",
+        "geometry": "forward",
+        "args": [
+          {"bind": "scalar", "arg": "count"}, {"bind": "scalar", "arg": "f_qc"},
+          {"bind": "scalar", "arg": "f_qi"}, {"bind": "scalar", "arg": "f_qs"},
+          {"bind": "scalar", "arg": "delt"},
+          {"bind": "primal", "arg": "qv"}, {"bind": "primal", "arg": "qc"},
+          {"bind": "primal", "arg": "qi"}, {"bind": "primal", "arg": "qs"},
+          {"bind": "primal", "arg": "dqv"}, {"bind": "primal", "arg": "dqc"},
+          {"bind": "primal", "arg": "dqi"}, {"bind": "primal", "arg": "dqs"},
+          {"bind": "adjoint", "arg": "qv", "field_id": 1, "io": "accumulate"},
+          {"bind": "adjoint", "arg": "qc", "field_id": 2, "io": "accumulate"},
+          {"bind": "adjoint", "arg": "qi", "field_id": 3, "io": "accumulate"},
+          {"bind": "adjoint", "arg": "qs", "field_id": 4, "io": "accumulate"},
+          {"bind": "adjoint", "arg": "dqv", "field_id": 5, "io": "inout"},
+          {"bind": "adjoint", "arg": "dqc", "field_id": 6, "io": "inout"},
+          {"bind": "adjoint", "arg": "dqi", "field_id": 7, "io": "inout"},
+          {"bind": "adjoint", "arg": "dqs", "field_id": 8, "io": "inout"},
+          {"bind": "failure", "slots": 1, "source_ids": ["mynn_post_rp1__ad: nonfinite"]}
+        ]
+      }
+    }
+  }
+}

@@ -293,6 +293,9 @@ def test_ordinary_dispatch_decides_before_preparation_and_keeps_elapsed_clock(tm
         trajectory_digest: object = None
         frame_records: tuple | None = None
         moisture_floor_receipts: object = None
+        hydro_receipt: object = None
+        hydro_receipts: object = None
+        completed_seconds: float = 0.0
     def integrate(*args, **kwargs):
         assert kwargs['stepper'] is stepper
         assert state._streamed_domain is stepper

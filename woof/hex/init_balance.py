@@ -107,12 +107,62 @@ def balance_choice(requested: str | None) -> tuple[bool, str]:
     return True, "default"
 
 
-def complete_init(path: str | Path, *, enabled: bool = True, block_size: int = 1024) -> dict:
+def _stored_words(path, shapes, mode="r"):
+    """Views of the named variables' stored words in a classic netCDF file (read-only, or ``mode="r+"``), or None.
+
+    ``shapes`` maps each name to the (shape, dtype) netCDF4 reports.  None when the file is not classic, a variable
+    is not one woof.hex.classic_netcdf reads as netCDF4 does, or the views cannot be made: the caller then reads
+    through netCDF4 as before.  A view is the file's own bytes (big-endian), so converting a slice of it to
+    float64 gives the words netCDF4 gives for the same slice with masking and scaling off.
+    """
+    import struct
+    import sys
+    from . import classic_netcdf
+
+    if sys.platform == "win32" or classic_netcdf.disabled():
+        # Windows does not let a mapped file be removed, and a refused balance removes the init.
+        return None
+    try:
+        found = classic_netcdf.extents(Path(path))
+    except (OSError, ValueError, KeyError, struct.error):
+        return None
+    if found is None:
+        return None
+    table, numrecs = found
+    views = {}
+    for name, (shape, dtype) in shapes.items():
+        extent = table.get(name)
+        if (extent is None or not classic_netcdf.readable(extent, numrecs, extent.attributes)
+                or tuple(extent.shape) != tuple(shape)
+                or np.dtype(extent.dtype).newbyteorder("=") != np.dtype(dtype)):
+            return None
+        try:
+            views[name] = np.memmap(path, dtype=np.dtype(extent.dtype), mode=mode, offset=int(extent.begin),
+                                    shape=tuple(extent.shape))
+        except (OSError, ValueError):
+            return None
+    return views
+
+
+def complete_init(path: str | Path, *, enabled: bool = True, block_size: int = 1024,
+                  workers: int | None = None) -> dict:
     """Complete a newly produced init, after all mass species have been written.
 
     Both init producers call this before recording their final output digest.
     Disabled means no file open or write. No density, water, number, wind or base
     field is written. Process bounded blocks; no full-state copy is necessary.
+
+    The blocks are solved on host threads and written in block order.  THE COST THIS REMOVES (15 km globe,
+    x1.2621442, 55 levels, 26 Nov 2026): 2,560 blocks were read through netCDF4, solved and written one after
+    another on the door's one thread, 29.7 s of a 254 s init while the other cores idled.  A block reads only
+    its own cells and no field it reads is written by another block, so solving them side by side changes no
+    input; each block is the same cells through the same NumPy calls as before, so each word written is the same
+    (tests/test_start_host_speed.py compares the files).  The threads read and write the classic file's stored
+    words directly, after netCDF4 has closed it (netCDF-C is not thread safe): a float64 result is stored as the
+    variable's big-endian type by the same round-to-nearest conversion netCDF does, and each block writes only its
+    own cells.  With netCDF4 writing on the calling thread the writer alone took 12 of the threaded balance's
+    18.9 s at 15 km.  ``workers=1``, a file that is not classic netCDF, or ``WOOF_HEX_HOST_COPY_THREADS=1`` keeps
+    the one-thread netCDF4 loop.
     """
     receipt = {"enabled": enabled, "method": "fixed-mass-loaded-column-v1", "columns": 0,
                "max_delta_theta_K": 0.0, "max_delta_pressure_Pa": 0.0}
@@ -123,49 +173,135 @@ def complete_init(path: str | Path, *, enabled: bool = True, block_size: int = 1
     from netCDF4 import Dataset
 
     started = time.monotonic()
-    with Dataset(path, "r+") as ds:
-        ds.set_auto_maskandscale(False)
-        species = [n for n in CONDENSATE if n in ds.variables]
-        receipt["species"] = species
-        if not species:
-            receipt["seconds"] = time.monotonic() - started
-            return receipt
+    views = outs = None
+    try:
+        with Dataset(path, "r+") as ds:
+            ds.set_auto_maskandscale(False)
+            species = [n for n in CONDENSATE if n in ds.variables]
+            receipt["species"] = species
+            if not species:
+                receipt["seconds"] = time.monotonic() - started
+                return receipt
+            has_perturbation = "pressure_p" in ds.variables
+            state = ("rho", "theta", "qv", "zz", "rho_base", "theta_base")
+            dimensions = {}
 
-        def index(var, cells):
-            if any(dim not in ("Time", "nCells", "nVertLevels") for dim in var.dimensions):
-                raise ValueError(f"unsupported init dimensions for {var.name}: {var.dimensions}")
-            return tuple(0 if dim == "Time" else cells if dim == "nCells" else slice(None)
-                         for dim in var.dimensions)
+            def index(name, cells):
+                if name not in dimensions:      # netCDF4 metadata: asked on this thread only
+                    dimensions[name] = tuple(ds[name].dimensions)
+                if any(dim not in ("Time", "nCells", "nVertLevels") for dim in dimensions[name]):
+                    raise ValueError(f"unsupported init dimensions for {name}: {dimensions[name]}")
+                return tuple(0 if dim == "Time" else cells if dim == "nCells" else slice(None)
+                             for dim in dimensions[name])
 
-        def read(name, cells):
-            var = ds[name]
-            return np.asarray(var[index(var, cells)], dtype=np.float64)
+            if workers is None:
+                from .host_parallel import threads
+                workers = threads()
+            n_cells = len(ds.dimensions["nCells"])
+            starts = range(0, n_cells, block_size)
+            if workers > 1 and len(starts) > 1:
+                wanted = [*species, *(n for n in state if n in ds.variables),
+                          *(("pressure_base",) if has_perturbation and "pressure_base" in ds.variables else ())]
+                views = _stored_words(path, {n: (ds[n].shape, ds[n].dtype) for n in wanted})
+                if views is not None and any(n not in views for n in (*state, *species)):
+                    views = None
+                if views is not None:
+                    written = [n for n in ("theta", "pressure", "surface_pressure", "pressure_p")
+                               if n in ds.variables]
+                    outs = _stored_words(path, {n: (ds[n].shape, ds[n].dtype) for n in written}, mode="r+")
+                    if outs is None:
+                        views = None
+            if views is not None:
+                # Everything a thread needs from netCDF4 is taken here, before the threads start.
+                try:
+                    for name in (*views, *outs):
+                        index(name, slice(0, 0))
+                except ValueError:
+                    views = None    # the one-thread loop refuses it where it always did
+            if views is not None:
+                weights, weights_error = None, None
+                try:
+                    weights = dict(**{n: np.asarray(ds[n][:], dtype=np.float64) for n in ("fzm", "fzp", "rdzu")},
+                                   rdzw0=float(ds["rdzw"][0]))
+                except Exception as error:  # noqa: BLE001 - raised where the one-thread loop raised it
+                    weights_error = error
 
-        for lo in range(0, len(ds.dimensions["nCells"]), block_size):
-            sl = slice(lo, lo + block_size)
-            masses = [read(n, sl) for n in species]
-            if any(not np.all(np.isfinite(a)) or np.any(a < 0) for a in masses):
-                raise ValueError("invalid condensate in cold init")
-            condensate = sum(masses)
-            local = np.flatnonzero(np.any(condensate > 0, axis=1))
-            if not len(local):
-                continue
-            cells = lo + local
-            d = {n: read(n, cells) for n in
-                 ("rho", "theta", "qv", "zz", "rho_base", "theta_base")}
-            d.update(condensate=condensate[local],
-                     **{n: np.asarray(ds[n][:], dtype=np.float64) for n in ("fzm", "fzp", "rdzu")},
-                     rdzw0=float(ds["rdzw"][0]))
-            p, theta, surface = balance_columns(**d)
-            oldp = cold_pressure(d["rho"], d["theta"], d["qv"])
-            receipt["columns"] += len(cells)
-            receipt["max_delta_theta_K"] = max(receipt["max_delta_theta_K"], float(np.max(abs(theta - d["theta"]))))
-            receipt["max_delta_pressure_Pa"] = max(receipt["max_delta_pressure_Pa"], float(np.max(abs(p - oldp))))
-            values = {"theta": theta, "pressure": p, "surface_pressure": surface}
-            if "pressure_p" in ds.variables:
-                values["pressure_p"] = p - read("pressure_base", cells)
-            for name, value in values.items():
-                if name in ds.variables:
-                    ds[name][index(ds[name], cells)] = value
+            def read(name, cells):
+                if views is not None and name in views:
+                    return np.asarray(views[name][index(name, cells)], dtype=np.float64)
+                return np.asarray(ds[name][index(name, cells)], dtype=np.float64)
+
+            def solve(lo, stencil=None):
+                """One block: None when it holds no condensate, else (cells, values, |dtheta| max, |dp| max)."""
+                sl = slice(lo, lo + block_size)
+                masses = [read(n, sl) for n in species]
+                if any(not np.all(np.isfinite(a)) or np.any(a < 0) for a in masses):
+                    raise ValueError("invalid condensate in cold init")
+                condensate = sum(masses)
+                local = np.flatnonzero(np.any(condensate > 0, axis=1))
+                if not len(local):
+                    return None
+                cells = lo + local
+                d = {n: read(n, cells) for n in state}
+                if stencil is None:
+                    stencil = dict(**{n: np.asarray(ds[n][:], dtype=np.float64) for n in ("fzm", "fzp", "rdzu")},
+                                   rdzw0=float(ds["rdzw"][0]))
+                d.update(condensate=condensate[local], **stencil)
+                p, theta, surface = balance_columns(**d)
+                oldp = cold_pressure(d["rho"], d["theta"], d["qv"])
+                values = {"theta": theta, "pressure": p, "surface_pressure": surface}
+                if has_perturbation:
+                    values["pressure_p"] = p - read("pressure_base", cells)
+                return (cells, values, float(np.max(abs(theta - d["theta"]))), float(np.max(abs(p - oldp))))
+
+            def write(result):
+                if result is None:
+                    return
+                cells, values, delta_theta, delta_pressure = result
+                receipt["columns"] += len(cells)
+                receipt["max_delta_theta_K"] = max(receipt["max_delta_theta_K"], delta_theta)
+                receipt["max_delta_pressure_Pa"] = max(receipt["max_delta_pressure_Pa"], delta_pressure)
+                for name, value in values.items():
+                    if name in ds.variables:
+                        ds[name][index(name, cells)] = value
+
+            if views is None:
+                for lo in starts:
+                    write(solve(lo))
+        if views is not None:
+            # netCDF4 has closed the file: from here the threads read and write its stored words.
+            from concurrent.futures import ThreadPoolExecutor
+
+            def threaded(lo):
+                if weights is None:
+                    # Asked for only by a block that holds condensate, as the one-thread loop asks.
+                    sl = slice(lo, lo + block_size)
+                    masses = [read(n, sl) for n in species]
+                    if any(not np.all(np.isfinite(a)) or np.any(a < 0) for a in masses):
+                        raise ValueError("invalid condensate in cold init")
+                    if not np.any(sum(masses) > 0):
+                        return None
+                    raise weights_error
+                result = solve(lo, weights)
+                if result is None:
+                    return None
+                cells, values, delta_theta, delta_pressure = result
+                for name, value in values.items():
+                    if name in outs:
+                        outs[name][index(name, cells)] = value
+                return len(cells), delta_theta, delta_pressure
+
+            workers = max(1, min(int(workers), len(starts)))
+            with ThreadPoolExecutor(max_workers=workers, thread_name_prefix="hex-init-balance") as pool:
+                # map yields in block order and raises the first block's refusal, as the loop did.
+                for result in pool.map(threaded, starts):
+                    if result is not None:
+                        receipt["columns"] += result[0]
+                        receipt["max_delta_theta_K"] = max(receipt["max_delta_theta_K"], result[1])
+                        receipt["max_delta_pressure_Pa"] = max(receipt["max_delta_pressure_Pa"], result[2])
+    finally:
+        for held in (views, outs):
+            if held is not None:
+                held.clear()    # the mappings go with the last view; what they wrote is in the page cache
     receipt["seconds"] = time.monotonic() - started
     return receipt

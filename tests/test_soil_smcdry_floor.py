@@ -196,16 +196,24 @@ def test_negative_era5_values_floored_counted_and_healthy_cells_untouched(
 
     smcdry = _smcdry(params, 3)
     receipt = state.moisture_floor
+    # The vertical blend rounds each operation to float32 as real.exe does
+    # (909d479fad, F22), so the undershoot each layer reports is the blend of
+    # the all -1e-4 column in those words (within an ulp of -1e-4).
+    zsource = np.concatenate(([0.0], ERA5_LAYER_MIDPOINTS_M, [3.0]))
+    blended = _interp_nodes(np.full((6, 1), -1e-4), zsource,
+                            NOAH_LAYER_MIDPOINTS_M)[:, 0]
+    undershoot = [float(value) for value in blended]
+    assert all(abs(value + 1e-4) < 2e-11 for value in undershoot)
     assert receipt["total_floored_cells"] == 5  # 4 layers + 1 diluted L1
-    assert receipt["min_pre_floor"] == -1e-4  # pre-CLIP accuracy, not 0.0
+    assert receipt["min_pre_floor"] == min(undershoot)  # pre-CLIP accuracy, not 0.0
     touched = receipt["fields"]
     assert sorted(touched) == [
         "SMOIS_L1", "SMOIS_L2", "SMOIS_L3", "SMOIS_L4"]
     assert touched["SMOIS_L1"]["floored_cells"] == 2
-    assert touched["SMOIS_L1"]["min_pre_floor"] == -1e-4
-    for name in ("SMOIS_L2", "SMOIS_L3", "SMOIS_L4"):
+    assert touched["SMOIS_L1"]["min_pre_floor"] == undershoot[0]
+    for layer, name in enumerate(("SMOIS_L2", "SMOIS_L3", "SMOIS_L4"), 1):
         assert touched[name]["floored_cells"] == 1
-        assert touched[name]["min_pre_floor"] == -1e-4
+        assert touched[name]["min_pre_floor"] == undershoot[layer]
     np.testing.assert_array_equal(
         state.soil_moisture[:, 0, 0], np.full(4, smcdry))
     assert state.soil_moisture[0, 1, 1] == smcdry
@@ -244,13 +252,17 @@ def test_healthy_array_is_byte_identical_and_receiptless(params):
 
     # Byte-identity against the module's own unfloored pipeline: layer
     # values at ERA5 midpoints bracketed by the repeated shallow/deep
-    # layer, interpolated to Noah's midpoints, clipped to 0..1.
+    # layer, interpolated to Noah's midpoints, clipped to 0..1. The blend
+    # rounds to float32 as real.exe does (909d479fad, F22); the state holds
+    # those words in float64, which is exact.
     moistures = [fields[name] for name in _MOIST_NAMES]
     zsource = np.concatenate(([0.0], ERA5_LAYER_MIDPOINTS_M, [3.0]))
     nodes = np.stack([moistures[0], *moistures, moistures[-1]])
-    expected = np.clip(
-        _interp_nodes(nodes, zsource, NOAH_LAYER_MIDPOINTS_M), 0.0, 1.0)
+    blended = _interp_nodes(nodes, zsource, NOAH_LAYER_MIDPOINTS_M)
+    assert blended.dtype == np.float32
+    expected = np.clip(blended, 0.0, 1.0).astype(np.float64)
     expected[:, 2, 3] = 1.0  # open water fill
+    assert state.soil_moisture.dtype == np.float64
     assert state.soil_moisture.tobytes() == expected.tobytes()
     expected_sh2o = sh2o_init(
         expected, state.soil_temperature, soil_type, params)

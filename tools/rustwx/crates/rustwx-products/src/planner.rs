@@ -14,7 +14,7 @@
 //!   planner dedupe across products. Two requirements collapse to one
 //!   `CanonicalBundleId` when they resolve to the same
 //!   `(model, cycle, forecast_hour, source, bundle, native_product)`.
-//! - `BundleFetchKey` is the *physical fetch* identity: the unique GRIB
+//! - `BundleFetchKey` is the *physical fetch* identity — the unique GRIB
 //!   file fetched. Multiple `CanonicalBundleId`s can share a fetch key
 //!   when one file feeds both surface and pressure decodes (GFS/ECMWF/
 //!   RRFS-A all serve both lanes from the same file).

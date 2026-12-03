@@ -14,7 +14,7 @@
     {
       "id": "icechunk",
       "writer": "rw_icechunk",
-      "env": "GPUWM_RW_ICECHUNK",
+      "env": "WOOF_RW_ICECHUNK",
       "crate": "tools/rw_icechunk",
       "reads": "published native netCDF history",
       "store_default": "<run output dir>/icechunk/<domain>",

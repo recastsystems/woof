@@ -1,7 +1,7 @@
 //! Severe weather composite parameters.
 //!
 //! Implements the significant tornado parameter (STP), supercell composite
-//! parameter (SCP), and critical angle: standard indices used in operational
+//! parameter (SCP), and critical angle — standard indices used in operational
 //! severe convective weather forecasting.
 //!
 //! All inputs use SI units: CAPE in J/kg, heights in meters, helicity in
@@ -41,7 +41,7 @@ pub use wx_math::thermo::galvez_davison_index;
 ///
 /// Functions whose names overlap with point-based versions in the parent
 /// module (e.g. `supercell_composite_parameter`, `critical_angle`) have
-/// different signatures here: they take grid slices rather than scalar
+/// different signatures here — they take grid slices rather than scalar
 /// values.
 pub mod grid {
     use ecape_rs::{
@@ -2000,10 +2000,10 @@ pub mod grid {
 /// capped at 1.0 when LCL <= 1000 m, per Thompson et al. 2003).
 ///
 /// # Arguments
-/// * `mlcape`, Mixed-layer CAPE (J/kg)
-/// * `lcl_height_m`, Mixed-layer LCL height AGL (m)
-/// * `srh_0_1km`, 0-1 km storm-relative helicity (m^2/s^2)
-/// * `bulk_shear_0_6km_ms`, 0-6 km bulk wind shear magnitude (m/s)
+/// * `mlcape` — Mixed-layer CAPE (J/kg)
+/// * `lcl_height_m` — Mixed-layer LCL height AGL (m)
+/// * `srh_0_1km` — 0-1 km storm-relative helicity (m^2/s^2)
+/// * `bulk_shear_0_6km_ms` — 0-6 km bulk wind shear magnitude (m/s)
 ///
 /// # Returns
 /// Dimensionless STP value. Values above 1.0 are increasingly favorable for
@@ -2058,9 +2058,9 @@ pub fn significant_tornado_parameter(
 /// Each term is floored at 0.
 ///
 /// # Arguments
-/// * `mucape`, Most-unstable CAPE (J/kg)
-/// * `srh_eff`, Effective-layer storm-relative helicity (m^2/s^2)
-/// * `bulk_shear_eff_ms`, Effective bulk shear magnitude (m/s)
+/// * `mucape` — Most-unstable CAPE (J/kg)
+/// * `srh_eff` — Effective-layer storm-relative helicity (m^2/s^2)
+/// * `bulk_shear_eff_ms` — Effective bulk shear magnitude (m/s)
 ///
 /// # Returns
 /// Dimensionless SCP value. Values >= 1.0 favor supercells.
@@ -2092,9 +2092,9 @@ pub fn supercell_composite_parameter(mucape: f64, srh_eff: f64, bulk_shear_eff_m
 /// tilting.
 ///
 /// # Arguments
-/// * `storm_u`, `storm_v`, Storm motion components (m/s)
-/// * `u_sfc`, `v_sfc`, Surface wind components (m/s)
-/// * `u_500m`, `v_500m`, Wind at 500 m AGL (m/s)
+/// * `storm_u`, `storm_v` — Storm motion components (m/s)
+/// * `u_sfc`, `v_sfc` — Surface wind components (m/s)
+/// * `u_500m`, `v_500m` — Wind at 500 m AGL (m/s)
 ///
 /// # Returns
 /// The angle in degrees [0, 180] between the two vectors. Returns 0.0 if

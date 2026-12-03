@@ -1,0 +1,21 @@
+{
+  "source": "gpuwm/core/kernels/soil_points.cu",
+  "source_sha256": "e8aa59945a1a1e5c339799840fc3bb4fb18680767e4f3b94f8c76bfd3e37f7c9",
+  "scalar_type": "float",
+  "kernels": [
+    {
+      "name": "soil_points",
+      "tl_name": "soil_points_tl",
+      "ad_name": "soil_points_ad",
+      "args": [
+        {"name": "input", "type": "float", "role": "in", "array_id": 0},
+        {"name": "z", "type": "float", "role": "in", "array_id": 1},
+        {"name": "target", "type": "float", "role": "in", "array_id": 2},
+        {"name": "output", "type": "float", "role": "out"},
+        {"name": "ns", "type": "int", "role": "passive_scalar"},
+        {"name": "nt", "type": "int", "role": "passive_scalar"},
+        {"name": "columns", "type": "int", "role": "passive_scalar"}
+      ]
+    }
+  ]
+}

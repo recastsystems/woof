@@ -164,7 +164,7 @@ def test_the_land_state_machinery_the_lift_claims_really_exists():
     assert '"land_surface": land_receipt' in spawn_init
 
 
-def test_the_run_route_still_refuses_a_dormant_nest_with_no_parent():
+def test_the_run_route_still_refuses_a_dormant_nest_with_no_parent(tmp_path):
     """The other direction: the single-domain path walks no tree, so a
     dormant nest there has nothing to be born from and still refuses."""
     from types import SimpleNamespace
@@ -173,14 +173,17 @@ def test_the_run_route_still_refuses_a_dormant_nest_with_no_parent():
 
     from woof.core.streaming import OFF as _STREAMING_OFF
 
+    # root: the body asks the root's run whether DFI owns the start first.
+    domain = SimpleNamespace(grid_id=1, spawn=object(),
+                             run=SimpleNamespace(dfi_opt=0))
     exp = SimpleNamespace(
-        domains=(SimpleNamespace(grid_id=1, spawn=object()),),
+        domains=(domain,), root=domain,
         relocation=SimpleNamespace(enabled=False, follow=None, moves=()),
         tiles=_STREAMING_OFF)
     # The refusal lives in the body: run_experiment opens the step log off
     # exp.start_time first (01d3e4ec2f), which this stub does not carry.
     with pytest.raises(ValueError, match="single-domain path runs no tree"):
-        runtime._run_experiment(exp, None, "out-single-spawn")
+        runtime._run_experiment(exp, None, tmp_path / "out-single-spawn")
 
 
 def test_the_driver_exists_where_the_lift_claims_it_does():

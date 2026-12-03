@@ -1,3 +1,6 @@
+#ifndef AD_RAW_CONST_PTR
+#define AD_RAW_CONST_PTR(p) (p)
+#endif
 // Apache-2.0. WOOF vocabulary for the pinned CCPP TKE-EDMF column.
 #pragma once
 #ifdef GPUWM_SATMEDMF_HOST
@@ -22,6 +25,10 @@ __device__ __forceinline__ float sm_div(float a,float b){return __fdiv_rn(a,b);}
 #endif
 template<class T> __device__ __forceinline__ T sm_max(T a,T b){return (a>b || a!=a)?a:b;}
 template<class T> __device__ __forceinline__ T sm_min(T a,T b){return (a<b || a!=a)?a:b;}
+#ifdef GPUWM_AD_MODE
+template<class T,class U> __device__ __forceinline__ auto sm_max(const T& a,const U& b)->decltype(a+b){using R=decltype(a+b);R ra(a),rb(b);return (ra>rb || ra!=ra)?ra:rb;}
+template<class T,class U> __device__ __forceinline__ auto sm_min(const T& a,const U& b)->decltype(a+b){using R=decltype(a+b);R ra(a),rb(b);return (ra<rb || ra!=ra)?ra:rb;}
+#endif
 __device__ __forceinline__ double sm_abs(double a){return fabs(a);}
 __device__ __forceinline__ float sm_abs(float a){return fabsf(a);}
 #ifdef GPUWM_SATMEDMF_HOST
@@ -60,14 +67,33 @@ __device__ __forceinline__ double sm_fpvs(double t,const double* table){
  int jx=(int)sm_min(xj,7500.);
  return sm_add(table[jx-1],sm_mul(sm_sub(xj,(double)jx),sm_sub(table[jx],table[jx-1])));
 }
+#ifdef GPUWM_AD_MODE
+using sm_tbl_ptr_t = const ad_scalar_t*;
+#else
+using sm_tbl_ptr_t = const double*;
+#endif
+#ifndef GPUWM_SATMEDMF_HOST
+#ifndef SM_TILE
+#define SM_TILE 32
+#endif
+template<class T> __device__ __forceinline__ T& sm_at(T* p, int j){
+ return *(T*)((double*)p + (long long)j * SM_TILE);
+}
+#else
+#define SM_TILE 1
+template<class T> inline T& sm_at(T* p, int j){ return p[j]; }
+#endif
 struct SMWorkspace {
- double* base; const double* table; int offset=0,capacity,highwater=0;
- __device__ SMWorkspace(double* p,const double* t,int n):base(p),table(t),capacity(n){}
+ double* base; sm_tbl_ptr_t table; int offset=0,capacity,highwater=0;
+ __device__ SMWorkspace(double* p,sm_tbl_ptr_t t,int n):base(p),table(t),capacity(n){}
  template<class T> __device__ T* alloc(int n){
 #ifdef GPUWM_SATMEDMF_HOST
   if(offset+n>capacity)throw std::runtime_error("SATMEDMF workspace exhausted");
+  T* p=(T*)(base+offset);
+#else
+  T* p=(T*)(base+(long long)offset*SM_TILE);
 #endif
-  T* p=(T*)(base+offset);offset+=n;
+  offset+=n;
   if(offset>highwater)highwater=offset;
   return p;
  }
@@ -83,7 +109,9 @@ template<class T> struct SMView {
  __device__ __forceinline__ T& operator()(int i,int j=1,int k=1){
 #ifdef GPUWM_SATMEDMF_HOST
   if(i<l1||i>=l1+n1||j<l2||j>=l2+n2||k<l3||k>=l3+n3)throw std::runtime_error("SATMEDMF column index outside declared bounds");
-#endif
   return p[(i-l1)+n1*((j-l2)+n2*(k-l3))];
+#else
+  return *(T*)((double*)p + (long long)((i-l1)+n1*((j-l2)+n2*(k-l3))) * SM_TILE);
+#endif
  }
 };

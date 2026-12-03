@@ -1,0 +1,68 @@
+{
+  "source": "gpuwm/core/kernels/openbc.cu",
+  "source_sha256": "5bf7babe4a953b1a12f8ddca403f04d86fa0aed0f7684992b5eabb5d82cbca57",
+  "scalar_type": "real",
+  "kernels": [
+    {
+      "name": "open_u_radiative",
+      "tl_name": "open_u_radiative_tl",
+      "ad_name": "open_u_radiative_ad",
+      "args": [
+        {"name": "ru_t", "type": "real", "role": "inout", "array_id": 0},
+        {"name": "u", "type": "real", "role": "in", "array_id": 1},
+        {"name": "mup", "type": "real", "role": "in", "array_id": 2},
+        {"name": "mub2d", "type": "real", "role": "in", "array_id": 3},
+        {"name": "c1h", "type": "real", "role": "in", "array_id": 4},
+        {"name": "c2h", "type": "real", "role": "in", "array_id": 5},
+        {"name": "msfu", "type": "real", "role": "in", "array_id": 6},
+        {"name": "rdx", "type": "real", "role": "passive_scalar"},
+        {"name": "cb", "type": "real", "role": "passive_scalar"},
+        {"name": "nz", "type": "int", "role": "passive_scalar"},
+        {"name": "ny", "type": "int", "role": "passive_scalar"},
+        {"name": "nx", "type": "int", "role": "passive_scalar"},
+        {"name": "has_msf", "type": "int", "role": "passive_scalar"}
+      ]
+    },
+    {
+      "name": "open_v_radiative",
+      "tl_name": "open_v_radiative_tl",
+      "ad_name": "open_v_radiative_ad",
+      "args": [
+        {"name": "rv_t", "type": "real", "role": "inout", "array_id": 0},
+        {"name": "v", "type": "real", "role": "in", "array_id": 1},
+        {"name": "mup", "type": "real", "role": "in", "array_id": 2},
+        {"name": "mub2d", "type": "real", "role": "in", "array_id": 3},
+        {"name": "c1h", "type": "real", "role": "in", "array_id": 4},
+        {"name": "c2h", "type": "real", "role": "in", "array_id": 5},
+        {"name": "msfv", "type": "real", "role": "in", "array_id": 6},
+        {"name": "rdy", "type": "real", "role": "passive_scalar"},
+        {"name": "cb", "type": "real", "role": "passive_scalar"},
+        {"name": "nz", "type": "int", "role": "passive_scalar"},
+        {"name": "ny", "type": "int", "role": "passive_scalar"},
+        {"name": "nx", "type": "int", "role": "passive_scalar"},
+        {"name": "has_msf", "type": "int", "role": "passive_scalar"}
+      ]
+    },
+    {
+      "name": "w_damp",
+      "tl_name": "w_damp_tl",
+      "ad_name": "w_damp_ad",
+      "args": [
+        {"name": "rw_t", "type": "real", "role": "inout", "array_id": 0},
+        {"name": "ww", "type": "real", "role": "in", "array_id": 1},
+        {"name": "w", "type": "real", "role": "in", "array_id": 2},
+        {"name": "mup", "type": "real", "role": "in", "array_id": 3},
+        {"name": "mub2d", "type": "real", "role": "in", "array_id": 4},
+        {"name": "c1f", "type": "real", "role": "in", "array_id": 5},
+        {"name": "c2f", "type": "real", "role": "in", "array_id": 6},
+        {"name": "rdnw", "type": "real", "role": "in", "array_id": 7},
+        {"name": "dt", "type": "real", "role": "passive_scalar"},
+        {"name": "w_damp_on", "type": "real", "role": "passive_scalar"},
+        {"name": "w_crit_cfl", "type": "real", "role": "passive_scalar"},
+        {"name": "nz", "type": "int", "role": "passive_scalar"},
+        {"name": "ny", "type": "int", "role": "passive_scalar"},
+        {"name": "nx", "type": "int", "role": "passive_scalar"}
+      ]
+    }
+  ]
+}

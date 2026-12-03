@@ -159,3 +159,32 @@ def test_difference_inventory_and_literal_label_abi_agree_with_native():
     assert '"--diff-inputs-json" =>' in source
     assert '"--diff-label-a" | "--diff-label-b" =>' in source
     assert "diff_against.extend(input_list::read" in source
+
+
+def test_zoom_bounds_reach_the_engine_and_absent_bounds_add_nothing(
+        tmp_path, monkeypatch):
+    """``woof render --bounds`` draws a zoomed map laid out by the engine.
+
+    Breakage it prevents: the zoom existed only in the engine
+    (``rw_wrfbatch --bounds``), so a lake close-up was cut out of a whole-domain
+    PNG afterwards, and that cut lost the title's right end and shrank the
+    colour bar to a strip with unreadable labels (Mille Lacs, 25 Nov 2026).
+    """
+    calls = []
+    monkeypatch.setattr(rustwx.subprocess, "run",
+                        lambda command, **_: calls.append(command) or _response(command))
+    monkeypatch.setattr(rustwx, "renderer_env", lambda: {})
+    common = dict(store_root=tmp_path / "store", out_dir=tmp_path / "pictures",
+                  products="2m_temperature")
+    rustwx.run_renderer_difference(
+        Path("rw_wrfbatch"), Path("a.nc"), Path("b.nc"), labels=("A", "B"),
+        bounds="-94.6,-92.8,45.45,46.55", **common)
+    rustwx.run_renderer(Path("rw_wrfbatch"), Path("a.nc"), frames="0",
+                        bounds="-94.6,-92.8,45.45,46.55", **common)
+    for command in calls:
+        assert command[command.index("--bounds") + 1] == "-94.6,-92.8,45.45,46.55"
+    calls.clear()
+    rustwx.run_renderer_difference(
+        Path("rw_wrfbatch"), Path("a.nc"), Path("b.nc"), labels=("A", "B"), **common)
+    rustwx.run_renderer(Path("rw_wrfbatch"), Path("a.nc"), frames="0", **common)
+    assert all("--bounds" not in command for command in calls)

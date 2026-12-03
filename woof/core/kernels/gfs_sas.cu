@@ -49,27 +49,47 @@
 
 // Strict mode preserves the native scalar operation order and libm words.
 // Fast mode permits CUDA contraction and uses CUDA's binary64 exp/pow.
+// SAS_FAST_F32=1 (RunConfig gfs_sas_precision = "single", experimental and
+// opt-in, the integer tier gpuwm.core.sas.module asks for) narrows kind_phys
+// to binary32 with CUDA's fast intrinsics; strict numerics never takes it.
 #ifndef SAS_STRICT
 #define SAS_STRICT 0
 #endif
-// ---- kind_phys binary64 ----------------------------------------------------
+#ifndef SAS_FAST_F32
+#define SAS_FAST_F32 0
+#endif
+#if SAS_STRICT
+#undef SAS_FAST_F32
+#define SAS_FAST_F32 0
+#endif
+#if SAS_FAST_F32
+typedef float sas_real;
+#else
+typedef double sas_real;
+#endif
+// ---- kind_phys scalar ------------------------------------------------------
 struct SD {
-    double v;
+    sas_real v;
     __device__ __forceinline__ SD() {}
-    __device__ __forceinline__ SD(double x) : v(x) {}
+    __device__ __forceinline__ SD(sas_real x) : v(x) {}
+#if SAS_FAST_F32
+    __device__ __forceinline__ SD(double x) : v((float)x) {}
+#endif
 };
 #if SAS_STRICT
 __device__ __forceinline__ SD operator+(SD a, SD b) { return SD(__dadd_rn(a.v, b.v)); }
 __device__ __forceinline__ SD operator-(SD a, SD b) { return SD(__dsub_rn(a.v, b.v)); }
 __device__ __forceinline__ SD operator*(SD a, SD b) { return SD(__dmul_rn(a.v, b.v)); }
 __device__ __forceinline__ SD operator/(SD a, SD b) { return SD(__ddiv_rn(a.v, b.v)); }
+#elif SAS_FAST_F32
+__device__ __forceinline__ SD operator+(SD a, SD b) { return SD(a.v + b.v); }
+__device__ __forceinline__ SD operator-(SD a, SD b) { return SD(a.v - b.v); }
+__device__ __forceinline__ SD operator*(SD a, SD b) { return SD(a.v * b.v); }
+__device__ __forceinline__ SD operator/(SD a, SD b) { return SD(a.v / b.v); }
 #else
 __device__ __forceinline__ SD operator+(SD a, SD b) { return SD(a.v + b.v); }
 __device__ __forceinline__ SD operator-(SD a, SD b) { return SD(a.v - b.v); }
 __device__ __forceinline__ SD operator*(SD a, SD b) { return SD(a.v * b.v); }
-// Fast mode shares binary64 reciprocals across common denominators in
-// the heat, moisture and momentum updates. No kind_phys value is narrowed.
-// Keep IEEE division for denominators whose reciprocal overflows.
 __device__ __forceinline__ SD operator/(SD a, SD b) {
     const double inverse = 1.0 / b.v;
     return SD(isfinite(inverse) ? a.v * inverse : a.v / b.v);
@@ -83,24 +103,35 @@ __device__ __forceinline__ bool operator>=(SD a, SD b) { return a.v >= b.v; }
 __device__ __forceinline__ bool operator==(SD a, SD b) { return a.v == b.v; }
 __device__ __forceinline__ SD smax(SD a, SD b) { return (a.v > b.v || a.v != a.v) ? a : b; }
 __device__ __forceinline__ SD smin(SD a, SD b) { return (a.v < b.v || a.v != a.v) ? a : b; }
+#if SAS_FAST_F32
+__device__ __forceinline__ SD sabs(SD a) { return SD(fabsf(a.v)); }
+__device__ __forceinline__ SD ssqrt(SD a) { return SD(sqrtf(a.v)); }
+__device__ __forceinline__ SD sexp(SD a) { return SD(__expf(a.v)); }
+__device__ __noinline__ float sas_pow_slow(float x, float y) { return powf(x, y); }
+__device__ __forceinline__ SD spow(SD a, SD b) { return SD(a.v > 0.0f ? exp2f(b.v * __log2f(a.v)) : sas_pow_slow(a.v, b.v)); }
+#elif SAS_STRICT
 __device__ __forceinline__ SD sabs(SD a) { return SD(fabs(a.v)); }
-#if SAS_STRICT
 __device__ __forceinline__ SD ssqrt(SD a) { return SD(__dsqrt_rn(a.v)); }
 __device__ __forceinline__ SD sexp(SD a) { return SD(glibc_exp(a.v)); }
 __device__ __forceinline__ SD spow(SD a, SD b) { return SD(glibc_pow(a.v, b.v)); }
 #else
+__device__ __forceinline__ SD sabs(SD a) { return SD(fabs(a.v)); }
 __device__ __forceinline__ SD ssqrt(SD a) { return SD(sqrt(a.v)); }
 __device__ __forceinline__ SD sexp(SD a) { return SD(exp(a.v)); }
 __device__ __forceinline__ SD spow(SD a, SD b) { return SD(pow(a.v, b.v)); }
 #endif
 __device__ __forceinline__ SD sq(SD a) { return a * a; }              // x**2
 __device__ __forceinline__ SD cube(SD a) { return (a * a) * a; }      // x**3
-__device__ __forceinline__ SD wid(float x) { return SD((double)x); }  // REAL -> kind_phys
+__device__ __forceinline__ SD wid(float x) { return SD((sas_real)x); }  // REAL -> kind_phys
+#if SAS_FAST_F32
+__device__ __forceinline__ float nar(SD x) { return x.v; }
+#else
 __device__ __forceinline__ float nar(SD x) { return __double2float_rn(x.v); }
+#endif
 __device__ __forceinline__ int imin(int a, int b) { return a < b ? a : b; }
 __device__ __forceinline__ int imax(int a, int b) { return a > b ? a : b; }
 // A default-REAL literal in a kind_phys expression.
-#define SL(x) SD((double)(x##f))
+#define SL(x) SD((sas_real)(x##f))
 
 // ---- module_gfs_physcons: single-precision literals widened -----------------
 // (each real(kind_phys) parameter is assigned a default-REAL literal, so its
@@ -364,24 +395,24 @@ extern "C" __global__ void sas_tables(double* tb, double the_ymin, double the_ym
 }
 
 // ---- table lookups -----------------------------------------------------------
-__device__ __forceinline__ SD fpvs(const double* tb, SD t) {          // :718
+__device__ __forceinline__ SD fpvs(const sas_real* tb, SD t) {          // :718
     const SD c1 = SD(tb[TB_PVS]), c2 = SD(tb[TB_PVS + 1]);
-    const double* t1 = tb + TB_PVS + 2 - 1;                            // 1-based
+    const sas_real* t1 = tb + TB_PVS + 2 - 1;                            // 1-based
     const SD xj = smin(smax(c1 + c2 * t, SD(1.0)), SD((double)NXPVS));
     const int jx = (int)smin(xj, SD((double)NXPVS - 1.0)).v;
     return SD(t1[jx]) + (xj - SD((double)jx)) * (SD(t1[jx + 1]) - SD(t1[jx]));
 }
-__device__ __forceinline__ SD ftdp(const double* tb, SD pv) {         // :1443
+__device__ __forceinline__ SD ftdp(const sas_real* tb, SD pv) {         // :1443
     const SD c1 = SD(tb[TB_TDP]), c2 = SD(tb[TB_TDP + 1]);
-    const double* t1 = tb + TB_TDP + 2 - 1;
+    const sas_real* t1 = tb + TB_TDP + 2 - 1;
     const SD xj = smin(smax(c1 + c2 * pv, SD(1.0)), SD((double)NXTDP));
     const int jx = (int)smin(xj, SD((double)NXTDP - 1.0)).v;
     return SD(t1[jx]) + (xj - SD((double)jx)) * (SD(t1[jx + 1]) - SD(t1[jx]));
 }
-__device__ __forceinline__ SD fthe(const double* tb, SD t, SD pk) {   // :1734
+__device__ __forceinline__ SD fthe(const sas_real* tb, SD t, SD pk) {   // :1734
     const SD c1x = SD(tb[TB_THE]), c2x = SD(tb[TB_THE + 1]);
     const SD c1y = SD(tb[TB_THE + 2]), c2y = SD(tb[TB_THE + 3]);
-    const double* a = tb + TB_THE + 4;
+    const sas_real* a = tb + TB_THE + 4;
     const SD xj = smin(c1x + c2x * t, SD((double)NXTHE));
     const SD yj = smin(c1y + c2y * pk, SD((double)NYTHE));
     if (xj >= SD(1.0) && yj >= SD(1.0)) {
@@ -395,11 +426,11 @@ __device__ __forceinline__ SD fthe(const double* tb, SD t, SD pk) {   // :1734
     }
     return SD(0.0);
 }
-__device__ __forceinline__ void stma(const double* tb, SD the, SD pk, SD& tma, SD& qma) {  // :1978
+__device__ __forceinline__ void stma(const sas_real* tb, SD the, SD pk, SD& tma, SD& qma) {  // :1978
     const SD c1x = SD(tb[TB_MA]), c2x = SD(tb[TB_MA + 1]);
     const SD c1y = SD(tb[TB_MA + 2]), c2y = SD(tb[TB_MA + 3]);
-    const double* tt = tb + TB_MA + 4;
-    const double* tq = tt + NXMA * NYMA;
+    const sas_real* tt = tb + TB_MA + 4;
+    const sas_real* tq = tt + NXMA * NYMA;
     const SD xj = smin(smax(c1x + c2x * the, SD(1.0)), SD((double)NXMA));
     const SD yj = smin(smax(c1y + c2y * pk, SD(1.0)), SD((double)NYMA));
     const int jx = (int)smin(xj, SD((double)NXMA - 1.0)).v;
@@ -416,10 +447,10 @@ __device__ __forceinline__ void stma(const double* tb, SD the, SD pk, SD& tma, S
 #undef TT
 #undef TQ
 }
-__device__ __forceinline__ SD ftlcl(const double* tb, SD t, SD tdpd) {  // :2707
+__device__ __forceinline__ SD ftlcl(const sas_real* tb, SD t, SD tdpd) {  // :2707
     const SD c1x = SD(tb[TB_TLCL]), c2x = SD(tb[TB_TLCL + 1]);
     const SD c1y = SD(tb[TB_TLCL + 2]), c2y = SD(tb[TB_TLCL + 3]);
-    const double* a = tb + TB_TLCL + 4;
+    const sas_real* a = tb + TB_TLCL + 4;
     const SD xj = smin(smax(c1x + c2x * t, SD(1.0)), SD((double)NXTLCL));
     const SD yj = smin(smax(c1y + c2y * tdpd, SD(1.0)), SD((double)NYTLCL));
     const int jx = (int)smin(xj, SD((double)NXTLCL - 1.0)).v;
@@ -433,14 +464,14 @@ __device__ __forceinline__ SD ftlcl(const double* tb, SD t, SD tdpd) {  // :2707
 
 // ---- column views ------------------------------------------------------------
 struct V {                      // binary64 column array, 1-based
-    double* p;
+    sas_real* p;
     int s;
     __device__ __forceinline__ SD& operator()(int k) const {
         return *reinterpret_cast<SD*>(p + (long long)(k - 1) * s);
     }
 };
 struct Ws {                     // this column's workspace
-    double* base;               // ws + col
+    sas_real* base;               // ws + col
     int kw;                     // slot length (levels)
     int stride;                 // columns sharing the workspace
     __device__ __forceinline__ V slot(int s) const {
@@ -457,6 +488,9 @@ enum {
     S_DEL, S_PRSL, S_PHIL, S_DOT, S_Q1, S_T1, S_U1, S_V1, S_QL1, S_QL2,
     S_PRSLK, S_PRSI, S_DZI, S_DZL,
     S_Q2, S_T2, S_AL, S_AD, S_AU,
+    // Output only: the updraft's convective cloud water and cover for the
+    // radiation (sas_convective_cloud below).  Nothing in the scheme reads them.
+    S_CNVW, S_CNVC,
     S_COUNT
 };
 
@@ -464,7 +498,7 @@ enum {
 struct DeepOut { SD cldwrk, rn; int kbot, ktop, kcnv; };
 
 template<bool PREPARED = false>
-__device__ DeepOut sascnvn(const double* tb, const Ws& w, int km, SD delt,
+__device__ DeepOut sascnvn(const sas_real* tb, const Ws& w, int km, SD delt,
                            V del, V prsl, SD ps, V phil, V ql1, V ql2,
                            V q1, V t1, V u1, V v1, SD rcs, SD slimsk, V dot,
                            SD pgcon, SD sas_mass_flux)
@@ -501,6 +535,8 @@ __device__ DeepOut sascnvn(const double* tb, const Ws& w, int km, SD delt,
 #define PCRIT(k) wid(pcrit_f[(k) - 1])
 
     const int km1 = km - 1;
+    V cnvw = w.slot(S_CNVW), cnvc = w.slot(S_CNVC);
+    for (int k = 1; k <= km; ++k) { cnvw(k) = SD(0.0); cnvc(k) = SD(0.0); }
     DeepOut out;
     out.kcnv = 0;
     bool cnvflg = true;
@@ -731,6 +767,10 @@ __device__ DeepOut sascnvn(const double* tb, const Ws& w, int km, SD delt,
             qcko(k) = qlk + qrch;
             pwo(k) = etah * c0 * dz * qlk;
             pwavo = pwavo + pwo(k);
+            // The suspended updraft condensate per unit cloud-base mass flux
+            // (NOAA SAMF's cnvwt = etah * qlk * g / dp, Han and Pan 2011 cloud
+            // model); output only, scaled by xmb * dt2 at the end.
+            cnvw(k) = etah * qlk * g / (SD(1000.0) * del(k));
         }
     }
     // cloud work function
@@ -1211,6 +1251,20 @@ __device__ DeepOut sascnvn(const double* tb, const Ws& w, int km, SD delt,
                 ql1(k) = ql1(k) + tem;
             }
         }
+        // Convective cloud water and cover for the radiation, as NOAA's SAMF
+        // diagnoses them where it rained, on kbcon <= k < ktcon:
+        //   cnvw = cnvwt * xmb * dt2;  cnvc = 0.04 ln(1 + 675 eta xmb) in [0, 0.6]
+        // (ccpp-physics samfdeepcnv.f, Apache-2.0; no scale-aware factor here:
+        // this SAS is not scale-aware).  Output only.
+        for (int k = 1; k <= km; ++k) {
+            if (k >= kbcon && k < ktcon) {
+                cnvw(k) = cnvw(k) * xmb * dt2;
+                const SD c = SD(0.04) * SD(log((SD(1.0) + SD(675.0) * eta(k) * xmb).v));
+                cnvc(k) = smax(SD(0.0), smin(c, SD(0.6)));
+            } else {
+                cnvw(k) = SD(0.0);
+            }
+        }
     } else {
         for (int k = 1; k <= imin(km, kmax); ++k) { t1(k) = to(k); q1(k) = qo(k); u1(k) = uo(k); v1(k) = vo(k); }
     }
@@ -1219,7 +1273,7 @@ __device__ DeepOut sascnvn(const double* tb, const Ws& w, int km, SD delt,
 }
 
 // ---- MSTADBT3 (:2517), one column, levels 1..km ------------------------------
-__device__ void mstadbt3(const double* tb, int km, int k1, int k2, V prsl, V prslk,
+__device__ void mstadbt3(const sas_real* tb, int km, int k1, int k2, V prsl, V prslk,
                          V tenv, V qenv, int& klcl, int& kbot, int& ktop, V tcld, V qcld)
 {
     const SD eps = c_eps(), epsm1 = c_epsm1(), fv = c_fvirt();
@@ -1262,7 +1316,7 @@ __device__ void mstadbt3(const double* tb, int km, int k1, int k2, V prsl, V prs
 // set over [min KBOT, max KTOP]; the rows outside a column's own range are
 // identity rows (CK = 0 makes AL = AU = -0, AD = 1), which leave its words
 // unchanged -- the oracle's row check holds that on every case.
-__device__ void old_arw_shalcv(const double* tb, const Ws& w, int km, SD dt,
+__device__ void old_arw_shalcv(const sas_real* tb, const Ws& w, int km, SD dt,
                                V del, V prsi, V prsl, V prslk, int kuo,
                                V q, V t, SD dpshc)
 {
@@ -1362,20 +1416,20 @@ __device__ void old_arw_shalcv(const double* tb, const Ws& w, int km, SD dt,
 }
 
 // ---- entry points --------------------------------------------------------------
-__device__ __forceinline__ Ws ws_for(double* ws, int kw, int ncolw, int col) {
+__device__ __forceinline__ Ws ws_for(sas_real* ws, int kw, int ncolw, int col) {
     return Ws{ws + col, kw, ncolw};
 }
-__device__ __forceinline__ V gview(double* a, int ncol, int col) { return V{a + col, ncol}; }
+__device__ __forceinline__ V gview(sas_real* a, int ncol, int col) { return V{a + col, ncol}; }
 
 // Stage 1: SASCNVN on the kind_phys inputs CU_SAS forms (oracle stage1.bin).
 // Level arrays are (nzmax, ncol) level-major; km per column in kmcol.
 extern "C" __global__ void sas_stage_deep(
-    const double* tb, double* ws, int kw, int ncol, const int* kmcol,
-    const double* delt, const double* pgcon, const double* massf,
-    const double* ps, const double* slimsk,
-    double* del, double* prsl, double* phil, double* ql1, double* ql2,
-    double* q1, double* t1, double* u1, double* v1, double* dot,
-    double* cldwrk, double* rn, int* kbot, int* ktop, int* kcnv)
+    const sas_real* tb, sas_real* ws, int kw, int ncol, const int* kmcol,
+    const sas_real* delt, const sas_real* pgcon, const sas_real* massf,
+    const sas_real* ps, const sas_real* slimsk,
+    sas_real* del, sas_real* prsl, sas_real* phil, sas_real* ql1, sas_real* ql2,
+    sas_real* q1, sas_real* t1, sas_real* u1, sas_real* v1, sas_real* dot,
+    sas_real* cldwrk, sas_real* rn, int* kbot, int* ktop, int* kcnv)
 {
     const int col = blockIdx.x * blockDim.x + threadIdx.x;
     if (col >= ncol) return;
@@ -1392,9 +1446,9 @@ extern "C" __global__ void sas_stage_deep(
 
 // Stage 2: OLD_ARW_SHALCV on the post-SASCNVN state (oracle stage2.bin).
 extern "C" __global__ void sas_stage_shal(
-    const double* tb, double* ws, int kw, int ncol, const int* kmcol,
-    const int* kcnv, const double* delt, const double* dpshc,
-    double* del, double* prsi, double* prsl, double* prslk, double* q, double* t)
+    const sas_real* tb, sas_real* ws, int kw, int ncol, const int* kmcol,
+    const int* kcnv, const sas_real* delt, const sas_real* dpshc,
+    sas_real* del, sas_real* prsi, sas_real* prsl, sas_real* prslk, sas_real* q, sas_real* t)
 {
     const int col = blockIdx.x * blockDim.x + threadIdx.x;
     if (col >= ncol) return;
@@ -1412,7 +1466,7 @@ extern "C" __global__ void sas_stage_shal(
 //   kmcol == nullptr means every column has nz.
 //   shalconv: CU_SAS's shalconv_use (1 in an ARW build, :233-245).
 //   has_qc / has_qi: P_QC / P_QI >= P_FIRST_SCALAR (:482, :490).
-#define SAS_COLUMN_ARGS const double* tb, double* ws, int kw, int ncol, int col0, long long stride, \
+#define SAS_COLUMN_ARGS const sas_real* tb, sas_real* ws, int kw, int ncol, int col0, long long stride, \
     int nz, const int* kmcol, \
     const float* t3d, const float* qv3d, const float* qc3d, const float* qi3d, \
     const float* u3d, const float* v3d, const float* w3d, const float* pcps, \
@@ -1635,6 +1689,29 @@ extern "C" __global__ void sas_finish(SAS_COLUMN_ARGS)
     if (has_qi)
             LV(rqicuten, k) = nar((ql1(k) / (SD(1.0) - ql1(k)) - wid(LV(qi3d, k))) * rdelt);
 #undef LV
+}
+
+// The convective cloud water and cover sascnvn left in the workspace for this
+// launch's columns, level-major (nz rows), float.  A column that did not
+// convect (or stopped early) carries cover 0 at every level; its water slot may
+// still hold the per-unit-flux profile, so water is written only where the
+// cover is set.  Output only: run after sas_column, before the workspace is reused.
+extern "C" __global__ void sas_convective_cloud(
+    sas_real* ws, int kw, int ncol, int col0, long long stride, int nz,
+    const int* kmcol, float* cnvw_out, float* cnvc_out)
+{
+    const int col = blockIdx.x * blockDim.x + threadIdx.x;
+    if (col >= ncol) return;
+    const long long g = (long long)col0 + col;
+    const int km = kmcol ? kmcol[g] : nz;
+    const Ws w = ws_for(ws, kw, ncol, col);
+    V cnvw = w.slot(S_CNVW), cnvc = w.slot(S_CNVC);
+    for (int k = 1; k <= nz; ++k) {
+        const long long o = (long long)(k - 1) * stride + g;
+        const bool set = k <= km && cnvc(k) > SD(0.0);
+        cnvc_out[o] = set ? nar(cnvc(k)) : 0.0f;
+        cnvw_out[o] = set ? nar(cnvw(k)) : 0.0f;
+    }
 }
 
 #undef SAS_COLUMN_ARGS

@@ -20,7 +20,7 @@ from woof.hex.partition_executor_v841 import (
 )
 from woof.hex.partition_samehost_tables_v841 import build_all
 
-__all__ = ["collect_owned", "reconstruct_boundary", "assemble_owned_arrays"]
+__all__ = ["collect_owned", "collect_owned_deferred", "reconstruct_boundary", "assemble_owned_arrays", "assemble_owned_field"]
 
 _PLURAL = {"cell": "cells", "edge": "edges", "vertex": "vertices"}
 _PADDED_CARRIERS = frozenset(
@@ -31,6 +31,20 @@ _EXPECTED_METADATA = (
     "identity/constructor_identity_sha256",
     "identity/n_columns",
 )
+#: Backend scalars that count the columns of a rank's own physics state: the gfs_v17 host's checkpoint state
+#: (``woof.core.gfs_v17_host`` and ``gfs_v17_pool_f32`` export_state: its ``ncol`` and the pool's CCPP horizontal
+#: extents). Each rank holds its local columns, so each rank's value differs by construction; the arrays they count
+#: are assembled into the owned union, and the count is assembled with them: the union's column count, which is the
+#: value one card records. THE BREAKAGE THIS PREVENTS (gfs_v17 on two cards at 30 km, 1 Dec 2026): every multi-rank
+#: gfs_v17 forecast stopped at its end-of-run boundary on "rank 1: backend scalar metadata differs at
+#: 'seam/scalars/gfs_v17_host/ncol'" after writing every history file.
+_RANK_COLUMN_COUNTS = tuple(f"seam/scalars/gfs_v17_host/{leaf}" for leaf in (
+    "ncol",
+    "scalars/horizontal_dimension",
+    "scalars/horizontal_loop_extent",
+    "scalars/number_of_points_in_x_direction_for_this_MPI_rank",
+    "scalars/number_of_x_points_for_current_cubed_sphere_tile",
+))
 _ATMO_FIELDS = (
     ("rho", "state", "cell"),
     ("rho_theta", "state", "cell"),
@@ -91,37 +105,69 @@ def collect_owned(layouts: Sequence[Any], rank: int, stack: Mapping[str, Any]) -
     include that tail. It must be retained in the global hash and must agree
     on every rank. Only the three unconsumed staggered-u carriers are artifacts.
     """
+    header, hosts, derive = _collect(layouts, rank, stack, _to_numpy)
+    blobs = [_derive_block(hosts[entry["path"]], *derive[entry["path"]]).tobytes(order="C")
+             for entry in header["entries"]]
+    return {"entries": header["entries"], "blobs": blobs, "backend_scalars": header["backend_scalars"],
+            "time_seconds": header["time_seconds"]}
+
+
+def collect_owned_deferred(layouts: Sequence[Any], rank: int, stack: Mapping[str, Any], download) -> tuple[dict, dict]:
+    """:func:`collect_owned` with every array's host copy queued by ``download`` (a pinned or shared target) and
+    nothing cut or copied yet: ``(header, hosts)``, where ``header["derive"][path]`` says how the rank's owned
+    block is cut from ``hosts[path]`` (:func:`_derive_block`).  The words and entries are collect_owned's.
+
+    THE COST THIS REMOVES (16 ranks, 15 km L127, 2026-11-26): collect_owned downloaded every array through pageable
+    memory one after another, copied each owned block twice more (``owned_block`` and ``tobytes``) and the rank's
+    reply carried the bytes in band; 418.69 s of the forecast thread went to two boundaries.
+    """
+    header, hosts, derive = _collect(layouts, rank, stack, download)
+    header["derive"] = derive
+    return header, hosts
+
+
+def _derive_block(host: np.ndarray, kind: str, axis, owned, tail: int, *, contiguous: bool = True) -> np.ndarray:
+    """The rank's boundary block of one local array: the owned entities, then the native or artifact tail."""
+    if kind == "none":
+        return host
+    slices = [slice(None)] * host.ndim
+    slices[axis] = slice(0, int(owned))
+    block = host[tuple(slices)]
+    if tail:
+        slices[axis] = slice(-int(tail), None)
+        return np.ascontiguousarray(np.concatenate((block, host[tuple(slices)]), axis=axis))
+    return np.ascontiguousarray(block) if contiguous else block
+
+
+def _collect(layouts, rank, stack, host_of):
     layout = layouts[rank]
     atmosphere = stack["driver"].atmosphere
     regional = int(atmosphere.state.rho.shape[-1]) == int(layout.n_local_cells) + 1
-    entries, blobs = [], []
+    entries, hosts, derive = [], {}, {}
 
-    def add(path, array, kind, axis, *, padded=False, native_padding=False):
-        host = _to_numpy(array)
+    def add(path, host, kind, axis, *, padded=False, native_padding=False):
         tail = (2 if regional else 1) if padded else int(native_padding)
         if kind == "none":
-            block = host
+            shape, owned = list(host.shape), None
         else:
             _, owned, local, _ = _entity_info(layout, kind)
             expected = local + tail
             if host.shape[axis] != expected:
                 raise ExecutorError(f"{path}: local entity extent {host.shape[axis]} != {expected}")
-            block = owned_block(host, axis, owned)
-            if tail:
-                slices = [slice(None)] * host.ndim
-                slices[axis] = slice(-tail, None)
-                block = np.ascontiguousarray(np.concatenate((block, host[tuple(slices)]), axis=axis))
+            shape = list(host.shape)
+            shape[axis] = owned + tail
         entries.append({
-            "path": path, "dtype": block.dtype.str, "shape": list(block.shape),
+            "path": path, "dtype": host.dtype.str, "shape": shape,
             "kind": kind, "axis": axis, "padded": bool(padded),
             "native_padding": bool(native_padding),
         })
-        blobs.append(block.tobytes(order="C"))
+        hosts[path] = host
+        derive[path] = (kind, axis, owned, tail)
 
     for name, owner, kind in _ATMO_FIELDS:
         source = atmosphere.state if owner == "state" else atmosphere.saved
         array = getattr(source, name)
-        add(f"__atmosphere__/{owner}/{name}", array, kind, array.ndim - 1,
+        add(f"__atmosphere__/{owner}/{name}", host_of(array), kind, array.ndim - 1,
             native_padding=regional)
 
     arrays, scalars = {}, {}
@@ -133,7 +179,7 @@ def collect_owned(layouts: Sequence[Any], rank: int, stack: Mapping[str, Any]) -
     state.pop("waves", None)
     _walk_leaves("", state, arrays, scalars)
     for path in sorted(arrays):
-        host = _to_numpy(arrays[path])
+        host = host_of(arrays[path])
         full_path = f"__backend__/{path}"
         counts = {kind: _entity_info(layout, kind)[2] for kind in _PLURAL}
         if full_path in _PADDED_CARRIERS and host.ndim and host.shape[-1] == counts["cell"] + (2 if regional else 1):
@@ -164,8 +210,28 @@ def collect_owned(layouts: Sequence[Any], rank: int, stack: Mapping[str, Any]) -
                     kind, axis, padded = candidate, host.ndim - 1, True
                     break
         add(full_path, host, kind, axis, padded=padded)
-    return {"entries": entries, "blobs": blobs, "backend_scalars": scalars,
-            "time_seconds": float(atmosphere.state.time_seconds)}
+    header = {"entries": entries, "backend_scalars": scalars, "time_seconds": float(atmosphere.state.time_seconds)}
+    return header, hosts, derive
+
+
+def _resolve_collected(item: Any) -> Mapping[str, Any]:
+    """A rank's boundary collection as ``_decode_collected`` reads it: a reply mapping as before, or a streamed frame
+    (``woof.hex.frame_transport``) whose blocks are views of the rank's own host copy (same host) or the owned blocks
+    themselves (another host), waited for here, on the boundary writer's thread."""
+    if isinstance(item, Mapping):
+        return item
+    header = dict(item.header)
+    derive = header.pop("derive", None)
+    form = header.pop("form", "local")
+    blocks = {}
+    for entry in header["entries"]:
+        path = entry["path"]
+        value = item.field(path).result()
+        if form == "local":
+            kind, axis, owned, tail = derive[path]
+            value = _derive_block(value, kind, axis, owned, tail, contiguous=False)
+        blocks[path] = value
+    return {"header": header, "blocks": blocks}
 
 
 def _entity_info(layout: Any, kind: str) -> tuple[np.ndarray, int, int, int]:
@@ -234,7 +300,9 @@ def _decode_collected(collected: Mapping[str, Any], rank: int) -> dict[str, Any]
         if entry.get("padded", False) and entry.get("native_padding", False):
             raise ExecutorError(f"rank {rank} {path}: native garbage cannot also be an artifact")
         by_path[path] = entry
-        blocks[path] = _contiguous(block)
+        # A streamed block is a view of the rank's host copy; every reader below takes strided arrays, so it is
+        # not copied here (a 15 km L127 boundary is about 123 GB).
+        blocks[path] = block if decoded and block.ndim else _contiguous(block)
     if decoded and set(collected["blocks"]) != set(by_path):
         raise ExecutorError(f"rank {rank}: decoded block paths differ from entry paths")
     scalars = header["backend_scalars"]
@@ -265,10 +333,17 @@ def _validate_pair_schema(path: str, entries: Sequence[Mapping[str, Any]], block
     return kind, axis, padded, native_padding
 
 
-def _assemble_blocks(layouts: Sequence[Any], blocks: Sequence[np.ndarray], kind: str, axis: int, *, owned_only: bool, native_padding: bool = False) -> np.ndarray:
+def _assemble_blocks(layouts: Sequence[Any], blocks: Sequence[np.ndarray], kind: str, axis: int, *, owned_only: bool, native_padding: bool = False,
+                     result: np.ndarray | None = None) -> np.ndarray:
     shape = list(blocks[0].shape)
     shape[axis] = _entity_info(layouts[0], kind)[3] + int(native_padding)
-    result = np.empty(tuple(shape), dtype=blocks[0].dtype)
+    if result is None:
+        result = np.empty(tuple(shape), dtype=blocks[0].dtype)
+    elif tuple(result.shape) != tuple(shape) or result.dtype != blocks[0].dtype:
+        raise ExecutorError(f"{kind}: the assembly target is {result.dtype}{list(result.shape)}, "
+                            f"{blocks[0].dtype}{shape} needed")
+    if _split_rows(result, axis, blocks):
+        _scatter_split(layouts, blocks, kind, axis, result, owned_only=owned_only, native_padding=native_padding)
     for rank, (layout, block) in enumerate(zip(layouts, blocks)):
         l2g, owned, local, _global = _entity_info(layout, kind)
         allowed = (owned + int(native_padding),) if owned_only else (owned + int(native_padding), local + int(native_padding))
@@ -278,7 +353,8 @@ def _assemble_blocks(layouts: Sequence[Any], blocks: Sequence[np.ndarray], kind:
             )
         slices = [slice(None)] * block.ndim
         slices[axis] = slice(0, owned)
-        scatter_owned_axis(result, block[tuple(slices)], np.asarray(l2g), owned, axis)
+        if not _split_rows(result, axis, blocks):
+            scatter_owned_axis(result, block[tuple(slices)], np.asarray(l2g), owned, axis)
         if native_padding:
             slices[axis] = slice(-1, None)
             tail = block[tuple(slices)]
@@ -289,17 +365,80 @@ def _assemble_blocks(layouts: Sequence[Any], blocks: Sequence[np.ndarray], kind:
     return result
 
 
-def reconstruct_boundary(layouts: Sequence[Any], collected_sequence: Sequence[Mapping[str, Any]], proof: Any = None) -> dict[str, Any]:
-    """Fingerprint the full owned union in the existing single-card schema."""
+#: A trailing-axis field at least this large is scattered by row ranges on the gather threads at once.
+_SPLIT_BYTES = 64 << 20
+_ROW_POOL = None
+_ROW_POOL_LOCK = __import__("threading").Lock()
 
-    from woof.hex.cuda_dualrun import fingerprint_atmosphere
+
+def _split_rows(result, axis, blocks) -> bool:
+    return (result.ndim >= 2 and axis == result.ndim - 1 and result.shape[0] >= 2
+            and result.nbytes >= _SPLIT_BYTES and _gather_threads() > 1)
+
+
+def _row_pool():
+    """One pool for row-range scatters (shared by every field, so nested field threads do not multiply it)."""
+    global _ROW_POOL
+    with _ROW_POOL_LOCK:
+        if _ROW_POOL is None:
+            from concurrent.futures import ThreadPoolExecutor
+            _ROW_POOL = ThreadPoolExecutor(max_workers=_gather_threads(), thread_name_prefix="hex-gather-rows")
+        return _ROW_POOL
+
+
+def _scatter_split(layouts, blocks, kind, axis, result, *, owned_only, native_padding):
+    """``scatter_owned_axis`` for every rank, split by ranges of the leading axis over the gather threads.
+
+    THE COST THIS REMOVES (15 km L127 replay, the RTX 5090 host, 2026-11-26): one field's scatter ran on one thread (about 1.2
+    GB/s), so a history frame could be assembled only as fast as fields were in flight; with another host's slabs
+    held to a staging budget that was one or two fields, and 16 ranks took 129 s.  Each row range writes only its own
+    rows: the words are the one-thread scatter's.
+    """
+    targets = []
+    for rank, (layout, block) in enumerate(zip(layouts, blocks)):
+        l2g, owned, local, _global = _entity_info(layout, kind)
+        allowed = (owned + int(native_padding),) if owned_only else (owned + int(native_padding), local + int(native_padding))
+        if block.shape[axis] not in allowed:
+            raise ExecutorError(
+                f"rank {rank} {kind}: entity axis {block.shape[axis]} is not an expected extent {allowed}"
+            )
+        if block.dtype != result.dtype:
+            raise ExecutorError(
+                f"shipment scatter never converts dtype ({block.dtype} into {result.dtype})"
+            )
+        targets.append((block, np.asarray(np.asarray(l2g)[: int(owned)], dtype=np.int64), int(owned)))
+    rows = result.shape[0]
+    parts = min(rows, 4 * _gather_threads())
+    step = -(-rows // parts)
+
+    def scatter(start):
+        stop = min(rows, start + step)
+        view = result[start:stop]
+        for block, index, owned in targets:
+            view[..., index] = block[start:stop, ..., :owned]
+    list(_row_pool().map(scatter, range(0, rows, step)))
+
+
+def reconstruct_boundary(layouts: Sequence[Any], collected_sequence: Sequence[Mapping[str, Any]], proof: Any = None) -> dict[str, Any]:
+    """Fingerprint the full owned union in the existing single-card schema.
+
+    A collection is a rank's reply mapping, or a streamed frame (``woof.hex.frame_transport``) that is waited for
+    here.  By default every entity array with a trailing entity axis is hashed as it is assembled, a few rows at a
+    time on many threads, without the whole global array ever existing (:func:`_streamed_digest`); the record is
+    byte for byte the one the whole-array path writes (``WOOF_HEX_BOUNDARY_STREAMED=0``, kept as the proof oracle).
+
+    THE COST THIS REMOVES (16 ranks, 15 km L127, 2026-11-26): every boundary assembled about 123 GB of global arrays
+    in rank 0 and hashed the 38.6 GB atmosphere on one thread (``fingerprint_atmosphere``); the boundary writer was
+    busy 443 s and the end-of-run drain waited 200.86 s for it.
+    """
 
     layouts = tuple(layouts)
     collected_sequence = tuple(collected_sequence)
     if len(layouts) != len(collected_sequence):
         raise ExecutorError("boundary collection count differs from rank count")
     build_all(layouts)
-    decoded = [_decode_collected(item, rank) for rank, item in enumerate(collected_sequence)]
+    decoded = [_decode_collected(_resolve_collected(item), rank) for rank, item in enumerate(collected_sequence)]
+    collected_sequence = None
     first = decoded[0]
     atmosphere_fields = _ATMO_FIELDS
     expected_atmosphere = {
@@ -313,6 +452,7 @@ def reconstruct_boundary(layouts: Sequence[Any], collected_sequence: Sequence[Ma
         entry = first["entries"][path]
         if entry["kind"] != kind or entry["axis"] != len(entry["shape"]) - 1 or entry.get("padded", False):
             raise ExecutorError(f"{path}: atmosphere entity schema differs from the collector law")
+    _assemble_rank_column_counts(layouts, decoded)
     metadata_diffs = []
     for rank, item in enumerate(decoded[1:], 1):
         if struct.pack("!d", item["time"]) != struct.pack("!d", first["time"]):
@@ -359,31 +499,27 @@ def reconstruct_boundary(layouts: Sequence[Any], collected_sequence: Sequence[Ma
             assert axis is not None
             assembled[path] = None  # keeps the sorted insertion order
             deferred.append((path, blocks, kind, axis, native_padding))
-    gathered = _parallel_fields(
-        lambda item: _assemble_blocks(layouts, item[1], item[2], item[3], owned_only=True,
-                                      native_padding=item[4]), deferred)
-    for (path, *_), value in zip(deferred, gathered):
-        assembled[path] = value
-
-    state = SimpleNamespace(time_seconds=first["time"])
-    saved = SimpleNamespace()
+    decoded = None
     for name, owner, _kind in atmosphere_fields:
         path = f"__atmosphere__/{owner}/{name}"
         if path not in assembled:
             raise ExecutorError(f"boundary is missing required atmosphere field {path!r}")
-        setattr(state if owner == "state" else saved, name, assembled[path])
-    backend = {
-        path[len("__backend__/"):]: value
-        for path, value in assembled.items()
-        if path.startswith("__backend__/")
-    }
-    if set(backend) & set(first["scalars"]):
+    backend_paths = [path for path in assembled if path.startswith("__backend__/")]
+    if {path[len("__backend__/"):] for path in backend_paths} & set(first["scalars"]):
         raise ExecutorError("backend array and scalar paths overlap")
-    backend.update(first["scalars"])
-    record = {
-        "atmosphere": fingerprint_atmosphere(SimpleNamespace(state=state, saved=saved)),
-        "backend": _proof_module(proof).fingerprint_nested_arrays(backend),
-    }
+
+    # The record is the bound proof module's law (its array hash and canonical JSON); a module that does not offer
+    # those two pieces is fingerprinted from whole arrays, by its own fingerprint_nested_arrays.
+    module = _proof_module(proof)
+    if _streamed_boundary() and hasattr(module, "array_sha256") and hasattr(module, "canonical_json_sha256"):
+        record = _streamed_record(layouts, first, assembled, deferred, proof)
+    else:
+        gathered = _parallel_fields(
+            lambda item: _assemble_blocks(layouts, item[1], item[2], item[3], owned_only=True,
+                                          native_padding=item[4]), deferred)
+        for (path, *_), value in zip(deferred, gathered):
+            assembled[path] = value
+        record = _whole_array_record(first, assembled, proof)
     if artifacts:
         record["batch_order_artifacts"] = artifacts
     if metadata_diffs:
@@ -391,17 +527,241 @@ def reconstruct_boundary(layouts: Sequence[Any], collected_sequence: Sequence[Ma
     return record
 
 
+def _assemble_rank_column_counts(layouts, decoded) -> None:
+    """Each rank's :data:`_RANK_COLUMN_COUNTS` value, checked to be its local column count, becomes the owned
+    union's column count (the sum of the owned counts), in place."""
+    regional = bool(decoded[0]["entries"]["__atmosphere__/state/rho"].get("native_padding", False))
+    union = _entity_info(layouts[0], "cell")[3] + int(regional)
+    for path in _RANK_COLUMN_COUNTS:
+        for rank, (layout, item) in enumerate(zip(layouts, decoded)):
+            if path not in item["scalars"]:
+                continue        # a rank without it is named by the path comparison that follows
+            local = _entity_info(layout, "cell")[2] + int(regional)
+            value = item["scalars"][path]
+            if isinstance(value, bool) or not isinstance(value, int) or value != local:
+                raise ExecutorError(f"rank {rank}: {path!r} is {value!r}, not the rank's {local} local columns")
+            item["scalars"][path] = union
+
+
+def _whole_array_record(first, assembled, proof):
+    """The record from whole global arrays (the path before streaming; ``WOOF_HEX_BOUNDARY_STREAMED=0``)."""
+    from woof.hex.cuda_dualrun import fingerprint_atmosphere
+    state = SimpleNamespace(time_seconds=first["time"])
+    saved = SimpleNamespace()
+    for name, owner, _kind in _ATMO_FIELDS:
+        setattr(state if owner == "state" else saved, name, assembled[f"__atmosphere__/{owner}/{name}"])
+    backend = {
+        path[len("__backend__/"):]: value
+        for path, value in assembled.items()
+        if path.startswith("__backend__/")
+    }
+    backend.update(first["scalars"])
+    return {
+        "atmosphere": fingerprint_atmosphere(SimpleNamespace(state=state, saved=saved)),
+        "backend": _proof_module(proof).fingerprint_nested_arrays(backend),
+    }
+
+
+def _streamed_boundary() -> bool:
+    import os
+    text = os.environ.get("WOOF_HEX_BOUNDARY_STREAMED", "1").strip()
+    if text not in ("0", "1"):
+        raise ExecutorError("WOOF_HEX_BOUNDARY_STREAMED must be 0 or 1; prevents an unnamed fingerprint path")
+    return text == "1"
+
+
+#: Rows of a streamed boundary array assembled at once (per thread), in bytes of the global rows.
+_STREAM_BYTES = 64 << 20
+
+
+def _fingerprint_workers() -> int:
+    import os
+    text = os.environ.get("WOOF_HEX_FINGERPRINT_THREADS", "").strip()
+    if text:
+        try:
+            value = int(text)
+        except ValueError:
+            value = 0
+        if value < 1:
+            raise ExecutorError("WOOF_HEX_FINGERPRINT_THREADS must be a positive integer")
+        return value
+    try:
+        return max(1, len(os.sched_getaffinity(0)))
+    except AttributeError:
+        return max(1, os.cpu_count() or 1)
+
+
+def _streams(blocks, axis) -> bool:
+    return blocks[0].ndim >= 2 and axis == blocks[0].ndim - 1
+
+
+def _streamed_digest(layouts, blocks, kind, native_padding, digest, *, finite_name=None):
+    """Assemble one trailing-axis entity array a few global rows at a time and feed each to ``digest``.
+
+    Every row is the whole-array path's row: owned words scattered by ``l2g``, then (native padding) rank 0's
+    garbage column, checked against every other rank's.  Returns the global shape.  ``finite_name``: refuse a
+    non-finite word as ``fingerprint_array`` does.
+    """
+    from woof.hex.cuda_dualrun import CudaDualRunError
+    axis = blocks[0].ndim - 1
+    dtype = blocks[0].dtype
+    width = _entity_info(layouts[0], kind)[3] + int(native_padding)
+    rows = int(math.prod(blocks[0].shape[:-1]))
+    owned_counts, indices, flats = [], [], []
+    for rank, (layout, block) in enumerate(zip(layouts, blocks)):
+        l2g, owned, _local, _global = _entity_info(layout, kind)
+        allowed = (owned + int(native_padding),)
+        if block.shape[axis] not in allowed:
+            raise ExecutorError(
+                f"rank {rank} {kind}: entity axis {block.shape[axis]} is not an expected extent {allowed}"
+            )
+        owned_counts.append(owned)
+        indices.append(np.asarray(np.asarray(l2g)[:owned], dtype=np.int64))
+        flats.append(block.reshape(rows, block.shape[-1]))
+    step = max(1, _STREAM_BYTES // max(1, width * dtype.itemsize))
+    buffer = np.empty((min(step, rows), width), dtype=dtype)
+    for start in range(0, rows, step):
+        count = min(step, rows - start)
+        view = buffer[:count]
+        for rank, (flat, index, owned) in enumerate(zip(flats, indices, owned_counts)):
+            view[:, index] = flat[start:start + count, :owned]
+            if native_padding:
+                tail = flat[start:start + count, -1:]
+                if rank == 0:
+                    view[:, -1:] = tail
+                elif tail.tobytes() != view[:, -1:].tobytes():
+                    raise ExecutorError(f"rank {rank} {kind}: native garbage differs bytewise between ranks")
+        if finite_name is not None and dtype.kind in "fc" and not bool(np.all(np.isfinite(view))):
+            raise CudaDualRunError(f"{finite_name} contains non-finite values")
+        digest.update(memoryview(view).cast("B"))
+    return tuple(blocks[0].shape[:-1]) + (width,)
+
+
+def _streamed_record(layouts, first, assembled, deferred, proof):
+    """The boundary record with every entity array hashed as it is assembled (see :func:`reconstruct_boundary`).
+
+    The record's shape is ``fingerprint_atmosphere`` and ``fingerprint_nested_arrays`` exactly: the same digests of
+    the same bytes, put together the same way (tests compare the two paths' records byte for byte).
+    """
+    from woof.hex import cuda_dualrun
+    module = _proof_module(proof)
+    entity = {path: (blocks, kind, axis, native_padding) for path, blocks, kind, axis, native_padding in deferred}
+    atmosphere_names = {f"__atmosphere__/{owner}/{name}": name for name, owner, _kind in _ATMO_FIELDS}
+
+    def atmosphere_field(path):
+        name = atmosphere_names[path]
+        if path in entity and _streams(entity[path][0], entity[path][2]):
+            blocks, kind, _axis, native_padding = entity[path]
+            if blocks[0].dtype.hasobject:
+                raise cuda_dualrun.CudaDualRunError(f"{name} has an object dtype")
+            digest = hashlib.sha256()
+            shape = _streamed_digest(layouts, blocks, kind, native_padding, digest, finite_name=name)
+            core = {"name": str(name), "dtype": blocks[0].dtype.str, "shape": [int(v) for v in shape],
+                    "bytes": int(math.prod(shape)) * blocks[0].dtype.itemsize, "bytes_sha256": digest.hexdigest()}
+            return {**core, "sha256": cuda_dualrun._json_sha256(core)}
+        return cuda_dualrun.fingerprint_array(name, _whole(layouts, path, assembled, entity))
+
+    def backend_field(path):
+        if path in entity and _streams(entity[path][0], entity[path][2]):
+            blocks, kind, _axis, native_padding = entity[path]
+            digest = hashlib.sha256()
+            shape = tuple(blocks[0].shape[:-1]) + (_entity_info(layouts[0], kind)[3] + int(native_padding),)
+            digest.update(blocks[0].dtype.str.encode("ascii"))
+            digest.update(b"\0")
+            digest.update(json.dumps(list(shape), separators=(",", ":")).encode())
+            digest.update(b"\0")
+            if math.prod(shape):
+                _streamed_digest(layouts, blocks, kind, native_padding, digest)
+            return {"dtype": blocks[0].dtype.str, "shape": list(shape), "sha256": digest.hexdigest()}
+        value = _whole(layouts, path, assembled, entity)
+        return {"dtype": value.dtype.str, "shape": list(value.shape), "sha256": module.array_sha256(value)}
+
+    def size(path):
+        if path in entity:
+            blocks = entity[path][0]
+            return sum(block.nbytes for block in blocks)
+        value = assembled[path]
+        return 0 if value is None else value.nbytes
+
+    jobs = [path for path in assembled]
+    jobs.sort(key=size, reverse=True)   # the largest first, so the last thread does not start the largest array
+    workers = min(_fingerprint_workers(), len(jobs)) or 1
+
+    def run(path):
+        return path, (atmosphere_field(path) if path in atmosphere_names else backend_field(path))
+    if workers > 1:
+        from concurrent.futures import ThreadPoolExecutor
+        with ThreadPoolExecutor(max_workers=workers, thread_name_prefix="hex-boundary-hash") as pool:
+            done = dict(pool.map(run, jobs))
+    else:
+        done = dict(map(run, jobs))
+
+    def group(names, metadata):
+        fields = {name: done[path] for name in sorted(names)
+                  for path in [next(p for p, n in atmosphere_names.items() if n == name)]}
+        core = {"metadata": dict(metadata), "fields": fields}
+        return {**core, "sha256": cuda_dualrun._json_sha256(core)}
+    time_seconds = float(first["time"])
+    core = {
+        "model_time_seconds": time_seconds,
+        "state": group(cuda_dualrun.STATE_FIELDS, {"time_seconds": time_seconds}),
+        "saved_diagnostics": group(cuda_dualrun.SIDECAR_FIELDS, {"kind": "DrySavedDiagnostics"}),
+    }
+    atmosphere = {**core, "sha256": cuda_dualrun._json_sha256(core)}
+
+    # fingerprint_nested_arrays's walk over the backend mapping: sorted keys; an array is a field, a plain value a
+    # scalar, a sequence walked by index, anything else its repr.
+    backend = {path[len("__backend__/"):]: path for path in assembled if path.startswith("__backend__/")}
+    backend.update({key: _SCALAR for key in first["scalars"]})
+    fields, scalars = {}, {}
+
+    def walk(path, item):
+        if isinstance(item, Mapping):
+            for key in sorted(item):
+                walk(f"{path}/{key}" if path else str(key), item[key])
+        elif isinstance(item, (str, int, float, bool)) or item is None:
+            scalars[path] = item
+        elif isinstance(item, (tuple, list)):
+            for index, child in enumerate(item):
+                walk(f"{path}/{index}", child)
+        else:
+            scalars[path] = repr(item)
+    for key in sorted(backend):
+        if backend[key] is _SCALAR:
+            walk(key, first["scalars"][key])
+        else:
+            fields[key] = done[backend[key]]
+    core = {"arrays": fields, "scalars": scalars}
+    return {"atmosphere": atmosphere, "backend": {**core, "sha256": module.canonical_json_sha256(core)}}
+
+
+_SCALAR = object()
+
+
+def _whole(layouts, path, assembled, entity):
+    """One boundary array assembled whole (a constant, or an entity array whose entity axis is not trailing)."""
+    if path not in entity:
+        return assembled[path]
+    blocks, kind, axis, native_padding = entity[path]
+    return _assemble_blocks(layouts, blocks, kind, axis, owned_only=True, native_padding=native_padding)
+
+
 def assemble_owned_arrays(layouts: Sequence[Any], mappings: Sequence[Mapping[str, Any]], *, kinds: Mapping[str, str] | None = None,
-                          native_pads: Sequence[str] = (), consume: bool = False) -> dict[str, np.ndarray]:
+                          native_pads: Sequence[str] = (), consume: bool = False, out=None) -> dict[str, np.ndarray]:
     """Assemble trailing-axis history arrays from local or owned-only blocks.
 
     ``kinds`` maps field names to cell/edge/vertex, or none for constants.
     Without an override, an entity class is inferred only when every rank's
     trailing extent names one unambiguous class.
+
+    ``out``: None (the arrays are allocated here), or ``out(name, shape, dtype) -> ndarray``, a writable target for
+    each field (a frame map); every assembled word goes there and nothing frame-sized is allocated here.  A mapping
+    may also be a rank frame (``.result()``) from ``ProcessRankGroup.call("capture", deferred=True)``.
     """
 
     layouts = tuple(layouts)
-    mappings = tuple(mappings)
+    mappings = tuple(mapping.result() if hasattr(mapping, "result") and not isinstance(mapping, Mapping)
+                     else mapping for mapping in mappings)
     if len(layouts) != len(mappings):
         raise ExecutorError("history collection count differs from rank count")
     build_all(layouts)
@@ -416,7 +776,7 @@ def assemble_owned_arrays(layouts: Sequence[Any], mappings: Sequence[Mapping[str
     # Each field is gathered independently; with the GIL disabled the numpy
     # scatters run in parallel.  Results are placed in the same sorted order.
     def assemble(path):
-        result = _assemble_one(path, layouts, mappings, kinds, native_pads)
+        result = _assemble_one(path, layouts, mappings, kinds, native_pads, out=out)
         if consume:
             # Each rank field dies after its scatter, before the next frame.
             for mapping in mappings:
@@ -424,6 +784,37 @@ def assemble_owned_arrays(layouts: Sequence[Any], mappings: Sequence[Mapping[str
         return result
     results = _parallel_fields(assemble, ordered)
     return dict(zip(ordered, results))
+
+
+def assemble_owned_field(layouts: Sequence[Any], pending: Sequence[Any], name: str, kind: str | None, out=None, *,
+                         native_pad: bool = False) -> np.ndarray:
+    """One history field assembled as soon as every rank's slab of it is on this host.
+
+    ``pending`` holds one rank frame per rank (``ProcessRankGroup.call("capture", deferred=True)``: ``.field(name)``
+    is a Future) or one plain mapping per rank.  ``kind`` and ``native_pad`` mean what ``kinds[name]`` and
+    ``name in native_pads`` mean to :func:`assemble_owned_arrays`, whose words this returns; ``out`` likewise.  After
+    the scatter each rank frame lets go of its slab (``.release(name)``), so another host's staging stays bounded.
+    """
+    layouts = tuple(layouts)
+    if len(layouts) != len(pending):
+        raise ExecutorError("history collection count differs from rank count")
+    build_all(layouts)
+    blocks = {}
+    for frame in pending:
+        if isinstance(frame, Mapping):
+            blocks.setdefault("mappings", []).append({name: frame[name]})
+        elif hasattr(frame, "field"):
+            blocks.setdefault("mappings", []).append({name: frame.field(name).result()})
+        else:
+            blocks.setdefault("mappings", []).append({name: frame.result()[name]})
+    mappings = blocks["mappings"]
+    result = _assemble_one(name, layouts, mappings, {name: kind} if kind is not None else None,
+                           (name,) if native_pad else (), out=out)
+    mappings = blocks = None
+    for frame in pending:
+        if hasattr(frame, "release"):
+            frame.release(name)
+    return result
 
 
 def _gather_threads() -> int:
@@ -454,8 +845,11 @@ def _parallel_fields(function, items):
         return list(pool.map(function, items))
 
 
-def _assemble_one(path, layouts, mappings, kinds, native_pads):
-    """One field of :func:`assemble_owned_arrays` (unchanged law, now per field)."""
+def _assemble_one(path, layouts, mappings, kinds, native_pads, *, out=None):
+    """One field of :func:`assemble_owned_arrays` (unchanged law, now per field).
+
+    ``out(name, shape, dtype)``: the field's target; the words written there are the words returned without it.
+    """
     blocks = [np.asarray(mapping[path]) for mapping in mappings]
     if any(block.dtype.hasobject for block in blocks):
         raise ExecutorError(f"{path}: history arrays cannot have object dtype")
@@ -493,9 +887,25 @@ def _assemble_one(path, layouts, mappings, kinds, native_pads):
     if kind == "none":
         if any(block.tobytes() != blocks[0].tobytes() for block in blocks[1:]):
             raise ExecutorError(f"{path}: non-entity history constants differ bytewise")
-        return _contiguous(blocks[0])
+        if out is None:
+            return _contiguous(blocks[0])
+        target = out(path, tuple(blocks[0].shape), blocks[0].dtype)
+        target[...] = blocks[0]
+        return target
     assert axis is not None
-    assembled = _assemble_blocks(layouts, blocks, kind, axis, owned_only=False)
+    if out is None:
+        assembled = _assemble_blocks(layouts, blocks, kind, axis, owned_only=False)
+        if pad is not None:
+            assembled = np.ascontiguousarray(np.concatenate((assembled, pad), axis=axis))
+        return assembled
+    shape = list(blocks[0].shape)
+    shape[axis] = _entity_info(layouts[0], kind)[3] + (0 if pad is None else pad.shape[axis])
+    target = out(path, tuple(shape), blocks[0].dtype)
+    if tuple(target.shape) != tuple(shape) or target.dtype != blocks[0].dtype:
+        raise ExecutorError(f"{path}: the frame map gave {target.dtype}{list(target.shape)}, "
+                            f"{blocks[0].dtype}{shape} needed")
+    body = target if pad is None else target[..., :-pad.shape[axis]]
+    _assemble_blocks(layouts, blocks, kind, axis, owned_only=False, result=body)
     if pad is not None:
-        assembled = np.ascontiguousarray(np.concatenate((assembled, pad), axis=axis))
-    return assembled
+        target[..., -pad.shape[axis]:] = pad
+    return target

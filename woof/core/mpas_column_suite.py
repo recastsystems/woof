@@ -196,6 +196,15 @@ GENERATION_SELECTORS = MappingProxyType({
     "tempo_hailhyperaware": {
         "values": (True, False),
         "requires": ("microphysics_scheme", ("tempo",))},
+    # TEMPO's depletion limiters: "auto" (closed, upstream in strict numerics).
+    "tempo_rain_snow_limiter": {
+        "values": ("auto", "closed", "closed-reclosure", "upstream"),
+        "requires": ("microphysics_scheme", ("tempo",))},
+    # TEMPO's arithmetic: "auto" (today's column) or the opt-in "mixed"
+    # (woof.core.tempo_mixed; fast numerics only).
+    "tempo_precision": {
+        "values": ("auto", "mixed"),
+        "requires": ("microphysics_scheme", ("tempo",))},
     "thompson_version": {
         "values": ("wrf_461", "wrf_39_noaa"),
         "requires": ("microphysics_scheme", ("thompson_aero",))},
@@ -769,8 +778,9 @@ class MpasColumnSuitePhysics(MpasColumnBatchPhysics):
 
     @property
     def last_noahmp_census(self):
-        census = getattr(self._driver, "last_noahmp_census", None)
-        return None if census is None else dict(census)
+        from woof.core.noahmp_runtime import published_noahmp_census
+        return published_noahmp_census(
+            getattr(self._driver, "last_noahmp_census", None))
 
     @property
     def last_ruc_census(self):
@@ -1352,6 +1362,9 @@ def column_physics_plan(physics, *, n_levels=None, dt=None,
 class _GenericColumnState(_SuiteColumnState):
     """The column state with the engine allocator's own scheme fields."""
 
+    #: GFS v17 photochemistry (oz_phys_2015 / h2o_phys) is called by this seam's phase one.
+    column_seam_photochemistry = True
+
     def __init__(self, cfg, fnm, fnp, p_top, terrain_height, xp, *, znu,
                  znw, layout, latitude_deg):
         super().__init__(cfg, fnm, fnp, p_top, terrain_height, xp,
@@ -1444,7 +1457,7 @@ class MpasColumnPhysics(MpasColumnBatchPhysics):
                  terrain_height_m, z_interface_nominal_m, p_top_pa, dx_m,
                  cumulus_seconds=None, dx_column_m=None, cell_area_m2=None,
                  surface=None, statics=None, cumulus_active_column=None,
-                 rk_momentum=None):
+                 rk_momentum=None, gfs_v17_start=None, thompson_inner_seconds=0.0):
         # ---- pure validation FIRST (no device allocation before it) ----
         if not isinstance(n_levels, numbers.Integral) or n_levels < 3:
             raise ValueError(
@@ -1699,9 +1712,111 @@ class MpasColumnPhysics(MpasColumnBatchPhysics):
         #: the restart manifest: every phase 1 rewrites them before a read.
         self._scalar_out = {}
         self.last_scalar_rates = MappingProxyType({})
+        self._thompson_inner_seconds = float(
+            thompson_inner_seconds or getattr(cfg, "thompson_inner_seconds", 0.0) or 0.0
+        )
+        # GFS v17 photochemistry (experimental, off by default): the forcing tables on the card and
+        # one launch a step, after the phase-one rates are known (woof.core.gfs_photochem).
+        self._photochem = None
+        if getattr(cfg, "oz_phys_2015", False) or getattr(cfg, "h2o_phys", False):
+            from woof.core.gfs_photochem import GfsPhotochemistry
+            self._photochem = GfsPhotochemistry(
+                latitude_deg=np.asarray(latitude_deg, dtype=np.float64).reshape(-1),
+                start_time=start_time, ozone=bool(getattr(cfg, "oz_phys_2015", False)),
+                h2o=bool(getattr(cfg, "h2o_phys", False)),
+                precision=str(getattr(cfg, "gfs_photochem_precision", "double")))
+            self._photochem_dp = cp.zeros((nz, ncol), dtype=cp.float32)
+            self._photochem_dtdt = cp.zeros((nz, ncol), dtype=cp.float32)
+            self._photochem_oz = cp.zeros((nz, ncol), dtype=cp.float32)
+            self._photochem_qv = cp.zeros((nz, ncol), dtype=cp.float32)
+        # GFS v17's physics group (physics_order "gfs_v17_group"; experimental, opt-in): the GFS host
+        # (woof.core.gfs_v17_host) runs phase one from the gfs_v17 start door's companion file.
+        self._gfs_host = None
+        self._gfs_group = getattr(cfg, "physics_order", "wrf") == "gfs_v17_group"
+        if self._gfs_group:
+            from woof.core.gfs_v17_host import (
+                registered_start_file, registered_start_cells, registered_start_nmesh,
+            )
+            if not gfs_v17_start:
+                gfs_v17_start = registered_start_file()
+            if not gfs_v17_start:
+                raise ValueError("physics_order 'gfs_v17_group' runs GFS v17's physics group from the gfs_v17 start "
+                                 "door's companion file (<physics-init>.gfs_v17.nc); none was given (gfs_v17_start)")
+            _gfs_cells = registered_start_cells()
+            _gfs_nmesh = registered_start_nmesh()
+            self._gfs_args = dict(start_time=start_time, latitude_deg=np.asarray(latitude_deg, np.float64),
+                                  longitude_deg=np.asarray(longitude_deg, np.float64),
+                                  cell_area_m2=np.asarray(cell_area_m2, np.float64),
+                                  terrain_height_m=np.asarray(terrain_height_m, np.float64),
+                                  start_file=str(gfs_v17_start),
+                                  cells=_gfs_cells, nmesh=_gfs_nmesh)
         self._step_index = 0
         self._pending_phase = _PHASE1
         state.elapsed_seconds = 0.0
+
+    @property
+    def gfs_physics_group(self) -> bool:
+        """True when phase one is GFS v17's physics group (physics_order "gfs_v17_group")."""
+        return bool(self._gfs_group)
+
+    def _run_gfs_group(self, *, dt, u, v, theta, pressure, pressure_interface, z_interface, w, rho_dry, scalars):
+        """Phase one of physics_order "gfs_v17_group": the GFS v17 physics group on the GFS host's pool."""
+        cp = self._cp
+        nz, ncol = self._nz, self._ncol
+        state, buf, driver, cfg = self._state, self._in, self._driver, self._cfg
+        if self._gfs_host is None:
+            from woof import numerics
+            _mode = numerics.mode()
+            from woof.core.gfs_v17_pool_f32 import fp32_pool_enabled
+            if fp32_pool_enabled(_mode):
+                from woof.core.gfs_v17_pool_f32 import GfsV17HostF32
+                self._gfs_host = GfsV17HostF32(ncol=ncol, nlev=nz, dt=self._dt, numerics=_mode,
+                                               **self._gfs_args)
+            else:
+                from woof.core.gfs_v17_host import GfsV17Host
+                self._gfs_host = GfsV17Host(ncol=ncol, nlev=nz, dt=self._dt, numerics=_mode,
+                                            **self._gfs_args)
+        host = self._gfs_host
+        if host.radiation_due_next():
+            # TEMPO's GFS radiation radii, formed from the state radiation sees (woof.core.tempo)
+            from woof.core.tempo import gfs_radiation_radii
+            state.p[...] = buf["pressure"]
+            state.thp[...] = buf["theta"]
+            gfs_radiation_radii(state, cfg, driver.fields)
+        out = host.phase_one(elapsed=state.elapsed_seconds, seam_state=state, u=u, v=v, theta=theta,
+                             pressure=pressure, pressure_interface=pressure_interface, z_interface=z_interface,
+                             w=w, rho_dry=rho_dry, species=scalars, exner=buf["exner"].reshape(nz, ncol))
+        o = self._out
+        o["dtheta"][...] = out["dtheta"]
+        o["du"][...] = out["du"]
+        o["dv"][...] = out["dv"]
+        for name in ("qv", "qc", "qr", "qi", "qs", "qg"):
+            if "d" + name in o:
+                o["d" + name][...] = out.get("d" + name, 0.0)
+        o["h_diabatic"][...] = cp.float32(0.0)
+        rates = {}
+        for name in self._species:
+            if name in ("qv", "qc", "qr", "qi", "qs", "qg"):
+                continue
+            buffer = self._scalar_out.get(name)
+            if buffer is None:
+                buffer = self._scalar_out[name] = cp.zeros((nz, ncol), dtype=cp.float32)
+            buffer[...] = out.get("d" + name, 0.0)
+            rates[name] = buffer
+        self.last_scalar_rates = MappingProxyType(rates)
+        f = host.f
+        conv = f.get("lwe_thickness_of_convective_precipitation_amount_on_dynamics_timestep")
+        if driver.rainc is not None and conv is not None:
+            driver.rainc += (conv * 1000.0).astype(driver.rainc.dtype).reshape(driver.rainc.shape)
+        _publish_gfs_surface(f, driver.fields, ncol)
+        _publish_gfs_olr(host, driver)
+        result = MpasColumnSuiteTendencies(
+            du=o["du"], dv=o["dv"], dtheta=o["dtheta"], dqv=o["dqv"], dqc=o["dqc"], dqr=o["dqr"],
+            dqi=o["dqi"], dqs=o["dqs"], dqg=o["dqg"], h_diabatic=o["h_diabatic"], step_index=self._step_index,
+            elapsed_seconds=state.elapsed_seconds, radiation_ran=bool(host.radiation_ran), surface_pbl_ran=True,
+            cumulus_ran=True, scalar_rates=self.last_scalar_rates, dw=None)
+        self._pending_phase = _PHASE2
+        return result
 
     # ------------------------------------------------------------------
     @property
@@ -1852,6 +1967,11 @@ class MpasColumnPhysics(MpasColumnBatchPhysics):
         }
         state.elapsed_seconds = float(
             np.float64(self._step_index) * np.float64(self._dt))
+        if self._gfs_group:
+            self._atmosphere = None
+            return self._run_gfs_group(dt=dt, u=u, v=v, theta=theta, pressure=pressure,
+                                       pressure_interface=pressure_interface, z_interface=z_interface, w=w,
+                                       rho_dry=rho_dry, scalars=scalars)
         driver, cfg = self._driver, self._cfg
         before = dict(driver.call_counts)
         captured = self._cumulus_momentum
@@ -1919,6 +2039,8 @@ class MpasColumnPhysics(MpasColumnBatchPhysics):
                     (nz, ncol), dtype=cp.float32)
             buffer[...] = value.reshape(nz, ncol)
             rates[name] = buffer
+        if self._photochem is not None:
+            self._run_photochemistry(dt=dt, scalars=scalars, rates=rates)
         self.last_scalar_rates = MappingProxyType(rates)
         # A w rate, for a closure that forces vertical velocity.  Coupled
         # by chf = c1f*mu + c2f == 1.0 on this state, so it is the raw
@@ -1941,6 +2063,46 @@ class MpasColumnPhysics(MpasColumnBatchPhysics):
             dw=None if dw is None else self._dw_out)
         self._pending_phase = _PHASE2
         return result
+
+    def _run_photochemistry(self, *, dt, scalars, rates) -> None:
+        """GFS_photochemistry_run on the state the phase-one rates give (GFS_suite_stateout_update).
+
+        GFS v17 calls it after radiation, the surface, the boundary layer and the drag have updated
+        the state, before convection: temperature is the step's start plus the phase-one heating,
+        ozone its start plus the boundary layer's mixing, vapour its start plus the phase-one rate.
+        Its rates join the ozone scalar's and the vapour rate.  One launch, on the card.
+        """
+        cp = self._cp
+        nz, ncol = self._nz, self._ncol
+        pc = self._photochem
+        out, buf, state = self._out, self._in, self._state
+        cp.subtract(buf["p_interface"][:-1].reshape(nz, ncol), buf["p_interface"][1:].reshape(nz, ncol),
+                    out=self._photochem_dp)
+        cp.multiply(out["dtheta"], buf["exner"].reshape(nz, ncol), out=self._photochem_dtdt)
+        ozone_rate = qv_rate = None
+        if pc.ozone:
+            ozone_rate = self._scalar_out.get("o3mr")
+            if ozone_rate is None:
+                ozone_rate = self._scalar_out["o3mr"] = cp.zeros((nz, ncol), dtype=cp.float32)
+                held = None
+            else:
+                held = rates.get("o3mr")
+            if held is None:
+                ozone_rate[...] = cp.float32(0.0)
+        rate_oz, rate_qv = pc.rates(
+            elapsed_seconds=state.elapsed_seconds, dt=dt,
+            pressure=buf["pressure"].reshape(nz, ncol), dp=self._photochem_dp,
+            temperature=buf["temperature"].reshape(nz, ncol), dtdt=self._photochem_dtdt,
+            ozone=(scalars["o3mr"] if pc.ozone else None),
+            doz_dt=(ozone_rate if pc.ozone else None),
+            qv=state.qv.reshape(nz, ncol), dqv_dt=out["dqv"],
+            rate_oz=(self._photochem_oz if pc.ozone else None),
+            rate_qv=(self._photochem_qv if pc.h2o else None))
+        if pc.ozone:
+            cp.add(ozone_rate, rate_oz, out=ozone_rate)
+            rates["o3mr"] = ozone_rate
+        if pc.h2o:
+            cp.add(out["dqv"], rate_qv, out=out["dqv"])
 
     # ------------------------------------------------------------------
     def run_phase2(self, *, theta, pressure, z_interface, w, rho_dry,
@@ -2016,9 +2178,26 @@ class MpasColumnPhysics(MpasColumnBatchPhysics):
                 from woof.core.microphysics import microphysics_zero_out
                 microphysics_zero_out(state, cfg)
         elif int(cfg.mp_physics) != 0:
-            diagnostics = type(self)._PHASE2_MICROPHYSICS(
-                state, cfg, self._dt, refl_10cm_due=refl_10cm_due)
+            if int(cfg.mp_physics) in (8, 28) and self._thompson_inner_seconds > 0.0:
+                from woof.core.thompson_substep import apply_substepped
+                diagnostics = apply_substepped(
+                    type(self)._PHASE2_MICROPHYSICS, state, cfg, self._dt,
+                    inner_seconds=self._thompson_inner_seconds,
+                    refl_10cm_due=refl_10cm_due)
+            else:
+                diagnostics = type(self)._PHASE2_MICROPHYSICS(
+                    state, cfg, self._dt, refl_10cm_due=refl_10cm_due)
             driver.accept_microphysics(diagnostics)
+            if self._gfs_host is not None:
+                # GFS_MP_generic_post (buckets, precip type, Noah-MP *prv rates) + maximum_hourly_diagnostics
+                self._gfs_host.after_microphysics(
+                    rain_m=cp.asarray(diagnostics.rainncv, cp.float64).reshape(ncol) * 1.0e-3,
+                    frozen_fraction=(cp.zeros(ncol) if diagnostics.sr is None
+                                     else cp.asarray(diagnostics.sr, cp.float64).reshape(ncol)),
+                    snow_m=(None if diagnostics.snowncv is None
+                            else cp.asarray(diagnostics.snowncv, cp.float64).reshape(ncol) * 1.0e-3),
+                    graupel_m=(None if diagnostics.graupelncv is None
+                               else cp.asarray(diagnostics.graupelncv, cp.float64).reshape(ncol) * 1.0e-3))
             for name in self._plan.surface_receipts:
                 value = getattr(diagnostics, name, None)
                 if value is not None:
@@ -2050,6 +2229,12 @@ class MpasColumnPhysics(MpasColumnBatchPhysics):
         """The frozen seam's TEMPO first contact (its run_phase2 block)."""
         cp = self._cp
         state, cfg = self._state, self._cfg
+        if getattr(cfg, "tempo_profile", "") == "gfs_v17":
+            # GFS v17 runs TEMPO without aerosol (ltaerosol false; woof.core.tempo_profile): no nwfa/nifa
+            # to check and no surface emission to seed.  The first 60 km gfs_v17 step stopped here reading
+            # state.nwfa, which the GFS v17 scalar set does not carry.
+            return {"ccn": False, "in": False, "source": "none: tempo_profile gfs_v17 is not aerosol-aware",
+                    "surface_emission": "none"}
         if not bool(cp.any(state.nwfa)) or not bool(cp.any(state.nifa)):
             raise ValueError(
                 "TEMPO column seam requires supplied water-friendly and "
@@ -2086,6 +2271,83 @@ class MpasColumnPhysics(MpasColumnBatchPhysics):
         out["RAINC"] = (cp.zeros(ncol, dtype=cp.float32)
                         if rainc is None else rainc.reshape(ncol).copy())
         return out
+
+    def export_state(self) -> dict:
+        payload = super().export_state()
+        if self._gfs_group and self._gfs_host is not None:
+            # the binary64 host (gpuwm.gfs_v17_host/v1) or the opt-in binary32 pool (gpuwm.gfs_v17_host_f32/v1)
+            scalars = dict(payload["scalars"])
+            scalars["gfs_v17_host"] = self._gfs_host.export_state()
+            payload = {**payload, "scalars": scalars}
+        return payload
+
+    def restore_state(self, payload: dict) -> None:
+        gfs_payload = None
+        if isinstance(payload, dict) and isinstance(payload.get("scalars"), dict) and "gfs_v17_host" in payload["scalars"]:
+            scalars = dict(payload["scalars"])
+            gfs_payload = scalars.pop("gfs_v17_host")
+            payload = {**payload, "scalars": scalars}
+        super().restore_state(payload)
+        if self._gfs_group:
+            if gfs_payload is None:
+                if self._step_index > 0:
+                    raise ValueError(
+                        "gfs_v17 restart payload lacks 'gfs_v17_host' pool state; "
+                        "resuming without the GFS physics pool would reset surface/land/NSST state")
+                self._gfs_host = None
+                return
+            if self._gfs_host is None:
+                from woof import numerics
+                from woof.core.gfs_v17_pool_f32 import STATE_SCHEMA as _F32_SCHEMA, fp32_pool_enabled
+                pool = fp32_pool_enabled(numerics.mode())
+                written = gfs_payload.get("schema") if isinstance(gfs_payload, dict) else None
+                if pool != (written == _F32_SCHEMA):
+                    # THE BREAKAGE THIS PREVENTS: a run resumed with WOOF_GFS_V17_FP32_POOL=1
+                    # went on on the binary64 host, a different forecast than the one checkpointed, without a
+                    # word. The host is the one the checkpoint was written by, or the resume stops here.
+                    raise ValueError(
+                        f"gfs_v17 resume: the checkpoint holds the {'binary32 pool' if written == _F32_SCHEMA else 'binary64 host'}"
+                        f" ({written}) and this run asks for the {'binary32 pool' if pool else 'binary64 host'}; "
+                        f"resume with WOOF_GFS_V17_FP32_POOL={'1 under fast numerics' if written == _F32_SCHEMA else '0'}"
+                        ", as the checkpointed run had it")
+                if pool:
+                    from woof.core.gfs_v17_pool_f32 import GfsV17HostF32
+                    self._gfs_host = GfsV17HostF32(ncol=self._ncol, nlev=self._nz, dt=self._dt,
+                                                   numerics=numerics.mode(), **self._gfs_args)
+                else:
+                    from woof.core.gfs_v17_host import GfsV17Host
+                    self._gfs_host = GfsV17Host(ncol=self._ncol, nlev=self._nz, dt=self._dt,
+                                                numerics=numerics.mode(), **self._gfs_args)
+            self._gfs_host.restore_state(gfs_payload)
+
+
+#: Driver fields a history frame reads, from the GFS host's pool (standard name, scale).
+_GFS_SURFACE_PUBLISH = (
+    ("t2", "air_temperature_at_2m", 1.0), ("q2", "specific_humidity_at_2m", 1.0),
+    ("u10", "x_wind_at_10m", 1.0), ("v10", "y_wind_at_10m", 1.0), ("tsk", "surface_skin_temperature", 1.0),
+    ("hfx", "instantaneous_surface_upward_sensible_heat_flux", 1.0),
+    ("lh", "instantaneous_surface_upward_latent_heat_flux", 1.0),
+    ("ust", "surface_friction_velocity", 1.0), ("pblh", "atmosphere_boundary_layer_thickness", 1.0),
+    ("glw", "surface_downwelling_longwave_flux", 1.0), ("swdown", "surface_downwelling_shortwave_flux", 1.0),
+    ("gsw", "surface_net_downwelling_shortwave_flux", 1.0), ("znt", "surface_roughness_length", 0.01),
+    ("snow", "lwe_thickness_of_surface_snow_amount", 1.0),
+)
+
+
+def _publish_gfs_surface(pool, fields, ncol) -> None:
+    for name, std, scale in _GFS_SURFACE_PUBLISH:
+        if name in fields and std in pool and hasattr(pool[std], "shape"):
+            target = fields[name]
+            target[...] = (pool[std] * scale).astype(target.dtype).reshape(target.shape)
+
+
+def _publish_gfs_olr(host, driver) -> None:
+    """History olr (the driver's ``olr`` buffer, which the history frame reads) from the GFS radiation group's
+    top-of-atmosphere upward longwave, held between calls."""
+    olr = getattr(host, "olr", None)
+    target = getattr(driver, "olr", None)
+    if olr is not None and target is not None:
+        target[...] = olr.astype(target.dtype).reshape(target.shape)
 
 
 def run_mpas_column_physics(**kwargs) -> MpasColumnPhysics:

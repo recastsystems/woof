@@ -1,6 +1,7 @@
 """WRF specified/relaxation lateral-boundary arrays and GPU application."""
 
 from __future__ import annotations
+from woof.core.ad_seams import seam as _ad_seam
 
 from dataclasses import dataclass, field
 from datetime import datetime
@@ -1534,6 +1535,7 @@ def _resident_weights(state, width, spec_zone, relax_zone, dt, spec_exp, *,
     return hit
 
 
+@_ad_seam('lateral_bc.apply_specified_relaxation')
 def apply_specified_relaxation(field, tendency, boundary: FieldBoundary, *,
                                dtbc, dt, spec_zone=1, relax_zone=4,
                                spec_exp=0.0, apply_relax=True,
@@ -1607,6 +1609,7 @@ def apply_specified_relaxation(field, tendency, boundary: FieldBoundary, *,
             np.int32(nz), np.int32(ny), np.int32(nx)))
 
 
+@_ad_seam('lateral_bc._apply_legacy_held_interior')
 def _apply_legacy_held_interior(tendency, held, msft, active_width, *,
                                 divide_msf, add_held):
     """Restore legacy whole-array ufunc effects outside the CUDA frame.
@@ -3045,6 +3048,7 @@ def apply_state_lateral_boundaries(state, cfg, *, rk_stage: int) -> None:
         weights=weights)
 
 
+@_ad_seam('lateral_bc.apply_state_scalar_lateral_boundary')
 def apply_state_scalar_lateral_boundary(state, cfg, field_name, tendency, *,
                                         apply_relax=True,
                                         source_field=None) -> None:

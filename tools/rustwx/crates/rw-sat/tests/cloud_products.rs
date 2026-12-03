@@ -2,7 +2,7 @@
 //! derivation, against REAL GOES-19 granules from the public
 //! `noaa-goes19` bucket (scan 2026-08-04 18:01 UTC, day 216). Every
 //! asserted number below was computed independently with Python
-//! (netCDF4/numpy) from the same granules' raw integers: see
+//! (netCDF4/numpy) from the same granules' raw integers — see
 //! `tests/fixtures/README.md` for provenance, checksums and the fetch
 //! script.
 //!
@@ -57,7 +57,7 @@ fn fixture(dir: &std::path::Path, name: &str) -> PathBuf {
     let path = dir.join(name);
     assert!(
         path.is_file(),
-        "fixture dir exists but granule {name} is missing, re-run the fetch script"
+        "fixture dir exists but granule {name} is missing — re-run the fetch script"
     );
     path
 }
@@ -221,7 +221,7 @@ fn cwp_from_real_granules_matches_independent_computation() {
     )
     .unwrap();
 
-    // The three products must share one fixed grid, bit for bit,
+    // The three products must share one fixed grid, bit for bit —
     // otherwise combining their planes would be fabrication.
     assert_eq!(cod.field.scene.fixed_grid, cps.field.scene.fixed_grid);
     assert_eq!(cod.field.scene.fixed_grid, phase.field.scene.fixed_grid);
@@ -266,7 +266,7 @@ fn cwp_from_real_granules_matches_independent_computation() {
 
 #[test]
 fn fixture_filenames_parse_to_the_cloud_products() {
-    // Pure filename checks: no fixture download required.
+    // Pure filename checks — no fixture download required.
     use rw_sat::goes::parse_goes_abi_filename;
     let acham = parse_goes_abi_filename(ACHAM_GRANULE).unwrap();
     assert_eq!(acham.product, "ABI-L2-ACHAM1");

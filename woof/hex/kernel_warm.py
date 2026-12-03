@@ -365,7 +365,17 @@ class Store:
                 if include.is_absolute() or ".." in include.parts:
                     target = (Path(parent) / include).resolve()
                     if not any(target.is_relative_to(base) for base in bounded_paths):
-                        raise ValueError("computed include escapes the bound header trees")
+                        from . import turbo_controls as _tc
+                        found = target if target.is_file() else next(
+                            ((base / include).resolve() for base in bounded_paths if (base / include).resolve().is_file()),
+                            None,
+                        )
+                        if (_tc.warm_parent_includes_enabled()
+                                and found is not None
+                                and any(found.is_relative_to(base.parent) for base in bounded_paths)):
+                            result.append((f"parent:{found}", hashlib.sha256(found.read_bytes()).hexdigest()))
+                        else:
+                            raise ValueError("computed include escapes the bound header trees")
                 else:
                     local = Path(parent) / include
                     if local.is_file() and not any(local.resolve().is_relative_to(base)

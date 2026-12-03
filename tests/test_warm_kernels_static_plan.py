@@ -115,6 +115,7 @@ def test_go_spawns_the_kernel_prewarm_and_joins_it_before_the_forecast(monkeypat
     monkeypatch.setattr(go_cli, "explain_enabled", lambda args: False)
     monkeypatch.setattr(subprocess, "Popen", _Process)
     monkeypatch.setattr("woof.local_gpu.no_local_gpu", lambda: False)
+    monkeypatch.setattr(go_cli, "_local_card_gap", lambda: None)
     monkeypatch.delenv(kernel_plan.ENVIRONMENT, raising=False)
     plan = {"config": tmp_path / "d.toml", "root": tmp_path, "profile": "morrison-mp10"}
     before = dict(plan)
@@ -177,6 +178,38 @@ def test_go_does_not_spawn_for_a_dry_run_or_without_a_card(monkeypatch, tmp_path
     assert go_cli._KERNEL_PREWARM == {}
 
 
+def test_a_cpu_only_preparation_neither_spawns_the_prewarm_nor_logs_a_traceback(monkeypatch, tmp_path, capsys):
+    """3.0.8: ``woof go --prepare-only`` with no visible card spawned the pre-warm, whose child died on
+    cudaErrorNoDevice and left a traceback in kernel-prewarm.log for a preparation that succeeded.  The parent
+    now says in one line why it did not start it, and the child, run anyway, says so in one line and exits 0."""
+    import json
+    from woof import forecast_gpu, go_cli
+
+    monkeypatch.setattr(go_cli, "_KERNEL_PREWARM", {})
+    monkeypatch.setattr(go_cli, "explain_enabled", lambda args: False)
+    monkeypatch.setattr("woof.local_gpu.no_local_gpu", lambda: False)
+    monkeypatch.setattr(forecast_gpu, "_working_runtime", None)
+    monkeypatch.delenv(kernel_plan.ENVIRONMENT, raising=False)
+    monkeypatch.delenv("WOOF_BACKEND", raising=False)
+    monkeypatch.delenv("GPUWM_NO_LOCAL_GPU", raising=False)
+    monkeypatch.setenv("CUDA_VISIBLE_DEVICES", "")
+    started = []
+    monkeypatch.setattr(subprocess, "Popen", lambda *a, **k: started.append(a))
+    go_cli.SpeedHooks.warm_kernels_spawn(_go_args(), {"config": tmp_path / "d.toml", "root": tmp_path})
+    assert started == [] and go_cli._KERNEL_PREWARM == {}
+    out = capsys.readouterr().out
+    assert out == "note: kernel pre-warm not started: CUDA_VISIBLE_DEVICES='' hides all NVIDIA devices" + chr(10)
+    row, = [json.loads(line) for line in (tmp_path / "timeline.jsonl").read_text().splitlines()]
+    assert row["attrs"]["status"] == "not started"
+    # The child itself: no experiment is read, no device is touched, one plain line.
+    monkeypatch.setattr("woof.experiment.load_experiment",
+                        lambda *a, **k: (_ for _ in ()).throw(AssertionError("read the experiment")))
+    assert kernel_prewarm.main([str(tmp_path / "missing.toml")]) == 0
+    out = capsys.readouterr().out
+    assert out.count(chr(10)) == 1 and out.startswith(
+        "kernel pre-warm skipped: CUDA_VISIBLE_DEVICES='' hides all NVIDIA devices;")
+
+
 def test_warm_static_compiles_ahead_then_loads_each_module_for_its_disk_entry(monkeypatch):
     order = []
     monkeypatch.setattr(kernel_plan, "install", lambda tag_text=None: order.append("install") or True)
@@ -217,6 +250,7 @@ def test_registered_moving_tree_go_reaches_prewarm_before_fetch(monkeypatch, tmp
         "verdict": "fits", "refuse": False, "warn": False})
     monkeypatch.setattr(go_cli, "_KERNEL_PREWARM", {})
     monkeypatch.setattr("woof.local_gpu.no_local_gpu", lambda: False)
+    monkeypatch.setattr(go_cli, "_local_card_gap", lambda: None)
     monkeypatch.delenv(kernel_plan.ENVIRONMENT, raising=False)
     order = []
 
@@ -259,6 +293,7 @@ def test_go_failed_spawn_names_reason_in_terminal_and_timeline(monkeypatch, tmp_
 
     monkeypatch.setattr(go_cli, "explain_enabled", lambda args: False)
     monkeypatch.setattr("woof.local_gpu.no_local_gpu", lambda: False)
+    monkeypatch.setattr(go_cli, "_local_card_gap", lambda: None)
     monkeypatch.delenv(kernel_plan.ENVIRONMENT, raising=False)
 
     def fail(*a, **k):

@@ -1,0 +1,360 @@
+{
+ "kernel": "gf_mpas_pack_surface",
+ "engine": "hex",
+ "file": "tree/src/hexcore/mpasphys/gf_mpas_v842.py (cuda_source)",
+ "route": "generated: forward _SCHEME_SOURCE re-typed over GF_AF (TL) / GF_AR (taped reverse) by tree/ad/phys/grell_freitas/gen/gen_gf.py",
+ "mode": "exact executed-branch linearisation along the recorded path",
+ "forward_source_sha256": "3a216a4836c44480135e37c30c18929817a142891dbf31e9f510555da9553b52",
+ "upstream_pin_sha256": "b63086afc7f7213d1ec04de13a2b4a77dde718167c22304a030741da05fb5baf",
+ "license_notice": "Apache-2.0 (derivative wrapper); upstream MPAS-Model v8.4.2 physics_wrf/module_cu_gf.mpas.F under the WRF public-domain notice and MPAS-Model (LANS/UCAR) notice (see tree/NOTICE sections 1 and 3).",
+ "precision": "partials and accumulations in binary64 from binary32 primal words, rounded once on store (+0.0)",
+ "primal": "trajectory = pre-launch primal state; entries never write primal words",
+ "tape": null,
+ "args": [
+  {
+   "name": "n",
+   "dtype": "i32",
+   "pointer_depth": 0,
+   "role": "const",
+   "field_id": 0,
+   "shape": "[]",
+   "active": false,
+   "inactive_reason": "launch scalar",
+   "overwrite": "none",
+   "alias_group": null,
+   "weight": "none"
+  },
+  {
+   "name": "ht",
+   "dtype": "f32",
+   "pointer_depth": 1,
+   "role": "in",
+   "field_id": 1,
+   "shape": "[n]",
+   "active": true,
+   "inactive_reason": null,
+   "overwrite": "none",
+   "alias_group": null,
+   "weight": "none"
+  },
+  {
+   "name": "hfx",
+   "dtype": "f32",
+   "pointer_depth": 1,
+   "role": "in",
+   "field_id": 2,
+   "shape": "[n]",
+   "active": true,
+   "inactive_reason": null,
+   "overwrite": "none",
+   "alias_group": null,
+   "weight": "none"
+  },
+  {
+   "name": "qfx",
+   "dtype": "f32",
+   "pointer_depth": 1,
+   "role": "in",
+   "field_id": 3,
+   "shape": "[n]",
+   "active": true,
+   "inactive_reason": null,
+   "overwrite": "none",
+   "alias_group": null,
+   "weight": "none"
+  },
+  {
+   "name": "xland",
+   "dtype": "f32",
+   "pointer_depth": 1,
+   "role": "in",
+   "field_id": 4,
+   "shape": "[n]",
+   "active": true,
+   "inactive_reason": null,
+   "overwrite": "none",
+   "alias_group": null,
+   "weight": "none"
+  },
+  {
+   "name": "gsw",
+   "dtype": "f32",
+   "pointer_depth": 1,
+   "role": "in",
+   "field_id": 5,
+   "shape": "[n]",
+   "active": true,
+   "inactive_reason": null,
+   "overwrite": "none",
+   "alias_group": null,
+   "weight": "none"
+  },
+  {
+   "name": "density",
+   "dtype": "f32",
+   "pointer_depth": 1,
+   "role": "in",
+   "field_id": 0,
+   "shape": "[n]",
+   "active": false,
+   "inactive_reason": "fixed mesh density",
+   "overwrite": "none",
+   "alias_group": null,
+   "weight": "none"
+  },
+  {
+   "name": "area",
+   "dtype": "f32",
+   "pointer_depth": 1,
+   "role": "in",
+   "field_id": 0,
+   "shape": "[n]",
+   "active": false,
+   "inactive_reason": "fixed cell area",
+   "overwrite": "none",
+   "alias_group": null,
+   "weight": "none"
+  },
+  {
+   "name": "len_disp",
+   "dtype": "f32",
+   "pointer_depth": 0,
+   "role": "const",
+   "field_id": 0,
+   "shape": "[]",
+   "active": false,
+   "inactive_reason": "fixed mesh spacing",
+   "overwrite": "none",
+   "alias_group": null,
+   "weight": "none"
+  },
+  {
+   "name": "dt",
+   "dtype": "f32",
+   "pointer_depth": 0,
+   "role": "const",
+   "field_id": 0,
+   "shape": "[]",
+   "active": false,
+   "inactive_reason": "fixed time step",
+   "overwrite": "none",
+   "alias_group": null,
+   "weight": "none"
+  },
+  {
+   "name": "packed",
+   "dtype": "f32",
+   "pointer_depth": 1,
+   "role": "out",
+   "field_id": 6,
+   "shape": "[8*n]",
+   "active": true,
+   "inactive_reason": null,
+   "overwrite": "full",
+   "alias_group": null,
+   "weight": "none"
+  }
+ ],
+ "branches": [],
+ "launch_abi": {
+  "schema": "ad.entry/v1",
+  "launch_order": {
+   "tl": [
+    "tl"
+   ],
+   "ad": [
+    "ad"
+   ]
+  },
+  "entries": {
+   "tl": {
+    "function": "gf_mpas_pack_surface__tl",
+    "geometry": "forward",
+    "args": [
+     {
+      "bind": "scalar",
+      "arg": "n"
+     },
+     {
+      "bind": "primal",
+      "arg": "ht"
+     },
+     {
+      "bind": "primal",
+      "arg": "hfx"
+     },
+     {
+      "bind": "primal",
+      "arg": "qfx"
+     },
+     {
+      "bind": "primal",
+      "arg": "xland"
+     },
+     {
+      "bind": "primal",
+      "arg": "gsw"
+     },
+     {
+      "bind": "primal",
+      "arg": "density"
+     },
+     {
+      "bind": "primal",
+      "arg": "area"
+     },
+     {
+      "bind": "scalar",
+      "arg": "len_disp"
+     },
+     {
+      "bind": "scalar",
+      "arg": "dt"
+     },
+     {
+      "bind": "primal",
+      "arg": "packed"
+     },
+     {
+      "bind": "tangent",
+      "field_id": 1,
+      "io": "in",
+      "arg": "ht"
+     },
+     {
+      "bind": "tangent",
+      "field_id": 2,
+      "io": "in",
+      "arg": "hfx"
+     },
+     {
+      "bind": "tangent",
+      "field_id": 3,
+      "io": "in",
+      "arg": "qfx"
+     },
+     {
+      "bind": "tangent",
+      "field_id": 4,
+      "io": "in",
+      "arg": "xland"
+     },
+     {
+      "bind": "tangent",
+      "field_id": 5,
+      "io": "in",
+      "arg": "gsw"
+     },
+     {
+      "bind": "tangent",
+      "field_id": 6,
+      "io": "out",
+      "arg": "packed"
+     },
+     {
+      "bind": "failure",
+      "slots": 4,
+      "source_ids": [
+       "tree/ad/phys/grell_freitas/gen/gen_gf.py:gf_mpas_pack_surface__tl:nonfinite",
+       "tree/ad/phys/grell_freitas/gen/gen_gf.py:gf_mpas_pack_surface__tl:tape-capacity"
+      ]
+     }
+    ]
+   },
+   "ad": {
+    "function": "gf_mpas_pack_surface__ad",
+    "geometry": "forward",
+    "args": [
+     {
+      "bind": "scalar",
+      "arg": "n"
+     },
+     {
+      "bind": "primal",
+      "arg": "ht"
+     },
+     {
+      "bind": "primal",
+      "arg": "hfx"
+     },
+     {
+      "bind": "primal",
+      "arg": "qfx"
+     },
+     {
+      "bind": "primal",
+      "arg": "xland"
+     },
+     {
+      "bind": "primal",
+      "arg": "gsw"
+     },
+     {
+      "bind": "primal",
+      "arg": "density"
+     },
+     {
+      "bind": "primal",
+      "arg": "area"
+     },
+     {
+      "bind": "scalar",
+      "arg": "len_disp"
+     },
+     {
+      "bind": "scalar",
+      "arg": "dt"
+     },
+     {
+      "bind": "primal",
+      "arg": "packed"
+     },
+     {
+      "bind": "adjoint",
+      "field_id": 1,
+      "io": "accumulate",
+      "arg": "ht"
+     },
+     {
+      "bind": "adjoint",
+      "field_id": 2,
+      "io": "accumulate",
+      "arg": "hfx"
+     },
+     {
+      "bind": "adjoint",
+      "field_id": 3,
+      "io": "accumulate",
+      "arg": "qfx"
+     },
+     {
+      "bind": "adjoint",
+      "field_id": 4,
+      "io": "accumulate",
+      "arg": "xland"
+     },
+     {
+      "bind": "adjoint",
+      "field_id": 5,
+      "io": "accumulate",
+      "arg": "gsw"
+     },
+     {
+      "bind": "adjoint",
+      "field_id": 6,
+      "io": "inout",
+      "arg": "packed"
+     },
+     {
+      "bind": "failure",
+      "slots": 4,
+      "source_ids": [
+       "tree/ad/phys/grell_freitas/gen/gen_gf.py:gf_mpas_pack_surface__ad:nonfinite",
+       "tree/ad/phys/grell_freitas/gen/gen_gf.py:gf_mpas_pack_surface__ad:tape-capacity"
+      ]
+     }
+    ]
+   }
+  }
+ }
+}

@@ -1,0 +1,28 @@
+{
+  "source": "gpuwm/core/kernels/diffusion.cu",
+  "source_sha256": "f4958de3298bfcd764a5fd848aedfbb13938043ab91132db419408951c0a061e",
+  "scalar_type": "real",
+  "kernels": [
+    {
+      "name": "add_diff2",
+      "tl_name": "add_diff2_tl",
+      "ad_name": "add_diff2_ad",
+      "args": [
+        {"name": "f", "type": "real", "role": "in", "array_id": 0},
+        {"name": "tend", "type": "real", "role": "inout", "array_id": 1},
+        {"name": "kh", "type": "real", "role": "passive_scalar"},
+        {"name": "kv", "type": "real", "role": "passive_scalar"},
+        {"name": "dx_inv2", "type": "real", "role": "passive_scalar"},
+        {"name": "dy_inv2", "type": "real", "role": "passive_scalar"},
+        {"name": "rdzf", "type": "real", "role": "in", "array_id": 2},
+        {"name": "rdzc", "type": "real", "role": "in", "array_id": 3},
+        {"name": "nlev", "type": "int", "role": "passive_scalar"},
+        {"name": "ny", "type": "int", "role": "passive_scalar"},
+        {"name": "nys", "type": "int", "role": "passive_scalar"},
+        {"name": "nx", "type": "int", "role": "passive_scalar"},
+        {"name": "nxs", "type": "int", "role": "passive_scalar"},
+        {"name": "wstag", "type": "int", "role": "passive_scalar"}
+      ]
+    }
+  ]
+}

@@ -122,7 +122,8 @@ def attach(state, cfg, driver, *, start_time, latitude, longitude):
     # these held slots on every RK stage even when all mixing is switched off.
     for field,_tend,_xk,_c1,_c2,slot,_stag in _smag2d_specs(state,None,None,time_t=True):
         state.scratch(field.shape,slot)
-    targets=tuple(state.scratch(shape,slot) for shape,slot in ((state.u.shape,'smag_ru'),(state.v.shape,'smag_rv'),(state.thp.shape,'smag_rth'),(state.qv.shape,'smag_rqv')))
+    targets=(state.scratch(state.u.shape,'smag_ru'),state.scratch(state.v.shape,'smag_rv'),
+             state.scratch(state.thp.shape,'smag_rth'),state.scratch(state.qv.shape,'smag_rqv'))
     f=driver.fields
     interval=cfg.obs_ionf*cfg.obs_parent_grid_ratio**cfg.obs_levelidn
     controls={}

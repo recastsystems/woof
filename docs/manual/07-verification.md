@@ -267,16 +267,13 @@ The DA/nowcast pipeline (`python -m tools.da_nowcast`, a checkout tool, not a
 pip-installed subcommand) runs eight receipted stages: survey a radar site, size
 a domain around the echo, fetch the GFS background, prepare, run a georeference
 forecast, build per-cycle observation files, run six 15-minute LETKF cycles with
-ten members, draw the gallery, and hand the case to a detached verifier
-[docs/da-nowcast-quickstart.md]. Its gallery identifies the demo as outside
+ten members, draw the gallery, and hand the case to a detached verifier.
+Its gallery identifies the demo as outside
 a registered validation campaign. A frame becomes `SCORED` when an observed
 radar composite is available and compared with it; that badge means a
 comparison was made, not that the forecast was right. An observation-unavailable
 frame remains unscored. The retained demo uses ten members, one 3 km domain,
-no radiation and a GFS background. `docs/da-vs-wofs.md` reports a limited
-single-case radar comparison and states how the
-configuration differs from the Warn-on-Forecast System and why its FSS does not
-sit next to a published WoFS number.
+no radiation and a GFS background.
 
 The launcher's planner prints, before anything launches, the grid the box fits
 (from the wizard, including the memory preflight), which radars cover it, an
@@ -288,7 +285,7 @@ predicted, and large ensembles cost more because integration is linear in N
 (6.3, 10.1, 71.9 s at those sizes). Measured on a rented RTX 4080 (16 GB, sm_89),
 full six-cycle demo at 136x134x49: N=4 431 s, N=10 727 s, N=20 1163 s, with
 whole-card peak near 15.9 GB at all three sizes because members advance one after
-another [docs/da-nowcast-quickstart.md; tests/test_da_nowcast*.py].
+another.
 
 The single-case radar scores do not establish a broadly validated forecast
 system, and a later release does not inherit those measurements without

@@ -966,7 +966,9 @@ def execute_fullstep_lts(forecast, *, native_execute, policy, host, schedule, ca
             # same-host executor's regional ranks hand it over)
             native_pads = ("normal_u",) if host.get("regional") is not None else ()
             snapshot = {"arrays": assemble_owned_arrays(layouts, arrays, kinds=kinds, native_pads=native_pads),
-                        "receipt": {"step": step, "arwen_v2_surface_execution": {"last_noahmp_census": None}}}
+                        "receipt": {"step": step, "arwen_v2_surface_execution": {"last_noahmp_census": None}},
+                        "scalar_names": tuple(host["scalar_names"]),
+                        "species_scheme": proof.species_scheme_of(host["scalar_names"])}
             del arrays
             if step == 0 and moving_resume is None:
                 proof.overlay_f000_initialized_surface_diagnostics(
@@ -1013,6 +1015,8 @@ def execute_fullstep_lts(forecast, *, native_execute, policy, host, schedule, ca
 
         def publish(step: int, snapshot, boundary_done: bool = False) -> None:
             nonlocal write_seconds
+            # The frame's own clock (xtime) on every writer path, as the one-card forecast writes it.
+            snapshot["valid_time"] = schedule["valid_times"][step]
             radar.note_history(step)
             if step == 0 and first_call is not None:
                 snapshot["receipt"]["f000_first_call_diagnostics"] = (
@@ -1768,7 +1772,9 @@ def _execute_multi(forecast, *, policy, host, schedule, cache_root, output_root,
             active.ranks.call(gather)
             kinds = {name: "edge" if name == "normal_u" else "cell" for name in arrays[0]}
             snapshot = {"arrays": assemble_owned_arrays(layouts, arrays, kinds=kinds, native_pads=()),
-                        "receipt": {"step": step, "arwen_v2_surface_execution": {"last_noahmp_census": None}}}
+                        "receipt": {"step": step, "arwen_v2_surface_execution": {"last_noahmp_census": None}},
+                        "scalar_names": tuple(host["scalar_names"]),
+                        "species_scheme": proof.species_scheme_of(host["scalar_names"])}
             del arrays
             if step == 0 and moving_resume is None:
                 proof.overlay_f000_initialized_surface_diagnostics(
@@ -1794,6 +1800,8 @@ def _execute_multi(forecast, *, policy, host, schedule, cache_root, output_root,
 
         def publish(step: int, snapshot, boundary_done: bool = False) -> None:
             nonlocal write_seconds
+            # The frame's own clock (xtime) on every writer path, as the one-card forecast writes it.
+            snapshot["valid_time"] = schedule["valid_times"][step]
             radar.note_history(step)
             if step == 0 and first_call is not None:
                 snapshot["receipt"]["f000_first_call_diagnostics"] = (

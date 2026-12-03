@@ -339,7 +339,7 @@ pub fn render_skewt(data: &SkewTData, config: &SkewTConfig) -> Vec<u8> {
 
     if let (Some(speeds), Some(dirs)) = (&data.wind_speed, &data.wind_dir) {
         let barb_x = (margin_left + plot_w + 20) as i32;
-        // Thin the barbs so they don't overlap: pick levels roughly every 50 hPa
+        // Thin the barbs so they don't overlap — pick levels roughly every 50 hPa
         let mut last_py = -100i32;
         for i in 0..data.pressure.len() {
             let p = data.pressure[i];
@@ -763,7 +763,7 @@ fn draw_wind_barb(
     draw_line(pixels, w, h, cx, cy, tip_x as i32, tip_y as i32, color, 255);
 
     if speed < 2.5 {
-        // Calm: draw a circle
+        // Calm — draw a circle
         draw_circle(pixels, w, h, cx, cy, 3, color);
         return;
     }

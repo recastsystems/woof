@@ -3,7 +3,6 @@ import argparse,hashlib,json,struct,subprocess,time
 from pathlib import Path
 import cupy as cp
 import numpy as np
-from woof.core.kernels import get_kernel
 p=argparse.ArgumentParser();p.add_argument("evidence",type=Path);p.add_argument("--reference",type=Path);a=p.parse_args()
 a.evidence.mkdir(exist_ok=True,parents=True)
 n,nz=256,64
@@ -39,9 +38,10 @@ else:
 oracle_wall=time.monotonic()-start
 emb=cp.zeros((5,n),cp.float32);mx=cp.zeros(n,cp.float32)
 mean=cp.zeros_like(mx);std=cp.zeros_like(mx);run=cp.zeros_like(mx)
-kernel=get_kernel("hail","hailcast_columns")
+from woof.core import hail
+workspace=cp.zeros(hail.workspace_shape(nz,n),cp.float32)
 start=time.monotonic()
-kernel((8,),(32,),(*tuple(x[v] for v in range(11)),ht,dur,*(emb[j] for j in range(5)),mx,mean,std,run,np.int32(n),np.int32(1),np.int32(nz)))
+hail.launch_hailcast("wrf_461",tuple(x[v] for v in range(11)),ht,dur,(*(emb[j] for j in range(5)),mx,mean,std,run),n,1,nz,workspace)
 cp.cuda.Stream.null.synchronize()
 wall=time.monotonic()-start
 result=emb.get().T;ref=np.fromfile(out,np.float32).reshape(n,5)

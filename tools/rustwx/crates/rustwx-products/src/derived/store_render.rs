@@ -5,12 +5,12 @@
 //! This mirrors the proven "precomputed" branch of the derived batch runner
 //! (`run_derived_batch_from_loaded_bundles_with_precomputed` with
 //! `Some(shared)`): full-grid values are cropped to the projected domain
-//! intersection (`classify_projected_grid_intersection`, margin 2: the
+//! intersection (`classify_projected_grid_intersection`, margin 2 — the
 //! same crop `crop_heavy_domain_for_projected_extent` and
 //! `crop_and_guard_heavy_domain` compute from the same projected map), the
 //! projected map is rebuilt for the cropped grid, and each recipe renders
 //! through [`render_derived_output_recipe`] (non-heavy) or
-//! [`render_derived_heavy_recipe`] (heavy): the same functions, styles,
+//! [`render_derived_heavy_recipe`] (heavy) — the same functions, styles,
 //! scales, titles, and subtitles as the GRIB lanes. No compute and no
 //! domain-size guard happens here: the grids already exist.
 
@@ -322,7 +322,7 @@ fn derived_render_worker_count(recipe_count: usize) -> usize {
 }
 
 /// Place one store-read plane into the computed-fields slot the render
-/// builder consumes for this recipe: the inverse of
+/// builder consumes for this recipe — the inverse of
 /// `derived_query_field_from_computed`'s recipe -> field mapping.
 pub(super) fn assign_store_values(
     computed: &mut DerivedComputedFields,
@@ -386,7 +386,7 @@ pub(super) fn assign_store_values(
     Ok(())
 }
 
-/// The `WeatherProduct` each heavy recipe's panel field carries: the same
+/// The `WeatherProduct` each heavy recipe's panel field carries — the same
 /// constructors `compute_ecape_map_fields_with_prepared_volume` uses, whose
 /// product slug equals the recipe slug (pinned by test below).
 pub(super) fn weather_product_for_heavy_recipe(

@@ -185,8 +185,10 @@ def test_pinned_constant_asset_rejects_a_changed_word(tmp_path):
 def test_gbm_owned_loader_retains_the_same_source_and_options():
     from woof.core import gbmpbl
     import hashlib
+    # Re-pinned after the comment-only export-hygiene scrub of the composed
+    # glibc_flt32.cuh (51bb93111e); tests/test_gbmpbl_loader_identity.py.
     assert hashlib.sha256(gbmpbl.module_source().encode()).hexdigest() == (
-        "b9cd4cfaf4d7f29e7531f05c5aa48b440163ec6698e3877619006b3b35ae9ecc")
+        "8e3237593699c8cf4e7903f6229654c43cdb3d645cf8987d657547518b42fda3")
     assert gbmpbl.MODULE_OPTIONS == ("-std=c++17", "-fmad=false", "--ftz=false")
 
 

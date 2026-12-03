@@ -34,6 +34,16 @@ from .vertical import (
 
 SCHEMA = "gpuwm-hex.vertical-spec/v1"
 RUNTIME_SCHEMA = "gpuwm-hex.vertical-spec/v2"
+#: v3 adds the ``sponge`` block: the upper damping of the winds alone (CAM top diffusion and the Rayleigh damping of
+#: u), with the w-damping's start and strength taken from the declaration's own ``rayleigh_damping_start_m`` and
+#: ``rayleigh_xnutr``.  It names no radiation, so it runs on either radiation route (RRTMG or RTE+RRTMGP), which the
+#: v2 ``runtime`` block cannot: that block pins rrtmg_lw/rrtmg_sw and the climatology ozone.
+SPONGE_SCHEMA = "gpuwm-hex.vertical-spec/v3"
+SPONGE_KEYS = frozenset({"cam_coefficient", "cam_damping_levels", "rayleigh_u", "rayleigh_u_levels",
+                         "rayleigh_u_timescale_days"})
+#: Optional in a v3 sponge, together: hex's eddy sponge (the top levels' departure from the zonal mean damped,
+#: woof.hex.cuda_upper_damping_v841.apply_rayleigh_eddy_cuda).  A declaration without them keeps its digest.
+SPONGE_EDDY_KEYS = frozenset({"rayleigh_eddy_levels", "rayleigh_eddy_timescale_days"})
 ARTIFACT_SCHEMA = "gpuwm-hex.native-free-vertical-artifact/v1"
 RECEIPT_SCHEMA = "gpuwm-hex.native-free-vertical-receipt/v1"
 
@@ -157,6 +167,7 @@ class VerticalSpec:
     theta_adv_order: int = 3
     coef_3rd_order: float = 0.25
     runtime: dict[str, Any] | None = None
+    sponge: dict[str, Any] | None = None
 
     @classmethod
     def from_mapping(cls, raw: Mapping[str, Any]) -> "VerticalSpec":
@@ -192,9 +203,10 @@ class VerticalSpec:
         return cls.from_mapping(raw)
 
     def validate(self) -> None:
-        if self.schema not in (SCHEMA, RUNTIME_SCHEMA):
+        if self.schema not in (SCHEMA, RUNTIME_SCHEMA, SPONGE_SCHEMA):
             raise VerticalSpecError(
-                f"vertical spec schema {self.schema!r} is unsupported; expected {SCHEMA!r} or {RUNTIME_SCHEMA!r}"
+                f"vertical spec schema {self.schema!r} is unsupported; expected {SCHEMA!r}, {RUNTIME_SCHEMA!r} "
+                f"or {SPONGE_SCHEMA!r}"
             )
         if isinstance(self.n_vert_levels, bool) or not isinstance(self.n_vert_levels, int):
             raise VerticalSpecError("n_vert_levels must be an integer")
@@ -264,6 +276,37 @@ class VerticalSpec:
             self._validate_runtime()
         elif self.schema == RUNTIME_SCHEMA:
             raise VerticalSpecError("vertical-spec/v2 requires runtime settings")
+        if self.sponge is not None:
+            if self.schema != SPONGE_SCHEMA:
+                raise VerticalSpecError("sponge settings require vertical-spec/v3")
+            self._validate_sponge()
+        elif self.schema == SPONGE_SCHEMA:
+            raise VerticalSpecError("vertical-spec/v3 requires sponge settings")
+
+    def _validate_sponge(self) -> None:
+        sponge = self.sponge
+        if not isinstance(sponge, dict) or set(sponge) not in (SPONGE_KEYS, SPONGE_KEYS | SPONGE_EDDY_KEYS):
+            raise VerticalSpecError(f"sponge must declare exactly {sorted(SPONGE_KEYS)}, optionally with "
+                                    f"{sorted(SPONGE_EDDY_KEYS)} together")
+        if "rayleigh_eddy_levels" in sponge:
+            levels, days = sponge["rayleigh_eddy_levels"], sponge["rayleigh_eddy_timescale_days"]
+            if type(levels) is not int or not 1 <= levels <= self.n_vert_levels:
+                raise VerticalSpecError("sponge rayleigh_eddy_levels must be in 1..n_vert_levels")
+            if type(days) not in (float, int) or not np.isfinite(days) or days <= 0:
+                raise VerticalSpecError("sponge rayleigh_eddy_timescale_days must be finite and positive")
+        for name in ("cam_damping_levels", "rayleigh_u_levels"):
+            if type(sponge[name]) is not int or not 1 <= sponge[name] <= self.n_vert_levels:
+                raise VerticalSpecError(f"sponge {name} must be in 1..n_vert_levels")
+        for name in ("cam_coefficient", "rayleigh_u_timescale_days"):
+            value = sponge[name]
+            if type(value) not in (float, int) or not np.isfinite(value) or value <= 0:
+                raise VerticalSpecError(f"sponge {name} must be finite and positive")
+        if sponge["cam_coefficient"] > 1:
+            raise VerticalSpecError("sponge cam_coefficient must be at most 1")
+        if type(sponge["rayleigh_u"]) is not bool:
+            raise VerticalSpecError("sponge rayleigh_u must be a boolean")
+        if self.rayleigh_xnutr <= 0 or not 0 <= self.rayleigh_damping_start_m < self.ztop_m:
+            raise VerticalSpecError("sponge requires positive rayleigh_xnutr and 0 <= start < top")
 
     def _validate_runtime(self) -> None:
         runtime = self.runtime
@@ -295,6 +338,21 @@ class VerticalSpec:
     def forecast_arguments(self) -> list[str]:
         """Bind one versioned declaration to the existing forecast controls."""
         self.validate()
+        if self.sponge is not None:
+            sponge = self.sponge
+            argv = ["--cam-coefficient", str(sponge["cam_coefficient"]),
+                    "--cam-damping-levels", str(sponge["cam_damping_levels"]),
+                    "--damping-start-m", str(self.rayleigh_damping_start_m),
+                    "--dynamics", f"config_xnutr={self.rayleigh_xnutr}",
+                    "--dynamics", f"config_number_rayleigh_damp_u_levels={sponge['rayleigh_u_levels']}",
+                    "--dynamics", f"config_rayleigh_damp_u_timescale_days={sponge['rayleigh_u_timescale_days']}"]
+            if "rayleigh_eddy_levels" in sponge:
+                argv += ["--dynamics", f"config_rayleigh_damp_eddy_levels={sponge['rayleigh_eddy_levels']}",
+                         "--dynamics",
+                         f"config_rayleigh_damp_eddy_timescale_days={sponge['rayleigh_eddy_timescale_days']}"]
+            if sponge["rayleigh_u"]:
+                argv.append("--rayleigh-u")
+            return argv
         if self.runtime is None:
             return []
         runtime = self.runtime
@@ -316,6 +374,8 @@ class VerticalSpec:
         raw = asdict(self)
         if self.runtime is None:
             raw.pop("runtime")  # Preserve every v1 declaration's canonical digest.
+        if self.sponge is None:
+            raw.pop("sponge")  # Preserve every v1 and v2 declaration's canonical digest.
         if self.specified_interfaces_m is not None:
             raw["specified_interfaces_m"] = list(self.specified_interfaces_m)
         return raw
@@ -330,6 +390,72 @@ class VerticalSpec:
 
     def sha256(self) -> str:
         return hashlib.sha256(self.canonical_bytes()).hexdigest()
+
+
+#: The vertical declarations the package ships, which ``--vertical-spec`` also takes by name (``l127-v3``).
+PACKAGED_SPECS = Path(__file__).with_name("data") / "countries"
+
+
+#: A lid at or above this height with no sponge is named at plan time (unsponged_high_lid_note).
+HIGH_LID_M = 40_000.0
+
+#: A lid above this height reaches above 1 hPa, where WPS's default PMIN (100 Pa) drops every isobaric level the
+#: source carries.  The init then keeps them all (init_sources.met_pmin_for_vertical_spec).
+INIT_ALL_LEVELS_ABOVE_M = 50_000.0
+#: The met_intermediate --pmin that keeps every level a source carries (GFS's top level is 0.01 hPa = 1 Pa).
+INIT_ALL_LEVELS_PMIN_PA = 1.0
+
+
+def unsponged_high_lid_note(spec: VerticalSpec) -> str | None:
+    """One line for a declaration whose lid is high and which declares no upper damping of the winds, else None.
+
+    The forecast then has only the door's w-damping (from 22 km), with no CAM top diffusion and no Rayleigh damping
+    of u.  Measured on the 120 km L127 45 km-top case (tempo_edmf, GFS 2026-11-25 12Z, against the GFS 0.25-degree
+    analyses): the global-mean wind speed at 1.5 hPa ran +1.94 m/s fast at +6 h and +2.61 at +12 h with no sponge,
+    +1.14 and +1.71 with the l127-v2 sponge, temperature unchanged.
+    """
+    if spec.ztop_m < HIGH_LID_M or spec.runtime is not None or spec.sponge is not None:
+        return None
+    return (f"this vertical spec puts the lid at {spec.ztop_m / 1000:g} km and declares no wind sponge, so the "
+            "forecast damps only w (from 22 km), with no top diffusion and no Rayleigh damping of u; at 127 levels to "
+            "45 km the winds of the top levels run fast (+1.9 m/s global mean at 1.5 hPa by +6 h at 120 km). The "
+            "packaged l127-v3 (--vertical-spec l127-v3) is the 127-level grid with the sponge and its lid at "
+            "66.3 km.")
+
+
+#: A sponged lid in this band sits inside the stratopause, where the diurnal tide and the polar-night planetary wave
+#: are strongest; the lid reflects them into the top levels (reflecting_lid_note).
+REFLECTING_LID_BAND_M = (40_000.0, 50_000.0)
+
+
+def reflecting_lid_note(spec: VerticalSpec) -> str | None:
+    """One line for a declaration whose sponged lid lies at 40-50 km, else None.
+
+    THE BREAKAGE IT NAMES (hex 0.7.0 candidate, 28 Nov 2026): on l127-v2 (127 levels, rigid lid at 45 km, the wind
+    sponge) the waves that reach the lid, zonal wavenumber 1 above all (the diurnal tide in sunlit latitudes, the
+    planetary wave of the polar night), are reflected and add to themselves in the top ~2 km.  On a 120 km
+    ``tempo_edmf`` run from GFS 2026-11-25 12Z, against the GFS 0.25-degree analyses, the global-mean wind speed at
+    1.5 hPa ran +1.71 m/s fast at +12 h (RMSE 5.83) with the zonal-mean flow alone unbiased; with the lid at 64.7 km
+    and the same levels below 45 km it was +0.62.  No damping at the 45 km lid removed it without slowing 3-5 hPa.
+    l127-v3 moves the lid to 66.3 km: +0.49 (RMSE 2.68).
+    """
+    low, high = REFLECTING_LID_BAND_M
+    if not low <= spec.ztop_m <= high or (spec.sponge is None and spec.runtime is None):
+        return None
+    return (f"this vertical spec puts its rigid lid at {spec.ztop_m / 1000:g} km, inside the stratopause: waves "
+            "reflected there run the winds of the top ~2 km fast (127 levels to 45 km, 120 km mesh: +1.7 m/s global "
+            "mean at 1.5 hPa by +12 h). The packaged l127-v3 (--vertical-spec l127-v3) is a 127-level grid with "
+            "its lid at 66.3 km: +0.5 m/s.")
+
+
+def resolve_spec_path(value: str | Path) -> Path:
+    """A ``--vertical-spec`` value as a file: an existing path as given, else a packaged declaration's name."""
+    path = Path(value).expanduser()
+    if not path.exists() and path.name == str(value):
+        packaged = PACKAGED_SPECS / (path.name if path.suffix == ".json" else f"{path.name}.json")
+        if packaged.is_file():
+            return packaged.resolve()
+    return path.resolve()
 
 
 def _sha256_file(path: Path) -> str:

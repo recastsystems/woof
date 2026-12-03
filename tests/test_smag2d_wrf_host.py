@@ -143,12 +143,21 @@ def test_step_refreshes_density_before_first_smag_evaluation():
     source = (Path(__file__).parents[1] / "woof" / "core" / "dycore.py").read_text()
     step_source = source[source.index("def step("):]
     # Since 01402fcb1 the refresh passes WRF's own muts (_wrf_muts) and runs
-    # whenever a WRF mixing package is active; it still sits immediately
-    # before the time-t fixed tendencies the first Smagorinsky K reads.
-    refresh = ("update_diagnostics(state, cfg.hypsometric_opt,\n"
-               "                           muts=_wrf_muts(state))\n"
-               "    prepare_fixed_tendencies")
-    assert refresh in step_source
+    # whenever a WRF mixing package is active; it precedes the time-t fixed
+    # tendencies the first Smagorinsky K reads. Helicity sampling and the
+    # theta_m conversion of the physics rates now sit between the two; they
+    # neither read Smagorinsky's K nor write the density.
+    refresh = ("    if wrf_mixing_package_active(cfg) and not _wrf_reuse_diagnostics(state):\n"
+               "        update_diagnostics(state, cfg.hypsometric_opt,\n"
+               "                           muts=_wrf_muts(state))\n")
+    first_k = "    prepare_fixed_tendencies(state, cfg, physics_tendencies)\n"
+    assert step_source.count(refresh) == 1 and step_source.count(first_k) == 1
+    start = step_source.index(refresh) + len(refresh)
+    end = step_source.index(first_k)
+    assert start <= end
+    between = step_source[start:end]
+    for write in ("state.alt", "smag", "update_diagnostics", "prepare_fixed"):
+        assert write not in between, write
 
 
 def test_smag_memory_manifest_includes_shared_face_workspaces():

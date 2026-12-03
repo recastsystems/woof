@@ -35,6 +35,13 @@ TYPE={"i":"int","f":"float","d":"double","b":"bool"}
 def common(a,b):
     return "d" if "d" in (a,b) else "f" if "f" in (a,b) else "i"
 
+#: GFS builds its CCPP physics with -fdefault-real-8 -fdefault-double-8
+#: (ufsatm ccpp/CMakeLists.txt: CMAKE_Fortran_FLAGS_PHYSICS with CCPP_32BIT
+#: off), so every default-real literal and every float()/real() result is
+#: binary64 there.  DEFAULT_REAL_8 selects that reading.  False keeps the
+#: pinned HR4 header (default-real literals rounded to binary32) word for word.
+DEFAULT_REAL_8=False
+
 class Expr:
     def __init__(self,text,symbols):
         text=text.strip(); self.t=[]; pos=0; self.symbols=symbols
@@ -60,6 +67,7 @@ class Expr:
             a=("true" if token==".true." else "false","b",None)
         elif re.match(r"\d|\.",token):
             kind="d" if "_" in token or "d" in token else "f" if "." in token or "e" in token else "i"
+            if kind=="f" and DEFAULT_REAL_8:kind="d"
             number=token.split("_")[0].replace("d","e")
             if kind=="i":a=(number,kind,int(number))
             else:
@@ -87,7 +95,7 @@ class Expr:
                 elif token in ("sqrt","exp","log","abs"):
                     kind=args[0][1]; a=(f"sm_{token}({args[0][0]})",kind,None)
                 elif token in ("float","real"):
-                    kind="d" if len(args)>1 else "f"
+                    kind="d" if len(args)>1 or DEFAULT_REAL_8 else "f"
                     a=(f"(({TYPE[kind]})({args[0][0]}))",kind,None)
                 elif token=="fpvs":
                     a=(f"sm_fpvs({args[0][0]},ws.table)","d",None)
@@ -243,7 +251,16 @@ class Routine:
         out.append("}")
         return "\n".join(out),header+";"
 
-def transcribe(source,out):
+def transcribe(source,out,*,default_real_8=False,banner=None):
+    """Write the CUDA transcription; default_real_8 reads literals as GFS builds them."""
+    global DEFAULT_REAL_8
+    DEFAULT_REAL_8=bool(default_real_8)
+    try:
+        return _transcribe(source,out,banner)
+    finally:
+        DEFAULT_REAL_8=False
+
+def _transcribe(source,out,banner):
     spec=[("physics/PBL/tridi.f",n) for n in ("tridi1","tridi2","tridin","tridit")]
     spec += [("physics/PBL/mfpbltq.f","mfpbltq"),("physics/PBL/SATMEDMF/mfscuq.f","mfscuq"),
              ("physics/PBL/SATMEDMF/satmedmfvdifq.F","satmedmfvdifq_run")]
@@ -253,10 +270,12 @@ def transcribe(source,out):
         try:body,proto=routine.emit(routines)
         except Exception as e:raise ValueError(f"{name}: {e}") from e
         bodies.append(body);prototypes.append(proto)
-    text="// Apache-2.0. Pinned CCPP transcription. See tools/satmedmf_ccpp_oracle/source.json.\n"+"\n".join(prototypes+bodies)+"\n"
+    text=(banner or "// Apache-2.0. Pinned CCPP transcription. See tools/satmedmf_ccpp_oracle/source.json.")+"\n"+"\n".join(prototypes+bodies)+"\n"
     out.write_text(text)
     return routines
 
 if __name__=="__main__":
  p=argparse.ArgumentParser(); p.add_argument("source",type=Path);p.add_argument("output",type=Path)
- a=p.parse_args();transcribe(a.source,a.output)
+ p.add_argument("--default-real-8",action="store_true",help="literals and float()/real() as GFS builds them (-fdefault-real-8)")
+ p.add_argument("--banner",default=None)
+ a=p.parse_args();transcribe(a.source,a.output,default_real_8=a.default_real_8,banner=a.banner)

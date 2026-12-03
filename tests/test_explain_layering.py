@@ -132,6 +132,18 @@ def test_every_subcommand_accepts_explain(capsys, name):
     false.
     """
 
+    from woof.cli import build_parser
+
+    subparser = next(
+        action.choices[name] for action in build_parser()._actions  # noqa: SLF001
+        if isinstance(action, argparse._SubParsersAction))
+    # A forwarding door (``tc-verify``) hands every token after its name,
+    # ``--help`` included, to its own binary's grammar, so its help text is
+    # not argparse's.  The pointer is still true there only if the parser
+    # really carries the flag, which is asserted for every command.
+    assert "--explain" in subparser._option_string_actions, name  # noqa: SLF001
+    if getattr(subparser, "_forward_argv", False):
+        return
     with pytest.raises(SystemExit) as exit_info:
         cli_main([name, "--help"])
     assert exit_info.value.code == 0

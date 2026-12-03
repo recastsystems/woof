@@ -1,4 +1,4 @@
-//! Typed progress events and the error type for the follow engine:
+//! Typed progress events and the error type for the follow engine —
 //! mirroring `rw_ingest::events` (`IngestEvent` / `IngestError`): library
 //! code emits events through a sink closure, bins print them, UI hosts
 //! forward them over a channel and repaint.

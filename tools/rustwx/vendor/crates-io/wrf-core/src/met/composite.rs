@@ -194,11 +194,32 @@ pub fn compute_cape_cin(
     nz: usize,
     parcel_type: &str,
 ) -> (Vec<f64>, Vec<f64>, Vec<f64>, Vec<f64>) {
+    let (cape, cin, lcl, lfc, _) = compute_cape_cin_el(
+        pressure_3d, temperature_c_3d, qvapor_3d, height_agl_3d, psfc, t2, q2, nx, ny, nz, parcel_type,
+    );
+    (cape, cin, lcl, lfc)
+}
+
+/// [`compute_cape_cin`] with a fifth plane, the EL height (m AGL) of the same positive layer the CAPE, CIN and LFC
+/// are taken from (`metfuncs::cape_cin_lfc_el_core`), NaN where the parcel has no LFC.
+pub fn compute_cape_cin_el(
+    pressure_3d: &[f64],
+    temperature_c_3d: &[f64],
+    qvapor_3d: &[f64],
+    height_agl_3d: &[f64],
+    psfc: &[f64],
+    t2: &[f64],
+    q2: &[f64],
+    nx: usize,
+    ny: usize,
+    nz: usize,
+    parcel_type: &str,
+) -> (Vec<f64>, Vec<f64>, Vec<f64>, Vec<f64>, Vec<f64>) {
     let n2d = ny * nx;
     let nxy = n2d;
     let parcel_type_owned = parcel_type.to_string();
 
-    let results: Vec<(f64, f64, f64, f64)> = (0..n2d)
+    let results: Vec<(f64, f64, f64, f64, f64)> = (0..n2d)
         .into_par_iter()
         .map_init(
             || {
@@ -237,7 +258,7 @@ pub fn compute_cape_cin(
                 let t2m_c = t2[idx] - ZEROCNK;
                 let td2m_c = dewpoint_from_q(q2[idx], psfc_hpa);
 
-                metfuncs::cape_cin_core(
+                metfuncs::cape_cin_lfc_el_core(
                     p_col,
                     t_col,
                     td_col,
@@ -258,15 +279,17 @@ pub fn compute_cape_cin(
     let mut cin_2d = Vec::with_capacity(n2d);
     let mut lcl_2d = Vec::with_capacity(n2d);
     let mut lfc_2d = Vec::with_capacity(n2d);
+    let mut el_2d = Vec::with_capacity(n2d);
 
-    for (cape, cin, lcl, lfc) in results {
+    for (cape, cin, lcl, lfc, el) in results {
         cape_2d.push(cape);
         cin_2d.push(cin);
         lcl_2d.push(lcl);
         lfc_2d.push(lfc);
+        el_2d.push(el);
     }
 
-    (cape_2d, cin_2d, lcl_2d, lfc_2d)
+    (cape_2d, cin_2d, lcl_2d, lfc_2d, el_2d)
 }
 
 // ---------------------------------------------------------------------------

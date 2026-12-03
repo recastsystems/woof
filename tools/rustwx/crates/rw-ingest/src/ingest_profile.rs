@@ -8,13 +8,13 @@
 //! the 2D surface field set (everything, or a named subset), and the two
 //! compute stages (derived, heavy). Three named presets exist:
 //!
-//! * `full`, today's default ingest, unchanged: all 5 volumes at 25 hPa
+//! * `full` — today's default ingest, unchanged: all 5 volumes at 25 hPa
 //!   steps, every 2D field (surface set + trailing 1 h windows + vorticity
 //!   planes + direct-recipe isobaric planes), derived AND heavy stages.
-//! * `sounding`, the point-sounding pack: all 5 volumes plus the 7 surface
+//! * `sounding` — the point-sounding pack: all 5 volumes plus the 7 surface
 //!   fields a sounding/hodograph view needs; no derived, no heavy, none of
 //!   the render-grade 2D planes.
-//! * `view`, the 2D map pack: every 2D field including the derived grids,
+//! * `view` — the 2D map pack: every 2D field including the derived grids,
 //!   NO volumes, no heavy.
 //!
 //! Validation happens HERE, not mid-ingest: the derived/heavy stages decode
@@ -355,7 +355,7 @@ pub fn resolve_profile(
 ///
 /// CAPE has no plan entry: it is sounding-derived here (no CAPE
 /// CanonicalField) and ships through the derived precompute stage instead
-/// (`sbcape`/`mlcape`/`mucape`... see `compute_derived_grids`).
+/// (`sbcape`/`mlcape`/`mucape`... — see `compute_derived_grids`).
 ///
 /// `apcp_run_total` is the plain TotalPrecipitation selection: the sfc file
 /// carries two APCP accumulations that both end at hour h (0->h run total
@@ -365,7 +365,7 @@ pub fn resolve_profile(
 ///
 /// Lightning flash density is deliberately absent: rustwx-io has no
 /// structured selector for it (HRRR exposes LTNG, a non-dimensional
-/// lightning flag, and LTNGSD strike density, not flash density), and the
+/// lightning flag, and LTNGSD strike density — not flash density), and the
 /// recipe catalog blocks the slug for HRRR for the same mislabeling reason.
 pub fn surface_plan() -> Vec<(&'static str, FieldSelector)> {
     vec![
@@ -457,7 +457,7 @@ pub fn surface_plan() -> Vec<(&'static str, FieldSelector)> {
             FieldSelector::surface(CanonicalField::Visibility),
         ),
         // --- convection, smoke, satellite (also in wrfnat; sfc carries them
-        //     too, so they ride this fetch: see the ingest_hour module doc) ---
+        //     too, so they ride this fetch — see the ingest_hour module doc) ---
         (
             "reflectivity_1km",
             FieldSelector::height_agl(CanonicalField::RadarReflectivity, 1000),

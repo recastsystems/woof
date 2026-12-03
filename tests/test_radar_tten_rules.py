@@ -158,6 +158,15 @@ def test_microphysics_apply_reads_the_forcing_once_and_only_optionally():
     tree = ast.parse(inspect.getsource(microphysics.apply))
     body = tree.body[0].body
     body = body[1:] if isinstance(body[0], ast.Expr) else body
+    # WRF's sprinkler irrigation (sf_surf_irr_scheme = 3) adds its water to
+    # the lowest-level rain before the microphysics call (52ae734175); it
+    # is gated on its own selector and reads no forcing.
+    head = body[0]
+    assert isinstance(head, ast.If)
+    assert ast.unparse(head.test) == "cfg.sf_surf_irr_scheme == 3"
+    assert "radar_tten" not in ast.unparse(head)
+    assert not head.orelse
+    body = body[1:]
     assert ast.unparse(body[0]) == (
         "forcing = getattr(state, 'radar_tten_forcing', None)")
     assert ast.unparse(body[1]) == (

@@ -189,3 +189,30 @@ def test_an_unparseable_citation_fails_closed(accurate_root: Path):
     assert len(failures) == len(knobs), failures
     for failure in failures:
         assert "does not parse" in failure, failure
+
+
+def test_a_name_the_code_builds_is_a_read_and_a_short_or_prose_one_is_not(
+        accurate_root: Path):
+    """``getattr(cfg, f'obs_nudgez{part}r{r}_{suffix}')`` and
+    ``getattr(cfg, 'obs_no_pbl_nudge_' + suffix)`` read real knobs whose
+    names no single literal spells; the gate called 49 such reads missing.
+    A pattern with too little literal text, or one in prose, proves nothing."""
+    citation = _citations()["obs_nudgezfullr1_uv"]
+    knobs = _knobs_citing(citation)
+    built = sorted(k for k in knobs if k.startswith(("obs_nudgez", "obs_no_pbl_nudge_"))
+                   and k not in ("obs_nudgezfullmin", "obs_nudgezrampmin", "obs_nudgezmax"))
+    assert len(built) == 21, built
+    plain = "".join(f"v = cfg.{k}\n" for k in knobs if k not in built)
+    reads = ("vif = [getattr(cfg, f'obs_nudgez{part}r{r}_{s}') for part in P for r in R for s in S]\n"
+             "no_pbl = [getattr(cfg, 'obs_no_pbl_nudge_' + s) for s in S]\n")
+    _write(accurate_root, citation, plain + reads)
+    assert _failures_for(accurate_root, knobs) == []
+
+    _write(accurate_root, citation, plain + "vif = [getattr(cfg, f'obs_{a}_{s}') for a in A for s in S]\n"
+                                            "no_pbl = [getattr(cfg, 'obs_' + s + '_' + t) for s in S for t in T]\n")
+    assert len(_failures_for(accurate_root, built)) == len(built)
+
+    _write(accurate_root, citation, '"""Reads f\'obs_nudgez{part}r{r}_{s}\'."""\n' + plain
+           + "# no_pbl = [getattr(cfg, 'obs_no_pbl_nudge_' + s) for s in S]\n"
+           + "label = 'obs_nudgez' 'full'\n")
+    assert len(_failures_for(accurate_root, built)) == len(built)

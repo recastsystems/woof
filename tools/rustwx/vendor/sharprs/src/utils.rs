@@ -1,7 +1,7 @@
 //! Utility functions: unit conversions, quality control, wind vector math,
 //! and formatting helpers.
 //!
-//! Numpy masked arrays are replaced by `Option<f64>`, `None` represents a
+//! Numpy masked arrays are replaced by `Option<f64>` — `None` represents a
 //! masked / missing value.  Slice-oriented variants accept `&[Option<f64>]`
 //! and return `Vec<Option<f64>>`.
 
@@ -166,8 +166,8 @@ pub fn convert_opt(val: Option<f64>, f: fn(f64) -> f64) -> Option<f64> {
 /// direction).
 ///
 /// # Arguments
-/// * `wdir`, wind direction in degrees
-/// * `wspd`, wind speed (any consistent unit)
+/// * `wdir` — wind direction in degrees
+/// * `wspd` — wind speed (any consistent unit)
 #[inline]
 fn vec2comp_raw(wdir: f64, wspd: f64) -> (f64, f64) {
     let wdir_rad = wdir.to_radians();
@@ -192,8 +192,8 @@ fn clamp_tol(val: f64) -> f64 {
 /// [`MISSING`].
 ///
 /// # Arguments
-/// * `wdir`, wind direction in meteorological degrees
-/// * `wspd`, wind speed (output units match input units)
+/// * `wdir` — wind direction in meteorological degrees
+/// * `wspd` — wind speed (output units match input units)
 pub fn vec2comp(wdir: Option<f64>, wspd: Option<f64>) -> (Option<f64>, Option<f64>) {
     match (wdir, wspd) {
         (Some(d), Some(s)) if qc_value(d) && qc_value(s) => {
@@ -518,7 +518,7 @@ mod tests {
         // u=0, v=-10 → wind from north (360°), speed 10
         let (wdir, wspd) = comp2vec(Some(0.0), Some(-10.0));
         // atan2(0, 10) = 0 → direction = 0 or 360; SHARPpy treats 0 as 0
-        // Actually: atan2(-0, -(-10)) = atan2(0, 10) = 0°, i.e. 360 wraps to 0
+        // Actually: atan2(-0, -(-10)) = atan2(0, 10) = 0° — i.e. 360 wraps to 0
         assert!((wdir.unwrap() - 360.0).abs() < EPS || wdir.unwrap().abs() < EPS);
         assert!((wspd.unwrap() - 10.0).abs() < EPS);
     }

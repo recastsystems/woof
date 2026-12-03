@@ -132,11 +132,16 @@ def main():
     def without_comments(source):
         token = r"\"(?:\\.|[^\"\\])*\"|'(?:\\.|[^'\\])*'|//[^\n]*|/\*[\s\S]*?\*/"
         return re.sub(token, lambda m: "" if m[0].startswith(("//", "/*")) else m[0], source)
-    assert without_comments(current_source) == without_comments(base_source), "YSU compiler code moved"
+    # YSU is read here because the slimming moved its raw authority to ysu_default.cu. The three replayed families
+    # never compile YSU, so a legacy re-seal must not admit or re-pin a YSU code move. YSU's code is owned by its
+    # freeze pin, tests/test_mp8_frozen.py FROZEN_MODULE_DIGESTS["ysu"] (raw ysu_default.cu, assembled source), which
+    # whoever moves YSU re-pins with that move's own proof. The tip's YSU must be exactly that pin, or this refuses.
+    ysu_frozen = tuple(dictionary(ROOT / "tests/test_mp8_frozen.py", "FROZEN_MODULE_DIGESTS")["ysu"])
+    ysu_now = (sha(kernel_source_path("ysu")), hashlib.sha256(current_source.encode()).hexdigest())
+    assert ysu_now == ysu_frozen, "YSU source is not its tests/test_mp8_frozen.py pin: YSU moved without its own proof"
     comment_transition = dict(before=hashlib.sha256(base_source.encode()).hexdigest(),
-                              after=hashlib.sha256(current_source.encode()).hexdigest(),
-                              identical_without_comments=True)
-    assert kernel_source_path("ysu").read_bytes() == (args.base / "woof/core/kernels/ysu_default.cu").read_bytes()
+                              after=ysu_now[1], raw_after=ysu_now[0], held_by="tests/test_mp8_frozen.py",
+                              identical_without_comments=without_comments(current_source) == without_comments(base_source))
 
     folder = ROOT / "tests/data/assembled_legacy_proofs"
     extension = read(folder / "source-extension.json")
@@ -185,10 +190,7 @@ def main():
     if not args.extension_only:
         mp8 = ROOT / "tests/test_mp8_frozen.py"
         frozen = dictionary(mp8, "FROZEN_MODULE_DIGESTS")
-        # Only YSU's physical authority moved; its assembled compile string did not.
-        frozen["ysu"] = (sha(kernel_source_path("ysu")), frozen["ysu"][1])
-        assert frozen["ysu"][1] == result["ysu_compiled_source_sha256"]
-        patch_file(mp8, {"FROZEN_MODULE_DIGESTS": frozen.get}, {}, readings, False)
+        # YSU's pin is read above and never written: test_mp8_frozen.py is not patched by this recorder.
         spp = ROOT / "tests/test_spp_consumers.py"
         spp_tree = ast.parse(spp.read_text())
         spp_pins = next(ast.literal_eval(node.value) for node in ast.walk(spp_tree)
@@ -204,7 +206,6 @@ def main():
                            for label, value in [assignment(item)] if label == "PINNED_HEADERS")
         needs_header = header not in {ast.literal_eval(key) for key in header_node.keys}
         if args.write:
-            patch_file(mp8, {"FROZEN_MODULE_DIGESTS": frozen.get}, {}, [], True)
             patch_file(spp, {"pins": spp_pins.get}, {}, [], True)
         if args.write and needs_header:
             text = closure.read_text()

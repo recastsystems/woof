@@ -226,6 +226,37 @@ def stage_wif(monkeypatch, tmp_path):
     return dataset
 
 
+def stage_microphysics_tables(monkeypatch, tmp_path):
+    """Put ISHMAEL's and RCON's lookup tables where their precondition looks.
+
+    mp_physics=55 and 29 are refused at preparation without them
+    (microphysics_lookup_table_precondition: 31e0db0741 ISHMAEL, 04205d76a9
+    RCON), a sentence about the machine, so staging them makes each option's
+    state a decision of the test. The precondition checks presence and size
+    only (the loaders check SHA-256 when a run reads them), so sparse files
+    of the pinned sizes suffice.
+    """
+
+    from woof.config import microphysics_lookup_table_precondition
+    from woof.core import ishmael, rcon
+
+    root = tmp_path / "ishmael-tables"
+    root.mkdir(exist_ok=True)
+    for asset in ishmael.ISHMAEL_TABLE_ASSETS:
+        with open(root / asset.filename, "wb") as stream:
+            stream.truncate(asset.bytes)
+    monkeypatch.setenv(ishmael.TABLE_ROOT_ENV, str(root))
+    rcon_root = tmp_path / "rcon-tables"
+    rcon_root.mkdir(exist_ok=True)
+    with open(rcon_root / rcon.TABLE_FILENAME, "wb") as stream:
+        stream.truncate(rcon.TABLE_BYTES)
+    monkeypatch.setenv("WOOF_RCON_TABLE_ROOT", str(rcon_root))
+    from types import SimpleNamespace
+    for mp in (55, 29):
+        assert microphysics_lookup_table_precondition(SimpleNamespace(mp_physics=mp)) is None
+    return root
+
+
 def unstage_wif(monkeypatch, tmp_path):
     """The state a user without the climatology is in, on any machine."""
 
@@ -419,14 +450,26 @@ def test_a_refusal_another_choice_would_clear_leaves_its_option_reachable(
     # that shape is a decision of the test: an unstaged machine adds a
     # PRECONDITION reason to aerosol-aware Thompson, which is a true
     # sentence about the machine and not the combination claim this
-    # assertion is about.
+    # assertion is about. ISHMAEL's and RCON's tables likewise (size-checked,
+    # so staged). Hail-aware Thompson's are SHA-checked and cannot be staged
+    # without the 675 MB table: where this machine lacks them, the option
+    # carries exactly the live precondition sentence, which closes nothing.
     stage_wif(monkeypatch, tmp_path)
+    stage_microphysics_tables(monkeypatch, tmp_path)
+    from types import SimpleNamespace
+    from woof.config import microphysics_lookup_table_precondition
     conus = ask(shipped(tmp_path, "conus3km.toml"), 0)
     closed = [option for _, option in every_option(conus) if not option["available"]]
     assert closed, "this shipped setup refuses some options"
     for option in closed:
-        assert kinds_of(option) == [COMBINATION], option["id"]
         assert not any(reason["closes"] for reason in option["reasons"]), option["id"]
+        if option["id"] == "thompson-graupel-hail-mp38" and kinds_of(option) != [COMBINATION]:
+            machine = microphysics_lookup_table_precondition(SimpleNamespace(mp_physics=38))
+            assert machine is not None, option["id"]
+            assert kinds_of(option) == [PRECONDITION], option["id"]
+            assert machine in option["reasons"][0]["reason"], option["id"]
+            continue
+        assert kinds_of(option) == [COMBINATION], option["id"]
 
 
 def test_a_door_no_installed_choice_escapes_closes_the_option(tmp_path,

@@ -138,7 +138,7 @@ def _gfs_sourced_case_config(tmp_path, name="gfscase"):
         [fetch]
         source = "gfs"
         cycle = "2024-05-03T12"
-        hours = 1
+        hours = 3
 
         """)
     path.write_text(body.replace("[case_data]", fetch + "[case_data]", 1),

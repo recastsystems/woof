@@ -103,6 +103,13 @@ def _cause(stderr: str) -> str:
     return named[-1] if named else rows[-1] if rows else ""
 
 
+class RendererUnavailable(FileNotFoundError):
+    """No sounding renderer on this install: not built, not staged, and not fetched on demand.
+
+    A ``FileNotFoundError``, as before, so every caller that caught that still does. The live column store tells it
+    apart from a write that failed (:mod:`woof.live_columns`): with no renderer there is no store to complete."""
+
+
 def binary() -> Path:
     found = find_binary()
     if found is None:
@@ -113,7 +120,7 @@ def binary() -> Path:
         from woof.bridges import (RUSTWX_CRATE_RELATIVE, artifact_remedy, executable_name,
                                    on_demand_failure, rustwx_build_hint)
         failure = on_demand_failure("rw_soundings")
-        raise FileNotFoundError(
+        raise RendererUnavailable(
             "the sounding renderer (rw_soundings) is not built or not found"
             + (f"; {failure}" if failure else "") + ".\n"
             + artifact_remedy(env_var=ENV, filename=executable_name("rw_soundings"),

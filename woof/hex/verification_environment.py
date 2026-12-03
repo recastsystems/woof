@@ -199,11 +199,46 @@ def capture(numerics, command=()):
             # CUDA Python wheels ship an NVRTC toolkit without the nvcc CLI.
             # Pin the installed toolkit and compiler/runtime package versions;
             # the loaded NVRTC and runtime API versions are pinned above too.
-            pins['cuda_toolkit'] = {name: importlib.metadata.version(name) for name in
-                ('cuda-toolkit', 'nvidia-cuda-nvrtc', 'nvidia-cuda-runtime')}
+            pins['cuda_toolkit'] = cuda_wheel_versions()
     except Exception as error:
         errors.append('CUDA capture: ' + str(error))
     return record
+
+
+#: Each CUDA wheel role under the spellings NVIDIA publishes: CUDA 13 drops the suffix, CUDA 12 carries -cu12
+#: (the same order woof.nvrtc_pairing reads).
+CUDA_WHEELS = {
+    "nvidia-cuda-nvrtc": ("nvidia-cuda-nvrtc", "nvidia-cuda-nvrtc-cu13", "nvidia-cuda-nvrtc-cu12"),
+    "nvidia-cuda-runtime": ("nvidia-cuda-runtime", "nvidia-cuda-runtime-cu13", "nvidia-cuda-runtime-cu12"),
+}
+
+
+def cuda_wheel_versions():
+    """The installed CUDA wheel versions the strict record pins when there is no nvcc, by distribution name.
+
+    THE BREAKAGE THIS PREVENTS (hex 0.7.0 rehearsal HX5 and HX6, 27 Nov 2026): the capture asked for
+    'cuda-toolkit', 'nvidia-cuda-nvrtc' and 'nvidia-cuda-runtime' only, the CUDA 13 spellings, so on a CUDA 12 pip
+    install (nvidia-cuda-nvrtc-cu12, no nvcc) every gate and the clean-install headline refused with
+    "CUDA capture: No package metadata was found for nvidia-cuda-nvrtc". The meta-package cuda-toolkit is pinned when
+    present; the compiler and runtime wheels are required under one of their spellings.
+    """
+
+    found = {}
+    try:
+        found['cuda-toolkit'] = importlib.metadata.version('cuda-toolkit')
+    except importlib.metadata.PackageNotFoundError:
+        pass
+    for role, names in CUDA_WHEELS.items():
+        for name in names:
+            try:
+                found[name] = importlib.metadata.version(name)
+                break
+            except importlib.metadata.PackageNotFoundError:
+                continue
+        else:
+            raise importlib.metadata.PackageNotFoundError(
+                f"no {role} wheel ({', '.join(names)}) and no nvcc to name the CUDA toolkit")
+    return found
 
 
 def problems(record):

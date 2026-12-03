@@ -12,6 +12,8 @@ pass the gradient check, and the commands refuse it by name. The derivative of t
 c6d08709 and that of the surface layer is of the MYNN surface layer v6.0.0, where a plain hrrrv5 forecast runs v6.1.1 and
 v6.1.0 ("What each row differentiates", below). On the 3 km storm row the default boundary-layer route differentiates more of that boundary layer than the exact route does (same section).
 
+What each physics suite's adjoint differentiates, holds and refuses is one table: [COVERAGE-BY-SUITE.md](COVERAGE-BY-SUITE.md).
+
 New here: [FIRST-HOUR.md](FIRST-HOUR.md) (which cards, what each example needs, the first command's output line
 by line), [GUIDE.md](GUIDE.md) (your own measure, the checks, recordings, the C library, exact and fast mode, the
 bit-for-bit claims) and [LIMITS.md](LIMITS.md) (every measured limit).
@@ -30,7 +32,7 @@ this release is narrower, and you should know it before you start:
   card with less free is refused before any download: every 48 GB card, and an 80 GB card for the full row.
   `--wait-card SECONDS` waits for memory another job is holding. The 12 km example needs 28,700 MiB and the 3 km
   storm box 96,600 MiB ([FIRST-HOUR.md](FIRST-HOUR.md), section 1, has each example's needs).
-- **Free host memory, 120 km example: 81,920 MiB** (default row) or **110,592 MiB** (full row); 47,104 MiB for the
+- **Free host memory, 120 km example: 110,592 MiB** (default row and full row); 47,104 MiB for the
   12 km example. With less, the command stops before any download with exit code 3.
 - **Linux, Python 3.14, and the `ad` extra.** The example replays three CUDA library files byte for byte: cuBLAS of
   cuda-toolkit 13.4.3, and the CUB and Thrust modules of cupy-cuda13x 14.2.0 as built for CPython 3.14. The `ad`
@@ -56,7 +58,8 @@ woof hex param-grad   --steps 3 --check --out pg
 The first line needs a `python3.14`: Ubuntu 26.04's system Python is one; Ubuntu 24.04's is 3.12, and there the
 line stops with `python3.14: command not found` (install a Python 3.14 first, or use Ubuntu 26.04).
 
-Add `--row hrrrv5-full-x1.40962` to any of them for the full-physics row. Each command prints what it needs before
+The full-physics row (`--row hrrrv5-full-x1.40962`) is offered: its cloud tangent now runs in double precision, and its 8-direction dot test reads no drift on this release (`CHANGELOG.md`); its numbers below are from
+earlier builds. Each command prints what it needs before
 it starts and what it used at the end, and writes `receipt.json` in its `--out` folder: its numbers, every stage's
 wall time, the card's and the host's peak memory, the runner and plan SHA-256, and whether the receipt is valid. It
 exits 0 when it passes, 1 when it ran and did not pass, 3 when the host has too little memory, and 2 when it refused
@@ -111,7 +114,7 @@ is in [LIMITS.md](LIMITS.md)).
 
 ## Larger meshes: what box to bring, and how long a gradient takes
 
-> **In WOOF 1.1.7** recording a plan from a start of your own (`--init FILE`, `--init example`) is not supported: the derivative commands run on the example rows' own plans (`--row`).
+> **In WOOF 1.2.0** recording a plan from a start of your own (`--init FILE`, `--init example`) is not supported: the derivative commands run on the example rows' own plans (`--row`).
 
 These were measured with the engine on one 96 GB RTX PRO 6000 Blackwell card. The 60 km mesh and the larger 3 km box are not commands of this release. The 3 km storm box (38,278 cells) ships as a second example: `--row hrrrv5-q3.96.38278.n40.60w91.30` downloads its mesh and a one-hour plan of the HRRR 2023-03-31 18Z start (about 2.4 GB more; 3 steps when `--steps` is not given, up to 239; the README's commands give `--steps 59`), and `--init example` records a plan of its own from that start (not yet run through to a gradient on a card in this release; [GUIDE.md](GUIDE.md), section 4). It needs one 96 GB card with 96,600 MiB free on the default route of `sensitivity` and of `adjoint-test` (93,000 MiB on the exact route, and for `tangent` and `param-grad`). A 59-step `sensitivity` is admitted on 258,057 MiB of host memory for a first call (the answer check; it held 241,895 MiB) and on 249,661 MiB as a later command, which keeps its forward for the next gradient (it held 233,216 MiB; 158,617 MiB with `--keep-forward off`), and the command states its need and stops on a host with less; the three-step windows need 110,592 MiB. On this row the boundary layer's backward runs without its tape by default (the tape-free route). From this build it is a different linear model from the exact route: it differentiates the boundary layer's turbulence closure, the plume's transport with the plume's own coefficients held, and the boundary-layer height the column returns, which the exact route holds at the forecast's values, so its answer differs from the exact route's by design; the size of that difference was not measured on this build. `--boundary-layer taped` runs the exact route. Through the command on one 96 GB card, `sensitivity` and the 59-step `adjoint-test` (PASS on the default route: the number cloud route and the live transport limiter; [LIMITS.md](LIMITS.md)) have run on this row.
 
@@ -193,7 +196,7 @@ bump (paths shortened); this build prints one block more, the test directions be
 line, and its last line is the verdict over them:
 
 ```text
-woof hex adjoint-test: row hrrrv5-x1.40962 needs 73,156 MiB of card memory (card 0: 97,252 MiB free); 81,920 MiB of host memory (123,945 MiB available)
+woof hex adjoint-test: row hrrrv5-x1.40962 needs 73,156 MiB of card memory (card 0: 97,252 MiB free); 110,592 MiB of host memory (123,945 MiB available)
 adjoint-test: hrrrv5-x1.40962, 3 steps (0.6 h)
   dot     3.466e-08   bar 2e-05   PASS
   fd      1.061e-03   bar 1e-02   PASS
@@ -313,7 +316,7 @@ table and reruns the window's forward with the constants it moves; `param-grad` 
 
 ## Options the four commands share
 
-> **In WOOF 1.1.7** recording a plan from a start of your own (`--init FILE`, `--init example`) is not supported: the derivative commands run on the example rows' own plans (`--row`).
+> **In WOOF 1.2.0** recording a plan from a start of your own (`--init FILE`, `--init example`) is not supported: the derivative commands run on the example rows' own plans (`--row`).
 
 A card reading on this page names the command it came from; an option below that is not in that command was not
 part of the reading, and this page claims no reading for it.
@@ -368,7 +371,7 @@ longer windows, the edge-wind fields. The command refuses a target outside the s
 
 ## Other meshes and other card families
 
-> **In WOOF 1.1.7** recording a plan from a start of your own (`--init FILE`, `--init example`) is not supported: the derivative commands run on the example rows' own plans (`--row`).
+> **In WOOF 1.2.0** recording a plan from a start of your own (`--init FILE`, `--init example`) is not supported: the derivative commands run on the example rows' own plans (`--row`).
 
 The rows in `data/ad-doors.v1.json` are a seed, not a whitelist. `--mesh NAME|GRID|DIR` makes the row for that mesh
 from the suite template (`--suite`, default hrrrv5): cells, edges and levels from the mesh files, the timestep from
@@ -387,7 +390,7 @@ caches the result; with none named it refuses before it downloads anything. No c
 
 ## Limits
 
-> **In WOOF 1.1.7** recording a plan from a start of your own (`--init FILE`, `--init example`) is not supported: the derivative commands run on the example rows' own plans (`--row`).
+> **In WOOF 1.2.0** recording a plan from a start of your own (`--init FILE`, `--init example`) is not supported: the derivative commands run on the example rows' own plans (`--row`).
 
 - **Consistency is not accuracy.** See "How far the gradient can be trusted".
 - **Reflectivity.** A composite-reflectivity measure does not pass the gradient check on any setup tried, because the

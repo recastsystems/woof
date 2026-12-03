@@ -6,6 +6,7 @@ checks establish their stated fixture coverage, not general forecast skill.
 """
 
 from __future__ import annotations
+from woof.core.ad_seams import seam as _ad_seam
 
 from functools import lru_cache
 
@@ -2079,6 +2080,7 @@ def _element_grid(size: int) -> tuple[int]:
     return ((size + _ELEMENT_TPB - 1) // _ELEMENT_TPB,)
 
 
+@_ad_seam('thompson.launch_adapter_prepare')
 def launch_adapter_prepare(
         thb, thp, phb, php, th, pii, temperature, dz, saved_theta,
         qc, qi, ni, qr, nr, qs, qg, entry_graupel, warm_entry, graupelncv,

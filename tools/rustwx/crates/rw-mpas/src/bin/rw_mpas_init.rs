@@ -1,4 +1,4 @@
-//! `rw_mpas_init`: build an MPAS initial-conditions file from a WPS
+//! `rw_mpas_init` — build an MPAS initial-conditions file from a WPS
 //! intermediate file, in Rust, with no Fortran in the chain.
 //!
 //! Every switch that selects physics is required and closed.  There is no

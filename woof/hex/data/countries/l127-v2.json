@@ -1,0 +1,25 @@
+{
+  "schema": "gpuwm-hex.vertical-spec/v3",
+  "n_vert_levels": 127,
+  "ztop_m": 45000.0,
+  "scheme": "tc",
+  "specified_interfaces_m": null,
+  "interface_projection": "linear_interpolation",
+  "terrain_smoothing_passes": 1,
+  "smooth_surfaces": true,
+  "surface_smoothing_passes": 30,
+  "minimum_layer_fraction": 0.3,
+  "hybrid_coordinate": true,
+  "hybrid_transition_height_m": 45000.0,
+  "rayleigh_xnutr": 0.2,
+  "rayleigh_damping_start_m": 35000.0,
+  "theta_adv_order": 3,
+  "coef_3rd_order": 0.25,
+  "sponge": {
+    "cam_coefficient": 0.2,
+    "cam_damping_levels": 8,
+    "rayleigh_u": true,
+    "rayleigh_u_levels": 6,
+    "rayleigh_u_timescale_days": 5.0
+  }
+}

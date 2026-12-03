@@ -1,0 +1,64 @@
+{
+  "source": "gpuwm/core/kernels/flg.cu",
+  "source_sha256": "5ee3c2fdcd577c744cd145dd0a037e34c4c1e8aa99add57083d1e7e021410298",
+  "scalar_type": "float",
+  "kernels": [
+    {
+      "name": "flg_primitives",
+      "tl_name": "flg_primitives_tl",
+      "ad_name": "flg_primitives_ad",
+      "args": [
+        {"name": "ncol", "type": "int", "role": "passive_scalar"},
+        {"name": "nv1", "type": "int", "role": "passive_scalar"},
+        {"name": "pressure", "type": "float", "role": "in", "array_id": 0},
+        {"name": "temperature", "type": "float", "role": "in", "array_id": 1},
+        {"name": "coszen", "type": "float", "role": "in", "array_id": 2},
+        {"name": "surface_temperature", "type": "float", "role": "in", "array_id": 3},
+        {"name": "ri", "type": "float", "role": "in", "array_id": 4},
+        {"name": "ve", "type": "float", "role": "in", "array_id": 5},
+        {"name": "nd", "type": "float", "role": "in", "array_id": 6},
+        {"name": "ozone_pressure", "type": "float", "role": "in", "array_id": 7},
+        {"name": "ozone_table", "type": "float", "role": "in", "array_id": 8},
+        {"name": "dz", "type": "float", "role": "out"},
+        {"name": "trp", "type": "float", "role": "inout", "array_id": 9},
+        {"name": "tr", "type": "float", "role": "out"},
+        {"name": "wr", "type": "float", "role": "out"},
+        {"name": "wwr", "type": "float", "role": "out"},
+        {"name": "bf", "type": "float", "role": "inout", "array_id": 10},
+        {"name": "bs", "type": "float", "role": "out"},
+        {"name": "ozone", "type": "float", "role": "out"}
+      ]
+    },
+    {
+      "name": "flg_cloud_optics",
+      "tl_name": "flg_cloud_optics_tl",
+      "ad_name": "flg_cloud_optics_ad",
+      "args": [
+        {"name": "ncol", "type": "int", "role": "passive_scalar"},
+        {"name": "nv", "type": "int", "role": "passive_scalar"},
+        {"name": "dz", "type": "float", "role": "in", "array_id": 0},
+        {"name": "pre", "type": "float", "role": "in", "array_id": 1},
+        {"name": "pde", "type": "float", "role": "in", "array_id": 2},
+        {"name": "plwc", "type": "float", "role": "in", "array_id": 3},
+        {"name": "piwc", "type": "float", "role": "in", "array_id": 4},
+        {"name": "prwc", "type": "float", "role": "in", "array_id": 5},
+        {"name": "pgwc", "type": "float", "role": "in", "array_id": 6},
+        {"name": "tables", "type": "float", "role": "in", "array_id": 7},
+        {"name": "offsets", "type": "int", "role": "passive_ptr"},
+        {"name": "tau", "type": "float", "role": "out"},
+        {"name": "ssa", "type": "float", "role": "out"},
+        {"name": "moments", "type": "float", "role": "out"}
+      ]
+    },
+    {
+      "name": "flg_noftz_probe",
+      "tl_name": "flg_noftz_probe_tl",
+      "ad_name": "flg_noftz_probe_ad",
+      "args": [
+        {"name": "values", "type": "float", "role": "in", "array_id": 0},
+        {"name": "multiplier", "type": "float", "role": "in", "array_id": 1},
+        {"name": "output", "type": "float", "role": "out"}
+      ]
+    }
+  ]
+}

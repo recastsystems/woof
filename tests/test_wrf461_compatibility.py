@@ -239,8 +239,91 @@ def _judged_cloud_optics() -> frozenset[int]:
 _JUDGED_CLOUD_OPTICS = _judged_cloud_optics()
 
 
-def test_every_front_door_tuple_agrees_with_the_wrf_matrix():
+def _cells_with_microphysics(mp):
+    """The represented product restricted to one microphysics value, in
+    :func:`iter_compatibility_matrix`'s own axis order."""
+    from itertools import product
+    from woof.wrf461_compatibility import (
+        CUMULUS_OPTIONS, LAND_SURFACE_OPTIONS, PBL_OPTIONS, RADIATION_OPTIONS,
+        SURFACE_LAYER_OPTIONS, compatibility_cell)
+    for pbl, sfclay, lsm, radiation, cumulus in product(
+            PBL_OPTIONS, SURFACE_LAYER_OPTIONS, LAND_SURFACE_OPTIONS,
+            RADIATION_OPTIONS, CUMULUS_OPTIONS):
+        yield compatibility_cell(
+            mp_physics=mp, bl_pbl_physics=pbl, sf_sfclay_physics=sfclay,
+            sf_surface_physics=lsm, radiation=radiation, cu_physics=cumulus)
+
+
+#: The pinned verdict totals of the whole product, 831,600 cells (measured
+#: on the full walk of 2026-11-13; the history is in the comment below).
+#: The split walk of the rel308 sweep reproduces them, 2,054 judged cells
+#: for each of the six judged schemes on the axis.
+_MATRIX_TOTALS = {
+    "admitted": 327081,
+    "arwen-judged-cloud-optics": 12324,
+    "arwen-structural": 12375,
+    "arwen-structural-gf-pbl": 5115,
+    "arwen-structural-gfs-rmol": 29700,
+    "ssib-named-constraint": 118305,
+    "wrf-fatal": 326700,
+}
+
+
+def _expected_counts_for(mp):
+    """One microphysics value's share of the pinned totals.
+
+    The microphysics axis is verdict-independent in WRF v4.6.1 and in the
+    WOOF-ArWen seams except the judged cloud-optics set: every value carries
+    1/len(MP_OPTIONS) of each total, and a judged scheme moves its
+    RTE+RRTMGP cells (2,054 each) from admitted to the judged refusal. The
+    registry judges schemes the axis does not carry too (mp 27); only those
+    on the axis share the count.
+    """
+    from woof.wrf461_compatibility import MP_OPTIONS
+    share = {key: value // len(MP_OPTIONS) for key, value in _MATRIX_TOTALS.items()
+             if key != "arwen-judged-cloud-optics"}
+    judged = (_MATRIX_TOTALS["arwen-judged-cloud-optics"]
+              // len(_JUDGED_CLOUD_OPTICS & set(MP_OPTIONS)))
+    share["admitted"] = (_MATRIX_TOTALS["admitted"]
+                         + _MATRIX_TOTALS["arwen-judged-cloud-optics"]) // len(MP_OPTIONS)
+    if mp in _JUDGED_CLOUD_OPTICS:
+        share["admitted"] -= judged
+        share["arwen-judged-cloud-optics"] = judged
+    return Counter(share)
+
+
+def test_the_per_microphysics_shares_sum_to_the_pinned_totals():
+    """The split below covers the whole product and nothing else."""
+    from woof.wrf461_compatibility import MP_OPTIONS
+    # The split walks the same cells as the whole product, in its order.
+    split = (cell for mp in MP_OPTIONS for cell in _cells_with_microphysics(mp))
+    count = 0
+    for whole, part in zip(iter_compatibility_matrix(), split, strict=True):
+        assert whole == part
+        count += 1
+    assert count == MATRIX_CELL_COUNT
+    # The registry also judges schemes the axis does not carry (mp 27).
+    assert len(_JUDGED_CLOUD_OPTICS & set(MP_OPTIONS)) == 6
+    total = Counter()
+    for mp in MP_OPTIONS:
+        total.update(_expected_counts_for(mp))
+    assert dict(total) == _MATRIX_TOTALS
+
+
+def _mp_axis():
+    from woof.wrf461_compatibility import MP_OPTIONS
+    return MP_OPTIONS
+
+
+@pytest.mark.parametrize("mp", _mp_axis())
+def test_every_front_door_tuple_agrees_with_the_wrf_matrix(mp):
     """Sweep the full represented product through RunConfig admission.
+
+    One microphysics value per case (831,600 cells walked at once project
+    to about 50 minutes at the 3.7 ms a cell measured on a CPU test host,
+    past the suite's 900 s timeout); every
+    cell is still asserted, and each case's verdict counts are its exact
+    share of the pinned totals.
 
     The only local refusal of a WRF-legal cell is the separately named
     WOOF-ArWen structural seam: an active LSM has no exchange-field writer when
@@ -250,7 +333,7 @@ def test_every_front_door_tuple_agrees_with_the_wrf_matrix():
     """
 
     observed = Counter()
-    for cell in iter_compatibility_matrix():
+    for cell in _cells_with_microphysics(mp):
         cfg = _run_config(cell)
         if cell.sf_surface_physics == 8:
             # The WRF cell and the implemented radiation adapter are separate
@@ -391,12 +474,5 @@ def test_every_front_door_tuple_agrees_with_the_wrf_matrix():
     # of its six schemes on the axis (Lin, SBU-YLin, FAST_SBM, NTU, Eta
     # Ferrier, MAD-WRF), where the hand-kept set named three.  Read off the
     # test-host sweep of 2026-11-13.
-    assert observed == {
-        "admitted": 327081,
-        "arwen-judged-cloud-optics": 12324,
-        "arwen-structural": 12375,
-        "arwen-structural-gf-pbl": 5115,
-        "arwen-structural-gfs-rmol": 29700,
-        "ssib-named-constraint": 118305,
-        "wrf-fatal": 326700
-    }
+    # The whole-product totals are _MATRIX_TOTALS; this case asserts its share.
+    assert observed == _expected_counts_for(mp)

@@ -8580,7 +8580,7 @@ def _np_refl_rayleigh_soak_wetgraupel(x_g, a_geo, b_geo, fmelt,
 
 
 def np_refl10cm_morrison_column(qv, qr, nr, qs, ns, qg, ng, t, p, *,
-                                morr_rimed_ice=1):
+                                morr_rimed_ice=1, melting=True):
     """Float64 one-column mirror of Morrison's radar reflectivity.
 
     ``refl10cm_hm`` (module_mp_morr_two_moment.F:4502-4675) with the
@@ -8594,6 +8594,9 @@ def np_refl10cm_morrison_column(qv, qr, nr, qs, ns, qg, ng, t, p, *,
     :func:`woof.core.refl.radar_init` (WRF computes them once at
     scheme init; the per-column math here is independent of the kernel).
     ``morr_rimed_ice`` selects the same hail/graupel CG used by the scheme.
+    ``melting=False`` omits the melting-particle term (rain plus dry snow
+    and dry graupel only), the float64 mirror of
+    ``launch_refl10cm_morrison(..., melting=False)``.
     """
     from woof.core.refl import (MELT_OUTSIDE_G, MELT_OUTSIDE_S, NRBINS,
                                  radar_init)
@@ -8692,7 +8695,7 @@ def np_refl10cm_morrison_column(qv, qr, nr, qs, ns, qg, ng, t, p, *,
     # :4622-4671 -- melting snow/graupel: 50-bin Simpson integration of
     # the soaked-particle backscatter, meltwater fraction from the mass
     # ratio against the k_0 reference level.
-    if melti and k_0 >= 1:
+    if melting and melti and k_0 >= 1:
         for k in range(k_0 - 1, -1, -1):
             if l_qs[k] and l_qs[k_0]:
                 fmelt_s = max(0.005, min(1.0 - rs[k] / rs[k_0], 0.99))

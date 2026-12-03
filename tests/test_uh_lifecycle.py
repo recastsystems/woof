@@ -481,6 +481,11 @@ def test_up_heli_max_has_no_trajectory_or_restart_reader():
         "woof/core/uh_diag.py",      # owner: update/reset/mirror
         "woof/core/gsd_diagnostics.py",  # independent GSD history window
         "woof/core/nwp_diagnostics.py",  # native first-RK published window
+        # AFWA severe diagnostics (2085386361), as WRF's phys/module_diag_afwa.F:445-456:
+        # they read UP_HELI_MAX for the hail and tornado diagnostics and reset it at the
+        # AFWA output window; output only.  afwa_diagnostics.py names its history field.
+        "woof/core/afwa_severe.py",
+        "woof/core/afwa_diagnostics.py",
         # The 0-1/0-2/0-3 km maxima (uh_layers = 1): its own up_heli_max01/02/03
         # slots, folded from the same step and reset with UP_HELI_MAX; reads
         # model state only, writes nothing the trajectory reads.
@@ -573,7 +578,13 @@ def test_up_heli_max_has_no_trajectory_or_restart_reader():
                           # storm_tracking.py stopped being one in the same
                           # change -- it now asks streaming.domain_scratch
                           # instead of binding existing_scratch itself.
-                          "woof/core/streaming.py"}
+                          "woof/core/streaming.py",
+                          # uh_layers binds existing_scratch for its OWN
+                          # up_heli_max01/02/03 slots (2dbdd996a5); AFWA
+                          # severe reads and resets UP_HELI_MAX through the
+                          # scratch as WRF module_diag_afwa.F:445-456 does.
+                          "woof/core/uh_layers.py",
+                          "woof/core/afwa_severe.py"}
     for path in woof.rglob("*.py"):
         rel = path.relative_to(REPO).as_posix()
         tree = ast.parse(path.read_text(encoding="utf-8"))

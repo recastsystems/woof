@@ -98,7 +98,7 @@ _EXTRA_HEADERS: dict[str, tuple[str, ...]] = {
     "idealized_forcing": ("glibc_flt32.cuh", "glibc_trig_flt32.cuh"),
     "trajectory": ("glibc_flt32.cuh", "glibc_flt32_extra.cuh", "glibc_trig_flt32.cuh"),
     "tracer_pblmix": ("mynn_scalar_mix.cu",),
-    "wind_mav": ("glibc_flt32.cuh", "glibc_trig_flt32.cuh", "portable_libm64.cuh", "glibc_flt64.cuh"),
+    "wind_mav": ("glibc_flt32.cuh", "glibc_flt32_extra.cuh", "glibc_trig_flt32.cuh", "portable_libm64.cuh", "glibc_flt64.cuh"),
     # WRF v4.8.0 original Fitch + THRUST (windfarm_induction=0, wind_fitch_480.cu);
     # the same glibc asinf words wind_mav.cu's rotor-area integral uses.
     "wind_fitch_480": ("glibc_flt32.cuh", "glibc_trig_flt32.cuh"),
@@ -118,6 +118,16 @@ _EXTRA_HEADERS: dict[str, tuple[str, ...]] = {
     # WOOF float32 math for the WRF aerosol column arithmetic.
     "aer_opt2": ("glibc_flt32.cuh",),
     "satmedmf": ("glibc_flt32.cuh", "glibc_flt64.cuh", "gfs_physcons.cuh", "satmedmf_common.cuh", "satmedmf_column.cuh"),
+    # GFS v17 surface group (woof.core.gfs_surface): the SA-TKE-EDMF arithmetic words and fpvs.
+    "gfs_surface": ("glibc_flt32.cuh", "glibc_flt64.cuh", "gfs_physcons.cuh", "satmedmf_common.cuh"),
+    # RunConfig.satmedmf_options = "gfs_v17": the same unit over the GFS v17
+    # transcription (satmedmf_column_gfsv17.cuh), with SM_GFS_V17's options.
+    # GFS v17 interstitials after TEMPO (woof/core/gfs_mp_post.py): glibc exp/pow.
+    "gfs_mp_post": ("glibc_flt32.cuh", "glibc_flt64.cuh"),
+    "satmedmf_gfsv17": ("glibc_flt32.cuh", "glibc_flt64.cuh", "gfs_physcons.cuh", "satmedmf_common.cuh", "satmedmf_column_gfsv17.cuh"),
+    # The GFS v17 physics group (woof.core.gfs_v17_bind): the same unit and options with GFS v17
+    # TEMPO's tracer layout, ntke = ntrac - 1 (TKE at 9, ozone at 10, nvdiff == ntrac).
+    "satmedmf_gfsv17_tempo": ("glibc_flt32.cuh", "glibc_flt64.cuh", "gfs_physcons.cuh", "satmedmf_common.cuh", "satmedmf_column_gfsv17.cuh"),
     "sstskin": ("glibc_flt32.cuh",),
     "upper_wind_limiter": ("glibc_flt32.cuh",),
     # WRF's ocean mixed layer (module_sf_oml.F) takes FSQRT from here.
@@ -773,7 +783,8 @@ def _unit_text(name: str, kernel_dir: Path = _KDIR) -> str:
         # literals, plus the marked MYNN-V61 edits (woof/core/mynn_pbl_v61.py).
         from woof.core.mynn_pbl_v61 import mynn_v61_source
         return mynn_v61_source(_unit_text("mynn_pbl", kernel_dir))
-    source_name = "mynn_pbl" if name == "mynn_dmp_sibling" else name
+    source_name = ("mynn_pbl" if name == "mynn_dmp_sibling"
+                   else "satmedmf" if name in ("satmedmf_gfsv17", "satmedmf_gfsv17_tempo") else name)
     unit_path = Path(kernel_dir) / f"{source_name}.cu"
     if name == "gsfcsw":
         from woof.numerics import is_strict
@@ -805,6 +816,17 @@ def _unit_text(name: str, kernel_dir: Path = _KDIR) -> str:
         source = "#define WRF_EXACT 1\n" + source
     if name == "mynn_dmp_sibling":
         source = "#define MYNN_EXPORT_PLUME_EDGE 1\n" + source
+    if name == "satmedmf_gfsv17":
+        source = "#define SM_GFS_V17 1\n" + source
+    if name == "satmedmf_gfsv17_tempo":
+        # satmedmfvdifq_run is called by GFS v17 TEMPO with ntrac = nvdiff = 10 and ntke = 9 (TKE before
+        # ozone, GFS_PBL_generic_pre's nvdiff == ntrac branch); the unit's two calls pass ntke = ntrac.
+        # The scheme's own comment ("written assuming ntke=ntrac") is what GFS runs: TKE also enters
+        # the ntrac1 tracer loops and ozone (slot 10) does not.  satmedmf.cu itself is unchanged.
+        call = "sm_satmedmfvdifq_run(1,km,ntrac,2,3,4,ntrac,"
+        if source.count(call) != 2:
+            raise RuntimeError("satmedmf.cu no longer has the two satmedmfvdifq calls the GFS v17 TEMPO layout edits")
+        source = "#define SM_GFS_V17 1\n" + source.replace(call, "sm_satmedmfvdifq_run(1,km,ntrac,2,3,4,ntrac-1,")
     if name == "noah":
         from woof.wrf_exact import ENABLED
         if ENABLED:
@@ -825,6 +847,12 @@ def module_source(name: str, *, kernel_dir: Path = _KDIR) -> str:
     tools/literal_division_census.py gates the tree it scans, which need not
     be the imported package (A193).
     """
+    if name == "smag2d_wfaces":
+        # GPUWM_SMAG_W_STRESS_CACHE's unit (opt-in): smag2d's whole module
+        # source, then the face-deformation W route, so the route reuses
+        # smag2d's functions as smag2d compiles them; smag2d is unchanged.
+        return (module_source("smag2d", kernel_dir=kernel_dir)
+                + _unit_text(name, kernel_dir))
     from woof.cuda_subnormals import MARKER
     prefix = MARKER if name in _URBAN_NO_FTZ_MODULES else ""
     if name == "pxsfclay":
@@ -879,7 +907,7 @@ def module_source(name: str, *, kernel_dir: Path = _KDIR) -> str:
 #: (tests/test_noah_wrf461_parity.py, tests/test_urban_noah_hook_wrf471_parity.py).
 #: climate_diagnostics: all 48 climate fields match the pinned gfortran
 #: oracle only with separate rounding in strict mode; fast strips this option.
-_NO_FMAD_MODULES = frozenset({"deng", "thompson_collision", "soil_points", "gsfcsw", "gsfcgce", "gsfcgce_refl", "climate_diagnostics", "hail", "lake", "g3", "ysu", "shinhong", "shinhong_480", "mynn_pbl", "mynn_pbl_v61",
+_NO_FMAD_MODULES = frozenset({"gfs_photochem", "deng", "thompson_collision", "soil_points", "gsfcsw", "gsfcgce", "gsfcgce_refl", "climate_diagnostics", "hail", "lake", "g3", "ysu", "shinhong", "shinhong_480", "mynn_pbl", "mynn_pbl_v61",
                               "mynn_dmp_sibling", "wsm6", "kessler", "myjpbl",
                               "milbrandt2", "milbrandt2_zet", "wdm6",
                               "wdm6_refl", "wsm3", "wsm6r", "noah", "pxlsm", "mskf", "mskf_aerosol_replay", "cumulus_feedback", "cumulus_aerosol"})
@@ -936,6 +964,7 @@ _PORT_IEEE_DIVISION_MODULES = _GFDLETA_MODULES | frozenset({
     "sas", "sstskin", "temf", "temf_sfclay", "idealscmsfclay",
     'pxsfclay', 'ssib', 'trajectory', 'tslist', 'wrf_stock_aer3',
     # New port quotients retain IEEE division through direct NVRTC.
+    'gfs_photochem',
     'afwa_diagnostics', 'dfi_reset', 'global_advection', 'global_geometry', 'global_hydrostatic', 'global_polar', 'level_diagnostics', 'nwp_windows', 'nssl2_shape_gs',
 })
 
@@ -1063,7 +1092,8 @@ def module_options(name: str) -> tuple[str, ...]:
             else ("-std=c++17",))
 
 
-_DIFFUSION_MODULES = frozenset(("smag2d", "sfs_output", "km5", "km5_geometry", "diffusion", "diff_opt1", "diff6", "diff6_seam"))
+_DIFFUSION_MODULES = frozenset(("smag2d", "sfs_output", "km5", "km5_geometry", "diffusion", "diff_opt1", "diff6", "diff6_seam",
+                                "smag2d_wfaces"))
 
 DIFFUSION_OPTIONS = ("-std=c++17", "--fmad=false", "--ftz=false",
                      "--prec-div=true", "--prec-sqrt=true",
@@ -1170,7 +1200,7 @@ class _DriverModule:
         self._module = module
 
     def get_function(self, name):
-        return _DriverKernel(self._module.get_function(name))
+        return _watch(_DriverKernel(self._module.get_function(name)), "", name)
 
     def __getattr__(self, name):
         return getattr(self._module, name)
@@ -1597,7 +1627,7 @@ def load_module_unflushed(name: str, defines: tuple[tuple[str, int], ...] = ()):
 def get_kernel_unflushed(name: str, func: str,
                          defines: tuple[tuple[str, int], ...] = ()):
     """One stable function handle per unflushed-unit symbol and tier."""
-    return load_module_unflushed(name, defines).get_function(func)
+    return _watch(load_module_unflushed(name, defines).get_function(func), name, func)
 
 
 def _validated_int_defines(defines) -> tuple[tuple[str, int], ...]:
@@ -1620,8 +1650,16 @@ def _validated_int_defines(defines) -> tuple[tuple[str, int], ...]:
 MODULE_KEY_ROOT = "woof.core.kernels"
 
 
+def _watch(function, name: str, func: str):
+    """The handle itself unless a launch observer is attached (woof.core.launch_observer)."""
+    from woof.core import launch_observer
+    if launch_observer.OBSERVER is None:
+        return function
+    return launch_observer.observed(function, f"{MODULE_KEY_ROOT}:{name}" if name else MODULE_KEY_ROOT, func)
+
+
 # Headers that consume the loader integer tier.
-_HEADERS_NEED_INT_DEFINES = frozenset({'goddard', 'cu_osas', 'km5_geometry', 'flg_column', 'cammgmp'})
+_HEADERS_NEED_INT_DEFINES = frozenset({'goddard', 'cu_osas', 'km5_geometry', 'flg_column', 'cammgmp', 'lin'})
 
 def module_source_int_defines(
         name: str, defines: tuple[tuple[str, int], ...],
@@ -1635,6 +1673,11 @@ def module_source_int_defines(
     """
     if prefix is None:
         prefix = "\n".join(f"#define {key} {value}" for key, value in defines)
+    if name == "smag2d_wfaces":
+        # Composed as in module_source: smag2d's tier source, then the route.
+        return (module_source_int_defines("smag2d", defines, prefix=prefix,
+                                          kernel_dir=kernel_dir)
+                + _unit_text(name, kernel_dir))
     if name == "cam3_emissivity" and {'CAM_LONGWAVE_MODE','CAM_SHORTWAVE_MODE'} <= dict(defines).keys():
         from woof.numerics import is_strict
         if not is_strict():
@@ -1667,7 +1710,7 @@ def get_kernel(name: str, func: str, shape: tuple[int, int, int] = ()):
             return get_kernel_int_defines(name, func, defines)
     if diffusion_kernel(name, func) and func in _DIFFUSION_FUNCTIONS.get(name, ()):
         return _load_diffusion_module(name).get_function(func)
-    return load_module(name).get_function(func)
+    return _watch(load_module(name).get_function(func), name, func)
 
 
 @cuda_cache(maxsize=None)
@@ -1688,7 +1731,7 @@ def get_kernel_int_defines(
             if re.fullmatch(r"[A-Z][A-Z0-9_]*", key) is None or isinstance(value, bool) or value < 1:
                 raise ValueError(f"invalid CUDA integer define {key}={value!r}")
         return _load_diffusion_module(name, defines).get_function(func)
-    return load_module_int_defines(name, defines).get_function(func)
+    return _watch(load_module_int_defines(name, defines).get_function(func), name, func)
 
 
 def _compile_observed(module, module_key: str) -> None:
@@ -1757,3 +1800,33 @@ def load_module_no_ftz(name: str, *, no_fmad: bool = False):
 
 # DFI shares the same direct NVRTC cache and subnormal-preserving image.
 compile_module_preserving_subnormals = compile_ishmael_no_ftz
+
+
+# Watched modules: while a launch observer is attached (woof.core.launch_observer),
+# the module loaders hand out modules whose function handles report each launch,
+# so callers that fetch handles themselves are seen as get_kernel's are.  With
+# the slot empty each loader returns its cached module itself.
+def _observing_loader(cached):
+    import functools
+
+    @functools.wraps(cached)
+    def loader(name, *args, **kwargs):
+        module = cached(name, *args, **kwargs)
+        from woof.core import launch_observer
+        if launch_observer.OBSERVER is None:
+            return module
+        return launch_observer.observed_module(module, f"{MODULE_KEY_ROOT}:{name}")
+
+    loader.cache_clear = cached.cache_clear
+    loader.cache_info = getattr(cached, "cache_info", None)
+    loader.__wrapped_loader__ = cached
+    # functools.wraps pointed __wrapped__ at the cached loader; keep it on the
+    # uncached factory it named before, which callers use to bypass the cache
+    loader.__wrapped__ = getattr(cached, "__wrapped__", cached)
+    return loader
+
+
+load_module = _observing_loader(load_module)
+load_module_int_defines = _observing_loader(load_module_int_defines)
+load_module_unflushed = _observing_loader(load_module_unflushed)
+load_module_no_ftz = _observing_loader(load_module_no_ftz)

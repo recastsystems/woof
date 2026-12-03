@@ -1,0 +1,86 @@
+{
+  "source": "gpuwm/core/kernels/sfire_coupling.cu",
+  "source_sha256": "c140bd49a015d90c359a01e4baad409d04b563fa8e8c18a0f96a5e270cc023f4",
+  "scalar_type": "float",
+  "kernels": [
+    {
+      "name": "sfire_geographic_ignition_units",
+      "tl_name": "sfire_geographic_ignition_units_tl",
+      "ad_name": "sfire_geographic_ignition_units_ad",
+      "args": [
+        {"name": "latitude", "type": "float", "role": "in", "array_id": 0},
+        {"name": "out", "type": "float", "role": "out"},
+        {"name": "n", "type": "int", "role": "passive_scalar"}
+      ]
+    },
+    {
+      "name": "sfire_pad_plane",
+      "tl_name": "sfire_pad_plane_tl",
+      "ad_name": "sfire_pad_plane_ad",
+      "args": [
+        {"name": "src", "type": "float", "role": "in", "array_id": 0},
+        {"name": "out", "type": "float", "role": "out"},
+        {"name": "nx", "type": "int", "role": "passive_scalar"},
+        {"name": "ny", "type": "int", "role": "passive_scalar"},
+        {"name": "linear", "type": "int", "role": "passive_scalar"}
+      ]
+    },
+    {
+      "name": "sfire_plane_floor",
+      "tl_name": "sfire_plane_floor_tl",
+      "ad_name": "sfire_plane_floor_ad",
+      "args": [
+        {"name": "a", "type": "float", "role": "inout", "array_id": 0},
+        {"name": "n", "type": "int", "role": "passive_scalar"},
+        {"name": "lo", "type": "float", "role": "passive_scalar"}
+      ]
+    },
+    {
+      "name": "sfire_static_gradient",
+      "tl_name": "sfire_static_gradient_tl",
+      "ad_name": "sfire_static_gradient_ad",
+      "args": [
+        {"name": "z", "type": "float", "role": "in", "array_id": 0},
+        {"name": "gx", "type": "float", "role": "out"},
+        {"name": "gy", "type": "float", "role": "out"},
+        {"name": "nx", "type": "int", "role": "passive_scalar"},
+        {"name": "ny", "type": "int", "role": "passive_scalar"},
+        {"name": "dx", "type": "float", "role": "passive_scalar"},
+        {"name": "dy", "type": "float", "role": "passive_scalar"}
+      ]
+    },
+    {
+      "name": "sfire_feedback",
+      "tl_name": "sfire_feedback_tl",
+      "ad_name": "sfire_feedback_ad",
+      "args": [
+        {"name": "heat", "type": "float", "role": "in", "array_id": 0},
+        {"name": "water", "type": "float", "role": "in", "array_id": 1},
+        {"name": "fuel", "type": "float", "role": "in", "array_id": 2},
+        {"name": "gh", "type": "float", "role": "out"},
+        {"name": "gq", "type": "float", "role": "out"},
+        {"name": "ghfu", "type": "float", "role": "out"},
+        {"name": "gqfu", "type": "float", "role": "out"},
+        {"name": "af", "type": "float", "role": "out"},
+        {"name": "n", "type": "int", "role": "passive_scalar"},
+        {"name": "refinement", "type": "int", "role": "passive_scalar"},
+        {"name": "feedback", "type": "float", "role": "passive_scalar"}
+      ]
+    },
+    {
+      "name": "sfire_stage_tendencies",
+      "tl_name": "sfire_stage_tendencies_tl",
+      "ad_name": "sfire_stage_tendencies_ad",
+      "args": [
+        {"name": "th", "type": "float", "role": "in", "array_id": 0},
+        {"name": "qv", "type": "float", "role": "in", "array_id": 1},
+        {"name": "msft", "type": "float", "role": "in", "array_id": 2},
+        {"name": "rt", "type": "float", "role": "out"},
+        {"name": "rq", "type": "float", "role": "out"},
+        {"name": "n", "type": "int", "role": "passive_scalar"},
+        {"name": "plane", "type": "int", "role": "passive_scalar"},
+        {"name": "mapped", "type": "int", "role": "passive_scalar"}
+      ]
+    }
+  ]
+}

@@ -1197,7 +1197,7 @@ fn min_window_fields(grid: rustwx_core::GridShape, fields: &[&[f64]]) -> Result<
     Ok(out)
 }
 
-/// The color scale each windowed product renders with: the same per-family
+/// The color scale each windowed product renders with — the same per-family
 /// scales the compute kernels above attach to their `ComputedWindowedField`,
 /// factored out so grids computed elsewhere (the rw-store windowed lane)
 /// render through identical styling. UH products return the same

@@ -15,7 +15,9 @@ their no-contraction request in either mode: changing the preparation backend
 must not change the child's SINT terrain capture. MSKF modules separately preserve
 FP32 operation order for aerosol coupling because contraction changes aerosol
 numbers by up to 5.7%. The aerosol-off specialization permits contraction in
-fast mode. Default FP64 operations use CUDA libm; strict uses software libm.
+fast mode. The adjoints' derivative modules, marked ``-DGPUWM_AD_NO_CONTRACTION=1``
+(woof/ad/regional/families), keep it too, so a tangent-linear and its adjoint
+evaluate the same primal; the forecast never loads them. Default FP64 operations use CUDA libm; strict uses software libm.
 
 Both backends retain each unit's strict compiler options. HIP mirrors CuPy's
 implicit FTZ option only at the RawModule boundary, not for direct compilation.
@@ -106,7 +108,12 @@ def effective_options(options) -> tuple[str, ...]:
     # Preserve the native operation order while its default CUDA libm stays
     # fast. This marker is requested by the two MSKF modules only.
     mskf_operation_order = "-DGPUWM_MSKF_OPERATION_ORDER=1" in options
-    if mode() != "strict" and not (preparation_identity or mskf_operation_order):
+    # The large-eddy adjoint's derivative modules (woof/ad/regional/families/les) keep no contraction in fast mode:
+    # with multiply-adds contracted, wrf_tke_km's tangent-linear and adjoint were 28 to 55 float64 roundings of the
+    # summed terms apart on an RTX 4090 (sm_89; the model top's log-pressure extrapolation amplifies the rounding),
+    # and 0.5 to 0.9 without. They run only with the adjoint attached: the forecast's own kernels are not touched.
+    ad_no_contraction = "-DGPUWM_AD_NO_CONTRACTION=1" in options
+    if mode() != "strict" and not (preparation_identity or mskf_operation_order or ad_no_contraction):
         options = tuple(option for option in options if option not in _NO_CONTRACTION)
     if os.environ.get("GPUWM_WRF_EXACT", "0") == "1":
         # The program hook applies these even to direct NVRTC. Its image
@@ -123,6 +130,17 @@ def receipt() -> dict:
 
 
 _STATE: dict = {}
+
+
+def _refuse_mismatched_nvrtc() -> None:
+    """With PyTorch loaded, refuse by name an NVRTC of another CUDA major before CuPy's first compile.
+
+    The first kernel a process compiles can be one of CuPy's own (a reduction while a domain's state is
+    built), ahead of woof's compiler identity; this hook sees every one.  woof.nvrtc_pairing runs the
+    check once and only while PyTorch is loaded.
+    """
+    from woof.nvrtc_pairing import refuse_mismatched_nvrtc
+    refuse_mismatched_nvrtc(where="woof kernel compiler")
 
 
 def install(compiler=None) -> None:
@@ -145,10 +163,26 @@ def install(compiler=None) -> None:
 
     @functools.wraps(original_cache)
     def cached(source, options, *args, **kwargs):
+        if "torch" in sys.modules:
+            _refuse_mismatched_nvrtc()
+        if not _STATE.get("images_installed") and "woof.core.state" in sys.modules:
+            # An engine process installs the prebuilt-image bridge at its first engine
+            # kernel (woof.core.device_cache); CuPy's own kernels that building a
+            # domain's state compiles before that (fill, not_equal, CUB any) bypassed it
+            # and compiled at every first run (3.0.8, row 1).  Install it at the first
+            # CuPy compile instead, once, and send this request through it.
+            _STATE["images_installed"] = True
+            from woof.core.device_cache import _install_prebuilt_images
+            _install_prebuilt_images()
+            outer = compiler._compile_with_cache_cuda
+            if outer is not cached:
+                return outer(source, options, *args, **kwargs)
         return original_cache(source, effective_options(options), *args, **kwargs)
 
     @functools.wraps(original_program)
     def program(self, options=(), log_stream=None):
+        if "torch" in sys.modules:
+            _refuse_mismatched_nvrtc()
         return original_program(self, effective_options(options), log_stream)
 
     compiler._compile_with_cache_cuda = cached

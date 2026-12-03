@@ -166,17 +166,49 @@
       }
     },
     {
-      "id": "recast-woof-1.1.7",
-      "engine_commit": "6137973e1fec4a616345d98280425cbf88ce347d",
+      "id": "engine-3.0.8-candidate-6941b67fee-source",
+      "engine_commit": "6941b67fee64a7e7e9f4dfe42c1a4a6379ad9538",
+      "description": "Exact gpuwm 3.0.8 candidate radiation helpers at 6941b67fe (rel/3.0.8-candidate), measured from its clean archive before 3.0.8 is published: the HRRR-suite memory work (c1754fe13f, a09af13a88) lets the legacy RRTMG and McICA slabs borrow the domain's transient block, which the helpers import, so that module is bound with them. Allocation only; admission establishes source identity, not unchanged forecast numerics. The public repin at the 3.0.8 cut adds no row when these bytes are published unchanged.",
+      "sources": {
+        "woof/core/kernels/rrtmg_sw.cu": "43134d6d6d2be4b3e668c7ab92d5850f1f992a09812dd09c9536fce5d9ab791e",
+        "woof/core/rrtmg_legacy_prep.py": "2ab3c53361dcde4947a2a4bd1f181b0f26a6b6174a5223e23272971c3c135c92",
+        "woof/core/rrtmg_lw.py": "e4f7ed7e6d9562de960b6be897569ba32ee7026dd96c6ba2368972034bb7704c",
+        "woof/core/rrtmg_mcica.py": "ac8a8c11bec51b7e0bd7001e96182d1e9a2a530088074f79bbf5f44922676c29",
+        "woof/core/rrtmg_sw.py": "9229b111def42e5312ac3455d1414cafc905873c93e63a0d2b93bfa8b0e0e3c1",
+        "woof/ingest/wrf_ozone.py": "420d91b5603acc6eb96ec72e22b0a328fc4c0934460cee7b4f1e1b1792932350"
+      },
+      "execution_dependencies": {
+        "woof/core/transient_block.py": "8e6f4686027dedd3b48e99b1402d15121de36d3f8cb36d6f77ece6adc644797a"
+      }
+    },
+    {
+      "id": "engine-3.0.8-candidate-ce41866fe6-source",
+      "engine_commit": "ce41866fe64fd1aafe78ade6c4d8c3cf6b92669e",
+      "description": "Exact gpuwm 3.0.8 candidate radiation helpers at ce41866fe (rel/3.0.8-candidate), measured from its clean archive before 3.0.8 is published. Against the 6941b67fe row only gpuwm/ingest/wrf_ozone.py moved: it adds the experimental GPUWM_RRTMG_BLOCK_OZONE column-block route of ozn_p_int, off by default (taken only when that variable is 1); unset, ozn_p_int runs the serial walk as before. The transient block is bound as in the 6941b67fe row. Admission establishes source identity, not unchanged forecast numerics. The public repin at the 3.0.8 cut adds no row when these bytes are published unchanged.",
+      "sources": {
+        "woof/core/kernels/rrtmg_sw.cu": "43134d6d6d2be4b3e668c7ab92d5850f1f992a09812dd09c9536fce5d9ab791e",
+        "woof/core/rrtmg_legacy_prep.py": "2ab3c53361dcde4947a2a4bd1f181b0f26a6b6174a5223e23272971c3c135c92",
+        "woof/core/rrtmg_lw.py": "e4f7ed7e6d9562de960b6be897569ba32ee7026dd96c6ba2368972034bb7704c",
+        "woof/core/rrtmg_mcica.py": "ac8a8c11bec51b7e0bd7001e96182d1e9a2a530088074f79bbf5f44922676c29",
+        "woof/core/rrtmg_sw.py": "9229b111def42e5312ac3455d1414cafc905873c93e63a0d2b93bfa8b0e0e3c1",
+        "woof/ingest/wrf_ozone.py": "659fe66d2ff7457961c5ab81dc2c2b47dc9846714c21188b3fe68e3635c4edad"
+      },
+      "execution_dependencies": {
+        "woof/core/transient_block.py": "8e6f4686027dedd3b48e99b1402d15121de36d3f8cb36d6f77ece6adc644797a"
+      }
+    },
+    {
+      "id": "recast-woof-1.2.0",
+      "engine_commit": "47e70d697ad0d21bc56453d6644b30f4eec3833a",
       "sources": {
         "woof/core/kernels/rrtmg_sw.cu": "43134d6d6d2be4b3e668c7ab92d5850f1f992a09812dd09c9536fce5d9ab791e",
         "woof/core/rrtmg_legacy_prep.py": "708df127ad31fb63f34b0f3b3fa9380a1ce7df16531b72fc8af4780c450ac19c",
-        "woof/core/rrtmg_lw.py": "c34d527bbc0ba0b0443bea18342e2b374768e8e9b15ac7ad540fcc143011e14b",
-        "woof/core/rrtmg_mcica.py": "d4b74af4a8b05e2807a806c78ef1c3270c43aa58c1afd0e7b2247f232b2bd54e",
-        "woof/core/rrtmg_sw.py": "bb28d6433b24b74bd1bb49f690ebbf87373314c19bb938dcaa98cc9f40b8c048",
-        "woof/ingest/wrf_ozone.py": "6eebfaa389801460885a66844cd020ad8847c69a9af42d4c1b07f3e294fc8b2c"
+        "woof/core/rrtmg_lw.py": "d99151de3ef457f66d04042e816f347b4978d316d6305632e965ea1c6c495f33",
+        "woof/core/rrtmg_mcica.py": "24f03fbd7fea2e88b88e3aa152d091b91c290c4b85dd585b5a66ae702d656dee",
+        "woof/core/rrtmg_sw.py": "fff4c9539f85cadee69c728990810dbcad4c5493f99ff2a99ac2cd84b79f9f4d",
+        "woof/ingest/wrf_ozone.py": "f7a38ba78799f033be3ee1412c46ea6a5df4e7986387ffb54b9cc627ed59296f"
       },
-      "description": "Recast WOOF 1.1.7: the radiation helpers of the engine this distribution was assembled from (6137973e1fec) as it ships them (moved to woof/ and their comments and messages reworded by the assembly; no code token differs); byte-equal in source to the hex row engine-2.9.12-source. Admission establishes source identity only."
+      "description": "Recast WOOF 1.2.0: the radiation helpers of the engine this distribution was assembled from (47e70d697ad0) as it ships them (moved to woof/ and their comments and messages reworded by the assembly; no code token differs); the hex row engine-2.9.12-source was measured on an earlier engine of the same minor and differs from it in rrtmg_lw.py, rrtmg_mcica.py, rrtmg_sw.py, wrf_ozone.py. Admission establishes source identity only."
     }
   ]
 }

@@ -174,13 +174,25 @@ def _stride(dx_km, stride_km):
 
 
 def frame_field(path: str, config: dict) -> dict:
-    """The target's 2-D field on one frame, sampled every ``stride`` cells (lat, lon, value, spacing_km)."""
-    from woof.io.netcdf_serialization import netCDF4
+    """The target's 2-D field on one frame, sampled every ``stride`` cells (lat, lon, value, spacing_km).
+
+    Decoded in Rust (:mod:`woof.netcdf_bridge`), stored values unmasked as
+    before, every field the target reads in one bridge run.
+    """
+    from woof.netcdf_bridge import Dataset
 
     target = config["target"]
-    with netCDF4.Dataset(path) as d:
-        d.set_auto_mask(False)
-        dx_km = float(d.getncattr("DX")) / 1000.0
+    with Dataset(path) as dataset:
+        dataset.set_auto_mask(False)
+        d = dataset.variables
+        wanted = {"cape-shear": ("P", "PB", "T", "QVAPOR", "U", "V", "PSFC",
+                                 config.get("storm_field")),
+                  "low": ("PSFC", "HGT", "T2"),
+                  "boundary": ("T2", "Q2", "PSFC"),
+                  "object": (config.get("object_field"),)}.get(target, ())
+        dataset.prefetch([name for name in ("XLAT", "XLONG", *wanted)
+                          if name and name in d])
+        dx_km = float(dataset.getncattr("DX")) / 1000.0
         s = _stride(dx_km, config["stride_km"])
         lat = np.asarray(d["XLAT"][0, ::s, ::s], np.float64)
         lon = np.asarray(d["XLONG"][0, ::s, ::s], np.float64)
@@ -199,7 +211,7 @@ def frame_field(path: str, config: dict) -> dict:
             value = ((cape / 1000.0) * (shear / 20.0)).reshape(ny, nx)
             extra = dict(max_mlcape=float(np.nanmax(cape)), max_shear06=float(np.nanmax(shear)))
             storm_field = config.get("storm_field")
-            if storm_field and storm_field in d.variables:      # optional: a frame without it fixes on the index
+            if storm_field and storm_field in d:      # optional: a frame without it fixes on the index
                 raw = np.asarray(d[storm_field][0], np.float64)
                 extra["storms"] = (raw.max(axis=0) if raw.ndim == 3 else raw)[::s, ::s]
         elif target == "low":
@@ -217,7 +229,7 @@ def frame_field(path: str, config: dict) -> dict:
             extra = {}
         elif target == "object":
             name = config["object_field"]
-            if name not in d.variables:
+            if name not in d:
                 raise SetupTargetRefusal(f"{Path(path).name} has no {name}; pick a field the parent wrote")
             raw = np.asarray(d[name][0], np.float64)
             value = (raw.max(axis=0) if raw.ndim == 3 else raw)[::s, ::s]

@@ -159,6 +159,10 @@ SITE_TEXTS = {
         'packed=self.cp.ascontiguousarray(self.cp.asarray(selected)).reshape(selected.shape)',
         "packed=self.cp.asarray(selected, order='C').reshape(selected.shape)"),
     KISS_JUMP_SITE: (KISS_JUMP_TEXT,),
+    # The solve-region scrub descriptor tables (SCRUB_SITE): SolveRegionKernels.table()'s upload moved from line 443
+    # to 446 when the WOOF_HEX_HALO_TABLE_CACHE branch was put in front of it. THE BREAKAGE THIS PREVENTS: a fresh 3 km
+    # storm-box recording on the derivative route left 1,024 scrub uploads in upload_needs_live_rule (2026-11-26).
+    'cuda_solve_region_v841.py:443': ('found = cp.asarray(host)',),
     **{site: (text,) for site, (text, _values) in SOURCE_LITERALS.items()},
 }
 

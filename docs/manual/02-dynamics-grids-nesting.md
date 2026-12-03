@@ -7,7 +7,7 @@ Runge-Kutta outer integration wrapping split-explicit acoustic steps
 (forward-backward horizontal, implicit vertical, recoupled to the large step), on a
 hybrid terrain-following dry-mass vertical coordinate, FP32 on CUDA
 [docs/gpuwm-project-history.md:65; README.md, current release scope]. The RK stage table is a
-config-visible knob (`rk_ord`, default 3) [docs/public/CONFIGURATION.md:983].
+config-visible knob (`rk_ord`, default 3) [docs/public/CONFIGURATION.md:1132].
 
 Advection is WRF's stencils: horizontal momentum and scalars are the WRF flux5
 (5th-order) stencil, and the vertical faces take WRF's `vert_order` ladder,
@@ -17,9 +17,9 @@ selected by `v_sca_adv_order` for scalars, theta, TKE and w and by
 operational HRRR runs 5). Transported-scalar horizontal stencils are fixed at
 5th order, so the importer accepts only the Registry default
 `h_sca_adv_order = 5`; the configurable `h_sca_adv_order` (legacy default 2) feeds
-the geopotential equation only [docs/public/CONFIGURATION.md:525]. Moist transport
+the geopotential equation only [docs/public/CONFIGURATION.md:648]. Moist transport
 runs WRF option 1 (positive-definite limiter) with `scalar_adv_opt` required to
-match [docs/public/CONFIGURATION.md:529, 964]. At vertical order 5 its
+match [docs/public/CONFIGURATION.md:652, 1137]. At vertical order 5 its
 low-order eta flux takes the operational fork's semi-Lagrangian sum of the
 upstream cells above face Courant 1 (`woof/core/kernels/pd_vertical_sl.cu`)
 and the upwind flux elsewhere, so the limiter stays positive definite.
@@ -31,7 +31,18 @@ the upwind low-order flux at every face.
 
 Lateral boundaries use specified/relaxation zones with Davies-style weighting;
 `spec_bdy_width` defaults to 5 and must be at least `spec_zone + relax_zone`
-[docs/public/CONFIGURATION.md:144]. The damping stack is described in section 1.2.
+[docs/public/CONFIGURATION.md:146]. The damping stack is described in section 1.2.
+
+Experimental, off by default: `WOOF_ACOUSTIC_GRAPH=1` captures each RK stage's
+acoustic substeps (with their emdiv and sumflux launches) as one CUDA graph and
+replays it: one graph launch per stage in place of the substeps' separate kernel
+launches. The arithmetic is the
+same kernels on the same arrays, so the forecast is word for word the forecast
+without it. The graph is keyed on every launch operand (device addresses, shapes,
+scalar bytes) and is captured again when any of them changes. It stays off for
+open lateral boundaries, for the stage a mass-flux observer reads and while a
+launch observer (the adjoint recorder) is attached [woof/core/dycore.py,
+`_replay_acoustic_graph`; tests/test_acoustic_graph.py].
 
 No symbolic statement of the governing equation set exists in the documentation
 tree; the prose description above and the WRF-ARW technical-note lineage are the
@@ -41,8 +52,8 @@ reference. This is recorded as a documentation gap, not a claim.
 
 `hybrid_opt` supports 0/1 (sigma, `B(eta)=eta`) and 2 (WRF cubic-B hybrid); anything
 else is refused by name. The importer and the domain wizard default to 2 with
-`etac = 0.2` [docs/public/CONFIGURATION.md:184-185; woof/namelist_import.py:3011-3012;
-woof/domain_wizard.py:867]. That `etac` is the value asked for, not always the
+`etac = 0.2` [docs/public/CONFIGURATION.md:186-187; woof/namelist_import.py:7160-7161;
+woof/domain_wizard.py:1065]. That `etac` is the value asked for, not always the
 value run: at `hybrid_opt = 2` the cubic orders a column only while its surface
 pressure stays above a floor set by `etac` and `p_top` (46408 Pa, about 6082 m of
 terrain, at the shipped pair), and WRF calls a column below it fatal. Preparation
@@ -66,7 +77,7 @@ Eta levels are explicit, not generated: `eta_levels` is required for real runs,
 automatic level generation (`auto_levels_opt`, `max_dz`, `dzbot`,
 `dzstretch_s/u`) is not implemented, and with explicit `eta_levels` those keys
 are inert in WRF too, so they import as dropped. `p_top` defaults on import to
-the Registry's 5000 Pa [docs/public/CONFIGURATION.md:183].
+the Registry's 5000 Pa [docs/public/CONFIGURATION.md:185].
 
 Two hard properties a WRF user must plan around:
 
@@ -244,6 +255,20 @@ heat or moisture vertically by any route [docs/public/LES.md:44-55]. The `km_opt
 nest restriction exists because WRF gives `tke` no nest-interpolation and no
 feedback Registry flag, so a child cold-starts its own TKE and never feeds it back
 [docs/public/LES.md:346-355].
+
+Experimental, off by default: `GPUWM_SMAG_W_STRESS_CACHE=1` changes how the
+`diff_opt=2` horizontal stress divergence of `w` is computed (every `km_opt`
+that takes that operator). Without it, each of the up to twelve tau13/tau23
+evaluations a point needs recomputes its face's shear deformation; with it, one
+launch stores the two deformations on the u and v faces (in the face workspaces,
+which are free at that point of the mixing package) and a second launch reads
+them in the same stress, averaging and divergence arithmetic. Scope: on the Texas
+3 km case (300 x 300 x 49) under default numerics the W tendency moves in its last
+bits (1,227,510 of 4,500,000 words of one call), so a forecast with it on is not
+the bit pattern of one without it; under `GPUWM_NUMERICS=strict` it is, as on the
+16 synthetic cases of its test. With the switch off, nothing changes. The ensemble batch path (its own launches) and a run
+whose launches are being recorded for the adjoint keep the reference kernel [woof/core/dycore.py, `_smag_w_stress_cache_selected`;
+tests/test_smag_w_stress_cache.py].
 
 ## 2.7 The anisotropic-mixing instability and its criterion
 

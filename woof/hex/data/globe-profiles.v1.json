@@ -1,0 +1,38 @@
+{
+  "schema": "gpuwm-hex.globe-profiles/v1",
+  "about": "Named globe product profiles: `gpuwm-hex globe RUN --profile NAME` (and `gpuwm-hex tiles`) draws exactly a row's products and opens the run on its default layer. A profile is data over the one tile path: its products are drawn as if named with --products. Every slug must be in the renderer's product list; a row naming one the renderer does not list is refused by name before anything is drawn. Rows drawn only when named (the renderer's opt-in rows) are drawn when a profile names them and never by the default table.",
+  "profiles": {
+    "globe-demo": {
+      "about": "The published globe of the 20 km, 127-level global demo (25 Nov 2026 12 UTC): the ten layers judged clean on their pictures, less the four replaced by chart rows, plus the six chart rows; opens on Simulated IR.",
+      "products": [
+        "simulated_ir_satellite",
+        "precipitable_water",
+        "2m_temperature",
+        "2m_dewpoint",
+        "10m_wind_speed_and_direction",
+        "total_qpf",
+        "composite_reflectivity",
+        "850mb_temperature_height_winds",
+        "500mb_temperature_height_winds",
+        "sbcape",
+        "mslp_10m_wind_speed",
+        "500mb_height_wind_speed",
+        "300mb_height_wind_speed",
+        "250mb_height_wind_speed",
+        "500mb_cyclonic_vorticity_height_winds",
+        "2m_temperature_mslp_isobars"
+      ],
+      "default_layer": "simulated_ir_satellite",
+      "leave_out_blank_fills": true,
+      "left_out": {
+        "mslp_10m_winds": "replaced by mslp_10m_wind_speed (its wind fill is clear below a threshold, with hard white edges at globe scale)",
+        "500mb_height_winds": "replaced by 500mb_height_wind_speed (the same clear-below-threshold fill)",
+        "250mb_height_winds": "replaced by 250mb_height_wind_speed (the same clear-below-threshold fill)",
+        "500mb_absolute_vorticity_height_winds": "replaced by 500mb_cyclonic_vorticity_height_winds (a northern-hemisphere colour table: a hard white band south of about 45 S)",
+        "ivt_column": "vapour transport is out until its fill is clean on a store kept with the import's fix (jagged NaN lines where the top-level vapour is slightly negative)",
+        "olr": "zero everywhere at hour 0 (radiation is not called before the first step)"
+      },
+      "needs": "a renderer that lists the six chart rows (rw_wrfbatch with the globe chart rows, drawn only when named) and a packer that takes rw_wxtiles pack --inside"
+    }
+  }
+}

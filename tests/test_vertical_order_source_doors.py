@@ -29,9 +29,17 @@ def test_explicit_order3_keeps_exact_current_staging_importer_bytes(tmp_path):
     # number (55 is refused) and the omitted lid is WRF's open top; with
     # exactly those two lines put back the parent's hash holds.
     from ishmael_retirement import with_retired_line
-    assert hashlib.sha256(with_retired_line(
-        without_wrf_clock_lines(explicit)).encode()
-                          ).hexdigest() == baseline["explicit_order3"]
+    from woof_engine_spelling import engine_spelling
+    text = engine_spelling(with_retired_line(without_wrf_clock_lines(explicit)))
+    # Since 2026-10-20 the TOML also states two run-wide defaults the pinned
+    # namelist omits: the eclipse dimming switch (d4ce97c6bb) and HAILCAST's
+    # automatic mode with its cadence (97e9a3ca06).  Exactly those three
+    # lines, once each and side by side; with them out the parent's hash
+    # holds (measured against 4d7de05467, the last revision that passed).
+    added = "ra_sw_eclipse = 1\nhailcast_opt = -1\nhaildt = 60.0\n"
+    assert text.count("\n" + added) == 1, text
+    text = text.replace("\n" + added, "\n", 1)
+    assert hashlib.sha256(text.encode()).hexdigest() == baseline["explicit_order3"]
 
 
 def test_root_recipe_defaults_preserve_explicit_shared_root_and_nest_choices():

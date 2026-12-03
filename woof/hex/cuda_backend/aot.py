@@ -223,7 +223,7 @@ def pack_defect_line(identity, reason):
     """The one line a run without a prebuilt kernel pack logs: a DEFECT naming the loaded NVRTC.
 
     THE BREAKAGE THIS NAMES: with no pack for the loaded NVRTC every CUDA module of the route compiles through
-    NVRTC on one host thread before the first step while the card waits (114 s on box 2, x1.163842 hrrrv5,
+    NVRTC on one host thread before the first step while the card waits (114 s on a rented machine, x1.163842 hrrrv5,
     2026-11-06: the lane venv loaded nvidia-cuda-nvrtc 13.4.59, library sha256 5fc18c75a772, and the packs are
     pinned to 13.0.88 and 13.4.92). The old note read as routine. The fix is the pack for that NVRTC (or the
     pinned NVRTC); this line says which one the run needs.

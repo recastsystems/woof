@@ -886,6 +886,28 @@ def test_an_open_ocean_window_gets_a_labelled_graticule():
     assert graticule_overlays(lat, lon)["step_deg"] == 30.0
 
 
+def test_a_window_at_79_north_draws_few_meridians_and_a_mid_latitude_one_is_unchanged():
+    """render-anywhere item 27 (NW Spitsbergen, region:79.2,14.4,260,300, hex 0.6.2, 22 Nov 2026): one graticule
+    step for both directions placed a meridian every 0.5 degrees, about 10 km apart at 79 N: 22 grey lines fanned
+    across a 260 km map. Meridians now take their own step once there would be more than twelve."""
+
+    import numpy as np
+    from woof.hex.render_door import graticule_overlays
+
+    lat, lon = np.meshgrid(np.linspace(77.85, 80.55, 120), np.linspace(8.3, 20.5, 120), indexing="ij")
+    overlays = graticule_overlays(lat, lon)
+    meridians = [line for line in overlays["lines"]
+                 if len({round(p[1], 6) for p in line["points"]}) == 1]
+    assert overlays["step_deg"] == 0.5 and overlays["meridian_step_deg"] == 2.0
+    assert 4 <= len(meridians) <= 7
+    texts = {label["text"] for label in overlays["labels"]}
+    assert {"10°E", "12°E", "14°E"} <= texts and "9.5°E" not in texts
+    # A California window of the same size keeps one step for both
+    lat, lon = np.meshgrid(np.linspace(36.6, 39.3, 120), np.linspace(-123.1, -119.6, 120), indexing="ij")
+    overlays = graticule_overlays(lat, lon)
+    assert "meridian_step_deg" not in overlays
+
+
 #: The model label the hex 0.4.10 gate's MPAS-route real run passes (n4-realrun-0410.sh).
 GATE_MPAS_LABEL = "woof hex 0.4.10 MPAS physics (default)"
 
@@ -1125,3 +1147,111 @@ def test_sub_area_render_uses_its_persistent_frame_cache(tmp_path, monkeypatch, 
     with pytest.raises(Converted):
         rd._run_render(args, tile={"view": view, "window": window})
     assert captured == {"cache": tmp_path / "cache" / view, "window": window}
+
+
+def _lambert_window(lat0, lon0, width_km, height_km, n=120):
+    """A Lambert-like window's XLAT/XLONG: an azimuthal equidistant grid about (lat0, lon0), south row first."""
+    import numpy as np
+
+    r = 6371.0
+    x, y = np.meshgrid(np.linspace(-width_km / 2, width_km / 2, n), np.linspace(-height_km / 2, height_km / 2, n))
+    rho = np.hypot(x, y) / r
+    c = rho
+    phi0, lam0 = np.radians(lat0), np.radians(lon0)
+    with np.errstate(invalid="ignore", divide="ignore"):
+        lat = np.arcsin(np.cos(c) * np.sin(phi0) + np.where(rho > 0, y * np.sin(c) * np.cos(phi0) / (rho * r), 0.0))
+        lon = lam0 + np.arctan2(x * np.sin(c), rho * r * np.cos(phi0) * np.cos(c) - y * np.sin(phi0) * np.sin(c))
+    return np.degrees(lat), ((np.degrees(lon) + 180.0) % 360.0) - 180.0
+
+
+def test_graticule_labels_sit_at_the_frame_where_each_line_leaves_the_map():
+    """render-anywhere item 27 (remainder) and the pole-containing Arctic view (hex 0.6.2, 22 Nov 2026): longitude
+    labels sat on a row 5 per cent above the foot of the map, a dotted bar across the field at 79 N, and the view that
+    contains the pole was taken for a whole globe and carried no label at all. Each line is now labelled just inside
+    the frame where it leaves the map, at any latitude."""
+
+    import numpy as np
+    from woof.hex.render_door import graticule_overlays
+
+    # NW Spitsbergen, region:79.2,14.4,260,300: every meridian label is within 2 per cent of the frame.
+    lat, lon = _lambert_window(79.2, 14.4, 260.0, 300.0)
+    overlays = graticule_overlays(lat, lon)
+    meridian_labels = [label for label in overlays["labels"] if label["text"].endswith(("E", "W"))]
+    assert len(meridian_labels) >= 3
+    ny, nx = lat.shape
+    for label in overlays["labels"]:
+        distance = np.hypot(lat - label["lat"], (lon - label["lon"]) * np.cos(np.radians(label["lat"])))
+        j, i = np.unravel_index(np.argmin(distance), lat.shape)
+        assert min(j, ny - 1 - j, i, nx - 1 - i) <= 3, label
+    # The Arctic view, region:80.0,20.0,4000,3600, contains the pole: it is not a globe, and it is labelled.
+    lat, lon = _lambert_window(80.0, 20.0, 4000.0, 3600.0, n=200)
+    assert lat.max() > 89.0
+    overlays = graticule_overlays(lat, lon)
+    texts = {label["text"] for label in overlays["labels"]}
+    assert overlays["step_deg"] in (5.0, 10.0)
+    assert {"0°", "30°E", "60°E"} <= texts and any(text.endswith("N") for text in texts), texts
+    ny, nx = lat.shape
+    for label in overlays["labels"]:
+        distance = np.hypot(lat - label["lat"], (lon - label["lon"] + 180.0) % 360.0 - 180.0)
+        j, i = np.unravel_index(np.argmin(distance), lat.shape)
+        assert min(j, ny - 1 - j, i, nx - 1 - i) <= 4, label
+    # A California window keeps its labels at the foot and the west side.
+    lat, lon = _lambert_window(38.0, -121.4, 300.0, 300.0)
+    overlays = graticule_overlays(lat, lon)
+    texts = {label["text"] for label in overlays["labels"]}
+    assert {"37°N", "38°N", "39°N"} <= texts and {"122°W", "121°W"} <= texts
+
+
+def test_the_whole_globe_click_store_is_written_at_the_far_field_spacing_not_the_picture_grid(tmp_path):
+    """render-anywhere item 17 (the Cape, 120 km background, hex 0.6.2): the global view's column store was written on
+    the picture's 0.2-degree grid, about 450 MB an hour. It is now on the far field's own spacing; a quasi-uniform
+    mesh finer than the picture keeps the picture grid."""
+    import math
+
+    import numpy as np
+    from netCDF4 import Dataset
+
+    from woof.hex.render_door import global_column_window
+
+    def mesh(path, spacings_km):
+        area = (np.asarray(spacings_km, float) / 6371.229) ** 2 * math.sqrt(3.0) / 2.0   # unit sphere
+        with Dataset(path, "w") as grid:
+            grid.createDimension("nCells", area.size)
+            grid.createVariable("areaCell", "f8", ("nCells",))[:] = area
+            grid.setncattr("sphere_radius", 1.0)
+        return path
+
+    zoom = mesh(tmp_path / "zoom.grid.nc", [3.0] * 10_000 + [112.0] * 90_000)
+    window, why = global_column_window(zoom, "latlon:-90,90,-180,179.8,0.2")
+    step = float(window.split(",")[4])
+    assert 0.9 <= step <= 1.1 and window.startswith("latlon:-90,90,-180,") and "112 km" in why
+    columns = (360 / step) * (180 / step + 1)
+    assert columns < 1800 * 901 / 20     # at least 20 times smaller than the picture grid's store
+    uniform = mesh(tmp_path / "x1.grid.nc", [15.0] * 50_000)
+    assert global_column_window(uniform, "latlon:-90,90,-180,179.8,0.2") is None
+    assert global_column_window(zoom, "global") is None   # its median is its far field already
+    core_heavy = mesh(tmp_path / "core.grid.nc", [3.0] * 60_000 + [24.0] * 25_000 + [100.0] * 15_000)
+    window, _ = global_column_window(core_heavy, "global")   # the converter draws it at its 3 km median
+    assert 0.85 <= float(window.split(",")[4]) <= 1.0
+    # the converter's own spelling of the whole sphere, which the products door's global view converts at (item 17,
+    # reopened: the Cape's store was 1.42 GB for 4 frames on the products door's path)
+    assert global_column_window(core_heavy, "global-mesh") == global_column_window(core_heavy, "global")
+    assert global_column_window(zoom, "global-mesh") is None
+
+
+def test_the_products_door_global_window_is_a_whole_sphere():
+    """render-anywhere item 17: the products door hands a variable-resolution globe its view as a lat-lon window over the
+    whole sphere, so the far-field store must key on the sphere, not on the word 'global'."""
+    from woof.hex.render_door import whole_sphere_window
+
+    assert whole_sphere_window("global") and whole_sphere_window("latlon:-90,90,-180,179.8,0.2")
+    assert not whole_sphere_window("region:-33.4,19.1,320,320")
+    assert not whole_sphere_window("latlon:-60,10,-70,40,0.25")
+
+
+@pytest.fixture(autouse=True)
+def _no_column_store(monkeypatch):
+    """These tests are about the pictures, drawn from stand-in frames with no column state. A door now ends failed,
+    naming the hours, when its column store lacks them (woof.hex.column_store), so the store is switched off by its
+    own name here; tests/test_column_store.py tests the store and the doors' exit on it."""
+    monkeypatch.setenv("WOOF_COLUMNS", "off")

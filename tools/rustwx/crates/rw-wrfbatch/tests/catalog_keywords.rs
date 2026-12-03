@@ -246,8 +246,9 @@ fn the_fileless_catalog_says_which_products_a_wrfout_can_ever_draw() {
         selectable.len() + fire.len() + hubwind.len(),
         "one row per selectable slug"
     );
-    // No wrfout import writes the aggregate cloud-cover selector.
-    assert_eq!(rows["cloud_cover"].0, "missing", "{:?}", rows["cloud_cover"]);
+    // The aggregate cloud cover is the largest of the three layers the import diagnoses (globe card gate, 26 Nov
+    // 2026: it was "missing" on every wrfout and hex frame).
+    assert_eq!(rows["cloud_cover"], ("drawable".to_string(), "0".to_string()), "{:?}", rows["cloud_cover"]);
     // The winter import now writes the canonical gust and categorical
     // precipitation selectors. Its real-frame contract is in winter.rs.
     for slug in ["10m_wind_gusts", "precipitation_type"] {

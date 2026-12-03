@@ -884,9 +884,9 @@ def test_native_hrrr_experiment_threads_admitted_explicit_vertical_grid(nz):
     # the four-level geometry control remains independent of the MYNN
     # route default's five-level minimum. At p_top = 12_345 Pa each 4/4 arm builds
     # 31 cap layers above the model top, so the deepest case is
-    # 80 + 31 = 111 radiation layers against a bound of 128 on either
-    # engine (MAX_LEGACY_LONGWAVE_LAYERS and MAX_RRTMGP_LAYERS,
-    # woof/physics_vertical_contract.py).  The deep case used to swap
+    # 80 + 31 = 111 radiation layers, inside the legacy longwave arm's 128
+    # (MAX_LEGACY_LONGWAVE_LAYERS, woof/physics_vertical_contract.py);
+    # the RTE+RRTMGP arm has no fixed ceiling.  The deep case used to swap
     # to a shallower-bounded suite to dodge a 64-layer shortwave cap
     # that no engine holds: 64 is the layer count a 51-level ladder
     # reaches at p_top = 5000 Pa, not a cap.  The bound that does exist
@@ -921,39 +921,42 @@ def _deep_column_experiment(nz, profile):
         physics_profile=profile)
 
 
-@pytest.mark.parametrize(
-    ("profile", "engine"),
-    ((THOMPSON_LEGACY_RRTMG_PROFILE_ID, "legacy RRTMG"),
-     (THOMPSON_RTE_RRTMGP_PROFILE_ID, "RTE+RRTMGP")))
-def test_either_radiation_arm_bounds_a_longwave_column_at_the_same_number(
-        profile, engine):
-    """The one real limit these two suites carry, both directions.
+def test_the_legacy_radiation_arm_bounds_a_longwave_column_and_the_modern_arm_does_not():
+    """The one real limit these two suites carry, on the arm that has it.
 
-    They differ in the radiation engine and nothing else, and the engine
-    is NOT what the limit depends on: each 4/4 longwave engine bounds a
-    column at 128 radiation layers -- the legacy one at WRF's
-    RLW_MAXLAY, the modern one at the Planck-source kernel's fixed
-    pfrac[128] -- and the resolved vertical preflight refuses either by
-    number, before a preparation has been paid for.  A column is deeper
-    than the ladder because a cap is built above the model top, 31
-    layers at this p_top on both arms, so the depth that refuses is the
-    same depth on both.  Binding this to the route default would make
-    the test follow whichever arm the route currently names and stop
-    covering the other; both are named instead.
+    They differ in the radiation engine and nothing else, and since 3.0.8
+    the engine is what the limit depends on.  The legacy longwave engine
+    bounds a column at 128 radiation layers (WRF's RLW_MAXLAY) and the
+    resolved vertical preflight refuses it by number, before a preparation
+    has been paid for.  The default RTE+RRTMGP route compiles its solvers
+    to the run's layer count and derives the Planck sources in the solver,
+    so the same column builds on it: until 3.0.8 the preflight refused it
+    at the stand-alone Planck kernel's pfrac[128], a kernel this route
+    never launches.  A column is deeper than the ladder because a cap is
+    built above the model top, 31 layers at this p_top on both arms.  Both
+    arms are named rather than bound to the route default, so the test
+    keeps covering the one the route does not currently name.
     """
     from woof.physics_compat import PhysicsVerticalPreflightError
 
-    # HRRR's own native depth builds, and so does a hand-authored deeper
-    # one: the shortwave workspaces are sized to the run on both arms.
-    assert _deep_column_experiment(49, profile).root.run.nz == 49
-    assert _deep_column_experiment(80, profile).root.run.nz == 80
-    # 97 + 31 = 128 reaches the bound exactly and still builds.
-    assert _deep_column_experiment(97, profile).root.run.nz == 97
-    # 98 + 31 = 129 is over it, and the refusal says so in numbers.
+    for profile in (THOMPSON_LEGACY_RRTMG_PROFILE_ID,
+                    THOMPSON_RTE_RRTMGP_PROFILE_ID):
+        # HRRR's own native depth builds, and so does a hand-authored
+        # deeper one: the shortwave workspaces are sized to the run on
+        # both arms; 97 + 31 = 128 reaches the legacy bound exactly.
+        for nz in (49, 80, 97):
+            assert _deep_column_experiment(nz, profile).root.run.nz == nz
+    # 98 + 31 = 129 is over the legacy bound, and the refusal says so in
+    # numbers.
     with pytest.raises(PhysicsVerticalPreflightError) as caught:
-        _deep_column_experiment(98, profile)
-    assert (f"{engine} longwave requires model plus cap layers <= 128, "
+        _deep_column_experiment(98, THOMPSON_LEGACY_RRTMG_PROFILE_ID)
+    assert ("legacy RRTMG longwave requires model plus cap layers <= 128, "
             "got 98+31=129") in str(caught.value)
+    # The modern arm builds the same 129-layer column and a 145-layer one
+    # (114 + 31), the depth woof hex's tempo_edmf fold runs.
+    for nz in (98, 114):
+        assert _deep_column_experiment(
+            nz, THOMPSON_RTE_RRTMGP_PROFILE_ID).root.run.nz == nz
 
 
 def test_the_route_default_activates_the_explicit_fork_composition():

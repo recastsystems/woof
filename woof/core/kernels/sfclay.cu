@@ -155,8 +155,17 @@ __device__ real sf_atan(real x)
 #define SF_TOFD_CA_SQUARE  1.6000001132488250732421875e-1f
 #endif
 
-__device__ __forceinline__ double sf_f2d(real x)
+#ifndef AD_WIDE
+#define AD_WIDE double
+#define AD_WIDEN(x) ((double)(x))
+#define AD_NARROW(x) ((real)(x))
+#define AD_PASSIVE_VAL(x) (x)
+#endif
+__device__ __forceinline__ AD_WIDE sf_f2d(real x)
 {
+#ifdef GPUWM_AD_MODE
+    return AD_WIDEN_SUBNORMAL(x);
+#else
     // Bit-decoded float->double widening.  The f32->f64 cvt this compile
     // route emits DAZes subnormal inputs (measured on the RTX 5090, same
     // finding as rrtmg_sw.cu's rsw_f2d), so (double)z0 of a subnormal
@@ -167,6 +176,7 @@ __device__ __forceinline__ double sf_f2d(real x)
         return (ix & 0x80000000u) ? -v : v;
     }
     return (double)x;                     // normal / inf / nan
+#endif
 }
 
 __device__ __forceinline__ real sf_log_zratio(real num, real z0)
@@ -197,9 +207,9 @@ __device__ __forceinline__ real sf_log_zratio(real num, real z0)
     // into a defined huge-but-finite contrast (gz1 ~ 90) whose drag and
     // exchange coefficients go to zero smoothly.  Documented divergence:
     // defined behaviour where WRF is undefined.
-    double zd = sf_f2d(z0);
+    AD_WIDE zd = sf_f2d(z0);
     if (!(zd > 0.0)) zd = 1.1754943508222875e-38;   // FLT_MIN
-    return (real)(log((double)num) - log(zd));
+    return AD_NARROW(log(AD_WIDEN(num)) - log(zd));
 }
 
 __device__ __forceinline__ real sf_psim_classic_full(real z)
@@ -743,9 +753,9 @@ void sfclay_column(
     // Flux-off carry defect: WRF skips the CHS/CHS2/CQS2 assignments
     // (sf_sfclayrev.F90:794,893,902,903), retaining the caller's buffers.
     // LH is unassigned in WRF on this path; WOOF defines it as zero.
-    real lh = 0.0f, chs = isfflx ? 0.0f : chs_o[idx];
-    real chs2 = isfflx ? 0.0f : chs2_o[idx];
-    real cqs2 = isfflx ? 0.0f : cqs2_o[idx];
+    real lh = 0.0f, chs = isfflx ? (real)0.0f : (real)chs_o[idx];
+    real chs2 = isfflx ? (real)0.0f : (real)chs2_o[idx];
+    real cqs2 = isfflx ? (real)0.0f : (real)cqs2_o[idx];
     if (isfflx) {
         real flqc_numerator = rho * mavail[idx] * new_ust * karman;
         flqc = scalar_exp_overflow ? copysignf(0.0f, flqc_numerator)

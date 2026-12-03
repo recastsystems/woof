@@ -4,7 +4,7 @@ use crate::models::{GfsConfig, HrrrConfig, NamConfig, RapConfig};
 ///
 /// Strategy: start from the current UTC hour and work backwards up to 48 hours,
 /// checking whether the f00 .idx file exists on NOMADS (NCEP's operational server).
-/// NOMADS is the authoritative source: new runs appear there first.
+/// NOMADS is the authoritative source — new runs appear there first.
 use chrono::{TimeDelta, Utc};
 
 /// Maximum number of hours to search backwards.
@@ -50,7 +50,7 @@ pub fn find_latest_run(client: &DownloadClient, model: &str) -> Result<(String, 
 
         let date_str = candidate.format("%Y%m%d").to_string();
 
-        // Probe NOMADS: it's the authoritative source and gets new runs first
+        // Probe NOMADS — it's the authoritative source and gets new runs first
         let idx_url = match model_lower.as_str() {
             "hrrr" => format!("{}.idx", HrrrConfig::nomads_url(&date_str, hour, "sfc", 0)),
             "gfs" => format!("{}.idx", GfsConfig::nomads_url(&date_str, hour, 0)),

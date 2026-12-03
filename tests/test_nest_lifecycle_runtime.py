@@ -261,9 +261,16 @@ def _writer_set(tmp_path, *, episodes):
     return w
 
 
+#: The RunConfig switches a t = 0 submit reads for the native CLWRF/RASM
+#: auxiliary streams (submit_native_auxiliary), at their defaults: off.
+_NO_AUXILIARY = dict(mean_diag=0, diurnal_diag=0, output_diagnostics=0,
+                     auxhist3_interval=0)
+
+
 def _node(grid_id=2):
     return SimpleNamespace(
-        cfg=SimpleNamespace(grid_id=grid_id),
+        cfg=SimpleNamespace(grid_id=grid_id,
+                            run=SimpleNamespace(**_NO_AUXILIARY)),
         clock=SimpleNamespace(tick_den=1),
         state=SimpleNamespace())
 
@@ -769,7 +776,9 @@ def test_the_route_still_reaches_the_admission_seam():
 
     from woof import runtime
 
-    source = inspect.getsource(runtime.run_experiment)
+    # run_experiment opens the step log around its body, _run_experiment.
+    assert "_run_experiment(" in inspect.getsource(runtime.run_experiment)
+    source = inspect.getsource(runtime._run_experiment)
     assert "_run_built_experiment(" in source
     shared = inspect.getsource(runtime._run_built_experiment)
     assert "admit_restart_with_lifecycle(exp, restart)" in shared

@@ -245,6 +245,9 @@ struct TempoCtx {
   int first_call_main;  // v3.2.5: tempo_run is_first_step (itimestep == 1), every column
   int hailhyperaware_flag;       // ty_tempo_cfgs%hailhyperaware_flag (v3.2.x, default on)
   int diagnostic_aerosols_flag;  // ty_tempo_cfgs%diagnostic_aerosols_flag (default off)
+  int rain_snow_closed_flag;     // gpuwm: 1 closed collection limiters (default), 0 upstream
+  int semi_sedi_decfl;  // gpuwm: decfl of the semi-Lagrangian sedimentation (0: TEMPO's 10); also keeps
+                      // sizeof a whole number of doubles (the place of the old pad)
 };
 
 // ty_tend: process rates, real(dp).
@@ -279,6 +282,11 @@ TEMPO_HD double tmax(double a, double b) { return a > b ? a : b; }
 TEMPO_HD double tmin(double a, double b) { return a < b ? a : b; }
 TEMPO_HD double tmax3(double a, double b, double c) { return tmax(tmax(a, b), c); }
 TEMPO_HD double tmin3(double a, double b, double c) { return tmin(tmin(a, b), c); }
+// gpuwm closed collection: the factor (at most scale) that keeps a rate at or
+// above its floor (floor <= 0; a rate below it is a loss larger than allowed).
+TEMPO_HD double tempo_cap_scale(double scale, double rate, double floor) {
+  return rate < floor ? tmin(scale, floor / rate) : scale;
+}
 TEMPO_HD int imax(int a, int b) { return a > b ? a : b; }
 TEMPO_HD int imin(int a, int b) { return a < b ? a : b; }
 // Fortran NINT: nearest integer, halfway cases away from zero (gfortran calls

@@ -42,7 +42,7 @@ const BW_ALIGN: usize = 16;
 /// former, so no plausible radar data is rejected, while bounding the damage a
 /// corrupt length can do: solver memory scales with the number of *regions*,
 /// which on pathological (non-radar) input approaches one per gate at roughly
-/// 185 bytes each. A larger ceiling would permit a multi-gigabyte allocation,
+/// 185 bytes each. A larger ceiling would permit a multi-gigabyte allocation —
 /// on wasm32, an unrecoverable abort rather than an error return.
 const BW_MAX_GATES: usize = 1 << 22;
 
@@ -779,7 +779,7 @@ mod tests {
     fn partial_sector_solves_and_reports_open_seam() {
         let (rows, gates) = (36, 120);
         let (vel, _, nyq) = folded_ramp(rows, gates);
-        // 2 deg spacing over a 70 deg sector: the ray density a real sector
+        // 2 deg spacing over a 70 deg sector — the ray density a real sector
         // feed has, rather than a handful of rays smeared across the arc.
         let azim: Vec<f32> = (0..rows).map(|row| 100.0 + row as f32 * 2.0).collect();
         let (code, out, stats) = run(&vel, &azim, &nyq, rows, gates);

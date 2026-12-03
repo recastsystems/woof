@@ -7,7 +7,7 @@ f52c197ed39d12e087d02c50f412d90d418f6186, GNU Fortran 13.3, REAL32,
 `-O2 -fno-fast-math -ffp-contract=off -fno-tree-vectorize`, MPI 16.
 
 Kept native inputs and outputs are under
-`~/weather/data/datasets/paper/wrf-ports/port-sfc-irr-seaice/`.
+`datasets/paper/wrf-ports/port-sfc-irr-seaice/`.
 Each row has a MANIFEST.md and SHA256SUMS.json with commands, pins, sizes and
 hashes; shared binary layouts and native build files are kept beside the rows.
 The real case is 2019-11-26 12Z CONUS, 424 x 299 x 49, with 424 ice cells.

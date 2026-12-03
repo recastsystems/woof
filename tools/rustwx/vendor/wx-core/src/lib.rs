@@ -1,4 +1,4 @@
-//! wx-core: Pure Rust GRIB2 processor and weather model data library.
+//! wx-core — Pure Rust GRIB2 processor and weather model data library.
 //!
 //! Provides GRIB2 parsing, operational model downloads (HRRR, GFS, NAM, RAP),
 //! meteorological computations, and map projections. No rendering dependencies.

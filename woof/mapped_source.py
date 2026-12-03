@@ -8028,16 +8028,163 @@ REGULAR_SNAPSHOT_LEGACY_NAMES = {
 }
 
 
+#: The land/sea/ice code FV3 keeps in ``slmsk`` (0 water, 1 land, 2 water
+#: under ice).  NOAA's post-processor writes that mask into the GRIB2
+#: ``LAND`` record (discipline 2, category 0, parameter 0) as it stands,
+#: so an FV3 product -- RRFS among them -- carries 2.0 there wherever a
+#: lake or the sea has frozen, and nothing in the record says so.
+#: Measured on RRFS 25 Nov 2026: 1-3 cells per lead (Lake Winnipeg, Upper
+#: Red Lake, Mille Lacs, Lac Seul, two Quebec lakes) from f007 of the 12Z
+#: cycle, each a water cell of the lead before, with ICEC 0 at every one.
+#:
+#: The code is one physics step older than the ice field beside it.  FV3
+#: sets ``slmsk`` in GFS_surface_composites_pre, from the ice fraction at
+#: the START of the surface step (2 where a lake's ``cice >= min_lakeice``,
+#: 0.15); the CLM lake model then steps the lake and writes the new
+#: fraction to ``fice`` (clm_lake.f90: ``fice = lake_icefrac``, reset to 0
+#: below ``min_lakeice``), and the post-processor writes ``fice`` as ICEC.
+#: So a cell coded 2 with ICEC 0 lost its ice in the step before output,
+#: and a water cell (0) with ICEC >= 0.15 gained it then; both are lakes at
+#: the freezing point.  ICEC is the newer state and the one read.
+LAND_MASK_ICE_CODE = 2.0
+
+
+def read_land_sea_ice_codes(land, sea_ice=None):
+    """Read a land/sea/ice code mask as land fraction plus sea ice.
+
+    Returns ``(land, sea_ice, ice_cells)``.  When ``land`` is a code mask
+    -- every finite value is 0, 1 or 2 within packing head-room, and it
+    holds both land (1) and ice (2) -- the ice cells become water (0);
+    otherwise ``land`` comes back unchanged and ``ice_cells`` is 0, so a
+    field that is really out of range still meets the land-fraction
+    guard.  The breakage this prevents: the mask code 2 read as a land
+    fraction of 2, refused by that guard, which stopped every RRFS start
+    whose forcing times include a frozen lake anywhere in the CONUS frame,
+    whatever the region (25 Nov 2026).
+
+    ``sea_ice`` comes back as the source gave it.  The code is the ice
+    state at the start of the source model's last physics step and the ice
+    field the state at its end (LAND_MASK_ICE_CODE), so the ice field
+    decides how much ice a coded cell holds; a source with no ice field
+    (``None``) leaves the cell open water, which is all it can say.  (The
+    fix of 25 Nov raised a coded cell to 0.15 ice: RRFS's own ICEC is 0
+    there, and under ``fractional_seaice = 1`` that put ice on water RRFS
+    had just opened.)  A mask with no 1 in it is not read: a 0/1 mask
+    doubled by a wrong unit factor is 0/2, and reading that as ice would
+    turn all land into frozen sea.
+    """
+
+    from woof.ingest.quantization import bound_tolerance
+
+    land = np.asarray(land, dtype=np.float64)
+    finite = np.isfinite(land)
+    tolerance = bound_tolerance(LAND_MASK_ICE_CODE, LAND_MASK_ICE_CODE)
+    ice = finite & (np.abs(land - LAND_MASK_ICE_CODE) <= tolerance)
+    if not ice.any():
+        return land, sea_ice, 0
+    codes = (np.abs(land - 0.0) <= tolerance) | (np.abs(land - 1.0) <= tolerance) | ice
+    has_land = bool((finite & (np.abs(land - 1.0) <= tolerance)).any())
+    if not bool(codes[finite].all()) or not has_land:
+        return land, sea_ice, 0
+    decoded = np.where(ice, 0.0, land)
+    return decoded, sea_ice, int(np.count_nonzero(ice))
+
+
+def _describe_source_cells(frame, cells) -> str:
+    """Where ``cells`` (a y/x mask) sit: count, first cell and its lat/lon."""
+
+    cells = np.asarray(cells, dtype=bool)
+    count = int(np.count_nonzero(cells))
+    if count == 0:
+        return "no cell"
+    y_index, x_index = (int(value[0]) for value in np.nonzero(cells))
+    ny, nx = cells.shape
+    place = f"cell (y={y_index}, x={x_index}) of the {ny} x {nx} source grid"
+    try:
+        grid = frame.header.grid
+        if grid.projection == "regular_latitude_longitude":
+            lat = float(frame.latitude[y_index])
+            lon = float(frame.longitude[x_index])
+        else:
+            parameters = dict(grid.parameters)
+            unit = float(parameters.get("axis_unit_m", PROJECTED_AXIS_UNIT_M))
+            i = float(frame.longitude[x_index]) * unit / float(parameters["dx_m"]) + 1.0
+            j = float(frame.latitude[y_index]) * unit / float(parameters["dy_m"]) + 1.0
+            source = declared_projected_source_grid(
+                {"family": grid.projection, "parameters": parameters})
+            lat, lon = (float(np.asarray(value)) for value in source.ij_to_latlon(i, j))
+        if lon > 180.0:
+            lon -= 360.0
+        place += f", lat {lat:.2f} lon {lon:.2f}"
+    except Exception:  # the location is a courtesy; the refusal stands without it
+        pass
+    return f"{count} cell(s), first at {place}"
+
+
+def _frame_label(frame) -> str:
+    """Source id, cycle and valid time, as far as the frame states them."""
+
+    header = getattr(frame, "header", None)
+    parts = [str(getattr(header, "source_id", "mapped source"))]
+    for label, name in (("cycle", "source_cycle"), ("valid", "valid_time")):
+        value = getattr(frame, name, None)
+        if value is not None:
+            parts.append(f"{label} {value.isoformat()}Z")
+    return ", ".join(parts)
+
+
+def _admit_frame_land_fraction(frame, source_land):
+    """The land-fraction guard, naming the source record and the place."""
+
+    try:
+        return admit_bounded(
+            source_land, name="land fraction", minimum=0.0, maximum=1.0,
+            subject="mapped")
+    except ValueError as exc:
+        field = frame.fields["land_fraction"]
+        records = ", ".join(field.source_references) or "no record named"
+        outside = np.isfinite(source_land) & (
+            (source_land < 0.0) | (source_land > 1.0))
+        raise ValueError(
+            f"{exc}. Source field land_fraction from {records} "
+            f"(source {_frame_label(frame)}): "
+            f"{_describe_source_cells(frame, outside)}"
+        ) from None
+
+
 def _regular_snapshot_field_items(frame, pressure, *, soil_land_repair,
                                   initialize_absent_hydrometeors):
     """Yield unchanged join arithmetic while retaining only its active inputs."""
     canonical = frame.fields
+    # A land/sea/ice code mask is read as what it is before anything packs
+    # LANDSEA or SEAICE from it (read_land_sea_ice_codes).
+    decoded_surface: dict[str, np.ndarray] = {}
+    if "land_fraction" in canonical:
+        # The source's sea ice is packed as it came: the code does not
+        # change how much ice a cell holds (LAND_MASK_ICE_CODE).
+        land_values, _, ice_cells = read_land_sea_ice_codes(
+            canonical["land_fraction"].values)
+        if ice_cells:
+            decoded_surface["land_fraction"] = land_values
+            warn(
+                f"{_frame_label(frame)}: land_fraction carries the "
+                f"land/sea/ice mask code 2 at {ice_cells} cell(s); read as "
+                "water, with the source's own sea ice"
+                + ("" if "sea_ice_fraction" in canonical
+                   else " (the source maps no sea ice, so open water)"),
+                why=("FV3 products write their slmsk code (0 water, 1 land, "
+                     "2 ice-covered water) into the GRIB2 LAND record; it "
+                     "is the ice state one model step before the ice field "
+                     "(ICEC) written beside it."),
+            )
+        del land_values
     pressure_shape = pressure.shape
     legacy_names = REGULAR_SNAPSHOT_LEGACY_NAMES
     for name, legacy in legacy_names.items():
         if name not in canonical:
             continue
         values = (pressure if name == "air_pressure" else
+                  decoded_surface[name] if name in decoded_surface else
                   np.asarray(canonical[name].values, dtype=np.float64))
         if name == "air_pressure":
             pressure = None
@@ -8068,7 +8215,8 @@ def _regular_snapshot_field_items(frame, pressure, *, soil_land_repair,
             "mapped soil temperature/moisture must share soil/y/x shape"
         )
     source_land = np.asarray(
-        canonical["land_fraction"].values, dtype=np.float64,
+        decoded_surface.get("land_fraction", canonical["land_fraction"].values),
+        dtype=np.float64,
     )
     if source_land.shape != soil_t.shape[1:] \
             or not np.isfinite(source_land).all():
@@ -8078,10 +8226,11 @@ def _regular_snapshot_field_items(frame, pressure, *, soil_land_repair,
     # A fraction, and now checked as one.  Finiteness alone let a
     # mis-scaled unit transform deliver 2.0 here, which the >= 0.5
     # threshold below reads as land without complaint; a value that
-    # merely kisses 0 or 1 is decode rounding and clamps.
-    source_land, _ = admit_bounded(
-        source_land, name="land fraction", minimum=0.0, maximum=1.0,
-        subject="mapped")
+    # merely kisses 0 or 1 is decode rounding and clamps.  The mask code
+    # 2 (ice-covered water) was read above and never reaches here; a 2
+    # that is not part of a code mask still does, and is refused with the
+    # record and the place named.
+    source_land, _ = _admit_frame_land_fraction(frame, source_land)
     terrestrial = source_land >= 0.5
     if soil_land_repair is not None:
         if str(soil_land_repair.get("kind")) \

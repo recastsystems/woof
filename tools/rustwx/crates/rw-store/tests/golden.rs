@@ -1,11 +1,11 @@
 //! Golden-fixture tests that pin the rw-store v1 on-disk format FOREVER.
 //!
 //! The committed fixture files in `tests/golden/v1/` are the ground truth.
-//! Any change to what the writer emits (byte layout, encoding, JSON schema)
+//! Any change to what the writer emits — byte layout, encoding, JSON schema —
 //! will make `golden_v1_bytes_are_stable` fail. Any change to how the reader
 //! decodes those bytes will make `golden_v1_reader_values_match_expected` fail.
 //!
-//! Fixture definition (all literal, never derived from the current writer):
+//! Fixture definition (all literal — never derived from the current writer):
 //!   model="golden", run="20260101_00z", forecast_hour=0,
 //!   writer_build="golden-v1", written_unix=1_770_000_000
 //!   Grid: ny=300, nx=20  (2 tile-Y rows, 1 tile-X col; 19×2 col-chunks)
@@ -34,7 +34,7 @@ use rw_store::reader::HourReader;
 use rw_store::validate::{ValidateDepth, validate_hour_file, validate_run_dir};
 
 // ---------------------------------------------------------------------------
-// Fixture constants: the single source of truth for all three tests
+// Fixture constants — the single source of truth for all three tests
 // ---------------------------------------------------------------------------
 
 const MODEL: &str = "golden";
@@ -204,7 +204,7 @@ fn temp_dir(name: &str) -> PathBuf {
 }
 
 // ---------------------------------------------------------------------------
-// Test 1: Writer pin, byte equality between rebuilt and committed fixtures
+// Test 1: Writer pin — byte equality between rebuilt and committed fixtures
 // ---------------------------------------------------------------------------
 
 #[test]
@@ -221,7 +221,7 @@ fn golden_v1_bytes_are_stable() {
     assert_eq!(
         rebuilt_rws.len(),
         committed_rws.len(),
-        "f000.rws length changed: committed={} bytes, rebuilt={} bytes, \
+        "f000.rws length changed: committed={} bytes, rebuilt={} bytes — \
          FORMAT CHANGE requiring a version bump discussion",
         committed_rws.len(),
         rebuilt_rws.len()
@@ -233,7 +233,7 @@ fn golden_v1_bytes_are_stable() {
             .position(|(a, b)| a != b)
             .unwrap_or(0);
         panic!(
-            "f000.rws first divergence at byte offset {offset}: \
+            "f000.rws first divergence at byte offset {offset} — \
              FORMAT CHANGE requiring a version bump discussion"
         );
     }
@@ -244,7 +244,7 @@ fn golden_v1_bytes_are_stable() {
     assert_eq!(
         rebuilt_rwg.len(),
         committed_rwg.len(),
-        "grid.rwg length changed: committed={} bytes, rebuilt={} bytes, \
+        "grid.rwg length changed: committed={} bytes, rebuilt={} bytes — \
          FORMAT CHANGE requiring a version bump discussion",
         committed_rwg.len(),
         rebuilt_rwg.len()
@@ -256,7 +256,7 @@ fn golden_v1_bytes_are_stable() {
             .position(|(a, b)| a != b)
             .unwrap_or(0);
         panic!(
-            "grid.rwg first divergence at byte offset {offset}: \
+            "grid.rwg first divergence at byte offset {offset} — \
              FORMAT CHANGE requiring a version bump discussion"
         );
     }
@@ -288,14 +288,14 @@ fn golden_v1_bytes_are_stable() {
     strip_encode_ms(&mut committed_stripped);
     assert_eq!(
         rebuilt, committed_stripped,
-        "run.json value changed: this is a FORMAT CHANGE"
+        "run.json value changed — this is a FORMAT CHANGE"
     );
 
     let _ = fs::remove_dir_all(&tmp);
 }
 
 // ---------------------------------------------------------------------------
-// Test 2: Reader pin, committed fixtures read back exactly as expected
+// Test 2: Reader pin — committed fixtures read back exactly as expected
 // ---------------------------------------------------------------------------
 
 #[test]
@@ -351,7 +351,7 @@ fn golden_v1_reader_values_match_expected() {
         "mask_demo[256*NX] (gy=256) must be NaN"
     );
 
-    // ---- const_demo: CONSTANT-tile reader path, all values must be exactly 101325.0 ----
+    // ---- const_demo: CONSTANT-tile reader path — all values must be exactly 101325.0 ----
     let const_full = reader
         .read_full_2d("const_demo")
         .expect("read const_demo full_2d");
@@ -422,11 +422,11 @@ fn golden_v1_reader_values_match_expected() {
 }
 
 // ---------------------------------------------------------------------------
-// Test 3: Regen (ignored), writes the four fixture files
+// Test 3: Regen (ignored) — writes the four fixture files
 // ---------------------------------------------------------------------------
 
 #[test]
-#[ignore = "regen overwrites committed fixtures, only run deliberately"]
+#[ignore = "regen overwrites committed fixtures — only run deliberately"]
 fn regen_golden_v1() {
     eprintln!();
     eprintln!("==========================================================================");
@@ -436,7 +436,7 @@ fn regen_golden_v1() {
     eprintln!("==========================================================================");
     eprintln!();
 
-    // First: verify the freshly-built store is internally consistent,
+    // First: verify the freshly-built store is internally consistent —
     // a regen must not pin garbage.
     let tmp = temp_dir("regen-verify");
     let store_root = tmp.join("store");

@@ -140,6 +140,10 @@ pub struct StoreVariableStyle {
     /// Stepped vs smooth-ramp colorbar painting (also carried inside
     /// `colormap_options.legend.mode`).
     pub legend_mode: LegendMode,
+    /// The product's note for a map with nothing to draw
+    /// (`MapRenderRequest::empty_note`); `None` keeps the renderer's
+    /// generic note.
+    pub empty_note: Option<String>,
 }
 
 /// One operational color-table template a UI can clone into a user-editable
@@ -455,6 +459,7 @@ pub fn category_style_for_store_variable(
         },
         cbar_tick_step: None,
         legend_mode: legend.mode,
+        empty_note: None,
     })
 }
 
@@ -497,6 +502,7 @@ fn generic_style_on_a_settled_range(
         },
         cbar_tick_step: None,
         legend_mode: legend.mode,
+        empty_note: None,
     }
 }
 
@@ -731,6 +737,7 @@ pub fn operational_style_for_store_variable(
         colormap_options: filtered_options(render_density, legend),
         cbar_tick_step,
         legend_mode: legend.mode,
+        empty_note: None,
     })
 }
 
@@ -760,6 +767,7 @@ fn derived_style(slug: &str, stored_units: &str) -> Option<StoreVariableStyle> {
         colormap_options: filtered_options(lane.render_density, lane.legend),
         cbar_tick_step: lane.cbar_tick_step,
         legend_mode: lane.legend.mode,
+        empty_note: lane.empty_note,
     })
 }
 
@@ -915,6 +923,7 @@ fn weather_product_style(slug: &str, stored_units: &str) -> Option<StoreVariable
         colormap_options: filtered_options(request.render_density, request.legend),
         cbar_tick_step: request.cbar_tick_step,
         legend_mode: request.legend.mode,
+        empty_note: request.empty_note.clone(),
     })
 }
 
@@ -932,6 +941,7 @@ fn windowed_uh_style(stored_units: &str) -> StoreVariableStyle {
         colormap_options: filtered_options(request.render_density, request.legend),
         cbar_tick_step: request.cbar_tick_step,
         legend_mode: request.legend.mode,
+        empty_note: None,
     }
 }
 
@@ -950,6 +960,7 @@ fn windowed_wind10m_style() -> StoreVariableStyle {
         colormap_options: filtered_options(request.render_density, request.legend),
         cbar_tick_step: request.cbar_tick_step,
         legend_mode: request.legend.mode,
+        empty_note: None,
     }
 }
 
@@ -969,6 +980,7 @@ fn windowed_qpf_1h_style() -> StoreVariableStyle {
         colormap_options: filtered_options(request.render_density, request.legend),
         cbar_tick_step: request.cbar_tick_step,
         legend_mode: request.legend.mode,
+        empty_note: None,
     }
 }
 
@@ -992,6 +1004,7 @@ fn windowed_product_style(product: HrrrWindowedProduct) -> Option<StoreVariableS
         colormap_options: filtered_options(request.render_density, request.legend),
         cbar_tick_step: request.cbar_tick_step,
         legend_mode: request.legend.mode,
+        empty_note: None,
     })
 }
 
@@ -1126,9 +1139,15 @@ fn direct_recipe_for_selector_with_supported(
             return Some(recipe);
         }
     }
+    // A smooth-fill row (plot_design::SMOOTH_FILL_ROWS) never styles a stored plane: its fill is not the plane as
+    // stored (the companion wind speed, or the plane signed by hemisphere), so its ladder would mislabel the plane.
     built_in_plot_recipes()
         .iter()
-        .find(|recipe| recipe.filled.selector == Some(selector) && is_supported(recipe.slug))
+        .find(|recipe| {
+            recipe.filled.selector == Some(selector)
+                && is_supported(recipe.slug)
+                && crate::plot_design::smooth_fill_row(recipe.slug).is_none()
+        })
 }
 
 /// The render density + legend controls a single-product operational static
@@ -1982,6 +2001,19 @@ mod tests {
         );
     }
 
+    /// A stored plane is styled by its older row, never by a globe demo row that shares its selector: the stored
+    /// 500 hPa absolute vorticity is not signed by hemisphere. Fails if the lookup reached the new row.
+    #[test]
+    fn a_stored_plane_is_never_styled_by_a_smooth_fill_row() {
+        let supported: Vec<String> = built_in_plot_recipes().iter().map(|r| r.slug.to_string()).collect();
+        let selector = FieldSelector::isobaric(CanonicalField::AbsoluteVorticity, 500);
+        let found = direct_recipe_for_selector_with_supported("absolute_vorticity_500hpa", selector, &supported)
+            .expect("a row styles the stored plane");
+        assert_eq!(found.slug, "500mb_absolute_vorticity_height_winds");
+        let only_new = vec!["500mb_cyclonic_vorticity_height_winds".to_string()];
+        assert!(direct_recipe_for_selector_with_supported("absolute_vorticity_500hpa", selector, &only_new).is_none());
+    }
+
     #[test]
     fn shared_filled_selectors_agree_on_style_and_scale() {
         // `direct_recipe_for_selector` resolves a stored selector by
@@ -2008,6 +2040,12 @@ mod tests {
                     continue;
                 };
                 if selector != other {
+                    continue;
+                }
+                // direct_recipe_for_selector never resolves a smooth-fill row, so it is not in a first-match pair.
+                if crate::plot_design::smooth_fill_row(a.slug).is_some()
+                    || crate::plot_design::smooth_fill_row(b.slug).is_some()
+                {
                     continue;
                 }
                 shared_pairs += 1;
@@ -2202,5 +2240,6 @@ fn snow_level_style() -> StoreVariableStyle {
         colormap_options: filtered_options(request.render_density, request.legend),
         cbar_tick_step: request.cbar_tick_step,
         legend_mode: request.legend.mode,
+        empty_note: None,
     }
 }

@@ -12,7 +12,14 @@
     "WOOF_HEX_OZONE_MONTHS": "all",
     "WOOF_HEX_REGIONAL_ACOUSTIC_SPLIT": "0",
     "WOOF_HEX_MEMBER_MEMORY": "single",
-    "WOOF_HEX_MEM_ACOUSTIC": "0"
+    "WOOF_HEX_MEM_ACOUSTIC": "0",
+    "WOOF_HEX_HALO_TABLE_CACHE": "0",
+    "WOOF_HEX_ACOUSTIC_RU_CHUNK": "0",
+    "WOOF_HEX_VERTICAL_FLUX_HOIST": "0",
+    "WOOF_HEX_FUSED_DAMP_RU": "0",
+    "WOOF_HEX_FUSED_COL_SOLVE": "0",
+    "WOOF_HEX_REGIONAL_TRANSPORT_HOIST": "0",
+    "WOOF_HEX_HAILCAST": "0"
    },
    "why": {
     "WOOF_HEX_EDGE_HOIST": "the hoisted edge and cell forms have no derivative rows",
@@ -21,12 +28,52 @@
     "WOOF_HEX_OZONE_MONTHS": "ozone_time_pair has no derivative row; the plain form is ozone_time (a 120 km door recording, 2026-11-11)",
     "WOOF_HEX_REGIONAL_ACOUSTIC_SPLIT": "the regional column solve's four-kernel form (acoustic_column_pre, _sweep, _post_w and _post_rt_regional_v841) has no derivative rows; the one-kernel form acoustic_column_solve_regional_v841 has",
     "WOOF_HEX_MEMBER_MEMORY": "the compact policy hands pv_apvm_v841_f32 null gradient pointers, which its derivative refuses; single changes no arithmetic",
-    "WOOF_HEX_MEM_ACOUSTIC": "the dycore's short array lifetimes (on by default since 0.4.15) have the last RK stage's recover_cells_f32, recover_edges_f32 and recover_interfaces_f32 write their outputs over their own inputs (rho over rho_pp, rtheta over rtheta_pp, flux_u over ru_avg_p, flux_w over ww_avg_p); the reverse rules of those three kinds add into the input's cotangent and then clear the output's, so on one address the input's share is lost (a 12 km plan's whole-state dot 0.239 after one step, 2026-11-18). 0 keeps the earlier lifetimes, the form every example plan was recorded in: the same kernels, order and words"
+    "WOOF_HEX_MEM_ACOUSTIC": "the dycore's short array lifetimes (on by default since 0.4.15) have the last RK stage's recover_cells_f32, recover_edges_f32 and recover_interfaces_f32 write their outputs over their own inputs (rho over rho_pp, rtheta over rtheta_pp, flux_u over ru_avg_p, flux_w over ww_avg_p); the reverse rules of those three kinds add into the input's cotangent and then clear the output's, so on one address the input's share is lost (a 12 km plan's whole-state dot 0.239 after one step, 2026-11-18). 0 keeps the earlier lifetimes, the form every example plan was recorded in: the same kernels, order and words",
+    "WOOF_HEX_HALO_TABLE_CACHE": "0: the scrub descriptor tables of the limited-area solve region (cuda_solve_region_v841.py table()) are uploaded by cp.asarray, which the recorder observes and the sealer rebuilds from live allocations (solve_region_scrub_descriptors). The cache's default (1, since the forward-speed words) uploads them from pinned memory with no Python site, and a fresh 3 km storm-box recording could not seal: 1,024 of these uploads in upload_needs_live_rule, unequal between the two recordings (they carry device addresses), 2026-11-26. The same table words either way",
+    "WOOF_HEX_ACOUSTIC_RU_CHUNK": "acoustic_ru_chunk_v841 (eight levels a thread): the 0.7.0 speed fold (output words unchanged) made the forecast launch it by default, and it has no derivative row; 0 gives acoustic_ru_v841, the kernel it re-tiles, the form every example plan was recorded in. A 120 km 2-rank hrrrv5 recording on this route was refused at sealing for acoustic_ru_chunk_v841 (48 launches), 2026-11-30",
+    "WOOF_HEX_VERTICAL_FLUX_HOIST": "transport_vertical_flux_hoist (a thread per interface): the 0.7.0 speed fold (output words unchanged) made the forecast launch it by default, and it has no derivative row; 0 gives transport_vertical_flux, the kernel it re-tiles, the form every example plan was recorded in. A 120 km 2-rank hrrrv5 recording on this route was refused at sealing for transport_vertical_flux_hoist (16 launches), 2026-11-30",
+    "WOOF_HEX_FUSED_DAMP_RU": "acoustic_damp_and_ru_chunk_v841 (one card) and acoustic_damp_and_ru_regional_v841: the 0.7.0 speed fold (output words unchanged) made the forecast launch them by default, and they have no derivative row; 0 gives the separate divergence damping and momentum update, the form every example plan was recorded in. A one-card or limited-area recording launches the fused pair",
+    "WOOF_HEX_FUSED_COL_SOLVE": "acoustic_column_solve_fused_regional_v841: the 0.7.0 speed fold (output words unchanged) made the forecast launch it by default, and it has no derivative row; 0 gives the one-kernel regional column solve acoustic_column_solve_regional_v841, the form every example plan was recorded in. A limited-area recording launches it",
+    "WOOF_HEX_REGIONAL_TRANSPORT_HOIST": "transport_edge_values_regional_hoist_v841 and transport_standard_finish_regional_hoist_v841: the 0.7.0 speed fold (output words unchanged) made the forecast launch them by default, and they have no derivative row; 0 gives the regional transport kernels they re-tile, the form every example plan was recorded in. A limited-area recording launches them",
+    "WOOF_HEX_HAILCAST": "HAILCAST diagnostic kernels (hex_hail_mask, hex_hail_duration, hex_hail_psd_fold) run by default on meshes finer than 4 km and have no default derivative rows (covered only under --hrrrv5-rules experimental); 0 leaves them out so a 3 km derivative recording seals cleanly"
    }
   },
   "forecast": {
    "what": "the installed forecast's own default forms, as gpuwm-hex forecast runs them; a kind with no derivative refuses the recording when it is sealed",
    "env": {}
+  },
+  "hrrrv5-rules": {
+   "what": "the derivative forms, with the forecast's own paired tendency add and two-month ozone: the forms the opt-in --hrrrv5-rules experimental window rules are of. Every other word is the derivative route's. THE BREAKAGE THIS PREVENTS: the forecast route (no words) was the only route that launched these two kinds, and its other forms (the compact member memory, hoisted edges, short dycore lifetimes) left 'stage-2 residual {upload_needs_live_rule 1092, allocation_first_use_not_whole_write 710}' on the 3 km storm box (2026-11-26), so no plan that launches the rules could seal",
+   "env": {
+    "WOOF_HEX_EDGE_HOIST": "0",
+    "WOOF_HEX_MYNNEDMF_LANES": "16",
+    "WOOF_HEX_PAIR_ADD": "fused",
+    "WOOF_HEX_OZONE_MONTHS": "pair-always",
+    "WOOF_HEX_REGIONAL_ACOUSTIC_SPLIT": "0",
+    "WOOF_HEX_MEMBER_MEMORY": "single",
+    "WOOF_HEX_MEM_ACOUSTIC": "0",
+    "WOOF_HEX_HALO_TABLE_CACHE": "0",
+    "WOOF_HEX_ACOUSTIC_RU_CHUNK": "0",
+    "WOOF_HEX_VERTICAL_FLUX_HOIST": "0",
+    "WOOF_HEX_FUSED_DAMP_RU": "0",
+    "WOOF_HEX_FUSED_COL_SOLVE": "0",
+    "WOOF_HEX_REGIONAL_TRANSPORT_HOIST": "0"
+   },
+   "why": {
+    "WOOF_HEX_EDGE_HOIST": "the hoisted edge and cell forms have no derivative rows",
+    "WOOF_HEX_MYNNEDMF_LANES": "the boundary layer's derivative images are of the 16-lane launch",
+    "WOOF_HEX_PAIR_ADD": "fused: the forecast's own paired tendency add (add_pair_inplace_f32), which the experimental window rule R::AddPair differentiates exactly",
+    "WOOF_HEX_OZONE_MONTHS": "pair-always: the forecast's two-month ozone (ozone_time_pair, rule win_ozone_time_pair_tl/_ad) under the single member-memory policy this route keeps (pair alone uploads the two months only under the compact policy, which hands pv_apvm_v841_f32 null gradient pointers)",
+    "WOOF_HEX_REGIONAL_ACOUSTIC_SPLIT": "the regional column solve's four-kernel form (acoustic_column_pre, _sweep, _post_w and _post_rt_regional_v841) has no derivative rows; the one-kernel form acoustic_column_solve_regional_v841 has",
+    "WOOF_HEX_MEMBER_MEMORY": "the compact policy hands pv_apvm_v841_f32 null gradient pointers, which its derivative refuses; single changes no arithmetic",
+    "WOOF_HEX_MEM_ACOUSTIC": "the dycore's short array lifetimes (on by default since 0.4.15) have the last RK stage's recover_cells_f32, recover_edges_f32 and recover_interfaces_f32 write their outputs over their own inputs (rho over rho_pp, rtheta over rtheta_pp, flux_u over ru_avg_p, flux_w over ww_avg_p); the reverse rules of those three kinds add into the input's cotangent and then clear the output's, so on one address the input's share is lost (a 12 km plan's whole-state dot 0.239 after one step, 2026-11-18). 0 keeps the earlier lifetimes, the form every example plan was recorded in: the same kernels, order and words",
+    "WOOF_HEX_HALO_TABLE_CACHE": "0: the scrub descriptor tables of the limited-area solve region (cuda_solve_region_v841.py table()) are uploaded by cp.asarray, which the recorder observes and the sealer rebuilds from live allocations (solve_region_scrub_descriptors). The cache's default (1, since the forward-speed words) uploads them from pinned memory with no Python site, and a fresh 3 km storm-box recording could not seal: 1,024 of these uploads in upload_needs_live_rule, unequal between the two recordings (they carry device addresses), 2026-11-26. The same table words either way",
+    "WOOF_HEX_ACOUSTIC_RU_CHUNK": "acoustic_ru_chunk_v841 (eight levels a thread): the 0.7.0 speed fold (output words unchanged) made the forecast launch it by default, and it has no derivative row; 0 gives acoustic_ru_v841, the kernel it re-tiles, the form every example plan was recorded in. A 120 km 2-rank hrrrv5 recording on this route was refused at sealing for acoustic_ru_chunk_v841 (48 launches), 2026-11-30",
+    "WOOF_HEX_VERTICAL_FLUX_HOIST": "transport_vertical_flux_hoist (a thread per interface): the 0.7.0 speed fold (output words unchanged) made the forecast launch it by default, and it has no derivative row; 0 gives transport_vertical_flux, the kernel it re-tiles, the form every example plan was recorded in. A 120 km 2-rank hrrrv5 recording on this route was refused at sealing for transport_vertical_flux_hoist (16 launches), 2026-11-30",
+    "WOOF_HEX_FUSED_DAMP_RU": "acoustic_damp_and_ru_chunk_v841 (one card) and acoustic_damp_and_ru_regional_v841: the 0.7.0 speed fold (output words unchanged) made the forecast launch them by default, and they have no derivative row; 0 gives the separate divergence damping and momentum update, the form every example plan was recorded in. A one-card or limited-area recording launches the fused pair",
+    "WOOF_HEX_FUSED_COL_SOLVE": "acoustic_column_solve_fused_regional_v841: the 0.7.0 speed fold (output words unchanged) made the forecast launch it by default, and it has no derivative row; 0 gives the one-kernel regional column solve acoustic_column_solve_regional_v841, the form every example plan was recorded in. A limited-area recording launches it",
+    "WOOF_HEX_REGIONAL_TRANSPORT_HOIST": "transport_edge_values_regional_hoist_v841 and transport_standard_finish_regional_hoist_v841: the 0.7.0 speed fold (output words unchanged) made the forecast launch them by default, and they have no derivative row; 0 gives the regional transport kernels they re-tile, the form every example plan was recorded in. A limited-area recording launches them"
+   }
   }
  }
 }

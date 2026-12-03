@@ -58,8 +58,11 @@ def _fit(row, restart_interval_s=0.0):
     fit carries the row's physics suite and each grid's spacing and cumulus switch.
     """
     return {"domains": [{"nx": d["nx"], "ny": d["ny"], "nz": d["nz"], "dx_km": d["dx_km"],
-                         "cu_physics": d["cu_physics"]} for d in row["domains"]],
+                         "cu_physics": d["cu_physics"], "parent_id": d.get("parent_id")}
+                        for d in row["domains"]],
             "physics": row["physics"]["profile"],
+            # The source's recipe settings change the history inventory (HRRR's alb_sol = 1).
+            "source": row["source"],
             "restart_interval_s": restart_interval_s, "fetch": None, "chain": None}
 
 
@@ -77,6 +80,19 @@ def test_the_designer_projects_every_shipped_row_with_its_pictures(design):
             (name, row["card_gb"])
         assert f"the history files, {p['history_bytes'] / GIB:.1f} GiB" in row["disk_basis"], \
             (name, row["card_gb"])
+
+
+def test_recipe_figures_are_not_written_without_the_renderers_catalog(design, monkeypatch):
+    """The 3.0.8 regeneration ran where no renderer was built: every row's pictures came from the
+    measured fallback table, under half of what a page run draws, and both tests above went red only on
+    a machine that had one."""
+    from woof import runplan as plan_module
+    monkeypatch.setattr(plan_module, "render_catalog", lambda: {"products": []})
+    with pytest.raises(SystemExit, match="renderer's picture catalog"):
+        design.require_renderer_catalog()
+    monkeypatch.setattr(plan_module, "render_catalog",
+                        lambda: {"local_run": {"products": [{"name": "t2m", "kind": "surface"}]}})
+    design.require_renderer_catalog()
 
 
 def _page_plan(route, run_dir):
@@ -178,5 +194,9 @@ def test_every_caller_in_the_engine_and_its_tools_passes_the_render_choice():
                 name = path.relative_to(ROOT).as_posix()
                 callers.add(name)
                 missing.extend(f"{name}:{line}" for line in _calls_without_render(path))
-    assert {"woof/runplan.py", "tools/wiki_seed/design_recipes.py"} <= callers
+    # Recast WOOF leaves the wiki seed tools out (tests/_woof_left_out.txt: tools/wiki_seed/**); a caller the tree
+    # does not carry is not expected here.
+    from _woof_snapshot import left_out
+    assert {name for name in ("woof/runplan.py", "tools/wiki_seed/design_recipes.py")
+            if not left_out(name)} <= callers
     assert missing == []

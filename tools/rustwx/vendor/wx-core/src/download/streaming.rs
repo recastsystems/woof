@@ -2,7 +2,7 @@
 //!
 //! Downloads byte ranges from a GRIB2 URL and feeds them into a
 //! [`StreamingParser`] so that messages can be decoded and delivered
-//! via a callback as soon as they are complete, before the full
+//! via a callback as soon as they are complete — before the full
 //! download finishes.
 
 use std::io::Read;

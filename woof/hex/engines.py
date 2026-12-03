@@ -281,6 +281,114 @@ POINTS = EngineSpec(
     cargo_package="rw-wrfbatch",
 )
 
+#: The data-tile packer: joins every view's tile parts of a kept run into the globe's manifest and one file per
+#: plane-hour (woof.hex.store_tiles, ``woof hex tiles``). Built from the renderer's patched source (engine patch
+#: 0015) and shipped beside it.
+TILES = EngineSpec(
+    name="rw_wxtiles",
+    flag="--tiles-exe",
+    env_names=("WOOF_HEX_RW_WXTILES",),
+    gpuwm_env="WOOF_RW_WXTILES",
+    subject="the data-tile packer",
+    what_breaks=(
+        "a kept run's data tiles cannot be packed into the globe's manifest, so `woof hex tiles` "
+        "draws nothing the site can read"
+    ),
+    cargo_package="rw-wxtiles",
+)
+
+#: The native model levels (``woof hex levels``, ``globe --levels``; woof.hex.store_levels): every field of the level
+#: table on every model level, one cell-exact plane each, straight from the history. Built by the converter recipe
+#: (tools/build_chemistry_converter.sh) and shipped beside the converter.
+#: THE BREAKAGE THIS ROW PREVENTS (hex 0.7.0 candidate): no bridge carried it and the levels door looked only at
+#: ``RW_MPAS_LEVELS``, beside rw_wxtiles and PATH, so a wheel install refused every levels run it was not handed.
+LEVELS = EngineSpec(
+    name="rw_mpas_levels",
+    flag="--levels-exe",
+    env_names=("WOOF_HEX_RW_MPAS_LEVELS", "RW_MPAS_LEVELS"),
+    gpuwm_env="WOOF_RW_MPAS_LEVELS",
+    subject="the native model-level writer",
+    what_breaks="a run's model levels are never written, so the globe shows no level, cross section or column",
+    cargo_package="rw-mpas",
+)
+
+#: The column companion of the level planes (cross sections and native soundings; woof.hex.store_columns). Built from
+#: the renderer's patched source (engine patch 0017) and shipped beside it.
+COLUMNS = EngineSpec(
+    name="rw_mpas_columns",
+    flag="--columns-exe",
+    env_names=("WOOF_HEX_RW_MPAS_COLUMNS", "RW_MPAS_COLUMNS"),
+    gpuwm_env="WOOF_RW_MPAS_COLUMNS",
+    subject="the level planes' column companion",
+    what_breaks="a run's levels get no columns, so the globe draws no cross section and no native sounding",
+    cargo_package="rw-columns",
+)
+
+#: The hex path walker: the cells a section's path crosses and the run's ``cells.wcn`` (woof.hex.store_columns).
+#: Built from the renderer's patched source (engine patch 0017) and shipped beside it.
+HEXPATH = EngineSpec(
+    name="rw_hexpath",
+    flag="--hexpath-exe",
+    env_names=("WOOF_HEX_RW_HEXPATH", "RW_HEXPATH"),
+    gpuwm_env="WOOF_RW_HEXPATH",
+    subject="the hex path walker",
+    what_breaks="a cross section cannot find the cells its path crosses, and the run's cell neighbours are not written",
+    cargo_package="rw-hexpath",
+)
+#: The globe store writer (``woof hex globe-store``; woof.hex.globe_store): a hex run's frames to rw-store's
+#: native-mesh layout, every field, level and hour, with the derived set. Built from its own engine revision
+#: (tools/build_store_writer.sh) and shipped in the wheel's libexec.
+STORE_WRITER = EngineSpec(
+    name="rw_mpas_store",
+    flag="--store-exe",
+    env_names=("WOOF_HEX_RW_MPAS_STORE", "RW_MPAS_STORE"),
+    gpuwm_env="WOOF_RW_MPAS_STORE",
+    subject="the globe store writer",
+    what_breaks="a run's globe store (the native-mesh store the globe page reads) is never written",
+    cargo_package="rw-mpas-store",
+)
+#: The globe store's container tool, beside the writer: ``validate --deep --cross`` reads each hour file back whole.
+STORE_MESH = EngineSpec(
+    name="rw_store_mesh",
+    flag="--store-mesh-exe",
+    env_names=("WOOF_HEX_RW_STORE_MESH", "RW_STORE_MESH"),
+    gpuwm_env="WOOF_RW_STORE_MESH",
+    subject="the globe store's container tool",
+    what_breaks="a globe store's hour files are never read back, so a damaged hour would be listed as whole",
+    cargo_package="rw-store-mesh",
+)
+#: The globe store's low-detail level (``globe-store --previews``, opt-in): a look of the whole-Earth cube texels to
+#: their mesh cells and, per hour, every map record's own codes at those cells, so the page draws a whole-Earth first
+#: picture before the whole map is read.
+STORE_PREVIEW = EngineSpec(
+    name="rw_store_preview",
+    flag="--store-preview-exe",
+    env_names=("WOOF_HEX_RW_STORE_PREVIEW", "RW_STORE_PREVIEW"),
+    gpuwm_env="WOOF_RW_STORE_PREVIEW",
+    subject="the globe store's preview writer",
+    what_breaks="a globe store has no previews, so the page reads each whole map before its first whole-Earth picture",
+    cargo_package="rw-store-mesh",
+)
+
+#: The column-store and sounding writer: ``rw_soundings --columns`` writes every output hour's any-point column store
+#: (woof.hex.column_store), which the render, products and export doors end with. Built from the renderer's patched
+#: source (tools/build_s2s_diagnostics.sh) and shipped beside it; woof reads it through ``$WOOF_SOUNDINGS``.
+#: THE BREAKAGE THIS ROW PREVENTS (hex 0.6.2 and the 0.7.0 candidate on a stock pip install): no wheel carried it, so
+#: ``woof hex render`` rendered every map and exited 1 with "DOOR soundings missing for N hour(s): ...
+#: RendererUnavailable: the sounding renderer (rw_soundings) is not built or not found".
+SOUNDINGS = EngineSpec(
+    name="rw_soundings",
+    flag="--soundings-exe",
+    env_names=("WOOF_HEX_RW_SOUNDINGS",),
+    gpuwm_env="WOOF_SOUNDINGS",
+    subject="the column-store and sounding writer",
+    what_breaks=(
+        "no hour gets its any-point column store, so a run has no soundings and the render, products and export "
+        "doors end with the hours they could not store"
+    ),
+    cargo_package="rw-soundings",
+)
+
 #: The WPS intermediate writer every init-source row decodes through.
 #: THE BREAKAGE THIS ROW PREVENTS, measured on a clean pip install of the
 #: 0.4.0 candidate beside gpuwm 2.9.0 (g16 fresh-install QA, 2026-10-12):
@@ -354,7 +462,7 @@ GSL_ORO = EngineSpec(
 )
 
 ENGINES: tuple[EngineSpec, ...] = (
-    INIT, GEOMETRY, HOSTPREP, CONVERT, MESH, STATIC, LBC, RENDERER, POINTS, MET_INTERMEDIATE)
+    INIT, GEOMETRY, HOSTPREP, CONVERT, MESH, STATIC, LBC, RENDERER, POINTS, SOUNDINGS, MET_INTERMEDIATE)
 
 
 # ---------------------------------------------------------------------------
@@ -422,6 +530,7 @@ def _gpuwm_package_dir() -> Path | None:
 
 def _directory_candidates(spec: EngineSpec) -> tuple[Path, ...]:
     """The rungs that survive woof being absent or old."""
+    import sysconfig
 
     filename = executable_name(spec.name)
     candidates: list[Path] = []
@@ -429,8 +538,22 @@ def _directory_candidates(spec: EngineSpec) -> tuple[Path, ...]:
     if package is not None:
         candidates.append(package / "libexec" / "bridges" / filename)
         candidates.append(package.parent / "libexec" / "bridges" / filename)
+    # When PYTHONPATH points at a woof git checkout without compiled libexec/, also check the
+    # active environment's installed woof wheel libexec/.
+    purelib = sysconfig.get_path("purelib")
+    if purelib:
+        candidates.append(Path(purelib) / "woof" / "libexec" / "bridges" / filename)
     candidates.append(USER_BRIDGE_DIR / filename)
-    return tuple(candidates)
+    # The versioned folders ~/.woof/bridges/v<release>-<pins>/ are NOT read here: each holds what one woof
+    # release staged on demand, and only that release's own ladder (_gpuwm_module_candidates) names its folder.
+    # THE BREAKAGE THIS PREVENTS (0.7.0 candidate, 1 Dec 2026): every v*/ folder was listed, newest name first,
+    # so with an older release's rw_mpas_init_v831 left in v3.0.7-.../ a run on gpuwm 3.0.8 took that worker
+    # and never fetched its own: an hrrrv5 start made by the old initializer, with nothing said.
+    deduped: list[Path] = []
+    for c in candidates:
+        if c not in deduped:
+            deduped.append(c)
+    return tuple(deduped)
 
 
 def gpuwm_candidates(spec: EngineSpec) -> tuple[Path, ...]:
@@ -438,7 +561,11 @@ def gpuwm_candidates(spec: EngineSpec) -> tuple[Path, ...]:
 
     through_gpuwm = _gpuwm_module_candidates(spec)
     if through_gpuwm is not None:
-        return through_gpuwm
+        out = list(through_gpuwm)
+        for c in _directory_candidates(spec):
+            if c not in out:
+                out.append(c)
+        return tuple(out)
     return _directory_candidates(spec)
 
 
@@ -647,6 +774,7 @@ def resolve(spec: EngineSpec, explicit: str | Path | None = None) -> Path:
             _refuse_not_executable(spec, bundled)
         return bundled
 
+    tried_fetch = False
     for attempt in range(2):
         for candidate in gpuwm_candidates(spec):
             candidate = Path(candidate).expanduser()
@@ -657,7 +785,10 @@ def resolve(spec: EngineSpec, explicit: str | Path | None = None) -> Path:
         # gpuwm 2.9.10 leaves rw_mpas_init_v831 and rw_mpas_gsl_oro to its release
         # bundle (PyPI's per-file limit); their first use stages them where woof's
         # ladder reads, so a plain install's RRFS init runs instead of refusing.
-        if attempt or not _fetch_on_demand(spec):
+        if attempt:
+            break
+        tried_fetch = True
+        if not _fetch_on_demand(spec):
             break
 
     found = shutil.which(spec.name)
@@ -668,6 +799,7 @@ def resolve(spec: EngineSpec, explicit: str | Path | None = None) -> Path:
     # for, and it is the phrase a user greps for too.  Keep it.
     raise EngineRefusal(
         f"{spec.name} not found, so {spec.what_breaks}.\n"
+        f"{_fetch_failure_line(spec) if tried_fetch else ''}"
         f"Looked at: {resolution_order(spec)}.\n"
         f"This distribution bundles only the engines no released woof carries "
         f"(rw_mpas_geometry, rw_mpas_stream, rw_mpas_static, rw_mpas_lbc and the three RRFS "
@@ -678,15 +810,24 @@ def resolve(spec: EngineSpec, explicit: str | Path | None = None) -> Path:
     )
 
 
+#: Why woof's on-demand staging of an engine failed, by engine name, as one
+#: line: set by :func:`_fetch_on_demand`, read once by :func:`resolve`'s refusal.
+_FETCH_FAILURES: dict[str, str] = {}
+
+
 def _fetch_on_demand(spec: EngineSpec) -> bool:
     """Stage an engine woof ships on demand (in its bundle, not its platform wheel).
 
     True when woof staged it now. Never raises: an engine woof does not ship on
     demand, an older woof without the fetch, or a failed download all leave the
-    ladder's refusal (and its remedy) to speak. Read-only callers (:func:`locate`,
-    doctor) never come here.
+    ladder's refusal (and its remedy) to speak. A failed download's reason
+    (woof's ``on_demand_failure``, or the text of what the fetch raised) is kept
+    for that refusal, so the user reads why the download failed and not only
+    that the engine is missing. Read-only callers (:func:`locate`, doctor) never
+    come here.
     """
 
+    _FETCH_FAILURES.pop(spec.name, None)
     try:
         from woof import bridges  # noqa: PLC0415 - lazy on purpose
     except Exception:  # pragma: no cover - depends on the installed estate
@@ -696,9 +837,39 @@ def _fetch_on_demand(spec: EngineSpec) -> bool:
     if on_demand is None or fetch is None:
         return False
     try:
-        return bool(on_demand(spec.name) and fetch(spec.name))
-    except Exception:  # pragma: no cover - a download that failed is reported by the refusal
+        if not on_demand(spec.name):
+            return False
+        if fetch(spec.name):
+            return True
+    except Exception as error:  # a download that failed is reported by the refusal
+        text = str(error).strip()
+        _remember_fetch_failure(spec, f"{type(error).__name__}: {text}" if text else type(error).__name__)
         return False
+    reader = getattr(bridges, "on_demand_failure", None)
+    try:
+        reason = reader(spec.name) if reader is not None else None
+    except Exception:  # pragma: no cover - an older or broken woof; the refusal still speaks
+        reason = None
+    if reason:
+        _remember_fetch_failure(spec, str(reason))
+    return False
+
+
+def _remember_fetch_failure(spec: EngineSpec, reason: str) -> None:
+    _FETCH_FAILURES[spec.name] = " ".join(reason.split())
+
+
+def _fetch_failure_line(spec: EngineSpec) -> str:
+    """One line naming woof's own fetch failure, the engine and the remedy, or ''."""
+
+    reason = _FETCH_FAILURES.pop(spec.name, None)
+    if not reason:
+        return ""
+    return (
+        f"woof's on-demand fetch of {spec.name} failed: {reason}; stage it with "
+        f"`{FETCH_COMMAND}` (or set WOOF_BRIDGE_ASSET_URL_BASE to a folder or URL "
+        f"holding this release's bridges bundle) and run again.\n"
+    )
 
 
 def locate(spec: EngineSpec) -> tuple[Path | None, str]:
@@ -761,6 +932,7 @@ __all__ = [
     "LBC",
     "MET_INTERMEDIATE",
     "RENDERER",
+    "SOUNDINGS",
     "STATIC",
     "USER_BRIDGE_DIR",
     "EngineRefusal",

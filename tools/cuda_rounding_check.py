@@ -183,11 +183,54 @@ def _literal_value(node: ast.AST, bindings: dict) -> object:
     raise ValueError("source is assembled at run time")
 
 
+def _ast_sha256(node: ast.AST) -> str:
+    """sha256 of a node's AST dump, the same on every Python this repository runs.
+
+    Python 3.13 made ``ast.dump`` leave out empty list fields unless
+    ``show_empty=True``, so the same source hashed differently under 3.12 and
+    3.14: a baseline written under one interpreter failed the audit binding
+    under the other for 232 unchanged compile sites, and the ten-character
+    unit keys taken from these hashes no longer matched their sites.  The
+    3.12 form (every field shown) is the recorded one.
+    """
+    extra = {"show_empty": True} if sys.version_info >= (3, 13) else {}
+    return hashlib.sha256(ast.dump(node, include_attributes=False, **extra).encode()).hexdigest()
+
+
+#: Recast WOOF: the engine's spelling of a renamed module (the package woof -> gpuwm, settings WOOF_ -> GPUWM_,
+#: the brand WOOF-ArWen -> ArWen), the three name rules the assembly's rename applies to the engine's Python.
+_WOOF_WORD = re.compile(r"(?<![\w-])woof\b")
+_WOOF_SETTING = re.compile(r"(?<![A-Za-z0-9_])WOOF_")
+_WOOF_BRAND = re.compile(r"\b(?:(a) )?WOOF-ArWen\b")
+
+
+def _engine_spelling(source: str) -> str:
+    """Recast WOOF: a renamed module read back as the engine wrote it, for the site and literal hashes.
+
+    The baseline's compile-site hashes (an AST dump of the call and of its factory) and literal digests are the
+    engine's, and the unit keys of the compiled audit are cut from them.  WOOF's rename moves only names in these
+    modules (an import of woof.core, a WOOF_ setting, a module path in a CUDA comment), so each hash is taken on
+    the module read back in the engine's spelling: an edit of arithmetic, options or any other byte still changes
+    it.  File digests (python_compiler_files, cuda_files) stay on the bytes WOOF ships; the assembly re-pins those.
+    """
+    source = _WOOF_WORD.sub("gpuwm", source)
+    source = _WOOF_SETTING.sub("GPUWM_", source)
+    return _WOOF_BRAND.sub(lambda m: "an ArWen" if m.group(1) else "ArWen", source)
+
+
+def _folded_component(package: Path, path: Path) -> bool:
+    """Recast WOOF: woof/hex is gpuwm-hex folded into the package; the engine's audit binds the engine's sources
+    (its tree holds hex as a separate package), so hex's files are not part of this inventory."""
+    return path.relative_to(package).parts[:1] == ("hex",)
+
+
 def inventory(root: Path) -> dict:
     """Name every CUDA file, literal and compile site without importing CuPy."""
     package = Path(root) / "woof"
     cuda_files, literals, constructors, compiler_files = [], [], [], []
     for path in sorted(package.rglob("*")):
+        if _folded_component(package, path):
+            continue
         if path.suffix in (".cu", ".cuh"):
             source = path.read_text(encoding="utf-8")
             cuda_files.append({"file": path.relative_to(root).as_posix(),
@@ -195,9 +238,16 @@ def inventory(root: Path) -> dict:
                                "lines": len(source.splitlines()),
                                "pinned_intrinsics": len(_PINNED.findall(source))})
     for path in sorted(package.rglob("*.py")):
+        if _folded_component(package, path):
+            continue
         source = path.read_text(encoding="utf-8-sig")
         tree = ast.parse(source, filename=str(path))
         label = path.relative_to(root).as_posix()
+        # Recast WOOF: each node's twin in the engine's spelling, whose dump is the hash the baseline records
+        pairs = list(zip(ast.walk(tree), ast.walk(ast.parse(_engine_spelling(source), filename=str(path)))))
+        if any(type(a) is not type(b) for a, b in pairs) or len(pairs) != sum(1 for _ in ast.walk(tree)):
+            raise ValueError(f"{label}: the engine's spelling changes the module's structure")
+        engine = {id(a): b for a, b in pairs}
         if (_CUDA_DECLARATION.search(source)
                 or any(re.search(r"\b" + re.escape(name) + r"\s*\(", source)
                        for name in _CONSTRUCTORS)):
@@ -221,7 +271,7 @@ def inventory(root: Path) -> dict:
             if (isinstance(node, ast.Constant) and isinstance(node.value, str)
                     and _CUDA_DECLARATION.search(node.value)):
                 literals.append({"file": label, "line": node.lineno,
-                                 "sha256": hashlib.sha256(node.value.encode()).hexdigest(),
+                                 "sha256": hashlib.sha256(_WOOF_WORD.sub("gpuwm", node.value).encode()).hexdigest(),
                                  "pinned_intrinsics": len(_PINNED.findall(node.value)),
                                  "source": node.value})
             if not isinstance(node, ast.Call):
@@ -240,14 +290,13 @@ def inventory(root: Path) -> dict:
             record = {"file": label, "line": node.lineno, "constructor": name,
                       "source_expression": ast.unparse(source_node) if source_node else "",
                       "status": "unresolved",
-                      "call_sha256": hashlib.sha256(ast.dump(node, include_attributes=False).encode()).hexdigest()}
+                      "call_sha256": _ast_sha256(engine[id(node)])}
             scopes = [scope for scope in ast.walk(tree)
                       if isinstance(scope, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef))
                       and scope.lineno <= node.lineno <= scope.end_lineno]
             scope = min(scopes, key=lambda item: item.end_lineno - item.lineno) if scopes else None
             record["factory"] = scope.name if scope else "<module>"
-            record["factory_sha256"] = hashlib.sha256(
-                ast.dump(scope if scope else node, include_attributes=False).encode()).hexdigest()
+            record["factory_sha256"] = _ast_sha256(engine[id(scope if scope else node)])
             local_bindings = dict(bindings)
             if scope is not None:
                 # Resolve local literal assignments in source order. Unknown
@@ -314,10 +363,24 @@ def source_units(root: Path, *, captures: Path | None = None) -> tuple[list[Unit
     # These files are components, not the sources their runtime compiles.
     # Their real factories are included by composed_units. Compiling a
     # fragment without its defines/libm creates false coverage and errors.
-    fragments = {"p3", "p3_zdiag", "fast_sbm", "rrtmg_lw", "rrtmg_sw", "terrain_drag", "urban_bep_bem",
+    # acm2pbl.cu takes its constants, block size and arithmetic macros from
+    # woof/core/acm2pbl.py's module_source; alone it fails with ACM_RIC undefined.
+    # The units after "urban_bep_bem" are compiled by their own factories
+    # (headers, integer tiers, macros or no shared preamble); alone each
+    # fails to compile (EEPS_NZ, gfk_*, GB_LITERAL_*, SL_EXP, an unspliced
+    # #include, the reservoir header, the snow tables, TD_KMAX, the
+    # preamble's own macros).  composed_units compiles what runs.
+    fragments = {"acm2pbl", "p3", "p3_zdiag", "fast_sbm", "rrtmg_lw", "rrtmg_sw", "terrain_drag", "urban_bep_bem",
+                 "eeps", "etanew", "gbmpbl", "mynnsfc_b66187f", "nextgen_cfe", "nextgen_reservoirs",
+                 "snow_lap", "snow_papers", "terrain_drag_gwdo480", "vortex_init",
                  "rrtmg_lw_chain", "rrtmg_lw_chain_coalesced", "rrtmg_lw_zbatched",
                  "rrtmg_lw_taugb02_10_11_12", "rrtmg_lw_taugb03_05",
-                 "rrtmg_lw_taugb06_09", "rrtmg_lw_taugb13_16"}
+                 "rrtmg_lw_taugb06_09", "rrtmg_lw_taugb13_16",
+                 # GFS v17 (experimental, opt-in): woof.core.gfs_radiation_inputs._module and
+                 # woof.gfs_v17_start._module compile these without the shared preamble, with their own
+                 # REAL defines (and, strict, the glibc_flt64.cuh header); composed_units takes both from
+                 # the factories themselves, one unit per precision.
+                 "gfs_radiation_inputs", "gfs_v17_start"}
     direct = {"rrtmg_legacy_prep", "rrtmg_legacy_adapter", "rrtmg_mcica_wrf", "ruc_spp"}
     stock = [unit for unit in stock
              if unit.key not in {"kernels:" + name for name in fragments | direct}]
@@ -378,6 +441,7 @@ def composed_units(root: Path) -> list[Unit]:
     terrain = module("terrain_drag")
     bem = module("urban_bem")
     mosaic = module("noah_mosaic")
+    acm2 = module("acm2pbl")
     nt = module("ntiedtke_fused")
     sfc = module("noah_sfcdiags")
     p3 = module("p3_device")
@@ -396,6 +460,7 @@ def composed_units(root: Path) -> list[Unit]:
         Unit("composed:rrtmg_lw", lw._gpu_source(), ("-std=c++17", "--ftz=false")),
         Unit("composed:rrtmg_sw", sw_defines + (kdir / "rrtmg_sw.cu").read_text(encoding="utf-8"),
              ("-std=c++17", "--ftz=false")),
+        Unit("composed:acm2pbl", acm2.module_source(), tuple(acm2.MODULE_OPTIONS)),
         Unit("composed:terrain_drag", terrain.module_source(), tuple(terrain.MODULE_OPTIONS)),
         Unit("composed:urban_bem", bem.module_source(), tuple(bem.MODULE_OPTIONS)),
         Unit("composed:noah_mosaic", module_source("noah_mosaic", kernel_dir=kdir),
@@ -413,7 +478,114 @@ def composed_units(root: Path) -> list[Unit]:
     ruc = module("ruc_spp")
     units.append(Unit("direct:ruc_spp", (kdir / "ruc_spp.cu").read_text(encoding="utf-8"),
                       tuple(ruc.MODULE_OPTIONS)))
+
+    def package(name):
+        value = importlib.import_module("woof." + name)
+        if not Path(value.__file__).resolve().is_relative_to(root):
+            raise RuntimeError(f"source factory {name} was imported outside the checked tree")
+        return value
+
+    # Units each factory compiles itself (see source_units' fragments), in
+    # this process's numerics (fast unless GPUWM_NUMERICS says strict).
+    from woof.core.kernels import module_options, module_source_int_defines
+    from woof.numerics import is_strict
+    eta, gbm, sl = module("etanew"), module("gbmpbl"), module("mynnsfc_b66187f")
+    cfe, reservoirs = package("hydro.cfe"), package("hydro.reservoirs")
+    papers = (kdir / "snow_papers.cu").read_text(encoding="utf-8")
+    # woof.hydro.cfe._compile_cfe and woof.hydro.reservoirs.compile_unit.
+    strict_ieee = ("--fmad=false", "--prec-div=true", "--prec-sqrt=true") if is_strict() else ()
+    units += [
+        # EEPS compiles one image per column depth; 50 levels is one tier.
+        Unit("composed:eeps[EEPS_NZ=50]",
+             module_source_int_defines("eeps", (("EEPS_NZ", 50),), kernel_dir=kdir),
+             tuple(module_options("eeps"))),
+        Unit("composed:etanew", eta.module_source(), tuple(eta.module_options())),
+        Unit("composed:gbmpbl", gbm.compile_source(cooperative=True), tuple(gbm.MODULE_OPTIONS)),
+        Unit("composed:gbmpbl_paired", gbm.compile_source(cooperative=False),
+             tuple(gbm.MODULE_OPTIONS)),
+        Unit("composed:mynnsfc_b66187f", sl.module_source(), tuple(sl.OPTIONS)),
+        Unit("composed:nextgen_cfe", cfe._cfe_source()[1],
+             ("-std=c++17", "--ftz=false") + strict_ieee),
+        Unit("composed:nextgen_reservoirs", reservoirs.kernel_source(None),
+             ("--std=c++17", "--ftz=false") + strict_ieee),
+        Unit("composed:snow_papers", papers, ("-std=c++17", "--ftz=false")),
+        Unit("composed:snow_lap", papers + "\n" + (kdir / "snow_lap.cu").read_text(encoding="utf-8"),
+             ("-std=c++17", "--ftz=false")),
+        Unit("composed:terrain_drag_gwdo480", terrain.gwdo480_module_source(),
+             tuple(terrain.MODULE_OPTIONS)),
+        # woof/tc/vortex.py: the bare file through cupy.RawModule, whose
+        # route adds -ftz=true.
+        Unit("composed:vortex_init", (kdir / "vortex_init.cu").read_text(encoding="utf-8"),
+             ("--std=c++17", "-ftz=true", "--device-as-default-execution-space")),
+    ]
+    # GFS v17 (experimental, opt-in): the source and options each factory hands cupy.RawModule, read
+    # by running the factory itself against a recording RawModule, one unit per precision it builds.
+    radiation_inputs, start = module("gfs_radiation_inputs"), package("gfs_v17_start")
+    for label, fast in (("fast", True), ("strict", False)):
+        source, options = raw_module_request(radiation_inputs._module, fast, cupy_holder=radiation_inputs)
+        units.append(Unit(f"composed:gfs_radiation_inputs[{label}]", source,
+                          options + RAW_MODULE_ROUTE_OPTIONS))
+    for precision in ("double", "float"):
+        source, options = raw_module_request(start._module, precision)
+        units.append(Unit(f"composed:gfs_v17_start[{precision}]", source,
+                          options + RAW_MODULE_ROUTE_OPTIONS))
     return units
+
+
+#: What CuPy's RawModule route appends after a module's own options (cupy.cuda.compiler
+#: _compile_with_cache_cuda adds -ftz=true; the literal sites above are compiled the same way).
+RAW_MODULE_ROUTE_OPTIONS = ("-ftz=true", "--device-as-default-execution-space")
+
+
+def raw_module_request(factory, *arguments, cupy_holder=None) -> tuple[str, tuple[str, ...]]:
+    """The (source, options) one ``cupy.RawModule`` call in ``factory(*arguments)`` receives.
+
+    The factory runs with a recording stand-in for CuPy (its module attribute ``cp`` when
+    ``cupy_holder`` is given, else the ``cupy`` import) and without the kernel manifest, so no
+    device is opened and nothing is compiled; the unit is the compile request that runs.
+    """
+    import types
+    # The submodule itself: the package exports a function of the same name.
+    kernel_manifest = importlib.import_module("woof.certify.kernel_manifest")
+
+    requests = []
+
+    def raw_module(code=None, options=(), **_keywords):
+        requests.append((code, tuple(options)))
+        return object()
+
+    stand_in = types.SimpleNamespace(RawModule=raw_module)
+    saved_import = sys.modules.get("cupy")
+    saved_record = kernel_manifest.record_module
+    saved_holder = getattr(cupy_holder, "cp", None) if cupy_holder is not None else None
+    sys.modules["cupy"] = stand_in
+    kernel_manifest.record_module = lambda *args, **kwargs: None
+    if cupy_holder is not None:
+        cupy_holder.cp = stand_in
+    try:
+        factory(*arguments)
+    finally:
+        if saved_import is None:
+            sys.modules.pop("cupy", None)
+        else:
+            sys.modules["cupy"] = saved_import
+        kernel_manifest.record_module = saved_record
+        if cupy_holder is not None:
+            cupy_holder.cp = saved_holder
+    if len(requests) != 1:
+        raise RuntimeError(f"{factory.__module__}.{factory.__name__} made {len(requests)} RawModule requests, not one")
+    source, options = requests[0]
+    if not isinstance(source, str) or not _CUDA_DECLARATION.search(source):
+        raise RuntimeError(f"{factory.__module__}.{factory.__name__} handed RawModule no CUDA source")
+    return source, options
+
+
+def _terminated(operation: str) -> str:
+    """CuPy's template closes an operation with ``;``, so a factory may end
+    its operation without one (microphysics_transition._carry_number_field);
+    the probe adds it only then, keeping every other probe's bytes."""
+    text = operation.rstrip()
+    return operation if text.endswith((";", "}")) else operation + ";"
 
 
 def elementwise_operation_unit(key, kernel, options=()) -> Unit:
@@ -438,7 +610,8 @@ def elementwise_operation_unit(key, kernel, options=()) -> Unit:
               + '\nextern "C" __global__ void operation_probe('
               + ", ".join(parameters) + ") {\n"
               + "const unsigned long long i = (unsigned long long)blockIdx.x * blockDim.x + threadIdx.x;\n"
-              + "\n".join(setup) + "\n" + kernel.operation + "\n" + "\n".join(stores) + "\n}\n")
+              + "\n".join(setup) + "\n" + _terminated(kernel.operation) + "\n"
+              + "\n".join(stores) + "\n}\n")
     return Unit("operation:" + key, source, tuple(options) + ("-std=c++17", "-ftz=true"))
 
 
@@ -681,6 +854,41 @@ def baseline_manifest(data: dict) -> dict:
             "units": {row["unit"]: audit_record(row) for row in data["units"]}}
 
 
+NATIVE_FIELDS = ("native_errors", "native_differences", "native_dataflow_differences")
+
+
+def updated_baseline(previous: dict, data: dict, *, native: bool, complete: bool) -> dict:
+    """The recorded baseline with this run's units and the current inventory written over it.
+
+    Rows this run did not compile are kept as recorded, unless ``complete`` (the run compiled every
+    unit), when a non-captured row the tree no longer compiles is dropped. A run without the native
+    disassembler keeps a replaced row's recorded native fields only where its source and options are
+    unchanged, since the native result is a function of those; a new or changed unit is then left
+    with its native half not recorded, which the native audit reports until a native run fills it.
+    """
+    if previous["architectures"] != data["architectures"]:
+        raise ValueError("an updated baseline must keep the recorded target sequence "
+                         f"{previous['architectures']}, not {data['architectures']}")
+    manifest = baseline_manifest(data)
+    units = {} if complete else dict(previous["units"])
+    if complete:
+        units.update({key: row for key, row in previous["units"].items() if key.startswith("captured:")})
+    for key, record in manifest["units"].items():
+        old = previous["units"].get(key)
+        if not native:
+            same = (old is not None and old["source_sha256"] == record["source_sha256"]
+                    and old["options"] == record["options"])
+            for field in NATIVE_FIELDS:
+                # audit_record's form of a field no native compile filled
+                record[field] = old[field] if same else (
+                    {} if field == "native_errors"
+                    else {"sha256": hashlib.sha256(b"{}").hexdigest(), "sites": {}})
+            record["coverage"] = ("compiled" if not (record["errors"] or record["native_errors"])
+                                  else "compile_failed")
+        units[key] = record
+    return dict(previous, inventory=manifest["inventory"], units=dict(sorted(units.items())))
+
+
 def inventory_changes(current: dict, baseline: dict) -> list[str]:
     """Changed sources fail before a compiler result can inherit a baseline."""
     differences = []
@@ -722,6 +930,9 @@ def main(argv=None) -> int:
     parser.add_argument("--inventory-only", action="store_true")
     parser.add_argument("--report-only", action="store_true")
     parser.add_argument("--write-baseline", type=Path, help="save frozen diagnostics for review; never a numerical certification")
+    parser.add_argument("--update-baseline", type=Path,
+                        help="write this run's units and the current inventory over a recorded baseline, keeping "
+                             "the rows it did not compile (and, without --nvdisasm, unchanged rows' native half)")
     parser.add_argument("--reuse-audit", type=Path,
                         help="reuse same-source/options/target receipts from this compiler installation")
     args = parser.parse_args(argv)
@@ -805,6 +1016,13 @@ def main(argv=None) -> int:
     if args.write_baseline:
         args.write_baseline.write_text(json.dumps(baseline_manifest(data), indent=1, sort_keys=True) + "\n",
                                       encoding="utf-8")
+    if args.update_baseline:
+        if args.inventory_only:
+            parser.error("--update-baseline needs compiled units, not --inventory-only")
+        previous = json.loads(args.update_baseline.read_text(encoding="utf-8"))
+        merged = updated_baseline(previous, data, native=bool(args.nvdisasm),
+                                  complete=not args.unit and args.operations and args.captures is None)
+        args.update_baseline.write_text(json.dumps(merged, indent=1, sort_keys=True) + "\n", encoding="utf-8")
     failed = any(row["status"] != "same_signatures" for row in data["units"])
     return 1 if failed and not args.report_only else 0
 

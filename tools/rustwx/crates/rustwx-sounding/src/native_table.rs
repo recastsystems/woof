@@ -1118,7 +1118,7 @@ fn build_table_data(
     let (dgz_bot, dgz_top) = indices::dgz(profile);
     let dgz_rh = indices::mean_relh(profile, Some(dgz_bot), Some(dgz_top)).unwrap_or(f64::NAN);
     let mean_wind_1_35_ms = mean_wind_mag(profile, p1km, p3500m) * 0.514_444;
-    let wndg = composites::wndg(p.mlpcl.bplus, lr03, mean_wind_1_35_ms, p.mlpcl.bminus)
+    let wndg = composites::wndg(p.mlpcl.bplus, lr03, mean_wind_1_35_ms, p.mlpcl.composite_cin())
         .unwrap_or(f64::NAN);
     let shr06_mag = vector_mag(p.shr06.0, p.shr06.1);
     let mean06_mag = vector_mag(p.mean_wind_06.0, p.mean_wind_06.1);
@@ -1258,7 +1258,8 @@ fn parcel_row(
         cape: finite_or(native.bplus, ecape.cape),
         cape_3km: finite_or(native.b3km, ecape.cape_3km),
         cape_6km: finite_or(native.b6km, ecape.cape_6km),
-        cinh: finite_or(native.bminus, ecape.cinh),
+        // A parcel with no LFC has CIN missing; the ECAPE parcel's CIN is not put in its place.
+        cinh: native.bminus,
         lcl_m: native.lclhght,
         lfc_m: native.lfchght,
         el_m: native.elhght,

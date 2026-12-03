@@ -497,7 +497,7 @@ impl DiskCache {
             .unwrap_or(false)
     }
 
-    /// Alias for `has`: backward compatibility with the old Cache API.
+    /// Alias for `has` — backward compatibility with the old Cache API.
     pub fn contains(&self, key: &str) -> bool {
         self.has(key)
     }
@@ -764,7 +764,7 @@ fn hash_bytes(bytes: &[u8]) -> u64 {
 // Backward-compatible alias
 // ──────────────────────────────────────────────────────────
 
-/// Alias for `DiskCache`: kept for backward compatibility.
+/// Alias for `DiskCache` — kept for backward compatibility.
 pub type Cache = DiskCache;
 
 #[cfg(test)]

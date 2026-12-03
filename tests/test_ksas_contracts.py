@@ -7,6 +7,7 @@ import pytest
 
 from woof.config import RunConfig
 from woof.core.physics_inventory import cumulus_state_layout
+from woof.core.surface_forcing import SURFACE_PRECIPITATION_FIELDS
 
 
 def test_ksas_diagnostics_and_momentum_have_carried_shapes():
@@ -73,7 +74,10 @@ def test_shared_rain_clock_keeps_native_ksas_rounding(monkeypatch, cu):
         cu_nca=np.full((1, 1), -100., np.float32), cu_pratec=rate,
         cu_raincv=raincv, cu_expiring=np.zeros((1, 1), np.float32),
         ruc_params=object(), noahmp_params=None,
-        fields={'surface_raincv': np.zeros((1, 1), np.float32)},
+        # The six ARW surface-forcing accumulations are allocated together
+        # (woof/core/surface_forcing.py); the clock checks for the set.
+        fields={name: np.zeros((1, 1), np.float32)
+                for name in SURFACE_PRECIPITATION_FIELDS},
         finish_step=lambda: None)
     cfg = SimpleNamespace(dt=150., cu_physics=cu)
     physics.PhysicsDriver._advance_cumulus_clock(

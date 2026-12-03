@@ -1,0 +1,29 @@
+{
+  "source": "gpuwm/core/kernels/surface_w.cu",
+  "source_sha256": "4db37e8462c353a39102ec14ae6b9284c8de31916ec348715af2f3c7e586f2ff",
+  "scalar_type": "float",
+  "kernels": [
+    {
+      "name": "set_surface_w",
+      "tl_name": "set_surface_w_tl",
+      "ad_name": "set_surface_w_ad",
+      "args": [
+        {"name": "u", "type": "float", "role": "in", "array_id": 0},
+        {"name": "v", "type": "float", "role": "in", "array_id": 1},
+        {"name": "ht", "type": "float", "role": "in", "array_id": 2},
+        {"name": "msft", "type": "float", "role": "in", "array_id": 3},
+        {"name": "w", "type": "float", "role": "out"},
+        {"name": "cf1", "type": "float", "role": "passive_scalar"},
+        {"name": "cf2", "type": "float", "role": "passive_scalar"},
+        {"name": "cf3", "type": "float", "role": "passive_scalar"},
+        {"name": "half_rdx", "type": "float", "role": "passive_scalar"},
+        {"name": "half_rdy", "type": "float", "role": "passive_scalar"},
+        {"name": "mapped", "type": "int", "role": "passive_scalar"},
+        {"name": "bx", "type": "int", "role": "passive_scalar"},
+        {"name": "by", "type": "int", "role": "passive_scalar"},
+        {"name": "ny", "type": "int", "role": "passive_scalar"},
+        {"name": "nx", "type": "int", "role": "passive_scalar"}
+      ]
+    }
+  ]
+}

@@ -38,6 +38,8 @@ netcdf-reader = { path = "../../vendor/netcrust/vendor/netcdf-reader" }
 # The artifact copy maps its character-field sources instead of reading them whole (same 0.9 rw-store locks).
 memmap2 = "0.9"
 rayon.workspace = true
+# The native-level planes (keep::levels): zlib, the framing the browser inflates natively.
+flate2 = { version = "1", default-features = false, features = ["rust_backend"] }
 rw-host-memory = { path = "../rw-host-memory" }
 rw-store = { path = "../rw-store" }
 static-fields = { path = "../static-fields" }
@@ -53,6 +55,10 @@ libloading = "0.9"
 libm = { version = "0.2.16", default-features = false, features = ["force-soft-floats"] }
 thiserror.workspace = true
 
+# A claim's worker is alive (keep::levels::pid_alive): the process table on Windows; Linux reads /proc.
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61.2", features = ["Win32_Foundation", "Win32_System_Threading"] }
+
 [[bin]]
 name = "rw_mpas_gsl_oro"
 path = "src/bin/rw_mpas_gsl_oro.rs"
@@ -64,6 +70,21 @@ path = "src/bin/cpas_bench_probe.rs"
 [[bin]]
 name = "rw_mpas_convert"
 path = "src/bin/rw_mpas_convert.rs"
+
+# A hex store's start-up in Rust: the view plan, the drawing, mesh-cells.bin, cells.wcc and the store's maps.
+[[bin]]
+name = "rw_mpas_keepplan"
+path = "src/bin/rw_mpas_keepplan.rs"
+
+# The keep's identity proofs: two frames word for word, or an hour held through a store's maps against its frames.
+# The globe's native-level planes: every field of keep::levels::LEVEL_FIELDS on every model level, from the history.
+[[bin]]
+name = "rw_mpas_levels"
+path = "src/bin/rw_mpas_levels.rs"
+
+[[bin]]
+name = "rw_mpas_keepcheck"
+path = "src/bin/rw_mpas_keepcheck.rs"
 
 [[bin]]
 name = "rw_mpas_mpassit"

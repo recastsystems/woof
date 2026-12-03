@@ -175,7 +175,7 @@ into a global workspace sized to the threads actually in flight
 matters: the reservation does not shrink, it **stops existing**, and it
 stops moving with `nz` at all.
 
-Measured on a development machine (RTX 5070 Ti, 70 SM x 1,536, sm_120):
+Measured on test host A (RTX 5070 Ti, 70 SM x 1,536, sm_120):
 
 | kernel | frame before | frame after | reservation before | after |
 |---|---|---|---|---|
@@ -206,7 +206,7 @@ accurate one is in its place.
 
 These three rows are measured on the **current Windows host, an RTX 3080
 with 68 SMs**. The 32,607 MiB card the original table was measured on moved
-to a development machine on 2026-08-16, so that box no longer exists and the two
+to test host B on 2026-08-16, so that box no longer exists and the two
 tables are not the same instrument. The *delta* between configs is the
 comparable quantity, not the absolute GiB.
 

@@ -654,14 +654,28 @@ TEMPO_HDN inline void rain_snow_rain_graupel(const TempoParams& P, const TempoCt
           T.prr_rcs[k] = -(TQS(tmr_racs2) + TQS(tcr_sacr2) + TQS(tmr_racs1) + TQS(tcr_sacr1));
           T.prs_rcs[k] = TQS(tmr_racs2) + TQS(tcr_sacr2) - TQS(tcs_racs1) - TQS(tms_sacr1);
           T.prg_rcs[k] = TQS(tmr_racs1) + TQS(tcr_sacr1) + TQS(tcs_racs1) + TQS(tms_sacr1);
+          double rcs_scale = 1.0;
+          if (C.rain_snow_closed_flag) {
+            // gpuwm closed collection (TEMPO_CLOSED_COLLECTION, tempo_column.cuh):
+            // one factor for the three parts, so rain + snow + graupel stays zero.
+            rcs_scale = tempo_cap_scale(rcs_scale, T.prr_rcs[k], -rr[k] * C.global_inverse_dt);
+            rcs_scale = tempo_cap_scale(rcs_scale, T.prs_rcs[k], -rs[k] * C.global_inverse_dt);
+            rcs_scale = tempo_cap_scale(rcs_scale, -T.prg_rcs[k], -(rr[k] + rs[k]) * C.global_inverse_dt);
+            T.prr_rcs[k] = T.prr_rcs[k] * rcs_scale;
+            T.prs_rcs[k] = T.prs_rcs[k] * rcs_scale;
+            T.prg_rcs[k] = T.prg_rcs[k] * rcs_scale;
+          } else {
           T.prr_rcs[k] = tmax(-rr[k] * C.global_inverse_dt, T.prr_rcs[k]);
           T.prs_rcs[k] = tmax(-rs[k] * C.global_inverse_dt, T.prs_rcs[k]);
           T.prg_rcs[k] = tmin((rr[k] + rs[k]) * C.global_inverse_dt, T.prg_rcs[k]);
+          }
           T.pnr_rcs[k] = TQS(tnr_racs1) + TQS(tnr_racs2) + TQS(tnr_sacr1) + TQS(tnr_sacr2);
+          if (C.rain_snow_closed_flag) T.pnr_rcs[k] = T.pnr_rcs[k] * rcs_scale;
           T.pnr_rcs[k] = tmin(nr[k] * C.global_inverse_dt, T.pnr_rcs[k]);
           // v3.2.0 #48: graupel number from the racs1 + sacr1 parts only, and
           // frozen-drop volume at rho_g(nrhg) instead of rho_i.
           T.png_rcs[k] = TQS(tnr_racs1) + TQS(tnr_sacr1);
+          if (C.rain_snow_closed_flag) T.png_rcs[k] = T.png_rcs[k] * rcs_scale;
           T.png_rcs[k] = tmin(nr[k] * C.global_inverse_dt, T.png_rcs[k]);
           T.pbg_rcs[k] = mtl * T.prg_rcs[k] / PA1(rho_g, nrhg);
         } else {

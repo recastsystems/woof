@@ -134,8 +134,20 @@ def test_regional_forwards_the_card_flags_to_the_forecast(tmp_path):
     assert samehost_argv(args) == []
 
 
-def test_the_fork_static_reads_era5_deep_soil_by_default(tmp_path):
+def test_the_fork_static_reads_era5_deep_soil_by_default(tmp_path, monkeypatch):
     from woof.hex.mpasphys.rrfs import cold_start_rrfs as cs
+    geog_assets = pytest.importorskip("woof.geog_assets")
+    # Since render-anywhere item 2 the static job fetches a fork-static dataset the root lacks before it refuses.
+    # THE BREAKAGE: with the real fetch in place this CPU test downloaded the 459 MB ERA5 soil source and built the
+    # dataset, so the refusal below never came ("DID NOT RAISE RrfsInitError"). The fetch is stood in for: one that
+    # fails pins the refusal, and one that stages the dataset pins that the job then proceeds.
+    asked = []
+
+    def unreachable(**given):
+        asked.append(given["datasets"])
+        raise geog_assets.GeogFetchError("no network in this test")
+
+    monkeypatch.setattr(geog_assets, "fetch_geog", unreachable)
     _, row = cs.producer_for_suite("hrrrv5")
     geog = tmp_path / "geog"
     for name in {*row["static"]["geog"].values(), "soiltemp_1deg"}:
@@ -148,9 +160,20 @@ def test_the_fork_static_reads_era5_deep_soil_by_default(tmp_path):
     choice, chosen = cs.deep_soil_choice(row)
     assert choice == "era5" and "warmer" in chosen["about"] and "licence" in chosen
     assert "licence_hold" in cs.deep_soil_choice(row, "islscp-i")[1]
+    assert asked == []
     (geog / "soiltemp_era5_1deg").rmdir()
     with pytest.raises(cs.RrfsInitError, match="soiltemp_era5_1deg"):
         cs.static_job(row, grid=tmp_path / "g.nc", geog=geog, out=tmp_path / "s.nc", valid_time="t")
+    assert asked == [("soiltemp_era5_1deg",)]
+
+    def stages(**given):
+        for name in given["datasets"]:
+            (given["root"] / name).mkdir(parents=True)
+        return 0
+
+    monkeypatch.setattr(geog_assets, "fetch_geog", stages)
+    job = cs.static_job(row, grid=tmp_path / "g.nc", geog=geog, out=tmp_path / "s.nc", valid_time="t")
+    assert job["config"]["geog"]["soil_temperature"] == str(geog / "soiltemp_era5_1deg")
 
 
 def test_the_fork_static_gives_a_sub_kilometre_cell_a_terrain_sample(tmp_path):

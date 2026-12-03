@@ -6,11 +6,11 @@
 //!
 //! # Layout (5 row groups)
 //!
-//! 1. **PARCELS**: SFC / ML / MU parcels (CAPE, CINH, LCL, LI, LFC, EL)
-//! 2. **SHEAR / HELICITY**: layers (SFC-1km … Eff Shear)
-//! 3. **INDICES**: PW, MeanW, RH, DCAPE, K-Index, TT, TEI, etc.
-//! 4. **LAPSE RATES**: Sfc-3km, 3-6km, 850-500mb, 700-500mb
-//! 5. **STORM MOTIONS**: Bunkers, Corfidi, STP, SCP, SHIP, etc.
+//! 1. **PARCELS** — SFC / ML / MU parcels (CAPE, CINH, LCL, LI, LFC, EL)
+//! 2. **SHEAR / HELICITY** — layers (SFC-1km … Eff Shear)
+//! 3. **INDICES** — PW, MeanW, RH, DCAPE, K-Index, TT, TEI, etc.
+//! 4. **LAPSE RATES** — Sfc-3km, 3-6km, 850-500mb, 700-500mb
+//! 5. **STORM MOTIONS** — Bunkers, Corfidi, STP, SCP, SHIP, etc.
 
 // =========================================================================
 // Bitmap font: 6x10 monospace (printable ASCII 0x20–0x7E)
@@ -369,7 +369,7 @@ fn ship_color(v: f64) -> Rgba {
     }
 }
 
-/// Choose color for lapse rate values (C/km): steeper = more dangerous.
+/// Choose color for lapse rate values (C/km) — steeper = more dangerous.
 fn lapse_color(v: f64) -> Rgba {
     if !v.is_finite() {
         return WHITE;
@@ -416,7 +416,7 @@ fn shear_color(v: f64) -> Rgba {
 }
 
 // =========================================================================
-// ParamTableData, all pre-computed parameters for the table
+// ParamTableData — all pre-computed parameters for the table
 // =========================================================================
 
 /// Pre-computed parcel results for one parcel type.
@@ -488,13 +488,13 @@ pub struct LapseRateRow {
 /// All parameters needed to render the full SHARPpy bottom-panel table.
 #[derive(Debug, Clone, Default)]
 pub struct ParamTableData {
-    // Row 1, Parcel data (up to 4 parcels)
+    // Row 1 — Parcel data (up to 4 parcels)
     pub parcels: Vec<ParcelRow>,
 
-    // Row 2, Shear / helicity (up to 7 layers)
+    // Row 2 — Shear / helicity (up to 7 layers)
     pub shear_layers: Vec<ShearRow>,
 
-    // Row 3, Thermodynamic indices
+    // Row 3 — Thermodynamic indices
     pub pw: f64,               // Precipitable water (in)
     pub mean_w: f64,           // Mean mixing ratio (g/kg)
     pub sfc_rh: f64,           // Surface RH (%)
@@ -524,16 +524,16 @@ pub struct ParamTableData {
     pub lhp: f64,              // Large Hail Parameter
     pub cape_3km: f64,         // 0-3 km CAPE (J/kg)
 
-    // Row 4, Lapse rates
+    // Row 4 — Lapse rates
     pub lapse_rates: Vec<LapseRateRow>,
 
-    // Row 5, Storm motions
+    // Row 5 — Storm motions
     pub bunkers_right: StormMotion,
     pub bunkers_left: StormMotion,
     pub corfidi_down: StormMotion,
     pub corfidi_up: StormMotion,
 
-    // Row 5, Composite parameters
+    // Row 5 — Composite parameters
     pub stp_cin: f64,   // STP (CIN-based)
     pub stp_fix: f64,   // STP (fixed-layer)
     pub ship: f64,      // Significant Hail Parameter
@@ -747,7 +747,7 @@ pub fn render_sized(data: &ParamTableData, width: usize, height: usize) -> Pixel
         let r2 = panel_right + SCALED_CW * 18; // right label
         let r3 = panel_right + SCALED_CW * 27; // right value (right-aligned)
 
-        // Row by row, all indices
+        // Row by row — all indices
         let left_items: Vec<(&str, String, Rgba)> = vec![
             ("PW (in)", fmt_2f(data.pw), WHITE),
             ("MeanW g/kg", fmt_1f(data.mean_w), WHITE),

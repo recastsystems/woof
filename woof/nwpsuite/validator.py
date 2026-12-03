@@ -7,7 +7,8 @@ import json
 from pathlib import Path
 import tomllib
 
-from .registry import DATA, Registries, SuiteRefusal, read_json
+from .registry import DATA, Registries, SuiteRefusal
+from .overlay import apply_template, read_table
 from .overrides import effective_row, selection, validate_flags
 
 
@@ -23,7 +24,7 @@ def merge(base, patch):
 
 def check_schema(value):
     from jsonschema import Draft202012Validator
-    errors = sorted(Draft202012Validator(read_json(DATA / "suite.v1.schema.json")).iter_errors(value), key=lambda e: str(list(e.path)))
+    errors = sorted(Draft202012Validator(read_table(DATA, "suite.v1.schema.json")).iter_errors(value), key=lambda e: str(list(e.path)))
     if errors:
         error = errors[0]
         path = ".".join(str(v) for v in error.path) or "suite"
@@ -48,6 +49,7 @@ def load_suite(path, *, registry_dir=None, _seen=(), _resolve=True):
         raw = tomllib.loads(path.read_text(encoding="utf-8-sig"))
     except tomllib.TOMLDecodeError as error:
         raise SuiteRefusal(str(error)) from error
+    raw = apply_template(path, raw)
     check_schema(raw)
     ids = [row['id'] for row in raw.get('system', [])]
     if len(ids) != len(set(ids)):

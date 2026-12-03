@@ -245,9 +245,15 @@ pub fn column_values(state: &ColumnState<'_>, c: usize, tcol: &mut parcel::Colum
         out[9..19].copy_from_slice(&w);
     }
     let (sbcape, sbcin, srh01) = (out[0], out[1], out[11]);
-    out[19] = wind::stp(sbcape, sbcin, out[21], srh01, out[18]);
+    out[19] = wind::stp(sbcape, composite_cin(sbcape, sbcin), out[21], srh01, out[18]);
     out[20] = if sbcape.is_finite() && srh01.is_finite() { wind::ehi(sbcape, srh01) } else { f64::NAN };
     out
+}
+
+/// CIN as STP takes it. A parcel with no LFC has CAPE 0 and CIN missing; STP weighs CIN by CAPE, so it reads 0
+/// there (the GPU's `woof_severe_indices_v1` does the same).
+pub fn composite_cin(cape: f64, cin: f64) -> f64 {
+    if cin.is_nan() && cape == 0.0 { 0.0 } else { cin }
 }
 
 /// CPU reference over a whole frame.

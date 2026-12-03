@@ -169,6 +169,51 @@ extern "C" __global__ void transport_vertical_flux(
     }
 }
 
+extern "C" __global__ void transport_vertical_flux_hoist(
+    const int ntracers, const int nlev, const int ncells,
+    const float coefficient, const float *stage, const float *velocity,
+    const float *fzm, const float *fzp, float *vertical_flux)
+{
+    const int element = blockDim.x * blockIdx.x + threadIdx.x;
+    if (element >= (nlev + 1) * ncells) return;
+    const int cell = element % ncells;
+    const int interface = element / ncells;
+    if (interface == 0 || interface == nlev) {
+        for (int tracer = 0; tracer < ntracers; ++tracer) {
+            vertical_flux[QI3(tracer, interface, cell, nlev, ncells)] = 0.0f;
+        }
+        return;
+    }
+    const float vel = velocity[C2(interface, cell, ncells)];
+    if (interface == 1 || interface == nlev - 1) {
+        const float w_m = fzm[interface];
+        const float w_p = fzp[interface];
+        for (int tracer = 0; tracer < ntracers; ++tracer) {
+            vertical_flux[QI3(tracer, interface, cell, nlev, ncells)] = mpas_mul(vel, mpas_add(
+                mpas_mul(w_m, stage[Q3(tracer, interface, cell, nlev, ncells)]),
+                mpas_mul(w_p, stage[Q3(tracer, interface - 1, cell, nlev, ncells)])));
+        }
+        return;
+    }
+    const float abs_vel_coef = mpas_mul(coefficient, mpas_abs(vel));
+    for (int tracer = 0; tracer < ntracers; ++tracer) {
+        const float qim2 = stage[Q3(tracer, interface - 2, cell, nlev, ncells)];
+        const float qim1 = stage[Q3(tracer, interface - 1, cell, nlev, ncells)];
+        const float qi = stage[Q3(tracer, interface, cell, nlev, ncells)];
+        const float qip1 = stage[Q3(tracer, interface + 1, cell, nlev, ncells)];
+        const float base = mpas_div(mpas_mul(vel, mpas_sub(
+            mpas_mul(7.0f, mpas_add(qi, qim1)),
+            mpas_add(qip1, qim2))),
+            mpas_third_order_denominator);
+        const float correction = mpas_div(mpas_mul(
+            abs_vel_coef,
+            mpas_sub(mpas_sub(qip1, qim2),
+                mpas_mul(3.0f, mpas_sub(qi, qim1)))),
+            mpas_third_order_denominator);
+        vertical_flux[QI3(tracer, interface, cell, nlev, ncells)] = mpas_add(base, correction);
+    }
+}
+
 extern "C" __global__ void transport_target_density(
     const int nlev, const int ncells, const int nedges, const int max_edges,
     const int advance_density, const float dt,

@@ -258,6 +258,22 @@ def export_plan(window: str, mesh, view: str | None = None) -> list[dict[str, An
 
     single = [{"domain": 1, "view": view or render_door.default_view(window),
                "window": render_door.converter_window(window), "spacing_km": None, "why": None}]
+    if window == "mesh" and mesh is not None:
+        # Separate fine regions: one grid each (the largest keeps the folder `mesh`, the refined-core view's; the
+        # others `mesh-2`, `mesh-3`, the products door's refined-core-2, -3), never one box over all of them and the
+        # coarse cells between. THE BREAKAGE THIS PREVENTS (render-anywhere item 4, hex 0.6.2): the site's 3D pack of
+        # Singapore and Sabah was 729 x 355 columns at 3 km over 2,000 km, mostly 20-32 km sea, and of the Cape and
+        # the Southern Ocean one 169 x 471 box; no 3D view showed either region on its own.
+        from .fine_regions import separate_regions
+
+        regions = separate_regions(mesh)
+        if regions is not None:
+            return [{"domain": number, "view": (view or "mesh") if number == 1 else f"{view or 'mesh'}-{number}",
+                     "window": region["window"], "spacing_km": region["finest_km"], "grid_km": None, "points": None,
+                     "why": f"fine region {number} of {len(regions)} ({region['cells']} cells, "
+                            f"{region['width_km']:.0f} x {region['height_km']:.0f} km at {region['lat']:.2f}, "
+                            f"{region['lon']:.2f})"}
+                    for number, region in enumerate(regions, start=1)]
     if window != "global" or view or mesh is None:
         return single
     cells = _mesh_cells(mesh)
@@ -690,6 +706,12 @@ def run_export(args: argparse.Namespace) -> int:
         shutil.rmtree(scratch, ignore_errors=True)
     print(f"EXPORT done frames={len(delivered)} bytes={value['bytes']} receipt={out / RECEIPT_NAME} "
           f"seconds={value['seconds']}", flush=True)
+    from .column_store import missing_line
+    missing = missing_line(value["columns"])
+    if missing:
+        # The frames are delivered; the hours without a sounding fail the export, named (column_store.write).
+        print(f"EXPORT {missing}", flush=True)
+        return 1
     return 0
 
 
