@@ -1257,6 +1257,18 @@ def check_geography() -> list[Finding]:
     if refusal is None:
         return [Finding("WPS_GEOG (mesh static)", VERIFIED,
                         f"{root} has the datasets required by the static builder")]
+    # A fresh install has fetched no geography yet: that is the documented first-run state, not a fault, and the
+    # one command below stages it.  THE BREAKAGE THIS PREVENTS (WOOF 1.2.0's first run from PyPI): `woof hex doctor`
+    # exited 1 on every fresh install until `woof fetch-geog` had run.  A dataset directory that is there but
+    # unreadable (an interrupted extraction: no WPS index) is still a required gap.
+    if root is None or not any(
+            candidate.exists()
+            for name in rustwx_static.missing_geog_datasets(root)
+            for candidate in rustwx_static.geog_dataset_candidates(root, name)):
+        return [Finding("WPS_GEOG (mesh static)", INFO,
+                        "not fetched yet (the first-run state of a fresh install): fetch it once before the first "
+                        "WOOF-HEX-A forecast; until then a run that builds a mesh static refuses before any card",
+                        remedy="woof fetch-geog --datasets mesh")]
     return [Finding("WPS_GEOG (mesh static)", MISSING,
                     refusal.splitlines()[0],
                     remedy="woof fetch-geog --datasets mesh", required=True)]

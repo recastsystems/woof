@@ -371,8 +371,13 @@ def prepare_forecast_init(init, destination, physics, start_time, mesh=None):
     return _prepare_ordinary_init(init, destination, physics, start_time)
 
 
-def _prepare_ordinary_init(init, destination, physics, start_time):
-    """prepare_forecast_init's body for every suite (gfs_v17 calls it after its own start)."""
+def _prepare_ordinary_init(init, destination, physics, start_time, *, in_place=False, source_init=None):
+    """prepare_forecast_init's body for every suite (gfs_v17 calls it after its own start).
+
+    When ``in_place=True``, ``init`` is already a private writable working copy of ``source_init``
+    owned by the caller; augmentation runs directly on that working file and promotes it atomically
+    to ``destination``, avoiding a second full-file copy of multi-GB init files.
+    """
     from netCDF4 import Dataset
     from .physics_suites import load_table
     from .species_row import species_row_for_scheme
@@ -394,7 +399,8 @@ def _prepare_ordinary_init(init, destination, physics, start_time):
     # carried block. Aerosol requirements remain explicit metadata, as for TEMPO.
     required = (options["config_microp_scheme"].get(selectors["config_microp_scheme"], {})
                 .get("carried", {}).get("requires_aerosol_climatology", False))
-    synthetic_source = required and _synthetic_source(init)
+    provenance_source = Path(source_init) if source_init is not None else Path(init)
+    synthetic_source = required and _synthetic_source(provenance_source)
     with Dataset(init) as ds:
         soil = len(ds.dimensions["nSoilLevels"])
         missing = set(names) - set(ds.variables)
@@ -432,64 +438,125 @@ def _prepare_ordinary_init(init, destination, physics, start_time):
             if soil_change:
                 raise ValueError(_predates_suite_init(
                     engine, f"{land['land_surface_scheme']} with {land['n_soil_levels']} soil levels"))
+            if missing:
+                raise ValueError(_predates_suite_init(
+                    engine, f"missing physics species ({', '.join(sorted(missing))})"))
             print(f"PHYSICS-INIT shoreline soil-category check not run: the installed rw_mpas_init ({engine}) "
                   f"predates {SUITE_INIT_FLAG} (gpuwm 2.9.0's suite-aware init); the init's categories are "
                   "used as written, as a bare default run uses them", flush=True)
+            if in_place:
+                work, dst = Path(init), Path(destination)
+                if dst.exists():
+                    raise ValueError(f"physics initialization destination already exists: {dst}")
+                work.replace(dst)
+                return dst, None
             return init, None
         aerosol_change = "nwfa" in names and (bool(missing) or not state["analysis_pair"] or synthetic_source)
         category_change = land["land_surface_scheme"] != "noah" and state.get("soil_category_mismatches", 0) > 0
     if not missing and not soil_change and not aerosol_change and not category_change:
+        if in_place:
+            work, dst = Path(init), Path(destination)
+            if dst.exists():
+                raise ValueError(f"physics initialization destination already exists: {dst}")
+            work.replace(dst)
+            return dst, None
         return init, None
     if not start_time:
         raise ValueError("physics initialization needs the initial state's valid time for source analysis and monthly climatology")
     engine = engine or resolve_engine(None)
     init, destination = Path(init), Path(destination)
+    provenance_source = Path(source_init) if source_init is not None else init
     if destination.exists():
         raise ValueError(f"physics initialization destination already exists: {destination}")
+
+    def _stream_sha256(path: Path) -> str:
+        import hashlib
+        h = hashlib.sha256()
+        with open(path, "rb") as fh:
+            for block in iter(lambda: fh.read(1 << 22), b""):
+                h.update(block)
+        return h.hexdigest()
+
     replay = None
+    import os as _os, uuid as _uuid
+    private_target = None
     if soil_change:
-        source_receipt = init.with_name(init.name + ".provenance.json")
+        source_receipt = provenance_source.with_name(provenance_source.name + ".provenance.json")
         if not source_receipt.is_file():
             raise ValueError(f"{land['land_surface_scheme']} needs {land['n_soil_levels']} soil levels; "
-                f"{init} has {soil} and no source-analysis provenance. Reinitialize from MET with the forecast suite; four-to-nine padding is not valid")
+                f"{provenance_source} has {soil} and no source-analysis provenance. Reinitialize from MET with the forecast suite; four-to-nine padding is not valid")
         source = json.loads(source_receipt.read_text())
         original = source["engine_argv"]
         flags = dict(zip(original[1::2], original[2::2]))
-        import hashlib
         described = source["inputs"]["met"]
         met = Path(described["path"])
         if not met.is_file():
             raise ValueError(f"soil replay needs the recorded source analysis at {met}; it has been removed")
-        if hashlib.sha256(met.read_bytes()).hexdigest() != described["sha256"]:
+        if _stream_sha256(met) != described["sha256"]:
             raise ValueError(f"soil replay refuses changed source analysis: {met}")
         recorded_output = source["output"]
-        if hashlib.sha256(init.read_bytes()).hexdigest() != recorded_output["sha256"]:
-            raise ValueError(f"soil replay refuses changed initial state: {init}; its provenance describes different fields")
+        if _stream_sha256(provenance_source) != recorded_output["sha256"]:
+            raise ValueError(f"soil replay refuses changed initial state: {provenance_source}; its provenance describes different fields")
         controls = ("nfglevels", "nfgsoillevels", "extrap-airtemp", "use-spechumd",
             "theta-adv-order", "coef-3rd-order", "virtual-factor", "deep-soil-moisture",
             "landuse-table", "frac-seaice", "tsk-seaice-threshold", "oned-underflow",
             "model-name", "core-name", "model-version", "git-version")
         for key in ("--static", "--capsule", "--reference"):
-            if not Path(flags[key]).is_file():
+            inp_p = Path(flags[key])
+            if not inp_p.is_file():
                 raise ValueError(f"soil replay needs its original {key} input at {flags[key]}; it has been removed")
+            rec_in = source.get("inputs", {}).get(key.lstrip("-"))
+            if isinstance(rec_in, dict) and rec_in.get("sha256"):
+                if _stream_sha256(inp_p) != rec_in["sha256"]:
+                    raise ValueError(f"soil replay refuses changed {key} input: {inp_p}")
+        private_target = destination.with_name(f"{destination.name}.{_os.getpid()}.{_uuid.uuid4().hex[:8]}.replay.nc")
+        target = private_target
         replay = [str(engine), "--met", str(met), "--static", flags["--static"],
-            "--capsule", flags["--capsule"], "--reference", flags["--reference"], "--out", str(destination),
+            "--capsule", flags["--capsule"], "--reference", flags["--reference"], "--out", str(target),
             "--start-time", start_time, "--land-surface", land["land_surface_scheme"]]
         for key in controls:
             replay.extend(("--" + key, flags["--" + key]))
-        completed = subprocess.run(replay, capture_output=True, text=True)
-        if completed.returncode:
-            raise ValueError("source-analysis soil replay failed: " + completed.stderr)
+    elif in_place:
+        target = init
     else:
-        shutil.copyfile(init, destination)
-    selection = {"land_surface": land["land_surface_scheme"], "scalar_names": names, "requires_climatology": required,
-                 "force_climatology": synthetic_source,
-                 "scalar_fill": source_absent_fill(
-                     names, _forecast_row(physics, selectors).mp_physics,
-                     physics.get("engine_physics"))}
-    receipt = initialize_species(engine, destination, selection,
-        Namespace(start_time=start_time, wif_climatology=None))
-    receipt.update(source_init=str(init), soil_levels=land["n_soil_levels"], replay_argv=replay)
-    destination.with_name(destination.name + ".provenance.json").write_text(
-        json.dumps(receipt, indent=2) + "\n")
+        private_target = destination.with_name(f"{destination.name}.{_os.getpid()}.{_uuid.uuid4().hex[:8]}.part.nc")
+        target = private_target
+
+    try:
+        if soil_change:
+            completed = subprocess.run(replay, capture_output=True, text=True)
+            if completed.returncode:
+                raise ValueError("source-analysis soil replay failed: " + completed.stderr)
+            if in_place and init != provenance_source:
+                with Dataset(init) as src_o3, Dataset(target, "a") as dst_o3:
+                    if "o3mr" in src_o3.variables:
+                        o3 = src_o3.variables["o3mr"]
+                        if "o3mr" not in dst_o3.variables:
+                            var = dst_o3.createVariable("o3mr", o3.dtype, o3.dimensions)
+                            var.setncatts({k: o3.getncattr(k) for k in o3.ncattrs() if k != "_FillValue"})
+                        else:
+                            var = dst_o3.variables["o3mr"]
+                        var[...] = o3[...]
+        elif not in_place:
+            shutil.copyfile(init, target)
+        selection = {"land_surface": land["land_surface_scheme"], "scalar_names": names, "requires_climatology": required,
+                     "force_climatology": synthetic_source,
+                     "scalar_fill": source_absent_fill(
+                         names, _forecast_row(physics, selectors).mp_physics,
+                         physics.get("engine_physics"))}
+        receipt = initialize_species(engine, target, selection,
+            Namespace(start_time=start_time, wif_climatology=None))
+        receipt.update(source_init=str(provenance_source), soil_levels=land["n_soil_levels"], replay_argv=replay)
+        prov_path = destination.with_name(destination.name + ".provenance.json")
+        prov_tmp = destination.with_name(f"{destination.name}.{_os.getpid()}.{_uuid.uuid4().hex[:8]}.provenance.tmp")
+        try:
+            prov_tmp.write_text(json.dumps(receipt, indent=2) + "\n")
+            if target != destination:
+                target.replace(destination)
+            prov_tmp.replace(prov_path)
+        finally:
+            prov_tmp.unlink(missing_ok=True)
+    finally:
+        if private_target is not None:
+            private_target.unlink(missing_ok=True)
     return destination, receipt

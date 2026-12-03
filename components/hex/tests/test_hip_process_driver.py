@@ -39,6 +39,8 @@ def test_collective_close_precedes_child_acknowledgements(monkeypatch):
     run.group, run.ctx = group, SimpleNamespace(transport=Transport())
     monkeypatch.setattr(ranks, 'process_cpu_record', lambda rank: {'rank': rank})
     run.close()
-    assert events == ['close', 'transport', 'ack', 'transport']
+    # The collective close happens once, before the acknowledgements; the transport's close returns at once when
+    # it is already closed, so the second call 0.7.0 made did nothing and is gone.
+    assert events == ['close', 'transport', 'ack']
     assert run.records == [{'rank': 0}, {'rank': 1}]
     assert not run.started

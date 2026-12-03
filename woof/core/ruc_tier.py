@@ -278,7 +278,8 @@ _RUC_AS_DEVICE_CLOSE = (
 
 def ruc_fused_source(nzs: int, *, kernel_dir=None,
                      soilprop: str = RUC_SOILPROP_DEFAULT,
-                     snow: str = RUC_SNOW_DEFAULT) -> str:
+                     snow: str = RUC_SNOW_DEFAULT,
+                     fast_libm: bool | None = None) -> str:
     """The exact string NVRTC receives for the fused RUC unit.  CPU-only.
 
     The preamble, then the tier define exactly where
@@ -295,9 +296,20 @@ def ruc_fused_source(nzs: int, *, kernel_dir=None,
     kdir = _KDIR if kernel_dir is None else Path(kernel_dir)
     defines = ruc_module_defines(nzs, soilprop, snow)
     prefix = "".join(f"#define {key} {value}\n" for key, value in defines)
+    if fast_libm is None:
+        from woof.core import regional_speed
+        fast_libm = regional_speed.fast_libm_enabled()
+    fast_defines = ""
+    if fast_libm:
+        from woof.core import regional_speed
+        fast_defines = (
+            regional_speed.fast_libm_defines_for_header("ruc", "glibc_flt32.cuh")
+            + regional_speed.fast_libm_defines_for_header("ruc", "glibc_trig_flt32.cuh")
+        )
     parts = [_preamble(kdir), prefix,
              (kdir / "glibc_flt32.cuh").read_text(encoding=_ENCODING),
              (kdir / "glibc_trig_flt32.cuh").read_text(encoding=_ENCODING),
+             fast_defines,
              _RUC_AS_DEVICE_OPEN,
              (kdir / f"{RUC_MODULE}.cu").read_text(encoding=_ENCODING),
              _RUC_AS_DEVICE_CLOSE]
@@ -307,17 +319,20 @@ def ruc_fused_source(nzs: int, *, kernel_dir=None,
 
 
 def _ruc_fused_module_key(nzs: int, soilprop: str = RUC_SOILPROP_DEFAULT,
-                          snow: str = RUC_SNOW_DEFAULT) -> str:
+                          snow: str = RUC_SNOW_DEFAULT, *,
+                          fast_libm: bool = False) -> str:
     from woof.core.kernels import MODULE_KEY_ROOT
 
     defines = ruc_module_defines(nzs, soilprop, snow)
     key = f"{MODULE_KEY_ROOT}:{RUC_FUSED_MODULE}"
     if defines:
         key += "[" + ",".join(f"{k}={v}" for k, v in defines) + "]"
+    if fast_libm:
+        key += ":fwd_speed_libm"
     return key
 
 
-_RUC_FUSED_MODULES: dict[tuple[int, int, str, str], object] = {}
+_RUC_FUSED_MODULES: dict[tuple[int, int, str, str, bool], object] = {}
 
 
 def ruc_fused_kernel(func: str, nzs: int, soilprop: str = RUC_SOILPROP_DEFAULT,
@@ -328,11 +343,13 @@ def ruc_fused_kernel(func: str, nzs: int, soilprop: str = RUC_SOILPROP_DEFAULT,
     under its own key like every other translation unit.
     """
     import cupy as cp
+    from woof.core import regional_speed
 
     nzs = int(nzs)
     soilprop = ruc_soilprop_form(soilprop)
     snow = ruc_snow_form(snow)
-    owner = (int(cp.cuda.Device().id), nzs, soilprop, snow)
+    fast_libm = regional_speed.fast_libm_enabled()
+    owner = (int(cp.cuda.Device().id), nzs, soilprop, snow, fast_libm)
     module = _RUC_FUSED_MODULES.get(owner)
     if module is None:
         import cupy as cp
@@ -340,8 +357,9 @@ def ruc_fused_kernel(func: str, nzs: int, soilprop: str = RUC_SOILPROP_DEFAULT,
         from woof.certify.kernel_manifest import record_module
         from woof.core.kernels import _compile_observed
 
-        source = ruc_fused_source(nzs, soilprop=soilprop, snow=snow)
-        key = _ruc_fused_module_key(nzs, soilprop, snow)
+        source = ruc_fused_source(nzs, soilprop=soilprop, snow=snow,
+                                  fast_libm=fast_libm)
+        key = _ruc_fused_module_key(nzs, soilprop, snow, fast_libm=fast_libm)
         module = cp.RawModule(code=source, options=("-std=c++17",),
                               name_expressions=None)
         _compile_observed(module, key)

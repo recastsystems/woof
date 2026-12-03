@@ -180,7 +180,40 @@ receipt above is the one measured where a user stands [commit 6775450d9].
 - **Estate checking.** `woof doctor` verifies the installed estate against the
   real binaries and says `untested` where it cannot probe (section 6.7).
 
-## 8.7 What has no published number
+## 8.7 Where a step's time goes: the step timer
+
+Experimental, off by default: `WOOF_STEP_TIMING=1` times every outer step (one
+step of the outermost domain, with every nested step inside it), and
+`WOOF_STEP_TIMING=N` times every Nth one. `WOOF_STEP_TIMING_TABLE=M` prints the
+table every M outer steps (default 10; `0` prints it only at the end). The table
+goes to the step log (a `step_timing` record in `progress.jsonl`, and the text
+log) and to `report.json` under `step_timing`.
+
+```bash
+WOOF_STEP_TIMING=10 woof run les.toml --outdir run/les
+```
+
+For each domain it gives card seconds, share of the timed time and
+milliseconds per step for: the Runge-Kutta large steps, the pressure and
+density diagnostics, the acoustic sub-steps (and how many per step), momentum
+advection, scalar advection, diffusion and the large-eddy closure,
+microphysics, radiation, surface layer and land, the boundary-layer scheme,
+cumulus, other physics, lateral boundaries, nest forcing, feedback, halo and
+copy work, the step end, per-step checks, history output, checkpoints, and
+host time between steps.
+
+How it measures: on a timed outer step it records a CUDA event on the current
+stream at every stage boundary, and at the end of that outer step the host waits
+once for the card and reads the time between each pair of events. Each interval
+belongs to the stage that was open when it began, so the stages add up to the
+card time of the step and a nested stage is counted once. Time the card spends
+waiting for the host is counted where the host was. The first outer step of each
+run leg is not timed (it pays kernel compilation and first-touch allocation).
+With the switch off nothing is patched and nothing runs; with it on, the
+forecast is word for word the forecast without it
+[woof/core/step_timer.py; tests/test_step_timer.py].
+
+## 8.8 What has no published number
 
 So the envelope is not over-read: no full-physics tile-streaming capacity
 multiplier exists (section 6.5); no 2.5.0-line throughput reference exists (the

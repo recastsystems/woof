@@ -255,8 +255,8 @@ def cmd_plant(fixture: Path):
     old, new = plant_literal()
     original = kernels._unit_text
 
-    def planted(name, kernel_dir=kernels._KDIR):
-        text = original(name, kernel_dir)
+    def planted(name, kernel_dir=kernels._KDIR, **kw):
+        text = original(name, kernel_dir, **kw)
         if name == "wsm5":
             anchor = "effc[id] = re_qc * " + old
             assert text.count(anchor) == 1, text.count(anchor)

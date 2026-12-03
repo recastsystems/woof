@@ -29,7 +29,7 @@ import time
 import weakref
 from collections import defaultdict
 from dataclasses import dataclass
-from typing import Any, Callable, Iterator
+from typing import Any, Callable, Sequence, Iterator
 
 import cupy as cp
 import numpy as np
@@ -43,6 +43,36 @@ from .kernels import det_scatter_parallel as _det_scatter
 
 #: the arithmetic of the tangent and of the taped rules: f32 (single), or f64 (true double)
 PRECISIONS = ("f32", "f64")
+#: gradient accumulation dtype for compiled reverse: f64 (strict default), f32 (opt-in pure FP32), or auto (f32 on 1:64 FP64 cards when precision=='f32')
+GRAD_PRECISIONS = ("f64", "f32", "auto")
+
+
+def resolve_grad_precision(grad_precision: str | None = None, *, precision: str = "f32") -> str:
+    """Resolve gradient accumulation precision ('f64' or 'f32').
+
+    Default is strictly 'f64' unless opted in via ``grad_precision`` or ``HEX_AD_GRAD_PREC``.
+    When ``grad_precision == 'auto'``, uses 'f32' if ``precision == 'f32'`` on low-FP64-rate
+    GPUs (``cudaDevAttrSingleToDoublePrecisionPerfRatio >= 16``, e.g. sm_120 / sm_103), else 'f64'.
+    """
+    gp = (os.environ.get("HEX_AD_GRAD_PREC", "f64") if grad_precision is None else str(grad_precision)).strip().lower()
+    if not gp:
+        gp = "f64"
+    if gp not in GRAD_PRECISIONS:
+        raise ValueError(f"grad_precision {gp!r}: one of {', '.join(GRAD_PRECISIONS)}")
+    if gp == "f64":
+        return "f64"
+    if gp == "f32":
+        return "f32"
+    if str(precision) == "f64":
+        return "f64"
+    try:
+        dev = int(cp.cuda.runtime.getDevice())
+        ratio = int(cp.cuda.runtime.deviceGetAttribute(
+            cp.cuda.runtime.cudaDevAttrSingleToDoublePrecisionPerfRatio, dev
+        ))
+        return "f32" if ratio >= 16 else "f64"
+    except Exception:
+        return "f64"
 
 #: Kernel arguments that are a table of device pointers to float32 rows, each row an array some earlier launch
 #: wrote: kernel -> {argument index: the rows' shape, from the launch's own arguments}. With ``pointer_tables`` the
@@ -266,6 +296,9 @@ class NativeCompiledAdjointEngine:
         offload_intermediates: bool = False,
         offload_dir: str | None = None,
         precision: str = "f32",
+        grad_precision: str | None = None,
+        prune_dead_snapshots: bool | None = None,
+        mesh_cache: fast_gather.MeshTransposeCache | None = None,
         allow_multi_rank: bool = False,
         offload_inputs: bool = False,
         pointer_tables: bool = False,
@@ -282,6 +315,13 @@ class NativeCompiledAdjointEngine:
         self.closed = False
         # f32: the tangent in single precision; f64: the tangent and the taped rules in double (the true-double step)
         self.precision = str(precision)
+        self.grad_precision = resolve_grad_precision(grad_precision, precision=self.precision)
+        self._grad_dtype = cp.float32 if self.grad_precision == "f32" else cp.float64
+        self._grad_itemsize = 4 if self.grad_precision == "f32" else 8
+        if prune_dead_snapshots is None:
+            self.prune_dead_snapshots = os.environ.get("HEX_AD_PRUNE_SNAPS", "0").strip() in ("1", "true", "True")
+        else:
+            self.prune_dead_snapshots = bool(prune_dead_snapshots)
         self.registry = registry if registry is not None else mpas_dycore_ad.load_registry()
         self.offload_intermediates = bool(offload_intermediates)
         if self.offload_intermediates and not use_fast_gather:
@@ -311,10 +351,11 @@ class NativeCompiledAdjointEngine:
             self._offload_dir = tempfile.mkdtemp(prefix="hex_ad_spill_", dir=offload_dir)
         self.tape = None if self.offload_intermediates else StepTape(max_vram_bytes=max_vram_bytes)
         self._offload_ops: list[Callable[[], None]] = []
+        self._keep_offload_descriptors: bool = False
         self.use_fast_gather = bool(use_fast_gather)
         self.profile_kernels = bool(profile_kernels)
-        # the mesh tables the fast reverse kernels read: this engine's own, released when it closes
-        self.mesh_cache = fast_gather.MeshTransposeCache()
+        self._owns_mesh_cache = (mesh_cache is None)
+        self.mesh_cache = mesh_cache if mesh_cache is not None else fast_gather.MeshTransposeCache()
         if cells_on_edge is not None:
             self.mesh_cache.active_cells_on_edge = cells_on_edge
         if edges_on_cell is not None:
@@ -341,6 +382,7 @@ class NativeCompiledAdjointEngine:
         self._keepalive: list[Any] = []
         self._ptr_ranges: list[tuple[int, int, int]] = []
         self._written_ptrs: set[int] = set()
+        self._primal_needed_roots: set[int] = set()
         self._last_2d_written: dict[tuple[int, ...], Any] = {}
 
         # Host-offload logical-buffer tracking (used ONLY when offload_intermediates=True)
@@ -491,7 +533,7 @@ class NativeCompiledAdjointEngine:
                 continue
             seg = flats[hit[0]][hit[1] // 4: hit[1] // 4 + n]
             if out is None:
-                out = cp.zeros((len(ptrs),) + tuple(shape), dtype=cp.float64)
+                out = cp.zeros((len(ptrs),) + tuple(shape), dtype=self._grad_dtype)
             out[s] = seg.reshape(shape)
             seg[...] = 0.0
         return out
@@ -607,12 +649,13 @@ class NativeCompiledAdjointEngine:
             if g_flat is None:
                 if not create:
                     return None
-                g_flat = cp.zeros(tok.root_size, dtype=cp.float64)
+                g_flat = cp.zeros(tok.root_size, dtype=self._grad_dtype)
                 self._grad_by_root[tok.bid] = g_flat
             itemsize = tok.dtype.itemsize
-            g_strides = tuple((s // itemsize) * 8 for s in tok.strides)
-            memptr = g_flat.data + tok.elem_off * 8
-            return cp.ndarray(shape=tok.shape, dtype=cp.float64, memptr=memptr, strides=g_strides)
+            g_item = self._grad_itemsize
+            g_strides = tuple((s // itemsize) * g_item for s in tok.strides)
+            memptr = g_flat.data + tok.elem_off * g_item
+            return cp.ndarray(shape=tok.shape, dtype=self._grad_dtype, memptr=memptr, strides=g_strides)
         if not isinstance(arr, cp.ndarray) or arr.dtype not in (cp.float32, cp.float64):
             return None
         root = _root_array(arr)
@@ -623,14 +666,15 @@ class NativeCompiledAdjointEngine:
         if g_flat is None:
             if not create:
                 return None
-            g_flat = cp.zeros(root.size, dtype=cp.float64)
+            g_flat = cp.zeros(root.size, dtype=self._grad_dtype)
             self._grad_by_root[rptr] = g_flat
         itemsize = arr.dtype.itemsize
+        g_item = self._grad_itemsize
         byte_off = int(arr.data.ptr) - rptr
         elem_off = byte_off // itemsize
-        g_strides = tuple((s // itemsize) * 8 for s in arr.strides)
-        memptr = g_flat.data + elem_off * 8
-        return cp.ndarray(shape=arr.shape, dtype=cp.float64, memptr=memptr, strides=g_strides)
+        g_strides = tuple((s // itemsize) * g_item for s in arr.strides)
+        memptr = g_flat.data + elem_off * g_item
+        return cp.ndarray(shape=arr.shape, dtype=self._grad_dtype, memptr=memptr, strides=g_strides)
 
     def _evict_tl(self, rptr: int, t_id: int) -> None:
         cur = self._tl_by_root.get(rptr)
@@ -673,8 +717,8 @@ class NativeCompiledAdjointEngine:
             if tok.size == tok.root_size and tok.elem_off == 0 and tok.bid not in self._protected_grad_roots:
                 g_flat = self._grad_by_root.pop(tok.bid)
                 itemsize = tok.dtype.itemsize
-                g_strides = tuple((s // itemsize) * 8 for s in tok.strides)
-                return cp.ndarray(shape=tok.shape, dtype=cp.float64, memptr=g_flat.data, strides=g_strides)
+                g_strides = tuple((s // itemsize) * self._grad_itemsize for s in tok.strides)
+                return cp.ndarray(shape=tok.shape, dtype=self._grad_dtype, memptr=g_flat.data, strides=g_strides)
             gv = self.grad_view(tok, create=False)
             if gv is None:
                 return None
@@ -690,8 +734,8 @@ class NativeCompiledAdjointEngine:
         if arr.size == root.size and int(arr.data.ptr) == rptr and rptr not in self._protected_grad_roots:
             g_flat = self._grad_by_root.pop(rptr)
             itemsize = arr.dtype.itemsize
-            g_strides = tuple((s // itemsize) * 8 for s in arr.strides)
-            return cp.ndarray(shape=arr.shape, dtype=cp.float64, memptr=g_flat.data, strides=g_strides)
+            g_strides = tuple((s // itemsize) * self._grad_itemsize for s in arr.strides)
+            return cp.ndarray(shape=arr.shape, dtype=self._grad_dtype, memptr=g_flat.data, strides=g_strides)
         gv = self.grad_view(arr, create=False)
         if gv is None:
             return None
@@ -704,7 +748,7 @@ class NativeCompiledAdjointEngine:
             return
         gv = self.grad_view(arr, create=True)
         if gv is not None:
-            gv += delta.astype(cp.float64, copy=False).reshape(gv.shape)
+            gv += delta.astype(self._grad_dtype, copy=False).reshape(gv.shape)
 
     def record_custom_op(self, name: str, fn: Callable[[], None],
                          snapshot_ids: tuple[int, ...] = (), auto_restore: bool = True) -> None:
@@ -1012,7 +1056,7 @@ class NativeCompiledAdjointEngine:
                                 tmp_refs.append(ftmp)
                                 fwd_outs_dev[oi] = ftmp
                         if self.use_fast_gather and fast_gather.dispatch_fast_gather_bwd(
-                            kname, rev_args, cots, self.add_grad, self.grad_view, fwd_outputs=fwd_outs_dev, mesh_cache=self.mesh_cache
+                            kname, rev_args, cots, self.add_grad, self.grad_view, fwd_outputs=fwd_outs_dev, mesh_cache=self.mesh_cache, grad_dtype=self._grad_dtype, ptr_rows=({ii: (rev_args[ii], tgts) for ii, (_v, tgts) in ptr_rows_off.items()} if ptr_rows_off else None), primal_precision=self.precision, assume_geometry_static=True,
                         ):
                             self.fast_gather_hits += 1
                             if self.profile_kernels:
@@ -1058,9 +1102,10 @@ class NativeCompiledAdjointEngine:
                     finally:
                         self._temp_arr_to_tok.clear()
                         tmp_refs.clear()
-                        saved_args.clear()
-                        fwd_out_snaps_off.clear()
-                        ptr_rows_off.clear()
+                        if not self._keep_offload_descriptors:
+                            saved_args.clear()
+                            fwd_out_snaps_off.clear()
+                            ptr_rows_off.clear()
 
                 self.record_custom_op(f"cuda::{kname}", _rev_offload, snapshot_ids=(), auto_restore=False)
                 return res
@@ -1129,7 +1174,7 @@ class NativeCompiledAdjointEngine:
 
                 t_k0 = time.perf_counter() if self.profile_kernels else 0.0
                 if self.use_fast_gather and fast_gather.dispatch_fast_gather_bwd(
-                        kname, kargs_list, cots, self.add_grad, self.grad_view, fwd_outputs=fwd_out_snaps, mesh_cache=self.mesh_cache):
+                        kname, kargs_list, cots, self.add_grad, self.grad_view, fwd_outputs=fwd_out_snaps, mesh_cache=self.mesh_cache, grad_dtype=self._grad_dtype, ptr_rows=ptr_rows, primal_precision=self.precision, assume_geometry_static=True):
                     self.fast_gather_hits += 1
                     if self.profile_kernels:
                         cp.cuda.Stream.null.synchronize()
@@ -1174,6 +1219,66 @@ class NativeCompiledAdjointEngine:
         else:
             self.tape.reverse_all()
 
+    def reverse_many(self, seed_fns: Sequence[Callable[[], None]], read_fn: Callable[[int], Any]) -> list[Any]:
+        """Run the reverse sweep for multiple independent seeds over one recorded forward tape.
+
+        In host-offload mode each seed runs sequentially over the retained ``_offload_ops`` (clearing
+        ``_grad_by_root`` between seeds, so peak card memory matches a single seed and spill files stay
+        alive until ``close()``). On the card ``StepTape``, all lanes run in lockstep with private
+        ``_grad_by_root`` maps so snapshots are restored and freed once. A single seed takes the exact
+        ``reverse_all()`` path for bitwise parity.
+        """
+        n = len(seed_fns)
+        if n == 0:
+            self.active = False
+            self._offload_ops.clear()
+            if self.tape is not None:
+                self.tape.reset()
+            return []
+        if n == 1:
+            seed_fns[0]()
+            self.reverse_all()
+            return [read_fn(0)]
+        self.active = False
+        if self.offload_intermediates:
+            self._host_val_by_bid.clear()
+            results: list[Any] = []
+            try:
+                for lane, seed_fn in enumerate(seed_fns):
+                    # Keep offload op descriptors intact until the final lane finishes reading them.
+                    self._keep_offload_descriptors = (lane < n - 1)
+                    self._grad_by_root.clear()
+                    seed_fn()
+                    for fn in reversed(self._offload_ops):
+                        fn()
+                    results.append(read_fn(lane))
+                    self._grad_by_root.clear()
+            finally:
+                self._keep_offload_descriptors = False
+                self._offload_ops.clear()
+                self._grad_by_root.clear()
+            return results
+        lane_grads: list[dict[int, cp.ndarray]] = [{} for _ in range(n)]
+        saved_grads = self._grad_by_root
+        try:
+            for lane, seed_fn in enumerate(seed_fns):
+                self._grad_by_root = lane_grads[lane]
+                seed_fn()
+
+            def _set_lane(lane: int) -> None:
+                self._grad_by_root = lane_grads[lane]
+
+            self.tape.reverse_many(n, _set_lane)
+            results = []
+            for lane in range(n):
+                self._grad_by_root = lane_grads[lane]
+                results.append(read_fn(lane))
+                lane_grads[lane].clear()
+            return results
+        finally:
+            self._grad_by_root = saved_grads
+            self._grad_by_root.clear()
+
     def __enter__(self) -> "NativeCompiledAdjointEngine":
         return self
 
@@ -1201,6 +1306,7 @@ class NativeCompiledAdjointEngine:
         self._keepalive.clear()
         self._ptr_ranges.clear()
         self._written_ptrs.clear()
+        self._primal_needed_roots.clear()
         self._last_2d_written.clear()
         self._live_ptr_to_bid.clear()
         self._static_bids.clear()
@@ -1218,7 +1324,7 @@ class NativeCompiledAdjointEngine:
         self.mesh_cache = None
         if _OPEN_ENGINE is not None and _OPEN_ENGINE() is self:
             _OPEN_ENGINE = None
-        if not self.allow_multi_rank:
+        if not self.allow_multi_rank and self._owns_mesh_cache:
             release_module_state()
         gc.collect()
         cp.get_default_memory_pool().free_all_blocks()
@@ -1415,10 +1521,20 @@ def run_dycore_uncheckpointed_adjoint(
     offload_intermediates: bool = False,
     offload_dir: str | None = None,
     precision: str = "f32",
+    grad_precision: str | None = None,
+    prune_dead_snapshots: bool | None = None,
 ) -> tuple[dict[str, np.ndarray], dict[str, Any]]:
     """Single-tape uncheckpointed multi-step reverse for woof hex dycore (also 1-step AD)."""
     m = dycore.atmosphere.mesh
+    _mkey = (int(m.cells_on_edge.data.ptr), int(m.edges_on_cell.data.ptr))
+    _cached_pair = getattr(dycore, "_compiled_ad_mesh_cache", None)
+    if _cached_pair is not None and _cached_pair[0] == _mkey:
+        _mc = _cached_pair[1]
+    else:
+        _mc = fast_gather.MeshTransposeCache()
+        setattr(dycore, "_compiled_ad_mesh_cache", (_mkey, _mc))
     with NativeCompiledAdjointEngine(
+        mesh_cache=_mc,
         registry=registry,
         max_vram_bytes=max_vram_bytes,
         use_fast_gather=use_fast_gather,
@@ -1432,6 +1548,8 @@ def run_dycore_uncheckpointed_adjoint(
         offload_intermediates=offload_intermediates,
         offload_dir=offload_dir,
         precision=precision,
+        grad_precision=grad_precision,
+        prune_dead_snapshots=prune_dead_snapshots,
     ) as eng:
         return _uncheckpointed(eng, dycore, obs_cache, base_snap, n_steps, seed_cot, profile_kernels,
                                rebuild_saved_on_entry, return_saved_grads)
@@ -1460,7 +1578,7 @@ def _uncheckpointed(eng, dycore, obs_cache, base_snap, n_steps, seed_cot, profil
     out_refs = dycore_state_arrays(dycore, include_saved=True)
     for k, w_np in seed_cot.items():
         if k in out_refs and np.any(w_np != 0.0):
-            eng.add_grad(out_refs[k], cp.asarray(w_np, dtype=cp.float64))
+            eng.add_grad(out_refs[k], cp.asarray(w_np, dtype=eng._grad_dtype))
 
     t1 = time.perf_counter()
     eng.reverse_all()
@@ -1473,7 +1591,7 @@ def _uncheckpointed(eng, dycore, obs_cache, base_snap, n_steps, seed_cot, profil
     for k in out_keys:
         arr = in_refs[k]
         gv = eng.grad_view(in_handles[k], create=False)
-        g_np = cp.asnumpy(gv) if gv is not None else np.zeros(arr.shape, dtype=np.float64)
+        g_np = cp.asnumpy(gv).astype(np.float64, copy=False) if gv is not None else np.zeros(arr.shape, dtype=np.float64)
         n_nan += int(np.isnan(g_np).sum())
         grads[k] = g_np
 
@@ -1488,6 +1606,10 @@ def _uncheckpointed(eng, dycore, obs_cache, base_snap, n_steps, seed_cot, profil
         "unhandled_kernels": list(eng.unhandled_kernels),
         "n_nan": n_nan,
         "peak_pool_bytes": int(cp.get_default_memory_pool().total_bytes()),
+        "grad_precision": eng.grad_precision,
+        "prune_dead_snapshots": eng.prune_dead_snapshots,
+        "tape_peak_vram_bytes": int(eng.tape.peak_vram_bytes) if eng.tape is not None else 0,
+        "tape_peak_host_bytes": int(eng.tape.peak_host_bytes) if eng.tape is not None else 0,
     }
     if profile_kernels:
         info["top_bwd_kernels_ms"] = sorted(
@@ -1510,6 +1632,8 @@ def run_dycore_revolve_adjoint(
     offload_intermediates: bool = False,
     offload_dir: str | None = None,
     precision: str = "f32",
+    grad_precision: str | None = None,
+    prune_dead_snapshots: bool | None = None,
 ) -> tuple[dict[str, np.ndarray], dict[str, Any]]:
     """Step-boundary checkpointed multi-step reverse of the dycore (each step's reverse re-records that step)."""
     restore_dycore_state(dycore, base_snap, rebuild_saved=True)
@@ -1541,6 +1665,8 @@ def run_dycore_revolve_adjoint(
             offload_intermediates=offload_intermediates,
             offload_dir=offload_dir,
             precision=precision,
+            grad_precision=grad_precision,
+            prune_dead_snapshots=prune_dead_snapshots,
         )
         total_fast += info_s["fast_gather_hits"]
         total_wengert += info_s["wengert_hits"]

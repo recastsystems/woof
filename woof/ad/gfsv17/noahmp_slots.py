@@ -7,6 +7,7 @@ and matches ``GfsV17Bindings.noahmpdrv`` / ``GfsV17Bindings.sfc_land`` argument 
 from __future__ import annotations
 
 import json
+import os
 import numpy as np
 
 from woof.ad.gfs_v17.interstitials import SlotTwin
@@ -76,8 +77,18 @@ class NoahmpDrv(SlotTwin):
 
     def __init__(self):
         self._twin = None
+        self._twin_fast = None
+
+    @staticmethod
+    def _use_fast_ad() -> bool:
+        return os.environ.get("WOOF_GFS_V17_ANALYTICAL_AD", "0").strip().lower() in ("1", "true", "yes")
 
     def _get_twin(self):
+        if self._use_fast_ad():
+            if self._twin_fast is None:
+                from .noahmp_fast import NoahmpAdFastTwin
+                self._twin_fast = NoahmpAdFastTwin()
+            return self._twin_fast
         if self._twin is None:
             from .noahmp import NoahmpGFSTwin
             self._twin = NoahmpGFSTwin(precision="float64")
@@ -114,11 +125,53 @@ class NoahmpDrv(SlotTwin):
         the whole step's derivative carried no land flux, while each pass alone and every dot test read right."""
         return values["flag_iter"] & values["dry"]
 
+    @staticmethod
+    def _compact_on_ran(values: dict, ran_idx):
+        import cupy as cp
+        out = {}
+        for k, v in values.items():
+            if v.ndim == 1:
+                out[k] = cp.ascontiguousarray(v[ran_idx])
+            elif v.ndim == 2:
+                out[k] = cp.ascontiguousarray(v[:, ran_idx])
+            else:
+                out[k] = v
+        return out
+
     def tl(self, f, d):
         import cupy as cp
         tw = self._get_twin()
         values, scalars, ncol = self._pack_values(f)
         ran = self._ran(values)
+        if self._use_fast_ad():
+            ran_idx = cp.nonzero(ran)[0]
+            n_ran = int(ran_idx.size)
+            if n_ran == 0:
+                return
+            cvals = self._compact_on_ran(values, ran_idx)
+            tangents = {}
+            for k, std, ctype, it, opt in self._ARR_SPECS:
+                if ctype != "real_t" or k not in cvals:
+                    continue
+                if k in _NOAHMP_PASSIVE:
+                    tangents[k] = cp.zeros(cvals[k].shape, dtype=cp.float32)
+                elif it in ("in", "inout"):
+                    v = _dv(d, std)
+                    if v is None:
+                        tangents[k] = cp.zeros(cvals[k].shape, dtype=cp.float32)
+                    else:
+                        sl = v[ran_idx] if v.ndim == 1 else v[:, ran_idx]
+                        tangents[k] = cp.ascontiguousarray(sl, dtype=cp.float32)
+            _, out_tan = tw.tangent(cvals, tangents, scalars, n_ran)
+            for k, std, ctype, it, opt in self._ARR_SPECS:
+                if ctype == "real_t" and it in ("out", "inout") and k in out_tan and k not in _NOAHMP_PASSIVE:
+                    v = _dv(d, std)
+                    if v is not None:
+                        if v.ndim == 1:
+                            v[ran_idx] = out_tan[k]
+                        else:
+                            v[:, ran_idx] = out_tan[k]
+            return
         tangents = {}
         for k, std, ctype, it, opt in self._ARR_SPECS:
             if ctype != "real_t" or k not in values:
@@ -140,6 +193,42 @@ class NoahmpDrv(SlotTwin):
         tw = self._get_twin()
         values, scalars, ncol = self._pack_values(f)
         ran = self._ran(values)
+        if self._use_fast_ad():
+            ran_idx = cp.nonzero(ran)[0]
+            n_ran = int(ran_idx.size)
+            if n_ran == 0:
+                return
+            cvals = self._compact_on_ran(values, ran_idx)
+            seeds = {}
+            overwritten = []
+            for k, std, ctype, it, opt in self._ARR_SPECS:
+                if ctype == "real_t" and it in ("out", "inout") and k in cvals:
+                    if k in _NOAHMP_PASSIVE:
+                        seeds[k] = cp.zeros(cvals[k].shape, dtype=cp.float32)
+                    else:
+                        v = _dv(a, std)
+                        if v is None:
+                            seeds[k] = cp.zeros(cvals[k].shape, dtype=cp.float32)
+                        else:
+                            sl = v[ran_idx] if v.ndim == 1 else v[:, ran_idx]
+                            seeds[k] = cp.ascontiguousarray(sl, dtype=cp.float32)
+                            overwritten.append(std)
+            _, grads, _ = tw.adjoint(cvals, seeds, scalars, n_ran)
+            for std in dict.fromkeys(overwritten):
+                v = a(std)
+                if v.ndim == 1:
+                    v[ran_idx] = 0.0
+                else:
+                    v[:, ran_idx] = 0.0
+            for k, std, ctype, it, opt in self._ARR_SPECS:
+                if ctype == "real_t" and it in ("in", "inout") and k in grads and k not in _NOAHMP_PASSIVE:
+                    v = _dv(a, std)
+                    if v is not None:
+                        if v.ndim == 1:
+                            v[ran_idx] += grads[k]
+                        else:
+                            v[:, ran_idx] += grads[k]
+            return
         seeds = {}
         overwritten = []
         for k, std, ctype, it, opt in self._ARR_SPECS:

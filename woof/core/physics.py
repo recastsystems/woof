@@ -33,6 +33,7 @@ import sys
 import weakref
 from collections import abc as _abc
 from dataclasses import dataclass, field
+from functools import lru_cache
 from fractions import Fraction
 from typing import Mapping
 
@@ -1121,6 +1122,17 @@ def validate_sase_tendencies(
             f"SASE returned non-finite {name} tendency{where}{detail}")
 
 
+
+def ysu_reused_output_plan(shape3):
+    """YSU's reused output buffers for WOOF_REGIONAL_YSU_REUSE: (name, shape, int32 view) in ``_YSU_OUTPUTS``
+    order, which the launcher checks (kpbl right after hpbl). Before, the 2-D floats came first and kpbl and
+    cloudflg last, and every fast-mode step with YSU stopped at the launcher's check."""
+    from woof.core.ysu import _YSU_3D_FLOAT_OUTPUTS, _YSU_OUTPUTS
+
+    shape2 = tuple(shape3[1:])
+    return [(name, tuple(shape3) if name in _YSU_3D_FLOAT_OUTPUTS else shape2, name in ("kpbl", "cloudflg"))
+            for name in _YSU_OUTPUTS]
+
 class _YsuProducerInputs(_abc.Mapping):
     """YSU's producer-input view, materialized only when it is read.
 
@@ -2121,6 +2133,59 @@ def _prepare_atmosphere(state: DomainState) -> dict[str, cp.ndarray]:
             "qi": qi, "qs": qs, "rho": rho}
 
 
+@lru_cache(maxsize=1)
+def _phy_prep_destagger_uv_kernel():
+    """Fused FP32 u/v face-to-mass average (1 launch, 0 intermediate buffers)."""
+    body = (
+        "const size_t ny_s = static_cast<size_t>(ny);"
+        "const size_t nx_s = static_cast<size_t>(nx);"
+        "const size_t plane = ny_s * nx_s;"
+        "const size_t idx = static_cast<size_t>(i);"
+        "const size_t k = idx / plane;"
+        "const size_t rem = idx - k * plane;"
+        "const size_t j = rem / nx_s;"
+        "const size_t ix = rem - j * nx_s;"
+        "const size_t u_idx = (k * ny_s + j) * (nx_s + 1) + ix;"
+        "const size_t v_idx = (k * (ny_s + 1) + j) * nx_s + ix;"
+        "u_out[idx] = 0.5f * (u_in[u_idx] + u_in[u_idx + 1]);"
+        "v_out[idx] = 0.5f * (v_in[v_idx] + v_in[v_idx + nx_s]);"
+    )
+    return cp.ElementwiseKernel(
+        "raw float32 u_in, raw float32 v_in, int32 ny, int32 nx",
+        "raw float32 u_out, raw float32 v_out",
+        body,
+        "gpuwm_phy_prep_destagger_uv",
+    )
+
+
+@lru_cache(maxsize=2)
+def _phy_prep_heights_kernel(phb_is_3d: bool):
+    """Fused FP32 z_interface = (phb + php) / G and dz = z[k+1] - z[k] (1 launch)."""
+    if phb_is_3d:
+        phb_cur = "phb[idx]"
+        phb_nxt = "phb[idx + plane_s]"
+    else:
+        phb_cur = "phb[k]"
+        phb_nxt = "phb[k + 1]"
+    body = (
+        "const size_t idx = static_cast<size_t>(i);"
+        "const size_t plane_s = static_cast<size_t>(plane);"
+        "const size_t k = idx / plane_s;"
+        f"const float z_cur = ({phb_cur} + php[idx]) / grav;"
+        "z_iface[idx] = z_cur;"
+        "if (k < static_cast<size_t>(nz)) {"
+        f"    const float z_top = ({phb_nxt} + php[idx + plane_s]) / grav;"
+        "    dz_out[idx] = z_top - z_cur;"
+        "}"
+    )
+    return cp.ElementwiseKernel(
+        "raw float32 phb, raw float32 php, float32 grav, int32 nz, uint64 plane",
+        "raw float32 z_iface, raw float32 dz_out",
+        body,
+        f"gpuwm_phy_prep_heights_{'3d' if phb_is_3d else '1d'}",
+    )
+
+
 @_ad_seam('physics._prepare_atmosphere_fused')
 def _prepare_atmosphere_fused(state: DomainState):
     """:func:`_prepare_atmosphere` with its mass-point chain in one launch
@@ -2159,23 +2224,50 @@ def _prepare_atmosphere_fused(state: DomainState):
         return None
     pressure_eos = state.p
     exner = cp.ascontiguousarray(_physics_exner(pressure_eos))
-    u = cp.ascontiguousarray(0.5 * (state.u[:, :, :-1]
-                                    + state.u[:, :, 1:]))
-    v = cp.ascontiguousarray(0.5 * (state.v[:, :-1, :]
-                                    + state.v[:, 1:, :]))
-    if getattr(state, "_moving_frame_velocity", None):
-        from woof.moving_frame import ground_relative_components
-        u, v = ground_relative_components(state, u, v)
-    phb = state.phb
-    phb3 = phb[:, None, None] if phb.ndim == 1 else phb
-    z_interface = cp.ascontiguousarray((phb3 + state.php) / DTYPE(c.G))
-    dz = cp.ascontiguousarray(z_interface[1:] - z_interface[:-1])
+    from woof.core import launch_observer as _lo, regional_speed as _rs
+    use_prep_fast = (
+        _rs.phy_prep_reuse_enabled()
+        and _lo.OBSERVER is None
+        and _device_float32(state.u, state.v, state.phb, state.php)
+        and state.u.shape == (nz, ny, nx + 1)
+        and state.v.shape == (nz, ny + 1, nx)
+        and state.php.shape == (nz + 1, ny, nx)
+        and state.phb.shape in ((nz + 1,), (nz + 1, ny, nx))
+    )
+    if use_prep_fast:
+        u = cp.empty((nz, ny, nx), dtype=DTYPE)
+        v = cp.empty((nz, ny, nx), dtype=DTYPE)
+        _phy_prep_destagger_uv_kernel()(
+            state.u, state.v, np.int32(ny), np.int32(nx), u, v,
+            size=nz * ny * nx)
+        if getattr(state, "_moving_frame_velocity", None):
+            from woof.moving_frame import ground_relative_components
+            u, v = ground_relative_components(state, u, v)
+        z_interface = cp.empty((nz + 1, ny, nx), dtype=DTYPE)
+        dz = cp.empty((nz, ny, nx), dtype=DTYPE)
+        _phy_prep_heights_kernel(state.phb.ndim == 3)(
+            state.phb, state.php, np.float32(c.G),
+            np.int32(nz), np.uint64(ny * nx), z_interface, dz,
+            size=(nz + 1) * ny * nx)
+    else:
+        u = cp.ascontiguousarray(0.5 * (state.u[:, :, :-1]
+                                        + state.u[:, :, 1:]))
+        v = cp.ascontiguousarray(0.5 * (state.v[:, :-1, :]
+                                        + state.v[:, 1:, :]))
+        if getattr(state, "_moving_frame_velocity", None):
+            from woof.moving_frame import ground_relative_components
+            u, v = ground_relative_components(state, u, v)
+        phb = state.phb
+        phb3 = phb[:, None, None] if phb.ndim == 1 else phb
+        z_interface = cp.ascontiguousarray((phb3 + state.php) / DTYPE(c.G))
+        dz = cp.ascontiguousarray(z_interface[1:] - z_interface[:-1])
 
     qtot = state.scratch((nz, ny, nx), "physics_qtot")
     qv = (state.qv if state.qv is not None
           else state.scratch((nz, ny, nx), "physics_dry_qv"))
     temperature = cp.empty((nz, ny, nx), dtype=DTYPE)
-    layer = cp.empty((nz, ny, nx), dtype=DTYPE)
+    layer = (state.scratch((nz, ny, nx), "physics_prep_layer")
+             if use_prep_fast else cp.empty((nz, ny, nx), dtype=DTYPE))
     rho = cp.empty((nz, ny, nx), dtype=DTYPE)
     _phy_prep_mass_kernel(species)(
         theta, exner, *(getattr(state, n) for n in species),
@@ -2187,7 +2279,8 @@ def _prepare_atmosphere_fused(state: DomainState):
     _phy_prep_column_kernel()(
         layer, np.float32(state.p_top), np.int32(nz), np.int32(ny),
         np.int32(nx), p_interface, pressure, size=ny * nx)
-    del layer
+    if not use_prep_fast:
+        del layer
 
     qc = (state.qc if state.qc is not None
           else state.scratch((nz, ny, nx), "physics_dry_qc"))
@@ -5665,6 +5758,18 @@ class PhysicsDriver:
             topo_kw = {"topo": (drag.ctopo, drag.ctopo2),
                        "u10_out": cp.empty_like(f["u10"]),
                        "v10_out": cp.empty_like(f["v10"])}
+        from woof.core import launch_observer as _lo, regional_speed as _rs
+        ysu_out_kw = {}
+        if (not WRF_EXACT
+                and _rs.ysu_reuse_enabled()
+                and _lo.OBSERVER is None
+                and not physics_retains_ysu_output(cfg)
+                and getattr(cfg, "shcu_physics", 0) != 3):
+            reused_out = {}
+            for name, shape, as_int in ysu_reused_output_plan(atmosphere["theta"].shape):
+                buf = self.state.scratch(shape, f"ysu_out_{name}")
+                reused_out[name] = buf.view(cp.int32) if as_int else buf
+            ysu_out_kw = {"out": reused_out}
         out = launch_ysu(
             atmosphere["u"], atmosphere["v"], atmosphere["theta"],
             atmosphere["qv"], atmosphere["qc"], atmosphere["qi"],
@@ -5690,7 +5795,8 @@ class PhysicsDriver:
             **({} if self.urban is None or self.urban.pbl_terms is None
                else {"bep": self.urban.pbl_terms,
                      "frc_urb2d": f["frc_urb2d"]}),
-            **topo_kw)
+            **topo_kw,
+            **ysu_out_kw)
         if topo_kw:
             f["u10"][...] = topo_kw["u10_out"]
             f["v10"][...] = topo_kw["v10_out"]

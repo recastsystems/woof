@@ -344,11 +344,16 @@ class LegTiming:
 # ---------------------------------------------------------------------------
 # the legs
 # ---------------------------------------------------------------------------
-def _run(argv: Sequence[str], *, log: Path, env: Mapping[str, str] | None = None) -> int:
+def _run(argv: Sequence[str], *, log: Path, env: Mapping[str, str] | None = None,
+         strict_proof: bool = False) -> int:
     log.parent.mkdir(parents=True, exist_ok=True)
     merged = dict(os.environ)
     if env:
         merged.update(env)
+    if strict_proof:
+        # A strict-numerics proof (the contract deck) runs without the fast-path switches, which refuse strict.
+        from ..turbo_controls import strict_proof_environment
+        merged = strict_proof_environment(merged)
     with open(log, "w", encoding="utf-8") as handle:
         handle.write("$ " + " ".join(str(item) for item in argv) + "\n")
         handle.flush()
@@ -481,7 +486,7 @@ def run_contract_deck(
         "--out", str(out),
     ]
     started = time.perf_counter()
-    code = _run(argv, log=log, env=_tool_env(config))
+    code = _run(argv, log=log, env=_tool_env(config), strict_proof=True)
     elapsed = time.perf_counter() - started
     if code != 0 or not out.is_file():
         raise CycleRefusal(

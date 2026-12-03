@@ -116,6 +116,8 @@ include docs/adapt-validation-contract.md docs/arbitrary-verified-adapters.md
 include docs/amd-backend.md docs/rocm-license-audit.json
 include docs/ad.md
 # The pages the release note and the README send readers to (tests/test_sdist_carries_named_docs.py).
+include docs/receipts/gfs-v17-columns.json
+include docs/receipts/gfs-v17-precipitation-transpose.json
 include docs/adjoint.md docs/adjoint-exact-against-held.md docs/ad-torch.md docs/gfs-v17.md docs/samf-ccpp.md
 include docs/adjoint-five-tests.md docs/adjoint-linear-window.md
 include docs/PHYSICS-PARAMETERS.md

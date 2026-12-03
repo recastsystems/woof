@@ -281,7 +281,11 @@ class ProcessHaloTransport(SameHostTransport):
     def __init__(self, tables: Sequence[Any], devices: Sequence[int], rank: int,
                  links: Mapping[int, tuple[socket.socket, int]], *, xp: Any, timeout: float = 1800.0,
                  field_halo_indices: Mapping[tuple[int, int, str, str], Any] | None = None,
-                 measure_gpu: bool | None = None) -> None:
+                 measure_gpu: bool | None = None,
+                 p2p_config: Mapping[str, Any] | None = None,
+                 p2p_adapter: Any = None,
+                 p2p_memfd_factory: Any = None,
+                 p2p_atomic_ops: Any = None) -> None:
         # Not SameHostTransport.__init__: that enables peer routes and builds streams on every card from one
         # process.  This process touches only its own card.
         self.xp = xp
@@ -324,10 +328,16 @@ class ProcessHaloTransport(SameHostTransport):
         if sorted(int(peer) for peer in links) != neighbours:
             raise SameHostTransportError(f"rank {self.rank} has links to {sorted(links)}, but its halo peers are {neighbours}")
         self._stats_lock = threading.Lock()
+        self._submit_lock = threading.RLock()
         self._condition = threading.Condition()
         self._cache = [dict() for _ in self.tables]
         self.paths = {(src, dst): "process-shared-host" for src in set(self.devices) for dst in set(self.devices)}
+        self.rank_paths: dict[tuple[int, int], str] = {
+            (self.rank, peer): "process-shared-host" for peer in neighbours
+        }
         self.copy_policy = "process"
+        self.collective_close = False
+        self._p2p: Any = None
         self._error = None
         self._closed = False
         self._generation = 0
@@ -344,7 +354,7 @@ class ProcessHaloTransport(SameHostTransport):
             self._word_kernel.compile()
             self._copy_stream = xp.cuda.Stream(non_blocking=True)
             self._stage_streams = {peer: xp.cuda.Stream(non_blocking=True) for peer in neighbours}
-            # GPUWM_HEX_HALO_PARALLEL_RECV (speed_words, off: every receive copy queued on the one copy stream): each
+            # WOOF_HEX_HALO_PARALLEL_RECV (speed_words, off: every receive copy queued on the one copy stream): each
             # peer's host-to-card receive copy on its own stream, joined on the copy stream before the unpack, so a
             # peer that arrives late no longer holds back the copies of peers that are ready.  The bytes copied and
             # the unpack are the same; only the stream a receive copy is queued on changes.
@@ -365,6 +375,20 @@ class ProcessHaloTransport(SameHostTransport):
                              ready_in=2 if low else 0, consumed_in=3 if low else 1)
                 self._flags[peer] = dict(share=flags, slots=slots,
                                          **{name: base + _FLAG_SPACING * slot for name, slot in slots.items()})
+        if (p2p_config is not None and bool(p2p_config.get("enabled"))
+                and not bool(getattr(getattr(xp, "cuda", None), "runtime", None) and getattr(xp.cuda.runtime, "is_hip", False))):
+            from .partition_p2p_ipc_v841 import CudaIpcAdapter, P2PManager
+            adapter = CudaIpcAdapter(xp, self.device) if p2p_adapter is None else p2p_adapter
+            self._p2p = P2PManager(
+                rank=self.rank,
+                device=self.device,
+                neighbours=neighbours,
+                p2p_config=p2p_config,
+                adapter=adapter,
+                memfd_factory=p2p_memfd_factory,
+                atomic_ops=p2p_atomic_ops,
+            )
+            self.collective_close = True
         # Headers cross a link only in a field schema's first round (and whenever a buffer's fd must); the round
         # check is the shared-memory chain in each pair's flag page.
         self._announced: set = set()
@@ -381,7 +405,25 @@ class ProcessHaloTransport(SameHostTransport):
             "serial_unpack_batches": 0, "serial_unpack_launches": 0,
             "header_wait_seconds": 0.0, "headers_sent": 0, "headers_received": 0, "round_checks": 0,
             "shared_buffers": 0, "shared_buffer_bytes": 0,
+            "p2p_rounds": 0, "p2p_local_stage_bytes": 0, "p2p_ipc_alloc_bytes": 0,
+            "p2p_submission_wait_seconds": 0.0, "p2p_fallbacks": 0,
         }
+
+    def negotiate_p2p(self) -> dict[int, Any]:
+        """Run symmetric P2P HELLO + canary negotiation with all neighbours (no-op when P2P is off)."""
+        if self._p2p is None:
+            return {}
+        self._check_open()
+        peers = self._p2p.negotiate_hello(
+            self._sockets,
+            stage_streams=self._stage_streams,
+            recv_stream_fn=(lambda p: self._recv_streams[p] if self._recv_streams is not None else self._copy_stream),
+            timeout=self.timeout,
+            is_aborted=lambda: self._error is not None or self._closed,
+        )
+        for peer, st in peers.items():
+            self.rank_paths[(self.rank, peer)] = "p2p-ipc" if st.p2p_capable else "process-shared-host"
+        return peers
 
     def _header_due(self, seen: set, peer: int, schema: Any, needs_fd: bool) -> bool:
         """A header crosses this link in the schema's first round with this neighbour, and whenever an fd must.
@@ -443,8 +485,14 @@ class ProcessHaloTransport(SameHostTransport):
             raise self._error
 
     def _retire(self) -> None:
-        while self._retained and self._retained[0][0].done and (
-                self._retained[0][3] is None or self._retained[0][3][4].done):
+        while self._retained:
+            head = self._retained[0]
+            if not head[0].done:
+                break
+            if head[3] is not None and not head[3][4].done:
+                break
+            if len(head) > 4 and not all(ev.done for ev in head[4]):
+                break
             timing = self._retained.popleft()[3]
             if timing is not None:
                 self._record_timing(timing)
@@ -465,12 +513,22 @@ class ProcessHaloTransport(SameHostTransport):
                  interior_work=None) -> dict[str, int | float]:
         """Queue this rank's half of one round and the consumer fence on its compute stream."""
         started = time.perf_counter()
+        if self._p2p is not None and int(rank) == self.rank and not self._closed and self._error is None:
+            with self.xp.cuda.Device(self.device):
+                active_stream = self.xp.cuda.get_current_stream()
+                if self._p2p.adapter.is_stream_capturing(active_stream):
+                    raise SameHostTransportError(
+                        "ProcessHaloTransport with P2P active cannot run inside CUDA stream capture"
+                    )
         try:
             if int(rank) != self.rank:
                 raise SameHostTransportError(f"rank {rank} used rank {self.rank}'s process transport")
             self._check_open()
+            xp = self.xp
             fields = tuple(fields)
             schema = self._schema(self.rank, fields)
+            if self._p2p is not None and not self._p2p._hello_done:
+                self.negotiate_p2p()
             self._generation += 1
             generation = self._generation
             digest = None if self._digest_cache is None else self._digest_cache.get((tag, schema))
@@ -481,23 +539,68 @@ class ProcessHaloTransport(SameHostTransport):
             # The round check, before this round queues anything: publish this round's chain to every neighbour and
             # compare every neighbour that has got here first.  No wait for a neighbour that has not.
             self._round_check.advance(generation, digest, tag)
-            xp = self.xp
-            sent = received_bytes = 0
-            header_wait = 0.0
+            sent = peer_sent = staged_sent = local_stage_bytes = received_bytes = 0
+            header_wait = submission_wait = 0.0
             headers_sent = headers_received = 0
+            p2p_round_used = False
             with xp.cuda.Device(self.device):
                 stream = xp.cuda.get_current_stream()
                 buffers = self._buffers(self.rank, schema, fields)
+                schema_routes: dict[int, Any] = {}
+                if self._p2p is not None:
+                    send_sizes = {peer: int(pkt.buffer.nbytes) for peer, pkt in buffers.send.items()}
+                    recv_sizes = {peer: int(pkt.buffer.nbytes) for peer, pkt in buffers.recv.items()}
+                    schema_routes = self._p2p.prepare_schema_routes(
+                        self._sockets, schema, generation, digest, send_sizes, recv_sizes,
+                        timeout=self.timeout, is_aborted=lambda: self._error is not None or self._closed,
+                    )
+                    for peer, route in schema_routes.items():
+                        if route.mode == "p2p":
+                            self._announced.add((peer, schema))
+                            self._heard.add((peer, schema))
                 # The next pack into these send packets waits for the copies out of them in the previous round.
                 for event in getattr(buffers, "process_copied", ()):
                     stream.wait_event(event)
                 self._copy_packets(fields, buffers.send.values(), buffers.send_batch, scatter=False, stream=stream)
                 produced = xp.cuda.Event(disable_timing=True)
                 produced.record(stream)
-                owners = [buffers.send_batch.descriptor, *buffers.send_batch.owners]
+                owners = [buffers, buffers.send_batch.descriptor, *buffers.send_batch.owners]
                 copied = []
                 for peer, packet in buffers.send.items():
                     size = int(packet.buffer.nbytes)
+                    route = schema_routes.get(peer)
+                    if route is not None and route.mode == "p2p":
+                        if size:
+                            slot = route.send_uses & 1
+                            staging = self._stage_streams[peer]
+                            staging.wait_event(produced)
+                            prev_gen = route.send_slot_gen[slot]
+                            if prev_gen:
+                                submission_wait += route.control.wait_for_generation(
+                                    route.consumed_out_offsets[slot], prev_gen,
+                                    timeout=self.timeout,
+                                    is_aborted=lambda: self._error is not None or self._closed,
+                                    peer_check=lambda p=peer, t=tag: self._round_check._compare(p, t),
+                                    label=f"rank {self.rank}->peer {peer} P2P consumed notice",
+                                )
+                            with self._submit_lock:
+                                self._check_open()
+                                if prev_gen:
+                                    self._p2p.adapter.stream_wait_event(staging, route.imported_consumed[slot])
+                                slot_ptr = route.send_ipc_base + slot * route.send_slot_stride
+                                self._p2p.adapter.memcpy_d2d_async(slot_ptr, packet.buffer.data.ptr, size, staging)
+                                self._p2p.adapter.event_record(route.ready_events[slot], staging)
+                            route.control.store_release(route.ready_out_offsets[slot], generation)
+                            route.send_slot_gen[slot] = generation
+                            route.send_uses += 1
+                            done = xp.cuda.Event(disable_timing=True)
+                            done.record(staging)
+                            copied.append(done)
+                            sent += size
+                            peer_sent += size
+                            local_stage_bytes += size
+                            p2p_round_used = True
+                        continue
                     fd = None
                     if size:
                         key = (peer, schema)
@@ -522,6 +625,7 @@ class ProcessHaloTransport(SameHostTransport):
                         done.record(staging)
                         copied.append(done)
                         sent += size
+                        staged_sent += size
                     if self._header_due(self._announced, peer, schema, fd is not None):
                         self._send_header(peer, generation, digest, size, fd)
                         headers_sent += 1
@@ -539,6 +643,39 @@ class ProcessHaloTransport(SameHostTransport):
                     for peer, packet in buffers.recv.items():
                         size = int(packet.buffer.nbytes)
                         key = (peer, schema)
+                        route = schema_routes.get(peer)
+                        if route is not None and route.mode == "p2p":
+                            if size:
+                                slot = route.recv_uses & 1
+                                receive = copy
+                                if self._recv_streams is not None:
+                                    receive = self._recv_streams[peer]
+                                    previous = getattr(buffers, "process_unpacked", None)
+                                    # First use of newly allocated buffers must wait on `produced` so
+                                    # a recycled compute-stream pool block finishes prior compute work.
+                                    receive.wait_event(produced if previous is None else previous)
+                                submission_wait += route.control.wait_for_generation(
+                                    route.ready_in_offsets[slot], generation,
+                                    timeout=self.timeout,
+                                    is_aborted=lambda: self._error is not None or self._closed,
+                                    peer_check=lambda p=peer, t=tag: self._round_check._compare(p, t),
+                                    label=f"rank {self.rank}<-peer {peer} P2P ready notice",
+                                )
+                                with self._submit_lock:
+                                    self._check_open()
+                                    self._p2p.adapter.stream_wait_event(receive, route.imported_ready[slot])
+                                    slot_ptr = route.recv_imported_base + slot * route.recv_slot_stride
+                                    self._p2p.adapter.memcpy_d2d_async(packet.buffer.data.ptr, slot_ptr, size, receive)
+                                    self._p2p.adapter.event_record(route.consumed_events[slot], receive)
+                                route.control.store_release(route.consumed_in_offsets[slot], generation)
+                                route.recv_uses += 1
+                                if receive is not copy:
+                                    done = xp.cuda.Event(disable_timing=True)
+                                    done.record(receive)
+                                    landed.append(done)
+                                received_bytes += size
+                                p2p_round_used = True
+                            continue
                         if self._header_due(self._heard, peer, schema, bool(size) and key not in self._recv_host):
                             waited = time.perf_counter()
                             their_generation, their_digest, their_size, fd = self._recv_header(peer)
@@ -561,11 +698,11 @@ class ProcessHaloTransport(SameHostTransport):
                             flags = self._flags[peer]
                             receive = copy
                             if self._recv_streams is not None:
-                                # The previous round's unpack of these buffers is the last reader of this packet.
+                                # The previous round's unpack of these buffers is the last reader of this packet;
+                                # on first use, wait on `produced` to order past any recycled compute-stream block.
                                 receive = self._recv_streams[peer]
                                 previous = getattr(buffers, "process_unpacked", None)
-                                if previous is not None:
-                                    receive.wait_event(previous)
+                                receive.wait_event(produced if previous is None else previous)
                             self._driver.wait_geq(receive, flags["ready_in"], generation)
                             xp.cuda.runtime.memcpyAsync(packet.buffer.data.ptr, host.address, size,
                                                         xp.cuda.runtime.memcpyHostToDevice, receive.ptr)
@@ -595,13 +732,23 @@ class ProcessHaloTransport(SameHostTransport):
                     wait_end = xp.cuda.Event()
                     wait_end.record(stream)
                     timing = (str(tag).split(":", 1)[0], receive_start, unpacked, wait_start, wait_end)
-                # Descriptors stay referenced until the unpack has run on the card; the fields only when the fence
-                # does not order their reuse (fields_released_after_fence).
-                self._retained.append((unpacked, owners, () if self.release_fields_after_fence else fields, timing))
+                # Descriptors and packet buffers stay referenced until both unpack and local staging have completed;
+                # the fields only when the fence does not order their reuse (fields_released_after_fence).
+                self._retained.append(
+                    (unpacked, owners, () if self.release_fields_after_fence else fields, timing, tuple(copied))
+                )
                 with self._stats_lock:
                     self.stats["rounds"] += 1
                     self.stats["bytes"] += sent
-                    self.stats["staged_bytes"] += sent
+                    self.stats["peer_bytes"] += peer_sent
+                    self.stats["staged_bytes"] += staged_sent
+                    self.stats["p2p_local_stage_bytes"] += local_stage_bytes
+                    self.stats["p2p_submission_wait_seconds"] += submission_wait
+                    if p2p_round_used:
+                        self.stats["p2p_rounds"] += 1
+                    if self._p2p is not None:
+                        self.stats["p2p_ipc_alloc_bytes"] = self._p2p.ipc_alloc_bytes
+                        self.stats["p2p_fallbacks"] = len(self._p2p.fallback_events)
                     self.stats["header_wait_seconds"] += header_wait
                     self.stats["headers_sent"] += headers_sent
                     self.stats["headers_received"] += headers_received
@@ -617,15 +764,51 @@ class ProcessHaloTransport(SameHostTransport):
 
     # -- lifecycle -------------------------------------------------------------------------------------------------
 
+    def quiesce_p2p_before_kill(self, reason: Any, *, timeout: float = 1.0) -> bool:
+        """Stop new P2P submissions, drain local GPU streams, and close all local P2P imports.
+
+        Returns ``True`` ONLY when no open local IPC imports remain (safe for supervisor
+        to stop surviving child exporters). Returns ``False`` if draining or closing
+        imports failed, signaling that exporters must not be killed while this context stays live.
+        """
+        p2p = getattr(self, "_p2p", None)
+        if p2p is None:
+            return True
+        if self._error is None:
+            self._error = SameHostTransportError(str(reason))
+        p2p.signal_abort()
+        for sock in self._sockets.values():
+            try:
+                sock.shutdown(socket.SHUT_RDWR)
+            except OSError:
+                pass
+        with self._submit_lock:
+            if not p2p.has_any_open_imports():
+                return True
+            try:
+                self.synchronize(timeout=float(timeout))
+            except Exception:
+                return False
+            ok, _err = p2p.close_all_local_imports()
+            return bool(ok)
+
     def abort(self, reason: Any) -> None:
         """Stop this rank's rounds and close its halo links, so neighbours waiting on a header stop too.
 
         The flag words this rank's card waits on are set to their largest value, so no copy queued on this card
         waits for a peer that has stopped: a later drain or context teardown cannot hang on them.
+        For P2P IPC routes, abort signals the distinct CPU abort word and never synthesizes Ready/Consumed.
         """
         if self._error is None:
             self._error = SameHostTransportError(str(reason))
-        for flags in self._flags.values():
+        p2p = getattr(self, "_p2p", None)
+        if p2p is not None:
+            p2p.signal_abort()
+        p2p_active = set(p2p.active_p2p_peers()) if p2p is not None else set()
+        shm_peers = {peer for peer, _ in (*getattr(self, "_send_host", ()), *getattr(self, "_recv_host", ()))}
+        for peer, flags in self._flags.items():
+            if peer in p2p_active and peer not in shm_peers:
+                continue
             share = flags["share"]
             for name in ("ready_in", "consumed_out"):
                 try:
@@ -638,31 +821,107 @@ class ProcessHaloTransport(SameHostTransport):
             except OSError:
                 pass
 
-    def _release_neighbours(self) -> None:
+    def _release_neighbours(self, *, flags_names: Sequence[str] = ("ready_out", "consumed_in")) -> None:
         for flags in self._flags.values():
             share = flags["share"]
-            for name in ("ready_out", "consumed_in"):
+            for name in flags_names:
                 struct.pack_into("=I", share.map, _FLAG_SPACING * flags["slots"][name], _RELEASED)
 
+    def _wait_stream_bounded(self, stream: Any, deadline: float, label: str) -> None:
+        event = self.xp.cuda.Event(disable_timing=True)
+        event.record(stream)
+        while not event.done:
+            rem = deadline - time.monotonic()
+            if rem <= 0.0:
+                raise SameHostTransportError(f"rank {self.rank}: timed out draining {label}")
+            time.sleep(min(0.005, rem))
+
     def synchronize(self, *, timeout: float | None = None) -> None:
+        deadline = None if timeout is None else (time.monotonic() + float(timeout))
         with self.xp.cuda.Device(self.device):
-            self._copy_stream.synchronize()
-            for staging in self._stage_streams.values():
-                staging.synchronize()
-            for receive in (getattr(self, "_recv_streams", None) or {}).values():
-                receive.synchronize()
+            streams: list[tuple[str, Any]] = [("copy", self._copy_stream)]
+            for peer, staging in self._stage_streams.items():
+                streams.append((f"stage-{peer}", staging))
+            for peer, receive in (getattr(self, "_recv_streams", None) or {}).items():
+                streams.append((f"recv-{peer}", receive))
+            if deadline is None:
+                for _label, st in streams:
+                    st.synchronize()
+            else:
+                for label, st in streams:
+                    self._wait_stream_bounded(st, deadline, label)
             if self.measure_gpu and self._error is None:
                 # Drain only: the last rounds' compute-stream wait events, so their timings are kept.
                 for entry in self._retained:
                     if entry[3] is not None:
-                        entry[3][4].synchronize()
+                        if deadline is None:
+                            entry[3][4].synchronize()
+                        else:
+                            while not entry[3][4].done:
+                                rem = deadline - time.monotonic()
+                                if rem <= 0.0:
+                                    raise SameHostTransportError(f"rank {self.rank}: timed out draining timing event")
+                                time.sleep(min(0.005, rem))
                         self._record_timing(entry[3])
         self._retained.clear()
 
     def close(self, *, timeout: float | None = None) -> None:
+        p2p = getattr(self, "_p2p", None)
         if self._closed:
+            if p2p is not None:
+                p2p.collective_close(
+                    self._sockets, self._round_check.round, self._round_check.chain,
+                    drain_fn=lambda rem: self.synchronize(timeout=rem),
+                    timeout=(self.timeout if timeout is None else float(timeout)),
+                    aborted=(self._error is not None),
+                )
             return
+        close_error: BaseException | None = None
         try:
+            if p2p is not None:
+                eff_timeout = self.timeout if timeout is None else float(timeout)
+                # Publish final round in shared memory BEFORE collective_close so any neighbour
+                # that queued an extra round fails fast on RoundCheck instead of waiting out timeout.
+                if self._error is None:
+                    self._round_check.finish()
+                    # If any schema used SHM fallback, drain SHM staging streams before releasing
+                    # ready_out, and drain SHM receive streams before releasing consumed_in (never
+                    # releasing consumed_in while an H2D read is still pending!).
+                    if self._send_host or self._recv_host:
+                        try:
+                            shm_deadline = time.monotonic() + min(eff_timeout, 5.0)
+                            with self.xp.cuda.Device(self.device):
+                                if self._send_host:
+                                    for peer in sorted({p for p, _ in self._send_host}):
+                                        if peer in self._stage_streams:
+                                            self._wait_stream_bounded(self._stage_streams[peer], shm_deadline, f"shm-stage-{peer}")
+                                    self._release_neighbours(flags_names=("ready_out",))
+                                if self._recv_host:
+                                    self._wait_stream_bounded(self._copy_stream, shm_deadline, "shm-copy")
+                                    for peer in sorted({p for p, _ in self._recv_host}):
+                                        if self._recv_streams is not None and peer in self._recv_streams:
+                                            self._wait_stream_bounded(self._recv_streams[peer], shm_deadline, f"shm-recv-{peer}")
+                                    self._release_neighbours(flags_names=("consumed_in",))
+                        except BaseException as shm_err:
+                            close_error = shm_err
+                            if self._error is None:
+                                self._error = SameHostTransportError(str(shm_err))
+                try:
+                    p2p.collective_close(
+                        self._sockets,
+                        self._round_check.round,
+                        self._round_check.chain,
+                        drain_fn=lambda rem: self.synchronize(timeout=rem),
+                        timeout=eff_timeout,
+                        aborted=(self._error is not None),
+                    )
+                except BaseException as err:
+                    if close_error is None:
+                        close_error = err
+                    else:
+                        BaseException.add_note(close_error, f"collective_close also failed: {err}")
+                    if self._error is None:
+                        self._error = SameHostTransportError(str(err))
             if self._error is None:
                 self.synchronize(timeout=timeout)
                 # This rank's rounds are all on the shared buffers and its flags are final.  Publish the final
@@ -683,14 +942,53 @@ class ProcessHaloTransport(SameHostTransport):
                     sock.close()
                 except OSError:
                     pass
+        if close_error is not None:
+            raise close_error
 
     def transport_report(self) -> list[dict[str, Any]]:
-        return [{"source_device": self.device, "destination_rank": peer, "actual": "shared host memory between processes",
-                 "host_legs": 2} for peer in sorted(self._sockets)]
+        p2p = getattr(self, "_p2p", None)
+        if p2p is None:
+            return [{"source_device": self.device, "destination_rank": peer,
+                     "actual": "shared host memory between processes", "host_legs": 2}
+                    for peer in sorted(self._sockets)]
+        rows = []
+        for peer in sorted(self._sockets):
+            st = p2p.peers.get(peer)
+            capable = bool(st is not None and st.p2p_capable)
+            peer_routes = [r for (rp, _s), r in p2p.routes.items() if rp == peer]
+            n_p2p = sum(1 for r in peer_routes if r.mode == "p2p")
+            n_shm = sum(1 for r in peer_routes if r.mode == "shm")
+            if capable and n_p2p > 0 and n_shm == 0:
+                actual = "gpu-direct P2P IPC (PIX)"
+                host_legs = 0
+            elif capable and n_p2p == 0 and n_shm == 0:
+                actual = "p2p-capable (no schemas committed)"
+                host_legs = 0
+            elif n_p2p > 0 and n_shm > 0:
+                actual = "mixed P2P IPC + shared host fallback"
+                host_legs = 2
+            else:
+                actual = "shared host memory between processes"
+                host_legs = 2
+            rows.append({
+                "source_rank": self.rank,
+                "destination_rank": peer,
+                "source_device": self.device,
+                "source_uuid": p2p.own_uuid,
+                "destination_uuid": st.peer_uuid if st is not None else p2p.peer_uuids.get(peer, ""),
+                "peer_capable": capable,
+                "schema_modes": {"p2p": n_p2p, "shm": n_shm},
+                "actual": actual,
+                "host_legs": host_legs,
+                "reason": st.reason if st is not None else p2p.peer_reasons.get(peer, "not-negotiated"),
+            })
+        return rows
 
     def receipt(self) -> dict[str, Any]:
         with self._stats_lock:
-            return {
+            p2p = getattr(self, "_p2p", None)
+            has_p2p = p2p is not None and bool(p2p.active_p2p_peers())
+            out = {
                 "transport_version": "partition-process-transport-v841/1",
                 "rank": self.rank, "ranks": self.n_ranks, "device": self.device,
                 "neighbours": sorted(self._sockets),
@@ -704,14 +1002,24 @@ class ProcessHaloTransport(SameHostTransport):
                                   "unpack on the copy stream; wait = compute stream stalled on the unpack after the "
                                   "interior work (exposed halo stall); seconds summed per step label",
                 "aborted": self._error is not None,
-                "completion": "GPU-side flags in shared host memory (cuStreamWriteValue32/cuStreamWaitValue32); "
-                              "no host thread waits for a card",
+                "completion": ("mixed GPU-Direct P2P IPC events (PIX) + shared-host flags (non-PIX)" if has_p2p else
+                               "GPU-side flags in shared host memory (cuStreamWriteValue32/cuStreamWaitValue32); "
+                               "no host thread waits for a card"),
                 "headers": "socket header per link only in a field schema's first round (round, digest, size, fd)",
                 "round_check": "every round: running chain digest of tag and field schema in each pair's flag page; "
                                "the end that reaches a round second compares; final rounds compared at close",
                 "seconds_law": "host enqueue time including first-round header waits; GPU completion is ordered on the "
                                "card",
             }
+            if p2p is not None:
+                out["p2p_ipc"] = {
+                    "enabled": True,
+                    "protocol_version": p2p.wire.version,
+                    "active_peers": p2p.active_p2p_peers(),
+                    "ipc_alloc_bytes": p2p.ipc_alloc_bytes,
+                    "fallbacks": list(p2p.fallback_events),
+                }
+            return out
 
 
 def _timing_summary(rows: Mapping[str, Mapping[str, float]]) -> dict[str, Any]:

@@ -116,7 +116,11 @@ def mint(key, generated, value, status):
             return held
     except (OSError, ValueError, KeyError, TypeError):
         pass
+    from .turbo_controls import strict_proof_environment
+
     cull = generated['cull']
+    # The mint is a strict-numerics proof; fast mode refuses strict, so a user's GPUWM_FWD_SPEED stays out of it.
+    environment = strict_proof_environment()
     runs = []
     for number in (1, 2):
         receipt = root / f'{identifier}-run{number}.json'
@@ -129,7 +133,7 @@ def mint(key, generated, value, status):
         status.note(' '.join(command))
         log = root / f'{identifier}-run{number}.log'
         with log.open('w') as handle:
-            result = subprocess.run(command, stdout=handle, stderr=subprocess.STDOUT)
+            result = subprocess.run(command, stdout=handle, stderr=subprocess.STDOUT, env=environment)
         if result.returncode != 0:
             raise MpasPortError(f'regional class mint run {number} exited {result.returncode}; log {log}')
         runs.append(json.loads(receipt.read_text()))

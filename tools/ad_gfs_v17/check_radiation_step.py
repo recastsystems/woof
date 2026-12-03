@@ -105,6 +105,10 @@ SAMPLING = {"hold": None}
 
 #: air temperature perturbed inside each word's interval of the saturation vapour pressure table
 ROOM = {"on": True}
+#: evaluate sw_2stream direct-beam terms near |1 - k mu0| < 1/64 via the algebraically identical
+#: factored form in gfs_rad_sw_beam.cuh during FD probing (removes ~eps/|1 - k mu0| cancellation
+#: noise that otherwise leaves air_temperature -> shortwave heating below binary64 resolution)
+BEAM = {"factored": True}
 
 #: condensate rows of tracer_concentration as GfsV17Host._radiation hands them to the cloud optics
 CONDENSATES = (("cloud water", 1), ("rain", 2), ("cloud ice", 3), ("snow", 4))
@@ -116,7 +120,7 @@ def binding(state, ctx):
     from woof.ad.gfs_v17.radiation import step as RS
     f = state.fields
     RS.run_forward(f, ctx=f["__radiation_context__"], radii={n: f[n] for _, n in RS.RADII},
-                   sampling=SAMPLING["hold"])
+                   sampling=SAMPLING["hold"], factored_sw_beam=BEAM["factored"])
 
 
 def hold_sampling(pool):
@@ -489,12 +493,15 @@ def main(argv=None):
                     help="skip the tracers one at a time (in-cloud words, and the words that hold none)")
     ap.add_argument("--no-free-sampling", action="store_true",
                     help="skip the second run of the slot gates on the forward that samples McICA again")
+    ap.add_argument("--raw-sw-beam", action="store_true",
+                    help="use unfactored 1/(1-(k mu0)^2) direct-beam terms in FD probe (reproduces cancellation floor)")
     ap.add_argument("--free-sampling-only", action="store_true",
                     help="every forward samples McICA again (the receipt before the sampling was held)")
     a = ap.parse_args(argv)
     sizes = tuple(float(x) for x in a.sizes.split(","))
     pool = prepare(a.pool)
     ROOM["on"] = not a.temperature_direction_of_its_size
+    BEAM["factored"] = not a.raw_sw_beam
     if a.snow_on_ice is not None:
         n = "surface_snow_thickness_water_equivalent_over_ice"
         icy = pool["sea_ice_area_fraction_of_sea_area_fraction"] >= 0.15
@@ -516,6 +523,26 @@ def main(argv=None):
         hold = hold_sampling(pool)
         rep["sampling"] = ("McICA masks of the unperturbed step held in every perturbed forward "
                            f"({len(hold.masks)} mask launches)")
+    if BEAM["factored"]:
+        # Measure exact base value difference between raw binary64 forward and factored-beam FD forward
+        _f_raw, _f_fac = deep_copy(pool), deep_copy(pool)
+        RS.run_forward(_f_raw, ctx=_f_raw["__radiation_context__"], radii={n: _f_raw[n] for _, n in RS.RADII},
+                       sampling=SAMPLING["hold"], factored_sw_beam=False)
+        RS.run_forward(_f_fac, ctx=_f_fac["__radiation_context__"], radii={n: _f_fac[n] for _, n in RS.RADII},
+                       sampling=SAMPLING["hold"], factored_sw_beam=True)
+        _k_htr = "tendency_of_air_temperature_due_to_shortwave_heating_on_radiation_timestep"
+        _k_dsw = "surface_downwelling_shortwave_flux_on_radiation_timestep"
+        rep["sw_beam_fd"] = {
+            "factored": True,
+            "mode": "factored direct-beam (gfs_rad_sw_beam.cuh for |1 - k mu0| < 1/64)",
+            "base_max_abs_diff_htrsw": float(cp.max(cp.abs(_f_fac[_k_htr] - _f_raw[_k_htr]))),
+            "base_max_abs_diff_sfcdsw": float(cp.max(cp.abs(_f_fac[_k_dsw] - _f_raw[_k_dsw]))),
+        }
+    else:
+        rep["sw_beam_fd"] = {
+            "factored": False,
+            "mode": "raw unfactored 1/(1-(k mu0)^2)",
+        }
     ctx =G.StepContext(dt=float(pool["timestep_for_physics"]), kdt=1, extra={})
     pre = deep_copy(pool)
     # Snow on sea ice enters the albedo and emissivity through "snow > 0" branches; a column with none sits on that

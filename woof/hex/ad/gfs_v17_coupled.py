@@ -321,10 +321,16 @@ class StepPhysicsOperator:
     step_scal: list[dict] = field(default_factory=list)
     step_gfs_after: list[Any] = field(default_factory=list)
     step_mp_post: list[Any] = field(default_factory=list)   # the after-microphysics records, one a step
+    step_stab_weights: list[Any] = field(default_factory=list)  # trajectory-frozen Phase-1 damping weights
     persistent_fields: dict[str, Any] = field(default_factory=dict)
+    stabilize_policy: Any = None
+    last_slot_counts: dict[str, dict[str, int]] = field(default_factory=dict)
 
     def __post_init__(self) -> None:
+        from woof.ad.gfs_v17.stabilize import AdStabilizationPolicy
         from woof.ad.gfs_v17.step import GfsV17TwinMissing
+        if self.stabilize_policy is None:
+            self.stabilize_policy = AdStabilizationPolicy.from_env()
         if self.slots is not None and not self.allow_partial_slots_for_gate:
             raise GfsV17TwinMissing(
                 "Coupled StepPhysicsOperator refuses a partial slots subset on the coupled derivative door "
@@ -352,8 +358,13 @@ class StepPhysicsOperator:
         from woof.core import gfs_group as G
         return G.StepContext(dt=float(dt), kdt=int(k) + 1, iteration=0, extra={"dtf": float(dt)})
 
-    def forward_step(self, k: int, atm: dict, scal: dict, dt: float) -> dict[str, Any]:
-        """Run forward ``gfs_state_in -> [GFS_radiation on cadence] -> GfsV17StepTwin.record -> gfs_state_out``."""
+    def forward_step(self, k: int, atm: dict, scal: dict, dt: float, *, record_trajectory: bool = True) -> dict[str, Any]:
+        """Run forward ``gfs_state_in -> [GFS_radiation on cadence] -> GfsV17StepTwin.record -> gfs_state_out``.
+
+        With ``record_trajectory=False`` (used by checkpointed initial forwards in :class:`WindowPhysics`),
+        runs the exact same bound forward physics and radiation without recording per-slot derivative
+        snapshots or cloning trajectory state that would be discarded immediately.
+        """
         cp = _cp()
         from woof.core import gfs_state as GS
         from woof.core import gfs_v17_bind as B
@@ -371,7 +382,89 @@ class StepPhysicsOperator:
                 if ek not in st.fields:
                     st.fields[ek] = ev
 
-        bindings = B.bindings_for(st)
+        import os as _os
+        _fast_an = _os.environ.get('WOOF_GFS_V17_ANALYTICAL_AD', '').strip().lower() in ('1', 'true', 'yes', 'on')
+        pol = self.stabilize_policy
+        if pol is None:
+            from woof.ad.gfs_v17.stabilize import AdStabilizationPolicy
+            pol = self.stabilize_policy = AdStabilizationPolicy.from_env()
+        if _fast_an:
+            _t_ref = st.fields['physics_timestep_initial_air_temperature']
+            _bnum = _os.environ.get('WOOF_GFS_V17_BINDINGS_NUMERICS', 'fast')
+            _dev_id = int(cp.cuda.Device().id)
+            _bkey = (_dev_id, int(_t_ref.shape[1]), int(_t_ref.shape[0]), self.radiation_data, _bnum, pol.cache_key())
+            _bcache = getattr(self, '_bindings_cache', None)
+            if _bcache is None:
+                _bcache = self._bindings_cache = {}
+            bindings = _bcache.get(_bkey)
+            if bindings is None:
+                if len(_bcache) >= 4:
+                    _bcache.clear()
+                bindings = B.bindings_for(st, numerics=_bnum, radiation_data=self.radiation_data)
+                _bcache[_bkey] = bindings
+            if getattr(self, '_shared_twins', None) is None:
+                self._shared_twins = {}
+            # P0-04 fix: Keep cached forward binder's drag and photochemistry subobjects 100% consistent
+            # with current vertical coordinate, whole-mesh area, overrides, init date, forcing flags, and chunk lat!
+            _pfn = bindings.get("GFS_photochemistry") or next(iter(bindings.values()), None)
+            _binder = getattr(_pfn, "__self__", None)
+            if _binder is not None:
+                # 1. Drag subobject validity check
+                if getattr(_binder, "drag", None) is not None:
+                    from woof.core import gfs_v17_whole_mesh as _wm
+                    _ak_d = st.fields.get("sigma_pressure_hybrid_coordinate_a_coefficient")
+                    _bk_d = st.fields.get("sigma_pressure_hybrid_coordinate_b_coefficient")
+                    if _ak_d is not None and _bk_d is not None:
+                        _n_ab = int(_ak_d.size)
+                        _ab_h = cp.asnumpy(cp.concatenate([_ak_d.reshape(-1), _bk_d.reshape(-1)]))
+                        _wa = _wm.cell_area(None)
+                        if _wa is not None:
+                            _amean = float(np.asarray(_wa, dtype=np.float64).mean())
+                        elif "cell_area" in st.fields:
+                            _amean = float(np.asarray(cp.asnumpy(st.fields["cell_area"]), dtype=np.float64).mean())
+                        else:
+                            _amean = None
+                        _ov = tuple(sorted((getattr(_binder, "drag_overrides", None) or {}).items()))
+                        _dsig = (_ab_h[:_n_ab].tobytes(), _ab_h[_n_ab:].tobytes(), _amean, _ov)
+                        if getattr(_binder, "_t9_drag_sig", None) != _dsig:
+                            _binder.drag = None
+                            _binder._t9_drag_sig = _dsig
+                elif "sigma_pressure_hybrid_coordinate_a_coefficient" in st.fields and "sigma_pressure_hybrid_coordinate_b_coefficient" in st.fields:
+                    from woof.core import gfs_v17_whole_mesh as _wm
+                    _ak_d = st.fields["sigma_pressure_hybrid_coordinate_a_coefficient"]
+                    _bk_d = st.fields["sigma_pressure_hybrid_coordinate_b_coefficient"]
+                    _n_ab = int(_ak_d.size)
+                    _ab_h = cp.asnumpy(cp.concatenate([_ak_d.reshape(-1), _bk_d.reshape(-1)]))
+                    _wa = _wm.cell_area(None)
+                    if _wa is not None:
+                        _amean = float(np.asarray(_wa, dtype=np.float64).mean())
+                    elif "cell_area" in st.fields:
+                        _amean = float(np.asarray(cp.asnumpy(st.fields["cell_area"]), dtype=np.float64).mean())
+                    else:
+                        _amean = None
+                    _ov = tuple(sorted((getattr(_binder, "drag_overrides", None) or {}).items()))
+                    _binder._t9_drag_sig = (_ab_h[:_n_ab].tobytes(), _ab_h[_n_ab:].tobytes(), _amean, _ov)
+
+                # 2. Photochemistry subobject validity + chunk lat refresh
+                _iso_raw = st.fields.get("date_and_time_at_model_initialization_in_iso_order")
+                if _iso_raw is not None:
+                    _iso_arr = cp.asnumpy(_iso_raw) if isinstance(_iso_raw, cp.ndarray) else np.asarray(_iso_raw)
+                    _psig = (
+                        tuple(int(x) for x in _iso_arr[:6]),
+                        bool(B.scalar(st.fields, "flag_for_nrl_2015_ozone_scheme", False)),
+                        bool(B.scalar(st.fields, "flag_for_stratospheric_water_vapor_physics", False)),
+                    )
+                    if getattr(_binder, "_photo", None) is not None and getattr(_binder, "_t9_photo_sig", None) != _psig:
+                        _binder._photo = None
+                    _binder._t9_photo_sig = _psig
+                _photo = getattr(_binder, "_photo", None)
+                if _photo is not None and "latitude_in_degree" in st.fields:
+                    _lat_cur = cp.ascontiguousarray(cp.asarray(st.fields["latitude_in_degree"], dtype=cp.float64))
+                    _photo.latitude_deg = _lat_cur
+                    _photo._dev["lat"] = _lat_cur
+                    _photo.ncol = int(_lat_cur.size)
+        else:
+            bindings = B.bindings_for(st)
         ctx = self._step_context(k, dt)
 
         # Radiation group on its cadence BEFORE phys_ps (exact forecast order): the host's own radiation step runs on
@@ -389,48 +482,102 @@ class StepPhysicsOperator:
             if self.start_time is None:
                 raise GfsV17TwinMissing("GFS_radiation on the coupled step needs the forecast's start time "
                                         "(StepPhysicsOperator start_time=)")
-            rad_twin = rad_cls()
+            rad_twin = rad_cls() if record_trajectory else None
             rad_snap = rad_cls.record(st.fields, start_time=self.start_time,
                                       valid=self.start_time + timedelta(seconds=float(k) * float(dt)), dt=dt,
                                       radii=self.radii, cells=self.cells, nmesh=self.nmesh,
-                                      radiation_data=self.radiation_data)
+                                      radiation_data=self.radiation_data, keep_record=record_trajectory)
 
         # Full schedule check (including Phase-2 microphysics when include_microphysics=True & slots=None)
+        from woof.ad.gfs_v17 import step as _step_mod
+        _pin_sig = _step_mod._pins_stat_signature() if _fast_an else None
+        _st_cache = getattr(self, '_shared_twins', None) if _fast_an else None
         if self.slots is None:
-            # Verify full microphysics coverage (refuses any unbound/missing slot by name!)
-            if self.include_microphysics:
-                GfsV17StepTwin(bindings, microphysics=True)
-            twin = GfsV17StepTwin(bindings, microphysics=False)
+            # Verify full microphysics coverage bound to the active verified pin signature (P0-07)!
+            _mp_sig = (_pin_sig, pol.cache_key()) if _pin_sig is not None else None
+            if self.include_microphysics and not (_mp_sig is not None and getattr(self, '_mp_cov_sig', None) == _mp_sig):
+                GfsV17StepTwin(bindings, microphysics=True, stabilize_policy=pol)
+                self._mp_cov_sig = _mp_sig
+            twin = GfsV17StepTwin(bindings, microphysics=False, shared_twins=_st_cache, stabilize_policy=pol)
             mp_twin = (
-                GfsV17StepTwin(bindings, microphysics=True, slots=("mp_tempo", "mp_tempo_post"))
-                if self.include_microphysics else None
+                None if (_fast_an or not record_trajectory) else (
+                    GfsV17StepTwin(
+                        bindings,
+                        microphysics=True,
+                        slots=("mp_tempo", "mp_tempo_post"),
+                        shared_twins=_st_cache,
+                        stabilize_policy=pol,
+                    )
+                    if self.include_microphysics else None
+                )
             )
         else:
-            twin = GfsV17StepTwin(bindings, microphysics=False, slots=self.slots)
+            twin = GfsV17StepTwin(bindings, microphysics=False, slots=self.slots, shared_twins=_st_cache, stabilize_policy=pol)
             mp_twin = None
 
-        twin.record(st, ctx)
+        # P1-09: Propagate forward binder's drag_overrides onto ugwpv1_gsldrag twin for exact settings parity!
+        _drag_tw = twin.twins.get("ugwpv1_gsldrag")
+        if _drag_tw is not None:
+            _bfn = bindings.get("ugwpv1_gsldrag") or next(iter(bindings.values()), None)
+            _bobj = getattr(_bfn, "__self__", None)
+            _drag_tw.drag_overrides = dict(getattr(_bobj, "drag_overrides", None) or {})
+        twin.record(st, ctx, record_trajectory=record_trajectory)
         tend = GS.tendencies(st, dt)
 
         # Keep persistent fields for step k+1
         self.persistent_fields = {ek: ev for ek, ev in st.fields.items() if ek not in NOT_CARRIED}
-        self._after_phase_one = st.fields   # the whole pool as phase one left it (after_microphysics reads it)
+        self._last_record_trajectory = bool(record_trajectory)
+        self._after_phase_one = st.fields if (record_trajectory or self.runs_after_microphysics()) else None
+        if not record_trajectory:
+            self.step_twins.append(None)
+            self.step_rad_twins.append(None)
+            self.step_rad_snaps.append(None)
+            self.step_mp_twins.append(None)
+            self.step_atm.append(None)
+            self.step_scal.append(None)
+            self.step_stab_weights.append(None)
+            if self.runs_after_microphysics():
+                from woof.ad.gfs_v17.after_microphysics import ATMOSPHERE_READS
+                self.step_gfs_after.append(GS.GfsState(
+                    fields={kk: st.fields[kk] for kk in ATMOSPHERE_READS if kk in st.fields},
+                    present=st.present, dtype=st.dtype,
+                ))
+            else:
+                self.step_gfs_after.append(None)
+            return tend
+
+        from woof.ad.gfs_v17.stabilize import compute_phase1_weights
+        w_p1 = compute_phase1_weights(tend, pol)
+        self.step_stab_weights.append(w_p1)
+
         self.step_twins.append(twin)
         self.step_rad_twins.append(rad_twin)
         self.step_rad_snaps.append(rad_snap)
         self.step_mp_twins.append(mp_twin)
         self.step_atm.append({ak: av.copy() for ak, av in atm.items()})
         self.step_scal.append({sk: sv.copy() for sk, sv in scal.items()})
-        self.step_gfs_after.append(GS.GfsState(
-            fields={kk: (vv.copy() if hasattr(vv, "copy") else vv) for kk, vv in st.fields.items()},
-            present=st.present, dtype=st.dtype,
-        ))
+        if _fast_an:
+            _out_keys = ('air_temperature', 'physics_timestep_initial_air_temperature', '_mpas_exner',
+                         'physics_timestep_initial_tracer_concentration', 'tracer_concentration',
+                         'geopotential', 'air_pressure', 'air_pressure_difference_between_midlayers',
+                         'air_pressure_at_interface', 'surface_air_pressure')
+            self.step_gfs_after.append(GS.GfsState(
+                fields={kk: cp.asarray(st.fields[kk], dtype=cp.float64).copy() for kk in _out_keys if kk in st.fields},
+                present=st.present, dtype=cp.float64,
+            ))
+        else:
+            self.step_gfs_after.append(GS.GfsState(
+                fields={kk: (vv.copy() if hasattr(vv, "copy") else vv) for kk, vv in st.fields.items()},
+                present=st.present, dtype=st.dtype,
+            ))
         return tend
 
     def tl_step(self, k: int, datm: dict, dscal: dict, d_pool, dt: float) -> tuple[dict[str, Any], Any]:
         """Forward tangent ``dT_k = P_k(datm, dscal)`` carrying persistent ``d_pool`` across steps."""
         from woof.ad.gfs_v17.generated import handover_gen as HO
         twin = self.step_twins[k]
+        if twin is None:
+            raise RuntimeError(f"StepPhysicsOperator.tl_step({k}) requires forward_step(..., record_trajectory=True)")
         if d_pool is None:
             d_pool = twin.pool()
         else:
@@ -440,19 +587,38 @@ class StepPhysicsOperator:
         if rad_twin is not None and self.step_rad_snaps[k] is not None:
             rad_twin.tl(self.step_rad_snaps[k], d_pool)
         twin.tl(d_pool)
+        self.last_slot_counts = twin.dispatch_receipt()
         dtend = HO.state_out_tl(self.step_gfs_after[k], d_pool, dt)
+        w_p1 = self.step_stab_weights[k] if (isinstance(self.step_stab_weights, dict) and k in self.step_stab_weights) or (isinstance(self.step_stab_weights, list) and k < len(self.step_stab_weights)) else None
+        pol = getattr(self, "stabilize_policy", None)
+        if pol is not None and pol.enabled and pol.phase1_tendency_damping and w_p1 is None:
+            raise ValueError(f"StepPhysicsOperator.tl_step missing trajectory-frozen Phase-1 weights at step {k}")
+        if w_p1 is not None:
+            from woof.ad.gfs_v17.stabilize import apply_phase1_damping
+            dtend = apply_phase1_damping(dtend, w_p1)
         return dtend, d_pool
 
     def ad_step(self, k: int, atend: dict, a_pool, dt: float) -> tuple[dict, dict, Any]:
         """Reverse adjoint ``(atm_bar, scal_bar) = P_k^T(atend)`` carrying persistent ``a_pool`` backward."""
         from woof.ad.gfs_v17.generated import handover_gen as HO
         twin = self.step_twins[k]
+        if twin is None:
+            raise RuntimeError(f"StepPhysicsOperator.ad_step({k}) requires forward_step(..., record_trajectory=True)")
         if a_pool is None:
             a_pool = twin.pool()
         else:
             a_pool.shapes.update({sk: sv for sk, sv in twin.shapes.items() if sk != "__own__"})
-        HO.state_out_ad(self.step_gfs_after[k], atend, a_pool, dt)
+        w_p1 = self.step_stab_weights[k] if (isinstance(self.step_stab_weights, dict) and k in self.step_stab_weights) or (isinstance(self.step_stab_weights, list) and k < len(self.step_stab_weights)) else None
+        pol = getattr(self, "stabilize_policy", None)
+        if pol is not None and pol.enabled and pol.phase1_tendency_damping and w_p1 is None:
+            raise ValueError(f"StepPhysicsOperator.ad_step missing trajectory-frozen Phase-1 weights at step {k}")
+        atend_eff = atend
+        if w_p1 is not None:
+            from woof.ad.gfs_v17.stabilize import apply_phase1_damping
+            atend_eff = apply_phase1_damping(atend, w_p1)
+        HO.state_out_ad(self.step_gfs_after[k], atend_eff, a_pool, dt)
         twin.ad(a_pool)
+        self.last_slot_counts = twin.dispatch_receipt()
         rad_twin = self.step_rad_twins[k]
         if rad_twin is not None and self.step_rad_snaps[k] is not None:
             rad_twin.ad(self.step_rad_snaps[k], a_pool)
@@ -493,8 +659,12 @@ class StepPhysicsOperator:
         if not self.runs_after_microphysics():
             return
         f = self._after_phase_one
-        self.step_mp_post.append(self._after_mp().record(f, surface, kdt=int(k) + 1, dt=float(dt), keep=True))
+        if f is None:
+            raise RuntimeError("StepPhysicsOperator.after_microphysics() called without an active phase-one pool")
+        keep = getattr(self, "_last_record_trajectory", True)
+        self.step_mp_post.append(self._after_mp().record(f, surface, kdt=int(k) + 1, dt=float(dt), keep=keep))
         self.persistent_fields = {ek: ev for ek, ev in f.items() if ek not in NOT_CARRIED}
+        self._after_phase_one = None
 
     def after_microphysics_tl(self, k: int, dsurface, d_pool, dt: float):
         """Tangent of :meth:`after_microphysics`: TEMPO's surface tangents into the derivative pool."""
@@ -522,8 +692,11 @@ class CoupledGfsV17Adjoint:
         *,
         dt: float,
         prec: str = "f32",
+        grad_precision: str | None = None,
+        stabilize_policy=None,
     ):
         refuse_precision(prec)
+        from woof.ad.gfs_v17.stabilize import AdStabilizationPolicy
         self.dycore = dycore
         self.obs_cache = dycore.cache
         if not isinstance(self.obs_cache, _engine().ObservingKernelCache):
@@ -534,6 +707,18 @@ class CoupledGfsV17Adjoint:
         self.physics_op = physics_op
         self.dt = float(dt)
         self.prec = prec
+        if stabilize_policy is None:
+            stabilize_policy = getattr(physics_op, "stabilize_policy", None)
+        if stabilize_policy is None:
+            stabilize_policy = AdStabilizationPolicy.from_env()
+        self.stabilize_policy = stabilize_policy
+        self.physics_op.stabilize_policy = stabilize_policy
+        if grad_precision is None and stabilize_policy.enabled and stabilize_policy.grad_precision is not None:
+            grad_precision = stabilize_policy.grad_precision
+        self.grad_precision = grad_precision
+        self.tl_telemetry: list[dict[str, Any]] = []
+        self.ad_telemetry: list[dict[str, Any]] = []
+        self._mesh_cache = None
         self.nsteps = 0
         self.state_snaps: list[dict[str, np.ndarray]] = []
         self.ext_tables: list[dict[str, np.ndarray]] = []
@@ -557,8 +742,12 @@ class CoupledGfsV17Adjoint:
         if getattr(physics_op, "include_microphysics", False):
             from woof.ad.tempo_gfs.phase2 import TempoPhase2
             nz = int(dycore.atmosphere.state.rho.shape[0])
-            self.phase2 = TempoPhase2(nz, self.dt, inner_seconds=float(getattr(physics_op, "tempo_inner_seconds",
-                                                                                0.0) or 0.0))
+            self.phase2 = TempoPhase2(
+                nz,
+                self.dt,
+                inner_seconds=float(getattr(physics_op, "tempo_inner_seconds", 0.0) or 0.0),
+                stabilize_policy=self.stabilize_policy,
+            )
 
     def reset_carry(self) -> None:
         """Forget the lagged microphysics heating carried into the next step (a window starts without one, as the
@@ -737,7 +926,11 @@ class CoupledGfsV17Adjoint:
         seed = self.pool_seed
         if seed is None:
             return None
-        return seed.copy() if hasattr(seed, "zeros_like") else dict(seed)
+        if hasattr(seed, "zeros_like"):
+            return seed.copy()
+        if isinstance(seed, Mapping):
+            return {k: (v.copy() if hasattr(v, "zeros_like") else v) for k, v in seed.items()}
+        return seed
 
     def _phase2_tl(self, k: int, dx: Mapping[str, Any]):
         """Tangent of phase two at step ``k``: the post-dynamics tangent ``dx`` -> (the tangent after phase two, the
@@ -778,6 +971,9 @@ class CoupledGfsV17Adjoint:
         dqv = cp.where(mask, out["species"]["qv"], 0.0)
         d_thm_after = out["theta"] * coeff + th * rvord * dqv
         d_rate = (d_thm_after - d_tmb) / float(self.dt)
+        pol = getattr(self, "stabilize_policy", None)
+        if pol is not None and pol.enabled and pol.lagged_rate_scale != 1.0:
+            d_rate = cp.zeros_like(d_rate) if pol.lagged_rate_scale == 0.0 else (d_rate * float(pol.lagged_rate_scale))
         dx_new = dict(dx_after)
         dx_new["rho_theta"] = dx_after["rho"] * th * coeff + rho * d_thm_after
         sc = dx_after["scalars"].copy()
@@ -815,6 +1011,9 @@ class CoupledGfsV17Adjoint:
             rho = self.dycore.atmosphere.state.rho.astype(cp.float64)
             a_rt = cp.asarray(xbar["rho_theta"], dtype=cp.float64)
             a_rate = cp.zeros_like(th_new) if a_rate is None else cp.asarray(a_rate, dtype=cp.float64)
+            pol = getattr(self, "stabilize_policy", None)
+            if pol is not None and pol.enabled and pol.lagged_rate_scale != 1.0:
+                a_rate = cp.zeros_like(a_rate) if pol.lagged_rate_scale == 0.0 else (a_rate * float(pol.lagged_rate_scale))
             # rate = (theta_m_after - theta_m_before) / dt ; rho_theta = rho * theta_m_after,
             # theta_m_after = theta (1 + rvord max(0, qv))
             a_thm_after = a_rt * rho + a_rate / float(self.dt)
@@ -906,6 +1105,8 @@ class CoupledGfsV17Adjoint:
         self.physics_op.step_gfs_after.clear()
         if hasattr(self.physics_op, "step_mp_post"):
             self.physics_op.step_mp_post.clear()
+        if hasattr(self.physics_op, "step_stab_weights"):
+            self.physics_op.step_stab_weights.clear()
         self.mid_snaps = []
         self.lagged_in = []
         self.lagged_out = []
@@ -938,13 +1139,18 @@ class CoupledGfsV17Adjoint:
         self.forward_seconds = time.perf_counter() - t0
         return _engine().snapshot_dycore_state(self.dycore)
 
-    def _new_tl_engine(self) -> NativeCompiledAdjointEngine:
+    def _new_tl_engine(self) -> Any:
         # pointer_tables: the species tendencies reach the coupling kernel through a pointer table
         return _engine().NativeCompiledAdjointEngine(use_fast_gather=False, precision=self.prec, pointer_tables=True)
 
-    def _new_ad_engine(self) -> NativeCompiledAdjointEngine:
+    def _new_ad_engine(self) -> Any:
         m = self.dycore.atmosphere.mesh
+        if self._mesh_cache is None:
+            from .compiled.kernels import mpas_v841_fast_gather as _fg
+            self._mesh_cache = _fg.MeshTransposeCache()
         return _engine().NativeCompiledAdjointEngine(
+            mesh_cache=self._mesh_cache,
+            grad_precision=self.grad_precision,
             use_fast_gather=True,
             max_vram_bytes=24 * 1024**3,
             cells_on_edge=m.cells_on_edge,
@@ -957,7 +1163,7 @@ class CoupledGfsV17Adjoint:
             pointer_tables=True,
         )
 
-    def _mark_static(self, eng: NativeCompiledAdjointEngine) -> None:
+    def _mark_static(self, eng: Any) -> None:
         eng.mark_dycore_static(self.dycore)
         for arr in (
             getattr(self.phys_geom, "cells_on_edge", None),
@@ -975,6 +1181,7 @@ class CoupledGfsV17Adjoint:
         dx = {k: cp.asarray(dx0[k], dtype=tl_dtype).copy() for k in PROG_KEYS}
         d_pool = None
         d_rate = None
+        self.tl_telemetry = []
 
         for k in range(self.nsteps):
             _engine().restore_dycore_state(self.dycore, self.state_snaps[k], rebuild_saved=True)
@@ -1053,6 +1260,16 @@ class CoupledGfsV17Adjoint:
                 if hasattr(self.physics_op, "after_microphysics_tl"):
                     d_pool = self.physics_op.after_microphysics_tl(k, self._d_surface, d_pool, self.dt)
                 self._d_surface = None
+            if getattr(self, "stabilize_policy", None) is not None and self.stabilize_policy.telemetry:
+                from woof.ad.gfs_v17.stabilize import format_telemetry_line, state_telemetry_record
+                rec_t = state_telemetry_record(
+                    k, "tl_step_end", dx, scalar_names=self.scalar_names,
+                    slot_counts=getattr(self.physics_op, "last_slot_counts", None),
+                    lagged_rate=d_rate,
+                    pool=d_pool if isinstance(d_pool, Mapping) else None,
+                )
+                self.tl_telemetry.append(rec_t)
+                print(format_telemetry_line(rec_t), flush=True)
         self.tl_pool = d_pool
         return dx
 
@@ -1062,6 +1279,7 @@ class CoupledGfsV17Adjoint:
         xbar = {k: cp.asarray(xbar_N[k], dtype=cp.float64).copy() for k in PROG_KEYS}
         a_pool = self._pool_seed()
         a_rate = None
+        self.ad_telemetry = []
 
         for k in reversed(range(self.nsteps)):
             # (0) The step after the microphysics, then phase two (TEMPO), reversed: the pool's adjoint of what step
@@ -1156,6 +1374,16 @@ class CoupledGfsV17Adjoint:
                 }
 
             xbar = {key: xbar_dyn[key] + xbar_phys[key] for key in PROG_KEYS}
+            if getattr(self, "stabilize_policy", None) is not None and self.stabilize_policy.telemetry:
+                from woof.ad.gfs_v17.stabilize import format_telemetry_line, state_telemetry_record
+                rec_a = state_telemetry_record(
+                    k, "ad_step_end", xbar, scalar_names=self.scalar_names,
+                    slot_counts=getattr(self.physics_op, "last_slot_counts", None),
+                    lagged_rate=a_rate,
+                    pool=a_pool if isinstance(a_pool, Mapping) else None,
+                )
+                self.ad_telemetry.append(rec_a)
+                print(format_telemetry_line(rec_a), flush=True)
         return xbar
 
 

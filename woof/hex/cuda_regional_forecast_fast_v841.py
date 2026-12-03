@@ -1,8 +1,8 @@
-"""Opt-in fast regional v8.4.1 runtime hooks (activated ONLY when ``WOOF_FWD_SPEED=1``).
+"""Opt-in fast regional v8.4.1 runtime hooks (activated ONLY when ``GPUWM_FWD_SPEED=1``).
 
 Kept outside ``REGIONAL_KERNEL_SOURCES`` and ``woof/hex/mpasphys/`` so the frozen
 regional kernel-set digest (``d132d620``), ``SELF_MANAGED_GARBAGE_MODULES``, and
-the graph-identity gate remain 100% byte-unchanged when ``WOOF_FWD_SPEED`` is off.
+the graph-identity gate remain 100% byte-unchanged when ``GPUWM_FWD_SPEED`` is off.
 """
 from __future__ import annotations
 
@@ -13,28 +13,191 @@ from typing import Any
 import numpy as np
 
 from .cuda_regional_forecast_v841 import N_RELAX_ZONE, transport_rk_timestep_f32
-from .turbo_controls import fwd_speed_enabled
+from .turbo_controls import fast_dycore_enabled, fwd_speed_enabled
+
+MODULE_KEY = "hexcore.cuda_regional_forecast_fast_v841"
+
+_RING_COPY_SOURCE = r"""
+extern "C" __global__ void regional_ring_gather_f32(
+    const int ntracers, const int nlev, const int ncells, const int nsup,
+    const long long * __restrict__ support_idx,
+    const float * __restrict__ src,
+    float * __restrict__ dst)
+{
+    const long long total = (long long)ntracers * (long long)nlev * (long long)nsup;
+    const long long idx = (long long)blockIdx.x * blockDim.x + threadIdx.x;
+    if (idx >= total) return;
+    const int j = (int)(idx % nsup);
+    const long long rem = idx / nsup;
+    const int k = (int)(rem % nlev);
+    const int s = (int)(rem / nlev);
+    const long long g = support_idx[j];
+    dst[idx] = src[((long long)s * nlev + k) * ncells + g];
+}
+
+extern "C" __global__ void regional_ring_scatter_f32(
+    const int ntracers, const int nlev, const int ncells, const int nsup, const int nnudged,
+    const long long * __restrict__ nudged_global,
+    const long long * __restrict__ nudged_local,
+    const float * __restrict__ src,
+    float * __restrict__ dst)
+{
+    const long long total = (long long)ntracers * (long long)nlev * (long long)nnudged;
+    const long long idx = (long long)blockIdx.x * blockDim.x + threadIdx.x;
+    if (idx >= total) return;
+    const int j = (int)(idx % nnudged);
+    const long long rem = idx / nnudged;
+    const int k = (int)(rem % nlev);
+    const int s = (int)(rem / nlev);
+    const long long g = nudged_global[j];
+    const long long l = nudged_local[j];
+    dst[((long long)s * nlev + k) * ncells + g] = src[((long long)s * nlev + k) * nsup + l];
+}
+"""
 
 _FAST_SKIP_SCRUB_MODULES: frozenset[str] = frozenset(
     {
         "hexcore.cuda_solve_region_fast_v841",
+        "hexcore.cuda_regional_forecast_fast_v841",
         "hexcore.cuda_acoustic_fast_v841.v4",
+        "hexcore.cuda_acoustic_fast_v841.v5",
+        "hexcore.cuda_acoustic_fast_v841.v6",
+        "hexcore.cuda_acoustic_fast_v841.fused_col.v1",
+        "hexcore.cuda_acoustic_fast_v841.l59_split.v2",
+        "hexcore.cuda_acoustic_fast_v841.coeffs.v1",
         "hexcore.cuda_dycore_fast_v841.v4",
+        "hexcore.cuda_dycore_fast_v841.v5",
+        "hexcore.cuda_dycore_fast_v841.v6",
+        "hexcore.cuda_dycore_fast_v841.wind_fp32.v1",
         "hexcore.cuda_transport_fast_v841.v2",
+        "hexcore.cuda_transport_fast_v841.target.v1",
+    }
+)
+
+_AUDITED_HYB8_PREFIXES: tuple[str, ...] = (
+    "hexcore.cuda_transport_fast_v841.hyb4.nt",
+    "hexcore.cuda_transport_fast_v841.hyb8.rk12.nt",
+    "hexcore.cuda_transport_fast_v841.hyb8.fct.nt",
+    "hexcore.cuda_transport_fast_v841.hyb8.fct_split.nt",
+)
+
+
+def _is_audited_hyb8_module(module_key: str) -> bool:
+    for prefix in _AUDITED_HYB8_PREFIXES:
+        if module_key.startswith(prefix):
+            tail = module_key[len(prefix):]
+            return tail.isdigit() and 1 <= int(tail) <= 16
+    return False
+
+
+_SCRUB_REQUIRED_FAST_KERNELS: frozenset[str] = frozenset(
+    {
+        # rho_edge_fast_v841 averages two unit-density garbage cells -> 1.0 instead of edge pool 0.0.
+        "rho_edge_fast_v841",
     }
 )
 
 
-def _should_skip_fast_scrub(module_key: Any) -> bool:
-    if not fwd_speed_enabled():
+def _should_skip_fast_scrub(module_key: Any, kernel_name: str | None = None) -> bool:
+    if not (fwd_speed_enabled() and fast_dycore_enabled()):
         return False
-    if module_key in _FAST_SKIP_SCRUB_MODULES:
-        return True
-    return str(module_key).startswith("woof.hex.cuda_transport_fast_v841.")
+    if kernel_name is not None and kernel_name in _SCRUB_REQUIRED_FAST_KERNELS:
+        return False
+    s = str(module_key)
+    return s in _FAST_SKIP_SCRUB_MODULES or _is_audited_hyb8_module(s)
+
+
+def _get_ring_kernels(reg: Any) -> tuple[Any, Any] | None:
+    cache = getattr(getattr(reg, "kernels", None), "_cache", None)
+    if cache is None or not hasattr(cache, "raw_kernel"):
+        return None
+    pair = getattr(cache, "_fast_ring_copy_kernels", None)
+    if pair is None:
+        kg = cache.raw_kernel("regional_ring_gather_f32", _RING_COPY_SOURCE, module_key=MODULE_KEY)
+        ks = cache.raw_kernel("regional_ring_scatter_f32", _RING_COPY_SOURCE, module_key=MODULE_KEY)
+        pair = (kg, ks)
+        cache._fast_ring_copy_kernels = pair
+    return pair
+
+
+def _stream_token(cp: Any) -> int:
+    cuda = getattr(cp, "cuda", None)
+    get_stream = getattr(cuda, "get_current_stream", None)
+    if callable(get_stream):
+        try:
+            return int(get_stream().ptr)
+        except Exception:
+            return 0
+    return 0
+
+
+def _is_c_contiguous_array(arr: Any, *, dtype: Any, ndim: int) -> bool:
+    if getattr(arr, "ndim", None) != ndim:
+        return False
+    if getattr(arr, "dtype", None) != np.dtype(dtype):
+        return False
+    flags = getattr(arr, "flags", None)
+    return bool(flags is not None and getattr(flags, "c_contiguous", False))
+
+
+def _can_use_ring_raw_kernels(scalars: Any, plan: dict[str, Any], nnudged: int) -> bool:
+    if not _is_c_contiguous_array(scalars, dtype=np.float32, ndim=3):
+        return False
+    if not _is_c_contiguous_array(plan.get("support"), dtype=np.int64, ndim=1):
+        return False
+    if nnudged > 0:
+        if not _is_c_contiguous_array(plan.get("nudged_global"), dtype=np.int64, ndim=1):
+            return False
+        if not _is_c_contiguous_array(plan.get("nudged_local64"), dtype=np.int64, ndim=1):
+            return False
+    return True
+
+
+def _reuse_buffer(owner: Any, attr: str, cp: Any, template: Any) -> Any:
+    """Reuse a stream-scoped persistent uninitialized buffer matching ``template.shape`` and ``template.dtype``."""
+    skey = _stream_token(cp)
+    store = getattr(owner, attr, None)
+    if not isinstance(store, dict):
+        store = {}
+        setattr(owner, attr, store)
+    buf = store.get(skey)
+    if (
+        buf is None
+        or getattr(buf, "shape", None) != template.shape
+        or getattr(buf, "dtype", None) != template.dtype
+    ):
+        if buf is not None:
+            retained = getattr(owner, "_fast_retained_scratch", None)
+            if retained is None:
+                retained = []
+                owner._fast_retained_scratch = retained
+            retained.append(buf)
+        buf = cp.empty_like(template)
+        store[skey] = buf
+    return buf
+
+
+def _reuse_shaped_buffer(owner: Any, attr: str, cp: Any, shape: tuple[int, ...], dtype: Any) -> Any:
+    skey = _stream_token(cp)
+    store = getattr(owner, attr, None)
+    if not isinstance(store, dict):
+        store = {}
+        setattr(owner, attr, store)
+    buf = store.get(skey)
+    if buf is None or getattr(buf, "shape", None) != shape or getattr(buf, "dtype", None) != dtype:
+        if buf is not None:
+            retained = getattr(owner, "_fast_retained_scratch", None)
+            if retained is None:
+                retained = []
+                owner._fast_retained_scratch = retained
+            retained.append(buf)
+        buf = cp.empty(shape, dtype=dtype)
+        store[skey] = buf
+    return buf
 
 
 def _bdy_adjust_scalars_fast(self: Any, scalars: Any, rk_step: int) -> None:
-    """Fast scalar boundary stage using uninitialized ``empty_like`` updates when ``WOOF_FWD_SPEED=1``."""
+    """Fast scalar boundary stage reusing a stream-scoped uninitialized ``updates`` buffer when ``GPUWM_FWD_SPEED=1``."""
     dt_rk = transport_rk_timestep_f32(
         outer_dt=self.outer_dt,
         rk_step=int(rk_step),
@@ -53,7 +216,10 @@ def _bdy_adjust_scalars_fast(self: Any, scalars: Any, rk_step: int) -> None:
     ncells = int(scalars.shape[-1])
     nedges = int(mesh.n_edges)
     ten_dt = np.float32(np.float32(10.0) * np.float32(self.outer_dt))
-    updates = self.cp.empty_like(scalars) if fwd_speed_enabled() else self.cp.zeros_like(scalars)
+    if fwd_speed_enabled():
+        updates = _reuse_buffer(self, "_fast_scalar_updates", self.cp, scalars)
+    else:
+        updates = self.cp.zeros_like(scalars)
     self.kernels.launch(
         "regional_bdy_adjust_scalars_compute_v841",
         max(ntracers * self.nlev * (masks.n_relax_cells + masks.n_spec_cells), 1),
@@ -81,20 +247,43 @@ def _bdy_adjust_scalars_fast(self: Any, scalars: Any, rk_step: int) -> None:
 
 
 def _bdy_adjust_scalars_ring_fast(self: Any, scalars: Any, driving: Any, dt_rk: Any) -> None:
-    """Fast compact-ring scalar boundary stage using ``empty_like`` updates when ``WOOF_FWD_SPEED=1``."""
+    """Fast compact-ring scalar boundary stage with layout-validated direct CUDA gather/scatter when ``GPUWM_FWD_SPEED=1``."""
     cp = self.cp
     masks = self.masks
     mesh = self.atmosphere.mesh
     ntracers = self._driven_tracer_count(scalars)
-    plan = self._ring_plan(int(scalars.shape[-1]))
+    ncells = int(scalars.shape[-1])
+    plan = self._ring_plan(ncells)
     nsup = plan["nsupport"]
     if int(driving.shape[-1]) != nsup or int(driving.shape[0]) < ntracers:
         raise RuntimeError(
             f"compact driving scalars {tuple(driving.shape)} do not match {ntracers} tracers on {nsup} cells"
         )
     ten_dt = np.float32(np.float32(10.0) * np.float32(self.outer_dt))
-    local = cp.ascontiguousarray(scalars[:ntracers, :, plan["support"]])
-    updates = cp.empty_like(local) if fwd_speed_enabled() else cp.zeros_like(local)
+    fast_on = fwd_speed_enabled()
+    ring_kernels = _get_ring_kernels(self) if fast_on else None
+    use_raw = (
+        ring_kernels is not None
+        and _can_use_ring_raw_kernels(scalars, plan, int(masks.n_nudged_cells))
+    )
+    if use_raw:
+        k_gather, k_scatter = ring_kernels
+        target_shape = (ntracers, int(self.nlev), int(nsup))
+        local = _reuse_shaped_buffer(self, "_fast_ring_local", cp, target_shape, scalars.dtype)
+        updates = _reuse_buffer(self, "_fast_ring_updates", cp, local)
+        total_g = ntracers * int(self.nlev) * int(nsup)
+        if total_g > 0:
+            k_gather(((total_g + 255) // 256,), (256,), (
+                np.int32(ntracers), np.int32(self.nlev), np.int32(ncells), np.int32(nsup),
+                plan["support"], scalars, local,
+            ))
+    else:
+        local = cp.ascontiguousarray(scalars[:ntracers, :, plan["support"]])
+        if fast_on:
+            updates = _reuse_buffer(self, "_fast_ring_updates", cp, local)
+        else:
+            updates = cp.zeros_like(local)
+        k_scatter = None
     self.kernels.launch(
         "regional_bdy_adjust_scalars_compute_v841",
         max(ntracers * self.nlev * (masks.n_relax_cells + masks.n_spec_cells), 1),
@@ -110,9 +299,18 @@ def _bdy_adjust_scalars_ring_fast(self: Any, scalars: Any, driving: Any, dt_rk: 
             self.context.inv_dc_edge, local, driving, updates,
         ),
     )
-    del local
+    if not use_raw:
+        del local
     if masks.n_nudged_cells:
-        scalars[:ntracers, :, plan["nudged_global"]] = updates[:, :, plan["nudged_local64"]]
+        if k_scatter is not None:
+            total_s = ntracers * int(self.nlev) * int(masks.n_nudged_cells)
+            k_scatter(((total_s + 255) // 256,), (256,), (
+                np.int32(ntracers), np.int32(self.nlev), np.int32(ncells),
+                np.int32(nsup), np.int32(masks.n_nudged_cells),
+                plan["nudged_global"], plan["nudged_local64"], updates, scalars,
+            ))
+        else:
+            scalars[:ntracers, :, plan["nudged_global"]] = updates[:, :, plan["nudged_local64"]]
 
 
 def install_fast_regional_methods(dycore: Any) -> None:
@@ -127,10 +325,14 @@ def install_fast_regional_methods(dycore: Any) -> None:
         orig_scrub = discipline.scrub
 
         def _fast_scrub(name: str, args: tuple[Any, ...], *, module_key: str | None = None) -> None:
-            if _should_skip_fast_scrub(module_key):
+            if _should_skip_fast_scrub(module_key, name):
                 return
             orig_scrub(name, args, module_key=module_key)
 
+        _fast_scrub._skips_fast_modules = True  # type: ignore[attr-defined]
+        _fast_scrub._will_skip_acoustic_fast = (  # type: ignore[attr-defined]
+            lambda: _should_skip_fast_scrub("hexcore.cuda_acoustic_fast_v841.v6")
+        )
         discipline.scrub = _fast_scrub
         cache = getattr(dycore, "cache", None)
         if cache is not None and getattr(cache, "post_launch", None) == orig_scrub:
@@ -139,18 +341,26 @@ def install_fast_regional_methods(dycore: Any) -> None:
         reg_cache = getattr(reg_kernels, "_cache", None)
         if reg_cache is not None and getattr(reg_cache, "post_launch", None) == orig_scrub:
             reg_cache.post_launch = _fast_scrub
-    regional.bdy_adjust_scalars = types.MethodType(_bdy_adjust_scalars_fast, regional)
     regional._bdy_adjust_scalars_ring = types.MethodType(_bdy_adjust_scalars_ring_fast, regional)
+    # Preserve multi-card samehost post-transport "D" halo exchange wrapper (conus3km 8-card P0)!
+    # When _samehost_exchange_first is already installed on regional.bdy_adjust_scalars, do NOT
+    # clobber it (ring-mode adjust still dispatches into the upgraded _bdy_adjust_scalars_ring).
+    if not getattr(getattr(regional, "bdy_adjust_scalars", None), "_samehost_exchange_first", False):
+        regional.bdy_adjust_scalars = types.MethodType(_bdy_adjust_scalars_fast, regional)
     regional._fast_regional_v841_attached = True
 
 
 def install_fast_native_dycore(dycore: Any) -> None:
-    """Attach opt-in fast driver, regional hooks, and subcycle graphs on native MPAS runs when ``WOOF_FWD_SPEED=1``."""
+    """Attach opt-in fast driver, regional hooks, and subcycle graphs on native MPAS runs when ``GPUWM_FWD_SPEED=1``."""
     if not fwd_speed_enabled():
         return
     from .cuda_driver_fast_v841 import install_fast_driver_methods
+    from .cuda_horizontal_fast_v841 import install_fast_horizontal_methods
 
     install_fast_driver_methods(dycore)
+    horizontal = getattr(dycore, "horizontal", None)
+    if horizontal is not None and os.environ.get("WOOF_HEX_FAST_REGIONAL_HORIZ", "1") != "0":
+        install_fast_horizontal_methods(horizontal)
     install_fast_regional_methods(dycore)
     if (
         getattr(dycore, "halo_exchanger_v841", None) is None

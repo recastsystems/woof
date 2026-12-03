@@ -115,7 +115,11 @@ def test_one_writer_process_writes_every_frame_in_place(tmp_path, maps):
         assert hashes[str(step)] == {name: _array_sha(arrays[name]) for name in arrays}
         assert records[str(step)]["handoff"]["mode"] == "frame-map"
         timings = records[str(step)]["pipeline"]
-        assert timings["durable_after_last_byte_seconds"] <= timings["write_seconds"] + 5
+        # The mark is written before the digest (the digest is not in this span). The span's disk syncs are
+        # the disk's time, not the pipeline's: on a loaded, nearly full disk one fsync alone took 5.9 s
+        # (2 Dec 2026), so the bound adds the measured sync times and keeps 5 s for everything else.
+        disk = sum(timings.get(key, 0.0) for key in ("fsync_seconds", "rename_seconds", "marker_seconds"))
+        assert timings["durable_after_last_byte_seconds"] <= timings["write_seconds"] + disk + 5
         assert "sha256_seconds" in timings
     lines = [json.loads(line) for line in (tmp_path / "history-ready.jsonl").read_text().splitlines()]
     assert sorted(line["step"] for line in lines) == [0, 40, 80]

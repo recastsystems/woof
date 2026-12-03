@@ -148,7 +148,7 @@ class GfsV17DragTwin:
         nwav, nazd = len(self.drag.tables.zci), len(self.drag.tables.zcosang)
         # PSL uses 14 * lp RevVars; NGW uses (33*lp + 4*nazd*lp + nwav) RevVars + trailing double checkpoint buffer.
         ad_elems = 33 * lp + 4 * nazd * lp + nwav
-        ck_doubles = lp * nazd * nwav + 9 * lp * nazd + nazd * nwav + 44 * lp + 64
+        ck_doubles = lp * nazd * nwav + 11 * lp * nazd + nazd * nwav + 44 * lp + 64
         per_bytes = max(14 * lp * L_.REV_BYTES, ad_elems * L_.REV_BYTES + ck_doubles * 8)
         need = per_bytes * nthr
         if self._ws_ad is None or self._ws_ad.size < need:

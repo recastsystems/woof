@@ -32,6 +32,17 @@ OPTIONS = (
 DUAL_BYTES, REV_BYTES = 16, 24
 #: sizeof(RevNode<double>) + its adjoint slot
 NODE_BYTES = 32
+OPTIONS_F32 = (
+    "-std=c++17",
+    "-DAD_REAL=float",
+    "-DAD_PURE_FP32=1",
+    "-DAD_TAPE_SOA",
+    "-DAD_NOINLINE_PUSH",
+    f"-I{HEADERS}",
+    f"-I{PKG}",
+    "--fmad=true",
+    "-DGPUWM_AD_NO_CONTRACTION=1",
+)
 
 
 def meta(stem: str) -> dict:
@@ -39,29 +50,33 @@ def meta(stem: str) -> dict:
 
 
 @lru_cache(maxsize=None)
-def module(stem: str, mode: str, device: int):
+def module(stem: str, mode: str, device: int, precision: str = "float64"):
     import cupy as cp
+    opts = OPTIONS_F32 if precision == "float32" else OPTIONS
     code = (GEN / f"{stem}_{mode}.cu").read_text(encoding="utf-8")
     with cp.cuda.Device(device):
-        mod = cp.RawModule(code=code, options=OPTIONS)
+        mod = cp.RawModule(code=code, options=opts)
         mod.compile()
     try:
         from woof.certify.kernel_manifest import record_module
-        record_module(f"woof.ad.gfsv17_drag_photochem:{stem}_{mode}", source=code, options=OPTIONS, module=mod)
+        record_module(f"woof.ad.gfsv17_drag_photochem:{stem}_{mode}:{precision}", source=code, options=opts, module=mod)
     except Exception:  # noqa: BLE001 - the manifest is a record, never a gate on the launch
         pass
     return mod
 
 
-def function(stem: str, kernel: str, mode: str):
+def function(stem: str, kernel: str, mode: str, precision: str = "float64"):
     import cupy as cp
-    return module(stem, mode, cp.cuda.Device().id).get_function(f"{kernel}_{mode}")
+    return module(stem, mode, cp.cuda.Device().id, precision=precision).get_function(f"{kernel}_{mode}")
 
 
 class Tape:
     """Per-thread Wengert tape for one adjoint launch, grown on overflow (the launch is then repeated)."""
 
-    def __init__(self):
+    def __init__(self, precision: str = "float64"):
+        self.precision = str(precision)
+        self.node_bytes = 16 if self.precision == "float32" else 24
+        self.total_node_bytes = 20 if self.precision == "float32" else 32
         self.nodes = self.adj = None
         self.capacity = 0
         self.threads = 0
@@ -75,8 +90,8 @@ class Tape:
         need = int(threads) * int(max_nodes)
         if self.nodes is None or need > self.capacity:
             self.nodes = self.adj = None
-            self.nodes = cp.empty(need * 24, dtype=cp.uint8)
-            self.adj = cp.empty(need, dtype=cp.float64)
+            self.nodes = cp.empty(need * self.node_bytes, dtype=cp.uint8)
+            self.adj = cp.empty(need, dtype=(cp.float32 if self.precision == "float32" else cp.float64))
             self.capacity = need
         if self.thread_n is None or threads > self.threads:
             self.thread_n = cp.zeros(int(threads), dtype=cp.uint32)
@@ -99,10 +114,11 @@ class Tape:
                                            np.int32(0), self.thread_n, self.peak))
             if int(self.overflow.item()) == 0:
                 self.max_nodes[key] = n
-                return {"max_nodes": n, "peak_nodes": int(self.peak.item()), "tape_bytes": threads * n * NODE_BYTES}
+                return {"max_nodes": n, "peak_nodes": int(self.peak.item()), "tape_bytes": threads * n * self.total_node_bytes}
             if n >= limit:
                 raise RuntimeError(f"{key}: adjoint tape overflow at {n} nodes per column")
             n = min(limit, ((max(n + 1024, (n * 3) // 2) + 255) // 256) * 256)
 
 
-TAPE = Tape()
+TAPE = Tape("float64")
+TAPE_F32 = Tape("float32")

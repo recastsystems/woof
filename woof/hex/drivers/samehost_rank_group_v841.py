@@ -137,9 +137,15 @@ def op_construct(ctx, *, local, attach, arwen_checkout, stop_on_refusal, compile
           ctx.physics_scope.rank(rank, device)):
         if device >= cp.cuda.runtime.getDeviceCount():
             raise ValueError(f"device {device} is not visible")
-        # Keep compiler images across forecasts. CuPy's source/options/compiler
-        # key includes every mesh dimension embedded into CUDA source.
-        rank_cache = Path(compile_cache_root) / f"rank{rank}"
+        # Share one verified CuPy image store across same-host ranks and prewarm so
+        # identical non-shape-specialized modules compile once instead of N times.
+        # CuPy keys entries by full source/options/compiler/arch (including baked shape
+        # constants) and publishes via atomic temp-file replace.
+        if (os.environ.get("WOOF_HEX_PER_RANK_CUPY_CACHE", "").strip().lower() in ("1", "true", "yes", "on")
+                and os.environ.get("WOOF_HEX_RANK_PROCESS")):
+            rank_cache = Path(compile_cache_root) / f"rank{rank}"
+        else:
+            rank_cache = Path(compile_cache_root)
         rank_cache.mkdir(parents=True, exist_ok=True)
         capability = require_cuda(device_id=device, min_compute=(12, 0), cache_dir=rank_cache)
         cache = KernelCache(capability=capability, cache_dir=rank_cache)
@@ -160,6 +166,8 @@ def op_construct(ctx, *, local, attach, arwen_checkout, stop_on_refusal, compile
                 _gfs_start = Path(str(_gfs_init) + ".gfs_v17.nc")
                 if _gfs_start.exists():
                     from woof.core import gfs_v17_host as _gfs_v17_host
+                    from woof.hex import turbo_controls as _tc_lift
+                    _tc_lift.lift_engine_fwd_speed_shape_list()
                     _gfs_mesh = _gfs_ref["prepared"].mesh
                     _gfs_total = int(_gfs_mesh.dimensions["nCells"])
                     _gfs_order = _gfs_mesh.arrays.get("cell_order_original")
@@ -257,6 +265,9 @@ def op_setup_exchange(ctx, *, physics_rounds, regional):
     exchanger.interior_edge_mask = ctx.stack["interior_edge_mask"]
     if regional:
         _exchange_before_scalar_boundary_adjust(driver.regional_v841, exchanger)
+    negotiate = getattr(ctx.transport, "negotiate_p2p", None)
+    if negotiate is not None:
+        negotiate()
     ctx.exchanger = exchanger
     return None
 
@@ -497,6 +508,14 @@ def rank_host_parallelism(executor):
     return "serialised (GIL)" if gil is None or gil() else "rank threads (free-threaded Python)"
 
 
+def boundary_serial_enabled() -> bool:
+    """Whether ``collect_owned`` runs rank by rank (``WOOF_HEX_BOUNDARY_SERIAL=1``) instead of all ranks at once."""
+    value = os.environ.get("WOOF_HEX_BOUNDARY_SERIAL", "0").strip()
+    if value not in ("0", "1"):
+        raise ValueError("WOOF_HEX_BOUNDARY_SERIAL must be 0 or 1; prevents an ambiguous boundary collection mode")
+    return value == "1"
+
+
 # --------------------------------------------------------------------------------------------------------------
 # The thread executor
 # --------------------------------------------------------------------------------------------------------------
@@ -556,10 +575,15 @@ class ThreadRankGroup:
                                    streams=self.streams)
         return self
 
-    def call(self, name, *, per_rank=None, **kwargs):
+    def call(self, name, *, per_rank=None, serial=None, **kwargs):
         operation = OPS[name]
-        values = self.ranks.call(lambda rank: operation(self.contexts[rank], **kwargs,
-                                                        **({} if per_rank is None else per_rank[rank])))
+        if serial is None:
+            serial = boundary_serial_enabled() if name == "collect_owned" else False
+        elif serial and name != "collect_owned":
+            raise ValueError(f"serial execution is only supported for collect_owned, not {name!r}")
+        runner = self.ranks._call_serial if serial else self.ranks.call
+        values = runner(lambda rank: operation(self.contexts[rank], **kwargs,
+                                               **({} if per_rank is None else per_rank[rank])))
         if name == "capture" and kwargs.get("deferred"):
             # The streamed-frame face (.result() and .field(name)) on every executor.
             from woof.hex.frame_transport import LocalFrame
@@ -807,6 +831,8 @@ class ProcessRankGroup:
         self.group = RankProcesses(self.devices, neighbours, module=MODULE, timeout=self.timeout,
                                    job=str(job), owner_paths=owner_paths,
                                    ranks=sorted(self.local - {0}))
+        import threading
+        self._failure_lock = threading.Lock()
         self.failed = False
         self.failure = None
         self.time_seconds = None
@@ -834,6 +860,8 @@ class ProcessRankGroup:
                                 threads=max(1, min(os.cpu_count() or 1, 32))) if sources else None)
         if shared is not None:
             self.group.shared_fd = shared.fd
+        if hasattr(self.group, "on_pre_kill"):
+            self.group.on_pre_kill(self._pre_kill_quiesce)
         self.group.on_failure(self._child_failed)
         # A group made without __init__ (tests) is a one-host group.
         session, local_ranks = getattr(self, "session", None), getattr(self, "local", None)
@@ -891,11 +919,22 @@ class ProcessRankGroup:
                     self.receivers[rank] = DataReceiver(link.sock, rank=rank, shared=False,
                                                         on_failure=self._data_failed, budget_group=budget)
 
+    def _latch_failure(self, reason):
+        """Record the first originating failure atomically BEFORE publishing ``self.failed = True``."""
+        lock = getattr(self, "_failure_lock", None)
+        if lock is not None:
+            with lock:
+                if self.failure is None:
+                    self.failure = str(reason)
+                self.failed = True
+        else:
+            if self.failure is None:
+                self.failure = str(reason)
+            self.failed = True
+
     def _data_failed(self, reason):
         """A rank's frame data link broke: that frame has failed by name; the next command fails the run."""
-        self.failed = True
-        if self.failure is None:
-            self.failure = reason
+        self._latch_failure(reason)
 
     def _streams(self, name, common):
         if not getattr(self, "receivers", None) or len(self.receivers) != self.size - 1:
@@ -924,10 +963,18 @@ class ProcessRankGroup:
         header["form"] = "local"
         return _LocalBoundary(header, hosts, transfer)
 
+    def _pre_kill_quiesce(self, reason) -> bool:
+        transport = self.ctx.transport
+        quiesce = getattr(transport, "quiesce_p2p_before_kill", None)
+        if quiesce is None:
+            return True
+        try:
+            return bool(quiesce(reason))
+        except Exception:
+            return False
+
     def _child_failed(self, reason):
-        self.failed = True
-        if self.failure is None:
-            self.failure = reason
+        self._latch_failure(reason)
         if getattr(self, "session", None) is not None:
             self.session.kill()   # every other host's process, and with it its ranks (parent-death signal)
         transport = self.ctx.transport
@@ -941,10 +988,18 @@ class ProcessRankGroup:
 
     def abort(self, reason):
         """Rank 0's own abort point (the coordinator thread): a child's failure need not end this process."""
+        self._aborted = True
+        # Latch the initiating cause BEFORE tearing down children so induced child EOF cannot mask it.
+        self._latch_failure(reason)
+        if not self._pre_kill_quiesce(reason):
+            # Rank 0 still holds un-drained P2P IPC imports: do NOT kill surviving child exporters
+            # while this CUDA context remains alive! Raise so caller unwinds/terminates rank 0 first.
+            from woof.hex.partition_samehost_transport_v841 import SameHostTransportError
+            raise SameHostTransportError(
+                f"rank 0 P2P IPC imports failed to drain/close during abort ({reason}); "
+                "refusing to kill surviving exporters while imports remain live"
+            )
         self.group.abort(reason)
-        self.failed = True
-        if self.failure is None:
-            self.failure = str(reason)
         if self.ctx.transport is not None:
             try:
                 self.ctx.transport.abort(reason)
@@ -953,8 +1008,8 @@ class ProcessRankGroup:
 
     # -- one command ---------------------------------------------------------------------------------------------
 
-    def _send(self, name, common, per_rank):
-        for rank in range(1, self.size):
+    def _send(self, name, common, per_rank, ranks=None):
+        for rank in (range(1, self.size) if ranks is None else ranks):
             kwargs = dict(common)
             if per_rank is not None:
                 kwargs.update(per_rank[rank])
@@ -1016,12 +1071,59 @@ class ProcessRankGroup:
                 after()
         return result
 
-    def call(self, name, *, per_rank=None, after=None, **common):
+    def _call_serial(self, name, common, per_rank, after, stream, began):
+        """Run ``collect_owned`` one rank at a time (rank 0, then ranks 1..size-1 sequentially)."""
+        from woof.hex.frame_transport import FrameAck, LocalFrame
+        kwargs0 = dict(common)
+        if per_rank is not None:
+            kwargs0.update(per_rank[0])
+        try:
+            if stream and name == "collect_owned":
+                result0 = self._local_collect()
+            else:
+                result0 = self._local(name, kwargs0, after)
+        except BaseException as error:
+            self.abort(f"rank 0: {type(error).__name__}: {error}")
+            raise
+        send_common = dict(common, _frame_stream=True) if stream else common
+        values = {}
+        for rank in range(1, self.size):
+            try:
+                self._send(name, send_common, per_rank, ranks=(rank,))
+            except BaseException as error:
+                self.abort(f"rank {rank}: {type(error).__name__}: {error}")
+                raise
+            rank_values, errors = self._receive([rank])
+            if errors:
+                self.abort(errors[0])
+                raise RankProcessFailed(f"{name} failed on a rank process: " + "\n".join(errors))
+            value = rank_values[rank]
+            if stream and isinstance(value, FrameAck):
+                try:
+                    value = self.receivers[rank].frame(value)
+                except BaseException as error:
+                    self.abort(f"rank frame: {type(error).__name__}: {error}")
+                    raise
+            values[rank] = value
+        if stream:
+            acknowledged = time.perf_counter() - began
+            if name == "capture" and hasattr(result0, "result"):
+                result0 = LocalFrame(result0, 0)
+            self._frame_row(name, values, acknowledged)
+        return [result0] + [values[rank] for rank in range(1, self.size)]
+
+    def call(self, name, *, per_rank=None, after=None, serial=None, **common):
         from woof.hex.partition_executor_v841 import ExecutorError
         if self.failed:
             raise ExecutorError(f"a failed rank group cannot resume ({self.failure})")
+        if serial is None:
+            serial = boundary_serial_enabled() if name == "collect_owned" else False
+        elif serial and name != "collect_owned":
+            raise ValueError(f"serial execution is only supported for collect_owned, not {name!r}")
         stream = self._streams(name, common)
         began = time.perf_counter()
+        if serial:
+            return self._call_serial(name, common, per_rank, after, stream, began)
         self._send(name, dict(common, _frame_stream=True) if stream else common, per_rank)
         local_error = None
         result0 = None
@@ -1046,7 +1148,6 @@ class ProcessRankGroup:
             raise RankProcessFailed(f"{name} failed on a rank process: " + "\n".join(errors))
         if stream:
             from woof.hex.frame_transport import FrameAck, LocalFrame
-            acknowledged = time.perf_counter() - began
             try:
                 for rank in range(1, self.size):
                     if isinstance(values[rank], FrameAck):
@@ -1054,6 +1155,7 @@ class ProcessRankGroup:
             except BaseException as error:
                 self.abort(f"rank frame: {type(error).__name__}: {error}")
                 raise
+            acknowledged = time.perf_counter() - began
             if name == "capture" and hasattr(result0, "result"):
                 result0 = LocalFrame(result0, 0)
             self._frame_row(name, values, acknowledged)
@@ -1150,54 +1252,141 @@ class ProcessRankGroup:
             out.append(values.get(rank, {"rank_process": "stopped before its final receipts", "errors": errors}))
         return out
 
-    def close(self):
+    def close(self, *, _suppress_failure: bool = False):
         if not self.started:
             return
-        self.group.rank0_responded()
         transport = self.ctx.transport
-        for rank in range(1, self.size):
-            try:
-                self.group.step_links[rank].send(("close",))
-            except Exception:
-                pass
-        # NCCL/RCCL communicator destruction may rendezvous with its peers.
-        # Join it before waiting for the children's close acknowledgements.
-        if transport is not None and getattr(transport, "collective_close", False):
-            transport.close()
+        receivers = list((getattr(self, "receivers", None) or {}).values())
+        first_error = None
+        collective_close_error = None
+        collective_closed = False
         records = {}
-        for rank in range(1, self.size):
+        codes = {}
+        try:
             try:
-                reply = self.group.step_links[rank].recv()
-                if reply and reply[0] == "closed":
-                    records[rank] = reply[1]
+                self.group.rank0_responded()
+            except BaseException as error:
+                first_error = error
+            for receiver in receivers:
+                try:
+                    receiver.begin_close()
+                except Exception:
+                    pass
+            for rank in range(1, self.size):
+                try:
+                    self.group.step_links[rank].send(("close",))
+                except Exception:
+                    pass
+            # NCCL/RCCL and P2P-IPC communicator destruction may rendezvous with peers.
+            # Join it before waiting for the children's close acknowledgements, while
+            # guaranteeing child reaping and supervisor teardown even if close raises.
+            if transport is not None and getattr(transport, "collective_close", False):
+                collective_closed = True
+                try:
+                    transport.close()
+                except BaseException as error:
+                    collective_close_error = error
+                    self._latch_failure(f"rank 0 transport close failed: {type(error).__name__}: {error}")
+                    if first_error is None:
+                        first_error = error
+            for rank in range(1, self.size):
+                try:
+                    reply = self.group.step_links[rank].recv()
+                    if reply and reply[0] == "closed":
+                        records[rank] = reply[1]
+                except Exception:
+                    pass
+            try:
+                codes = self.group.join(60.0 if not self.failed else 30.0)
+                if any(code != 0 for code in codes.values()):
+                    self.group.kill()
+            except BaseException as error:
+                if first_error is None:
+                    first_error = error
+                try:
+                    self.group.kill()
+                except Exception:
+                    pass
+        finally:
+            for receiver in receivers:
+                rrank = getattr(receiver, "rank", "?")
+                try:
+                    try:
+                        drain = getattr(receiver, "drain", None)
+                        if drain is not None and not self.failed and first_error is None:
+                            drain(timeout=5.0)
+                    finally:
+                        receiver.close()
+                except BaseException as error:
+                    self._data_failed(f"data receiver for rank {rrank} close failed ({type(error).__name__}: {error})")
+                    if not isinstance(error, Exception) and first_error is None:
+                        first_error = error
+                else:
+                    if getattr(receiver, "failure", None) is not None:
+                        self._data_failed(receiver.failure)
+                    elif getattr(receiver, "closed_unfinished", 0) > 0:
+                        self._data_failed(f"data receiver for rank {rrank} closed with "
+                                          f"{receiver.closed_unfinished} unfinished frame(s)")
+                    elif getattr(receiver, "_thread", None) is not None and receiver._thread.is_alive():
+                        self._data_failed(f"data receiver thread for rank {rrank} did not stop on close")
+                    elif getattr(receiver, "_return_thread", None) is not None and receiver._return_thread.is_alive():
+                        self._data_failed(f"data receiver return thread for rank {rrank} did not stop on close")
+            try:
+                self.group.close()
             except Exception:
                 pass
-        codes = self.group.join(60.0 if not self.failed else 30.0)
-        if any(code != 0 for code in codes.values()):
-            self.group.kill()
-        for receiver in (getattr(self, "receivers", None) or {}).values():
-            receiver.close()
-        self.group.close()
-        if transport is not None:
-            transport.close()
-        from woof.hex.rank_processes import process_cpu_record
-        self.records = [process_cpu_record(0)] + [records.get(rank, dict(rank=rank, missing=True))
-                                                    for rank in range(1, self.size)]
+            if transport is not None and not collective_closed:
+                try:
+                    transport.close()
+                except BaseException as error:
+                    if first_error is None:
+                        first_error = error
+            self.started = False
+            session = getattr(self, "session", None)
+            if session is not None:
+                for rank in self.remote:
+                    codes[rank] = records.get(rank, {}).get("exit_code")
+                bad_any = {rank: code for rank, code in codes.items() if code != 0}
+                try:
+                    if bad_any or self.failed or first_error is not None:
+                        session.kill()
+                    else:
+                        session.finish()
+                except BaseException as error:
+                    if first_error is None:
+                        first_error = error
+        suppress = _suppress_failure or getattr(self, "_aborted", False)
+        try:
+            from woof.hex.rank_processes import process_cpu_record
+            rec0 = process_cpu_record(0)
+        except BaseException as error:
+            rec0 = {"rank": 0, "cpu_record_error": f"{type(error).__name__}: {error}"}
+            if first_error is None:
+                first_error = error
+        self.records = [rec0] + [records.get(rank, dict(rank=rank, missing=True))
+                                 for rank in range(1, self.size)]
         self.exit_codes = {str(rank): code for rank, code in codes.items()}
-        self.started = False
-        if getattr(self, "session", None) is not None:
-            for rank in self.remote:
-                self.exit_codes[str(rank)] = records.get(rank, {}).get("exit_code")
-            bad_remote = {rank: self.exit_codes[str(rank)] for rank in self.remote if self.exit_codes[str(rank)] != 0}
-            if bad_remote or self.failed:
-                self.session.kill()
-            else:
-                self.session.finish()
-            codes = {**codes, **{rank: self.exit_codes[str(rank)] for rank in self.remote}}
+        self.close_error = first_error
+        for rank, rec in sorted(records.items()):
+            ft_fail = (rec.get("frame_transport") or {}).get("failure") if isinstance(rec, dict) else None
+            if ft_fail:
+                self._latch_failure(f"rank {rank}: {ft_fail}")
+        child_close_errors = [
+            f"rank {r}: {rec['transport_close_error']}"
+            for r, rec in sorted(records.items())
+            if isinstance(rec, dict) and rec.get("transport_close_error")
+        ]
         bad = {rank: code for rank, code in codes.items() if code != 0}
-        if bad and not self.failed:
-            raise RuntimeError(f"rank processes failed: {bad} ({self.group.failure}); their tracebacks are in the "
-                               "forecast log")
+        if not suppress:
+            if first_error is not None:
+                raise first_error
+            if child_close_errors:
+                raise RuntimeError("rank transport close failed: " + "; ".join(child_close_errors))
+            if bad:
+                raise RuntimeError(f"rank processes failed: {bad} ({self.failure or self.group.failure}); their "
+                                   "tracebacks are in the forecast log")
+            if self.failed:
+                raise RuntimeError(f"rank group failed before close completed: {self.failure}")
 
     def __enter__(self):
         return self
@@ -1206,7 +1395,7 @@ class ProcessRankGroup:
         if error is not None:
             self.abort(f"coordinator: {type(error).__name__}: {error}")
         try:
-            self.close()
+            self.close(_suppress_failure=error is not None)
         except BaseException as close_error:
             if error is None:
                 raise
@@ -1277,7 +1466,8 @@ def worker(job, rank, spec_text):
         ctx = _child_context(rank, spec, request)
         ctx.frame_sender = sender
         if sender is not None:
-            from woof.hex.frame_transport import cuda_register
+            from woof.hex.frame_transport import cuda_register, cuda_unregister
+            sender.pool.unregister = cuda_unregister(ctx.cp)
             sender.pool.register = cuda_register(ctx.cp)
         while True:
             try:
@@ -1323,27 +1513,63 @@ def worker(job, rank, spec_text):
               file=sys.stderr, flush=True)
         code = 1
     finally:
+        close_error = None
         if sender is not None:
             # Another host's frames still on the wire are sent before this rank reports closed (rank 0's history
             # writer waits for them); a same-host rank's segments stay readable in rank 0 after it exits.
-            sender.close(3600.0 if code == 0 else 5.0)
-        record = process_cpu_record(rank)
-        record.update(exit_code=code)
-        if sender is not None:
-            record["frame_transport"] = sender.receipt()
+            try:
+                sender.close(3600.0 if code == 0 else 5.0)
+            except BaseException as error:
+                close_error = f"{type(error).__name__}: {error}"
+                if code == 0:
+                    code = 1
+            else:
+                if code == 0 and (sender.failure is not None or sender.pool.unregister_failures > 0):
+                    code = 1
+        transport_close_error = None
         if ctx is not None:
             if ctx.gc is not None:
-                ctx.gc.exit()
+                try:
+                    ctx.gc.exit()
+                except Exception:
+                    pass
             if ctx.transport is not None:
                 try:
                     ctx.transport.close()
-                except Exception:
-                    pass
+                except BaseException as error:
+                    transport_close_error = f"{type(error).__name__}: {error}"
+                    if code == 0:
+                        code = 1
+                    print(f"rank {rank}: transport close failed: {type(error).__name__}: {error}",
+                          file=sys.stderr, flush=True)
+        try:
+            record = process_cpu_record(rank)
+        except BaseException as error:
+            record = {"rank": rank, "cpu_record_error": f"{type(error).__name__}: {error}"}
+            if code == 0:
+                code = 1
+        record.update(exit_code=code)
+        if transport_close_error is not None:
+            record["transport_close_error"] = transport_close_error
+        if sender is not None:
+            try:
+                ft_receipt = sender.receipt()
+            except Exception as error:
+                ft_receipt = {"rank": rank, "receipt_error": f"{type(error).__name__}: {error}"}
+                if code == 0:
+                    code = 1
+                    record["exit_code"] = code
+            if close_error is not None:
+                ft_receipt["close_error"] = close_error
+            record["frame_transport"] = ft_receipt
         try:
             link.send(("closed", record))
         except Exception:
             pass
-        link.close()
+        try:
+            link.close()
+        except Exception:
+            pass
         sys.stdout.flush()
         sys.stderr.flush()
     return code
@@ -1383,7 +1609,8 @@ def _child_context(rank, spec, request):
         ctx.transport = ProcessHaloTransport(request["tables"], devices_here, rank, links, xp=cp,
                                              timeout=float(request["timeout"]),
                                              field_halo_indices=request["field_indices"],
-                                             requested=request.get("process_transport"), nccl_uid=request.get("nccl_uid"))
+                                             requested=request.get("process_transport"), nccl_uid=request.get("nccl_uid"),
+                                             p2p_config=request.get("p2p_config"))
     return ctx
 
 
@@ -1398,6 +1625,8 @@ def _child_streamed(ctx, name, kwargs):
     from woof.hex.frame_transport import lease_scope
     cp, sender = ctx.cp, ctx.frame_sender
     lease = sender.pool.lease("capture" if name == "capture" else "boundary")
+    lease.mark_dma_pending()
+    dma_synced = False
     try:
         scope = ctx.physics_scope.rank(ctx.rank, ctx.device)
         with cp.cuda.Device(ctx.device), (ctx.stream if ctx.stream is not None else nullcontext()), scope, \
@@ -1420,8 +1649,12 @@ def _child_streamed(ctx, name, kwargs):
         if name == "capture":
             arrays = result.result() if hasattr(result, "result") else result
             result = None
+            dma_synced = True
+            lease.mark_dma_done()
             return sender.publish("capture", arrays, lease)
         transfer.wait()
+        dma_synced = True
+        lease.mark_dma_done()
         derive = header["derive"]
         if sender.shared:
             header["form"] = "local"
@@ -1433,7 +1666,17 @@ def _child_streamed(ctx, name, kwargs):
             arrays = {path: _derive_block(hosts[path], *derive[path], contiguous=False) for path in hosts}
         return sender.publish("boundary", arrays, lease, header=header)
     except BaseException:
-        lease.release()
+        if not dma_synced:
+            try:
+                with cp.cuda.Device(ctx.device):
+                    (ctx.stream if ctx.stream is not None else cp.cuda.get_current_stream()).synchronize()
+                dma_synced = True
+            except BaseException:
+                pass
+        if dma_synced:
+            lease.release()
+        else:
+            lease.taint()
         raise
 
 

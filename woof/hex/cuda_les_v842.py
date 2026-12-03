@@ -171,7 +171,7 @@ class ResidentLesV842(LesDissipationV842):
             f['h_theta_eddy_visc4'].fill(self.config.config_h_theta_eddy_visc4)
             self.counts['fixed_2d'] += 1
         # Native clamps negative TKE in les_models before transport.
-        state.scalars[...] = f['scalars'][...,:-1]
+        state.scalars[..., :f['ncells']] = f['scalars'][..., :-1]
         coef=self.config.config_mpas_cam_coef
         if coef>0:
             n=getattr(self.config,'config_number_cam_damping_levels',4)  # as cuda_driver's 2-D path
@@ -186,9 +186,15 @@ class ResidentLesV842(LesDissipationV842):
         self.set('tend_u_euler',seed_u)
         for routine in ('u_dissipation_3d','w_dissipation_3d','scalar_dissipation_3d_les'):
             self.dispatch(routine)
-        sources.scalars[...] = self.frame['tend_scalars'][...,:-1]
-        return tuple(self.cp.ascontiguousarray(self.frame[key][...,:-1])
-                     for key in ('tend_u_euler','tend_w_euler','tend_theta_euler'))
+        f = self.frame
+        sources.scalars[..., :f['ncells']] = f['tend_scalars'][..., :-1]
+        # The regional dycore addresses these arrays with its full padded stride.
+        keys = ('tend_u_euler', 'tend_w_euler', 'tend_theta_euler')
+        if seed_u.shape[-1] == f['nedges'] + 1:
+            for key in keys:
+                f[key][..., -1] = 0
+            return tuple(self.cp.ascontiguousarray(f[key]) for key in keys)
+        return tuple(self.cp.ascontiguousarray(f[key][..., :-1]) for key in keys)
 
     def receipt(self, completed_steps):
         return dict(backend='hex-cuda',model=self.config.config_les_model,

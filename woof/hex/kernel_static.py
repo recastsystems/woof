@@ -42,6 +42,29 @@ def _selection(run):
         modules.update(("rrtmgp_validation", "rrtmg_legacy_solar"))
     jobs = [job for job in kernel_prewarm.static_jobs(experiment)
             if job[0].split("[", 1)[0] in modules or job[0].startswith("woof.core.")]
+    suite = str(getattr(run, "suite", "") or getattr(run, "physics_suite", "") or "").strip().lower()
+    if suite == "gfs_v17":
+        seen_labels = {job[0] for job in jobs}
+        def _add(label, factory, args=()):
+            if label not in seen_labels:
+                seen_labels.add(label)
+                jobs.append((label, factory, args))
+        try:
+            from woof import gfs_v17_start as _gfs_start
+            _add("woof.gfs_v17_start:_module[double]", _gfs_start._module, ("double",))
+        except Exception:
+            pass
+        try:
+            from woof.core import ugwpv1_gsldrag as _ugwp
+            if hasattr(_ugwp, "_module"):
+                _num_mode = str(getattr(run, "numerics", "") or os.environ.get("WOOF_HEX_NUMERICS", "")).strip().lower()
+                _drag_prec = "single" if _num_mode == "fast" else "double"
+                def _warm_ugwp_drag(_prec=_drag_prec):
+                    import cupy as _cp
+                    return _ugwp._module(int(_cp.cuda.runtime.getDevice()), _prec)
+                _add(f"woof.core.ugwpv1_gsldrag:_module[{_drag_prec}]", _warm_ugwp_drag, ())
+        except Exception:
+            pass
     return jobs
 
 
@@ -84,6 +107,7 @@ def _thread_compile(arguments, arch, original, device):
 
 def _run(run, device, record):
     pool = None
+    owns_pool = False
     try:
         from woof import kernel_plan as engine
         from . import kernel_warm
@@ -129,21 +153,23 @@ def _run(run, device, record):
                 if not identity_resolved:
                     identity = kernel_plan._process_compiler_identity(arch)
                     identity_resolved = True
+                if pool is None:
+                    if identity is not None:
+                        # Acquire/create shared process compiler pool OUTSIDE kernel_plan._lock
+                        # so pool lifecycle never nests under the _flight lock.
+                        pool = kernel_plan.shared_compiler_pool(kernel_plan._workers())
+                        owns_pool = False
+                        record["compiler_executor"] = "process"
+                    else:
+                        pool = concurrent.futures.ThreadPoolExecutor(
+                            kernel_plan._workers(), thread_name_prefix="kernel-plan-static-compile")
+                        owns_pool = True
+                        record["compiler_executor"] = "thread"
                 with kernel_plan._lock:
                     if key in kernel_plan._flight:
                         record["known"] += 1
                         record["jobs"].append(dict(label=label, result="known", sha256=key))
                         continue
-                    if pool is None:
-                        if identity is not None:
-                            # The plan pool's lifetime, for this pool too: its workers end with this
-                            # process, and a worker left idle at exit is stopped instead of joined.
-                            pool = kernel_plan.compiler_pool(kernel_plan._workers())
-                            record["compiler_executor"] = "process"
-                        else:
-                            pool = concurrent.futures.ThreadPoolExecutor(
-                                kernel_plan._workers(), thread_name_prefix="kernel-plan-static-compile")
-                            record["compiler_executor"] = "thread"
                     if identity is not None:
                         arguments = dict(arguments, options=list(effective_options(arguments["options"])))
                         pending = pool.submit(compile_request, arguments, target, identity,
@@ -177,7 +203,7 @@ def _run(run, device, record):
         warnings.warn(f"Hex static kernel setup: {error}; foreground compiler remains active",
                       RuntimeWarning, stacklevel=2)
     finally:
-        if pool is not None:
+        if pool is not None and owns_pool:
             pool.shutdown(wait=False)
         record["discovery_seconds"] = time.monotonic() - record["started"]
 

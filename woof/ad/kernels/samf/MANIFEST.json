@@ -209,6 +209,8 @@
    "words": "km"
   }
  ],
+ "chain_f32_rev_sha256": "a34c131d4b4d6c68b8a09082551ae1e25df615166f33c7ead143f78ad74043ad",
+ "cnvc90_f32_rev_sha256": "67208391ec229e8c77b53118d287d681ebe3810421067a230a5fd2b6e86d3b94",
  "cnvc90_inputs": [
   "rn",
   "prsi",

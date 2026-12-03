@@ -341,10 +341,12 @@ RESOLVED: dict[str, tuple[str, str]] = {
     # (3.0.8 B200 folds: the acoustic graph, stage face flux and Smagorinsky W
     # face cache moved both launchers 89 lines down; the registry now cites
     # :1579 and :1677.  Anchors unchanged.)
-    "woof/core/dycore.py:1579": (
+    # (3.0.9 opt-in speed fold: five lines added above both launchers; the
+    # registry now cites :1584 and :1682.  Anchors unchanged.)
+    "woof/core/dycore.py:1584": (
         "woof/core/dycore.py",
         "WRF v4.6.1 km_opt=2:"),
-    "woof/core/dycore.py:1677": (
+    "woof/core/dycore.py:1682": (
         "woof/core/dycore.py",
         "WRF v4.6.1 km_opt=3:"),
 }

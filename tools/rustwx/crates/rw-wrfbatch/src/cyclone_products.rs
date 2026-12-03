@@ -511,6 +511,7 @@ fn overlay(tracks: &[Track], best: &[Fix], until: Option<&str>) -> MapOverlays {
                 radius_px: 4,
                 width_px: 2,
                 shape: "circle".into(),
+                ..Default::default()
             });
         }
         if let Some(time) = until {

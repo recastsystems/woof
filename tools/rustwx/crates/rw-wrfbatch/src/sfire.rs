@@ -174,14 +174,14 @@ fn graticule_labels(lat:&[f32],lon:&[f32],shape:[usize;2]) -> Vec<crate::annotat
             .total_cmp(&((lat[*b*nx+column] as f64)-value).abs())).unwrap();
         let index=j*nx+column;
         labels.push(crate::annotate::LabelSpec {lat:lat[index] as f64,lon:lon[index] as f64,
-            text:format!("{:.2}°{}",value.abs(),if value<0. {"S"} else {"N"})});
+            text:format!("{:.2}°{}",value.abs(),if value<0. {"S"} else {"N"}),..Default::default()});
     }
     for value in graticule(lon) {
         let i=(0..nx).min_by(|a,b|((lon[row*nx+*a] as f64)-value).abs()
             .total_cmp(&((lon[row*nx+*b] as f64)-value).abs())).unwrap();
         let index=row*nx+i;
         labels.push(crate::annotate::LabelSpec {lat:lat[index] as f64,lon:lon[index] as f64,
-            text:format!("{:.2}°{}",value.abs(),if value<0. {"W"} else {"E"})});
+            text:format!("{:.2}°{}",value.abs(),if value<0. {"W"} else {"E"}),..Default::default()});
     }
     labels
 }

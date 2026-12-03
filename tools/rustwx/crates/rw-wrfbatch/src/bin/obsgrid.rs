@@ -229,11 +229,13 @@ fn run(args: Args) -> Result<(), String> {
                 radius_px: 7,
                 width_px: 2,
                 shape: "circle".to_string(),
+                ..Default::default()
             });
             overlays.labels.push(LabelSpec {
                 lat: site.lat_deg,
                 lon: site.lon_deg,
                 text: site.id.clone(),
+                ..Default::default()
             });
         }
     }

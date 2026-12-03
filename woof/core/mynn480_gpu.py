@@ -92,7 +92,7 @@ def diagnostic_shapes(cfg):
 
 def source(nz):
     from woof.core.kernels import module_source
-    old=module_source('mynn_pbl')
+    old=module_source('mynn_pbl', fast_libm=False)
     prefix=old[:old.index('extern "C" __global__')]
     start=old.index('__device__ __forceinline__ real mynn_scale_exponent(')
     end=old.index('// Fortran real**real,',start)

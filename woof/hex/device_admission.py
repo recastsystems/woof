@@ -1846,8 +1846,12 @@ class ArwenCardFit:
 #: shape that completed on a 32 GB card was refused on that card: 60 km at 55 levels with the binary32 state (31,732 MiB
 #: asked, 31,642.6 MiB free; it ran there four times) and 120 km at 127 levels (32,028 MiB asked; it ran 24 h there).
 #: The margin covers run-to-run spread where no run on such a card was made; where one completed, it is the evidence.
+#: THE BREAKAGE THE 60 km BINARY32 VALUE PREVENTS (woof hex 0.7.0): that row took the free memory the door read before
+#: the runs, 31,642.6 MiB, which is all the free memory an idle 32 GB card shows, rounded up; idle cards read a fraction
+#: of a MiB under it and were refused "short by 0.0 MiB" (31,642.5 MiB free on one card, 31,642.6 shown on another), so
+#: the shape never ran on the card class it was proven on. The row now takes the runs' largest whole-card peak instead.
 ARWEN_CARD_FITS: tuple[ArwenCardFit, ...] = (
-    ArwenCardFit(suite="gfs_v17:binary32", cells=163_842, levels=55, free_mib=31_642.6,
+    ArwenCardFit(suite="gfs_v17:binary32", cells=163_842, levels=55, free_mib=30_548.0,
                  receipt=("x1.163842 60 km, 55 levels, WOOF_GFS_V17_FP32_POOL=1, fast numerics, on one 32 GB card "
                           "(the door read 31,642.6 MiB free of 32,149.8): 6 h at 360 s, 6 h at 150 s, 3 h straight and "
                           "1.5 h + resume + 1.5 h, all rc 0, whole-card peaks 26,668 to 30,548 MiB; 1 Dec 2026")),
@@ -1914,7 +1918,7 @@ def admission_suite(suite: str | None, environ: Mapping[str, str] | None = None)
     strict = any(str(env.get(name, "")).strip().lower() == "strict" for name in ("WOOF_HEX_NUMERICS", "GPUWM_NUMERICS"))
     explicit_raw = env.get(word)
     on = _switch_on(explicit_raw) or (
-        suite == "gfs_v17" and not _switch_off(explicit_raw) and _switch_on(env.get("WOOF_FWD_SPEED"))
+        suite == "gfs_v17" and not _switch_off(explicit_raw) and _switch_on(env.get("GPUWM_FWD_SPEED"))
     )
     return key if on and not strict else suite
 

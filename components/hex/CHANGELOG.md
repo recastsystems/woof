@@ -1,5 +1,100 @@
 # Changelog
 
+## 0.7.3
+
+Requires gpuwm>=3.0.9,<3.1.
+
+Fixed:
+- Experimental, off by default: with gpuwm 3.0.9 installed, `GPUWM_FWD_SPEED=1` still refused every `gfs_v17` run but
+  three shapes ('refused for unproven GFS v17 shape'), because that engine carries a shape list of its own; 0.7.2
+  removed only the list on the woof hex side. The drivers now replace the engine's shape check, in the process that
+  builds the GFS v17 host, with one that keeps the strict-numerics refusal and nothing else. Later engines carry no
+  such list and are left untouched. Shapes outside the measured ones have not been measured by this release.
+
+## 0.7.2
+
+Requires gpuwm>=3.0.9,<3.1.
+
+Changed:
+- Experimental, off by default: `GPUWM_FWD_SPEED=1` (and `WOOF_HEX_FAST_DYCORE=1`) no longer refuses a run for its
+  shape. 0.7.1 admitted five named combinations of suite, mesh, level count and card count and refused every other
+  with 'refused for unproven shape'; the list recorded what had been run, not what was known to fail. Fast mode now
+  runs on any suite, mesh, level count and card count, global and regional, with or without local time stepping.
+  Strict numerics still refuses it. Shapes outside the five have not been measured by this release.
+
+## 0.7.1
+
+Requires gpuwm>=3.0.9,<3.1 (3.0.9 carries the engine half of the forward-speed work that this release's fast mode
+calls).
+
+Added:
+- Experimental, off by default: `GPUWM_FWD_SPEED=1` admits two more shapes, each from a run on record: global
+  `gfs_v17` at 55 levels on x1.2621442 (15 km) on four cards of one host, and `hrrrv5` at 59 levels on the
+  2,341,818-cell CONUS 3 km mesh on eight cards of one host. 30 km on one card stays refused, as in woof
+  3.0.9. The shapes admitted in
+  0.7.0 stay admitted; any other shape, `--numerics strict` and local time stepping are refused by name, as before.
+  Fast mode now also uses faster dynamics, acoustic and scalar-transport kernels, one shared host-memory pool for
+  each rank's frame transport, and a start-up that compiles kernels while the physics initialization runs. With the
+  switch unset none of this runs, and the start-up keeps the 0.7.0 order.
+- Experimental, off by default, only with `GPUWM_FWD_SPEED=1`: `WOOF_HEX_P2P_HALO=1` sends a same-host multi-card
+  run's halos straight from card to card (CUDA peer-to-peer IPC) instead of through shared host memory.
+- Experimental, off by default: `gfs_v17` start fields can be kept in `~/.cache/gpuwm-hex/gfs-v17-start-cache/`,
+  keyed by the sha256 of every input, and reused by a later run from the same inputs. `WOOF_HEX_GFS_V17_CACHE=1`
+  turns this on; `GPUWM_FWD_SPEED=1` turns it on unless that variable is set to 0.
+- Experimental, opt-in (the derivative commands on `gfs_v17`): `adjoint-test` checks each moisture species on its
+  own transpose pair, at the window end and on the returned start gradient; before, the species shared one pair, so
+  vapour was not checked apart. `sensitivity` checks `dJ_dqv`, `dJ_drho`, `dJ_drho_u` and `dJ_drho_w` by default,
+  each along its own direction, and offers each field whose check passes; a field that does not pass goes to
+  `sensitivity.UNCHECKED.nc` with its reason.
+- Experimental, off by default: a second `gfs_v17` tangent (record and replay) with `WOOF_GFS_V17_ANALYTICAL_AD=1`;
+  `tangent` runs with it and checks its result. Its reverse pass does not yet match the tangent, so `adjoint-test`, `sensitivity` and
+  `param-grad` refuse the switch by name, and 60 km over 2 steps is refused by name on a 96 GB card.
+  `WOOF_AD_STABILIZE=1` adds damping meant for long windows.
+
+Fixed:
+- The large-eddy closure (`config_les_model`) on a limited-area mesh: the first dynamics step stopped with an
+  array shape error, because the closure wrote one column too few into the regional arrays. It now runs.
+- Python 3.11: a run whose ranks are separate processes on one host (the multi-rank frame path) stopped when rank 0 read
+  another rank's frame, with "a bytes-like object is required, not '_SegmentToken'". The object that hands rank 0 the
+  frame's shared memory only worked on Python 3.12 and later. It now works on 3.11, the oldest Python this package
+  supports, and the frame's memory is still handed back when its last array is dropped.
+- `gfs_v17` derivative checks (`tangent`, `sensitivity`): some fields have ratios inside the house's 2 % band of 1 at
+  three or more sizes over a decade, but those ratios vary by more than 2 % from size to size, and no resolved
+  smaller size reads against them. Such a field now reads NOT JUDGEABLE: it is withheld, with its reason. Before,
+  it read FAIL. So the same derivative read NOT JUDGEABLE or FAIL depending on whether that variation fell just
+  under or just over 2 %. On the 120 km two-step tangent, `rho_w_tl` varied by 1.90 % on 0.7.0 and by 2.11 % on
+  0.7.1. The command then printed FAIL, exited 3 and withheld `theta_m_tl` and `rho_tl`, though both agree to first
+  order. The bar and the 2 % band are unchanged, and a derivative 3 % off still fails.
+- `woof hex regional` with `GPUWM_FWD_SPEED=1`: the contract stage's strict class mint and deck inherited the
+  fast-mode switches and stopped, since fast mode refuses strict numerics. They now run without them.
+- `gfs_v17` at 60 km with `WOOF_GFS_V17_FP32_POOL=1` on one 32 GB card: the door asked for 31,642.6 MiB free,
+  all the free memory an idle 32 GB card shows, and refused such cards by a fraction of a MiB. It now asks for
+  30,548 MiB, the largest whole-card peak of the four runs on such a card.
+- Runs on several ranks of one host: frame buffers are unregistered and released as their frames are written, so
+  less pinned host memory is held at the end of a run. `WOOF_HEX_BOUNDARY_SERIAL=1` (off by default) collects
+  the boundary fields one rank at a time, for a host short of memory.
+- Runs on several ranks with an empty kernel cache: each kernel module is compiled once, under a file lock in the
+  cache folder, and the other ranks read that copy. Before, ranks compiling the same module at the same time could
+  get different bytes and stop the run. `WOOF_HEX_NVRTC_FLOCK=0` turns the lock off.
+- The history writer: when the writer process dies, each unfinished frame's memory map is released at once, and a
+  frame whose hand-over fails no longer keeps its slot.
+- The store keeper: where a run writes durable marks, an hour is kept only when its mark names the file's own size
+  and modification time; a mark that does not match is refused, with the reason.
+- The kernel compile pool: a queued compile taken back by another thread no longer waits on a lock held by its own
+  callback.
+- The physics initialization: a soil replay refuses an input whose sha256 differs from its provenance record, and
+  the new initial state is written to a private file and then renamed into place.
+- Python 3.14 prints no SyntaxWarning for the package.
+
+Known issue: the regional door refuses the large-eddy closure when it is given as a physics option
+(`--forecast-arg=--physics=config_les_model=...`), with 'not RunConfig fields'. Given as a dynamics option
+(`--forecast-arg=--dynamics=config_les_model=...`) it runs, with `--forecast-arg=--physics-suite=convection_permitting`
+restated and the boundary-layer scheme off: a `--forecast-arg` replaces the row's own forecast arguments, and
+without the suite the forecast stops at startup.
+
+Known issue: on one machine, four-card 15 km `gfs_v17` runs with the binary32 state ended in a host reset three
+times while the host's other cards were busy, and completed with those cards idle; the cause is not yet found.
+
 ## 0.7.0
 
 Requires gpuwm>=3.0.8,<3.1 (0.6.2 took 3.0.0 and newer; 3.0.8 is the first engine with the GFS v17 physics group
@@ -34,7 +129,7 @@ Added:
   several ranks continues the run in the same work directory or another one. Known issue under investigation:
   on one machine, four-card 15 km runs with `WOOF_GFS_V17_FP32_POOL=1` ended in a host reset three times while the
   host's other cards were busy (twice at the last step of a six-hour run, once at step 3 of a one-hour run); the
-  same one-hour run completed alone on two sets of four cards. `WOOF_FWD_SPEED=1` is not offered at 15 km in this
+  same one-hour run completed alone on two sets of four cards. `GPUWM_FWD_SPEED=1` is not offered at 15 km in this
   release.
 - Experimental, opt-in, with `gfs_v17`: the init door writes `<physics-init>.gfs_v17.nc` beside the unchanged init
   (GFS v17's surface, land, sea-ice and ozone start fields, made from the GFS analysis), and the prepare stage builds
@@ -83,7 +178,7 @@ Added:
   command was run on a card of another family than compute capability 12.0. With the commands unused no
   forecast changes (`docs/gfs-v17-sensitivity.md`).
 - Experimental, opt-in docs tool: `docs/mesh-studio/index.html`, an offline page that draws refinement regions, counts their cells with the mesh generator's own rule (geometry 2 and 1) and exports the `custom.json` that `mesh-plan --spec` takes; nothing in the package reads it (`docs/mesh-studio.md`).
-- Experimental, off by default: `WOOF_FWD_SPEED=1` (with gpuwm 3.0.8's own switch of the same name; sub-switches `WOOF_HEX_FAST_DYCORE`, `WOOF_HEX_FAST_IO`, `GPUWM_HEX_WARM_PARENT_INCLUDES`) runs a faster forward on the three shapes below: fast MPAS dynamics kernels, a faster lossless history writer and warm header caching, and on `gfs_v17` the engine's binary32 GFS physics and radiation (values change). It runs three shapes only, each with fast numerics: global `gfs_v17` at 55 levels on x1.163842 (60 km) on one card and on x1.655362 (30 km) on two cards of one host (`--devices`), and `hrrrv5` on one regional mesh, a 59,419-cell California variable mesh (3 km over Los Angeles to 6.8 km) at 59 levels on one card; `--numerics strict`, other suites, meshes, level counts and rank counts, and local time stepping are refused by name. With the switch on, the per-step check of the model state runs at the first step and at history steps only. Measured on one 96 GB card, hourly history, after the first step: 3.2 s a forecast hour over 24 h against 6.73 s over 6 h with the switch off, 44,025 MiB at the peak, 0 non-finite values; at hour 6 against the run without it, surface pressure differs by 5.38 Pa RMSE and 2 m temperature by 0.264 K RMSE. At 30 km on two 96 GB cards, hourly history and radiation, 2 h, after the first step: 16.3 s a forecast hour against 26.0 s with the switch off, 64,826 MiB at the peak on a card against 83,479 MiB, 0 non-finite values; with the switch unset its 3 of 3 files are the same, byte for byte, as those of the code before this shape was admitted. On the `hrrrv5` mesh, one 96 GB card, 15 s steps, 1 h: the hour from the first history file to the hour-1 file took 24.3 to 25.9 s against 34.2 to 42.6 s with the switch off, 22,723 MiB at the peak against 16,527 MiB, 0 non-finite values; at hour 1 against the run without it, 2 m temperature differs by 0.040 K RMSE and composite reflectivity by 1.23 dBZ RMSE; with the switch unset every variable of its 5 files is the same as before the shape was admitted (636 of 636). With the switch unset, against the same code before the switch was added: `gfs_v17` (60 km, 6 h) and `tempo_edmf` (60 km, 2 h) wrote every file the same, byte for byte (14 of 14 and 3 of 3 files); `hrrrv5` (a 3 km region, 1 h) wrote every variable the same (626 of 626 variables in its 4 files, each variable's values compared by sha256), while none of its 4 files is the same byte for byte.
+- Experimental, off by default: `GPUWM_FWD_SPEED=1` (with gpuwm 3.0.8's own switch of the same name; sub-switches `WOOF_HEX_FAST_DYCORE`, `WOOF_HEX_FAST_IO`, `GPUWM_HEX_WARM_PARENT_INCLUDES`) runs a faster forward on the three shapes below: fast MPAS dynamics kernels, a faster lossless history writer and warm header caching, and on `gfs_v17` the engine's binary32 GFS physics and radiation (values change). It runs three shapes only, each with fast numerics: global `gfs_v17` at 55 levels on x1.163842 (60 km) on one card and on x1.655362 (30 km) on two cards of one host (`--devices`), and `hrrrv5` on one regional mesh, a 59,419-cell California variable mesh (3 km over Los Angeles to 6.8 km) at 59 levels on one card; `--numerics strict`, other suites, meshes, level counts and rank counts, and local time stepping are refused by name. With the switch on, the per-step check of the model state runs at the first step and at history steps only. Measured on one 96 GB card, hourly history, after the first step: 3.2 s a forecast hour over 24 h against 6.73 s over 6 h with the switch off, 44,025 MiB at the peak, 0 non-finite values; at hour 6 against the run without it, surface pressure differs by 5.38 Pa RMSE and 2 m temperature by 0.264 K RMSE. At 30 km on two 96 GB cards, hourly history and radiation, 2 h, after the first step: 16.3 s a forecast hour against 26.0 s with the switch off, 64,826 MiB at the peak on a card against 83,479 MiB, 0 non-finite values; with the switch unset its 3 of 3 files are the same, byte for byte, as those of the code before this shape was admitted. On the `hrrrv5` mesh, one 96 GB card, 15 s steps, 1 h: the hour from the first history file to the hour-1 file took 24.3 to 25.9 s against 34.2 to 42.6 s with the switch off, 22,723 MiB at the peak against 16,527 MiB, 0 non-finite values; at hour 1 against the run without it, 2 m temperature differs by 0.040 K RMSE and composite reflectivity by 1.23 dBZ RMSE; with the switch unset every variable of its 5 files is the same as before the shape was admitted (636 of 636). With the switch unset, against the same code before the switch was added: `gfs_v17` (60 km, 6 h) and `tempo_edmf` (60 km, 2 h) wrote every file the same, byte for byte (14 of 14 and 3 of 3 files); `hrrrv5` (a 3 km region, 1 h) wrote every variable the same (626 of 626 variables in its 4 files, each variable's values compared by sha256), while none of its 4 files is the same byte for byte.
 - Experimental, off by default: `adjoint-test --dot-redraw` measures whole-window rounding at three sizes of each direction and prints it as a diagnostic beside the fixed bar, which stays the verdict (a reading outside the measured rounding fails the check, one inside it passes nothing); it also checks each end field separately against the fixed bar. See `docs/differentiable/GUIDE.md`.
 - Experimental, opt-in: `woof hex globe-store RUN --out STORE_DIR` (and `woof.hex.globe_store.write_store`) writes a finished run's globe store, every field in a frame with the derived set and pressure levels on every level and hour in rw-store's native-mesh layout, the store the globe page reads, with the engine's own writer (`rw_mpas_store` and `rw_store_mesh` from engine 06099559ba, now in the wheel), on both history routes and on global, variable and limited-area meshes; each hour file is read back whole (`validate --deep --cross`). No forecast and no other door changes. With `--previews` (experimental, off by default) it also writes the store's low-detail level, `rw_store_preview` (now in the wheel): a look of the whole-Earth cube texels to their mesh cells and, an hour, every map record's own codes at those cells, made from the file it names and checked code for code, from which the globe page draws a whole-Earth first picture before the whole map is read.
 - `woof hex lbc-wait LBC_DIR` waits until every scheduled boundary hour of a regional run is complete (each admitted by its ready receipt, in order) and exits 1 naming a failed producer or the timeout, for callers that read the boundaries outside the forecast while the background producer is still writing them.
@@ -787,7 +882,7 @@ Changed:
   (`RW_MPAS_MESH_MAX_THREADS` changes the cap); the mesh it writes is the same on any thread count.
 - **Seven speed words for several-rank runs, each on unless set to 0; none changes a word written.**
   `GPUWM_HEX_LIMITER_BATCH` (the multi-rank monotonic limiter carries 7 species a pass: 13 tracers take two limiter
-  halo exchanges a step, not thirteen), `GPUWM_HEX_HALO_PARALLEL_RECV` (each peer's halo receive on its own stream),
+  halo exchanges a step, not thirteen), `WOOF_HEX_HALO_PARALLEL_RECV` (each peer's halo receive on its own stream),
   `WOOF_HEX_HALO_TABLE_CACHE` (halo descriptor tables kept and uploaded from pinned memory),
   `WOOF_HEX_PUBLISH_LEAN` and `GPUWM_HEX_PUBLISH_FAST` (the host pools downloaded only when something reads them,
   and transposed on the card), `GPUWM_HEX_RESTART_RELEASE` (a same-host resume lets go of the whole-globe copy once

@@ -173,6 +173,7 @@ fn sample_place_label() -> ProjectedPlaceLabelOverlay {
             label_offset_y_px: -2,
             label_placement: ProjectedLabelPlacement::AboveRight,
             label_bold: true,
+            label_size_permille: 1000,
         },
     }
 }
@@ -289,7 +290,7 @@ fn supersample_scaling_expands_overlay_dimensions() {
         color: Rgba::new(255, 80, 40),
         radius_px: 5,
         width_px: 2,
-        shape: ProjectedMarkerShape::Plus,
+        shape: ProjectedMarkerShape::Plus, fill: None,
     }];
     opts.contours = vec![ContourOverlay {
         data: vec![500.0, 504.0, 508.0, 512.0],
@@ -441,7 +442,7 @@ fn projected_points_render_visible_marker() {
         color: Rgba::new(255, 50, 20),
         radius_px: 8,
         width_px: 2,
-        shape: ProjectedMarkerShape::Plus,
+        shape: ProjectedMarkerShape::Plus, fill: None,
     }];
     let data = vec![0.5, 1.0, 1.5, 2.0];
 
@@ -2579,4 +2580,74 @@ fn dimensionless_units_carry_no_colorbar_label() {
     for units in ["in", "m", "g kg-1", "%", "dBZ"] {
         assert_eq!(crate::legend_units_label(units).as_deref(), Some(units));
     }
+}
+
+/// 1.2.0's 250 hPa whole-globe map drew a row of barbs above the globe's top edge: anchors on the
+/// outermost projected row passed the anchor-only test and their shafts and feathers crossed the
+/// edge.  A glyph is now drawn only when all of it lies inside the projected footprint.
+#[test]
+fn barb_glyph_stays_inside_the_projected_footprint() {
+    let layout = compute_layout(
+        400,
+        300,
+        false,
+        false,
+        RenderPresentation::for_mode(ProductVisualMode::FilledMeteorology),
+        ChromeScale::Fixed(1.0),
+    );
+    let edge = 100u32; // the footprint: map-local rows at and below `edge`
+    let mut footprint = RgbaImage::new(layout.map_w, layout.map_h);
+    for py in edge..layout.map_h {
+        for px in 0..layout.map_w {
+            footprint.put_pixel(px, py, image::Rgba([255, 255, 255, 255]));
+        }
+    }
+    let overlay = |u: f32, v: f32| BarbOverlay {
+        direction_projection: None,
+        direction_arrows: false,
+        u: vec![u],
+        v: vec![v],
+        ny: 1,
+        nx: 1,
+        stride_x: 1,
+        stride_y: 1,
+        spacing_px: 0.0,
+        color: Rgba::BLACK,
+        halo_color: Rgba::TRANSPARENT,
+        halo_width: 0,
+        width: 1,
+        length_px: 18.0,
+    };
+    let cx = (layout.map_w / 2) as f32;
+    let drawn_above_edge = |img: &RgbaImage| {
+        let mut n = 0;
+        for py in 0..(layout.map_y + edge) {
+            for px in 0..img.width() {
+                if img.get_pixel(px, py).0 != [255, 255, 255, 255] {
+                    n += 1;
+                }
+            }
+        }
+        n
+    };
+    let drawn = |img: &RgbaImage| img.pixels().filter(|p| p.0 != [255, 255, 255, 255]).count();
+    // a 30 kt northerly anchored 3 px inside the edge: its shaft points out of the footprint
+    let mut img = RgbaImage::from_pixel(400, 300, image::Rgba([255, 255, 255, 255]));
+    let anchor = [Some((cx, edge as f32 + 3.0))];
+    draw_barbs(&mut img, &layout, &overlay(0.0, -30.0), Some(&anchor), None, Some(&footprint));
+    assert_eq!(drawn_above_edge(&img), 0, "a barb glyph crossed the footprint's edge");
+    // the same barb with its shaft pointing into the footprint is drawn
+    let mut img = RgbaImage::from_pixel(400, 300, image::Rgba([255, 255, 255, 255]));
+    draw_barbs(&mut img, &layout, &overlay(0.0, 30.0), Some(&anchor), None, Some(&footprint));
+    assert!(drawn(&img) > 0, "a barb wholly inside the footprint must be drawn");
+    assert_eq!(drawn_above_edge(&img), 0);
+    // a barb well inside is drawn whichever way it points
+    let mut img = RgbaImage::from_pixel(400, 300, image::Rgba([255, 255, 255, 255]));
+    let inside = [Some((cx, edge as f32 + 60.0))];
+    draw_barbs(&mut img, &layout, &overlay(0.0, -30.0), Some(&inside), None, Some(&footprint));
+    assert!(drawn(&img) > 0);
+    // the clip mask, when given, holds the glyph the same way
+    let mut img = RgbaImage::from_pixel(400, 300, image::Rgba([255, 255, 255, 255]));
+    draw_barbs(&mut img, &layout, &overlay(0.0, -30.0), Some(&anchor), Some(&footprint), None);
+    assert_eq!(drawn_above_edge(&img), 0, "a barb glyph crossed the clip mask's edge");
 }

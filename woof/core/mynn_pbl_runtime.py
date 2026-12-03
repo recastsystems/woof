@@ -23,6 +23,7 @@ from __future__ import annotations
 from collections.abc import Mapping
 
 import cupy as cp
+import threading
 import numpy as np
 
 from woof.core.kernels import get_kernel
@@ -156,6 +157,27 @@ MYNN_MIXSCALARS_QN = (
     ("qnwfa", "nwfa", "dnwfa"),
     ("qnifa", "nifa", "dnifa"),
 )
+
+
+_MYNN_SCALAR_WORK: dict[tuple[int, int, int], cp.ndarray] = {}
+
+
+def _borrow_mynn_scalar_work(size: int) -> cp.ndarray:
+    """Per-(device, thread, stream) reusable scalar-diffusion scratch (PTDS-safe)."""
+    stream = cp.cuda.get_current_stream()
+    if stream.ptr and stream.is_capturing():
+        return cp.empty(size, dtype=DTYPE)
+    key = (int(cp.cuda.runtime.getDevice()), threading.get_ident(), int(stream.ptr))
+    buf = _MYNN_SCALAR_WORK.get(key)
+    if buf is None or buf.size < size:
+        buf = cp.empty(size, dtype=DTYPE)
+        _MYNN_SCALAR_WORK[key] = buf
+    return buf[:size]
+
+
+def release_mynn_scalar_work_cache() -> None:
+    """Drop cached MYNN scalar-diffusion work buffers."""
+    _MYNN_SCALAR_WORK.clear()
 
 
 def mynn_pbl_step(
@@ -318,7 +340,11 @@ def mynn_pbl_step(
     piece = mynn_column_pieces(ncol, chunk)
     if scalar_diffusion_on:
         from woof.core.mynn_scalar_mix_gpu import scalar_pblmix_columns_cuda
-        scalar_work = cp.empty(piece * (5 * nz + 1), dtype=DTYPE)
+        from woof.core import regional_speed as _rs
+        need = piece * (5 * nz + 1)
+        scalar_work = (_borrow_mynn_scalar_work(need)
+                       if _rs.mynn_scratch_enabled()
+                       else cp.empty(need, dtype=DTYPE))
     for lo in range(0, ncol, piece):
         hi = min(lo + piece, ncol)
         n = hi - lo

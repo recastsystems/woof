@@ -201,10 +201,50 @@ class AfterMicrophysics:
             }
         host.after_microphysics(**args)
         if snap is not None:
+            # maximum_hourly_diagnostics reads `rain` without modifying it; storing the exact post-kernel
+            # `rain` eliminates the FP64 zero-direction K_POST tangent call during ad() (1.25 MiB/step at 60 km).
+            n = B.local_to_standard(_S)
+            snap["rain_post"] = cp.ascontiguousarray(cp.asarray(B.need(f, n["rain"], _S), dtype=cp.float64)).copy()
             lay = pool_shapes(f)
             lay.pop(OWN, None)
             snap["shapes"] = lay
         return snap
+
+    @staticmethod
+    def pool_read_write_names() -> tuple[frozenset[str], frozenset[str]]:
+        """Exact (read_names, write_names) of carried CCPP pool arrays touched by GfsV17Host.after_microphysics."""
+        n, nm = B.local_to_standard(_S), B.local_to_standard(_M)
+        reads = set(ATMOSPHERE_READS)
+        writes = {std for std, _ in LWE}
+        for k in POOL_IN:
+            reads.add(n[k])
+        for k in ("lsmask", "htop", "cnvprcpb", "totprcpb", "phil", "gt0"):
+            reads.add(n[k])
+        for k in mp_post.ACC:
+            reads.add(n[k])
+            writes.add(n[k])
+        for k in ("cnvprcpb", "totprcpb"):
+            writes.add(n[k])
+        for k in OUT1:
+            writes.add(n[k])
+        for k in mp_post.PRV:
+            writes.add(n[k])
+        for k in MAX_IN:
+            reads.add(nm[k])
+        reads.add(nm["gt0"])
+        for k in mp_post.MAX:
+            reads.add(nm[k])
+            writes.add(nm[k])
+        writes.add("flag_reset_maximum_hourly_fields")
+        reads.update((
+            "index_of_cloud_liquid_water_mixing_ratio_in_tracer_concentration_array",
+            "number_of_condensate_species",
+            "gravitational_acceleration",
+            "temperature_at_zero_celsius",
+            "lwe_thickness_of_minimum_rain_amount",
+            "flag_for_diagnostics",
+        ))
+        return frozenset(reads), frozenset(writes)
 
     # ---------------------------------------------------------------------------------------- kernel arguments
     @staticmethod
@@ -326,8 +366,10 @@ class AfterMicrophysics:
                 dcb[...] = douts["buckets"][0].reshape(dcb.shape)
             if dtb is not None:
                 dtb[...] = douts["buckets"][1].reshape(dtb.shape)
-        # GENERATED: maximum_hourly_diagnostics
-        values2, scalars2 = self._max_values(snap, outs["rain"])
+        # GENERATED: maximum_hourly_diagnostics (use exact recorded post-kernel rain when present, matching ad())
+        rain_post = (cp.ascontiguousarray(cp.asarray(snap["rain_post"], dtype=cp.float64))
+                     if "rain_post" in snap else outs["rain"])
+        values2, scalars2 = self._max_values(snap, rain_post)
         tang2 = {}
         for k in MAX_IN:
             dv = self._dv(d, nm[k])
@@ -386,9 +428,13 @@ class AfterMicrophysics:
         zero = lambda: cp.zeros(ncol, cp.float64)
         am = self._amounts(snap)
         values, scalars = self._post_values(snap, am)
-        # the forward's outputs the second kernel reads (rain): the generated tangent with no direction
-        g, b = self._grid(ncol)
-        outs, _ = self._dk().tangent(K_POST, g, b, values, {}, scalars)
+        # the forward's outputs the second kernel reads (rain): reuse exact recorded post-kernel rain when present
+        if "rain_post" in snap:
+            rain_post = cp.ascontiguousarray(cp.asarray(snap["rain_post"], dtype=cp.float64))
+        else:
+            g, b = self._grid(ncol)
+            outs, _ = self._dk().tangent(K_POST, g, b, values, {}, scalars)
+            rain_post = outs["rain"]
 
         def take(std):
             """An overwritten field's adjoint, consumed."""
@@ -408,7 +454,7 @@ class AfterMicrophysics:
                     av[row] += grad
 
         # GENERATED: maximum_hourly_diagnostics, reversed
-        values2, scalars2 = self._max_values(snap, outs["rain"])
+        values2, scalars2 = self._max_values(snap, rain_post)
         amx = [self._dv(a, nm[k]) for k in mp_post.MAX]
         seeds2 = {"mx": cp.stack([zero() if v is None else v for v in amx])}
         g2 = self._adjoint(K_MAX, values2, seeds2, scalars2, ncol)

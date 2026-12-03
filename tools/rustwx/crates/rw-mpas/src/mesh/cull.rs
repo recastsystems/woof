@@ -669,8 +669,16 @@ impl CellTopo<'_> {
     pub fn nearest_cell(&self, lat: f64, lon: f64) -> usize {
         let mut nearest = 0usize;
         let mut current = usize::MAX;
+        // The walk keeps its 3.0.8 rule (move to a neighbour at least as close), so every
+        // walk that ended before ends on the same cell. A walk that comes back to a cell it
+        // has already visited (two cells exactly the same distance away) would repeat
+        // forever; it stops on that cell instead.
+        let mut visited = std::collections::HashSet::new();
         while nearest != current {
             current = nearest;
+            if !visited.insert(current) {
+                return current;
+            }
             let current_distance =
                 sphere_distance(self.lat[current], self.lon[current], lat, lon);
             nearest = current;
@@ -818,10 +826,13 @@ fn mark_boundary(
             points.len()
         )));
     }
-    let boundary_cells: Vec<usize> = points
-        .iter()
-        .map(|&(lat, lon)| topo.nearest_cell(lat, lon))
-        .collect();
+    let boundary_cells: Vec<usize> = {
+        use rayon::prelude::*;
+        points
+            .par_iter()
+            .map(|&(lat, lon)| topo.nearest_cell(lat, lon))
+            .collect()
+    };
     for &c in &boundary_cells {
         mask[c] = INSIDE;
     }
@@ -2635,5 +2646,43 @@ mod parallel_copy_tests {
         assert_eq!(second.parent_sha256, "ab".repeat(32));
         assert_eq!(second.output_sha256, first.output_sha256);
         assert!(declare_parent_sha256(&parent, "abc").is_err());
+    }
+
+    #[test]
+    fn nearest_cell_terminates_on_equidistant_neighbour_tie() {
+        let lat = [0.1f64, -0.1];
+        let lon = [0.0f64, 0.0];
+        let n_edges = [1i32, 1];
+        let coc = [2i32, 1];
+        let topo = crate::mesh::cull::CellTopo {
+            n_cells: 2,
+            max_edges: 1,
+            lat: &lat,
+            lon: &lon,
+            n_edges_on_cell: &n_edges,
+            cells_on_cell: &coc,
+        };
+        assert_eq!(topo.nearest_cell(0.0, 0.0), 0);
+    }
+
+    #[test]
+    fn nearest_cell_keeps_the_tool_rule_on_a_tie_between_two_closer_neighbours() {
+        // Cells 1 and 2 are the same distance from the target and both nearer
+        // than cell 0. The tool's rule ('at least as close') takes the later
+        // one, cell 2, and the walk ends there. A rule that breaks ties by the
+        // lower cell id would end on cell 1 and move the regional cut.
+        let lat = [1.0f64, 0.0, 0.0];
+        let lon = [0.0f64, -0.1, 0.1];
+        let n_edges = [2i32, 1, 1];
+        let coc = [2i32, 3, 1, 0, 1, 0];
+        let topo = crate::mesh::cull::CellTopo {
+            n_cells: 3,
+            max_edges: 2,
+            lat: &lat,
+            lon: &lon,
+            n_edges_on_cell: &n_edges,
+            cells_on_cell: &coc,
+        };
+        assert_eq!(topo.nearest_cell(0.0, 0.0), 2);
     }
 }

@@ -82,8 +82,8 @@ Three properties worth relying on:
   feeding both.
 - **The tag set is closed.** Every record is one of `run_start`,
   `phase`, `domain_start`, `step`, `output_written`, `restart_written`,
-  `domain_end`, `run_end`, plus the six nest tags below, so a `switch`
-  on `event` can be exhaustive.
+  `domain_end`, `run_end`, plus the six nest tags below and the opt-in
+  `step_timing`, so a `switch` on `event` can be exhaustive.
 
 ### The road to step 1: `phase` records (new in v2)
 
@@ -197,6 +197,19 @@ Three properties worth knowing before you build on these:
 or a tree with no `spawn`, `retire`, `rearm`, `[relocation]` or
 `[relocation.track]`, produces exactly the stream it produced before
 these tags existed.
+
+### Where a step's time goes: `step_timing` (opt-in)
+
+Only a run started with `WOOF_STEP_TIMING` set writes this tag. Its
+`text` is the step timer's table, and `step_timing` holds the same
+numbers as fields: card seconds by domain and stage (`rows`), steps and
+acoustic sub-steps timed per domain (`domains`), and how many outer
+steps were timed. `final` is `true` on the table written when the run
+(or a nest-birth leg of it) ends, `false` on the ones written every
+`WOOF_STEP_TIMING_TABLE` outer steps. The same block is in
+`report.json` under `step_timing`. A run without the switch writes no
+such record and no such key. The stages and what they cost are in
+`docs/manual/08-operational-envelope.md`, section 8.7.
 
 **Upgrading from an older schema.** Nothing an older version emitted
 changed shape -- v2 adds one tag and one `run_end` field, v3 adds the

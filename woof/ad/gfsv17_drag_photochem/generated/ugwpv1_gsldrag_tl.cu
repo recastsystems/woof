@@ -19,7 +19,7 @@ using ad_out_ptr = ad::DualOutPtr<ad_scalar_t>;
 using ad_inout_ptr = ad::DualInOutPtr<ad_scalar_t>;
 using ad_mut_ptr = ad::DualMutPtr<ad_scalar_t>;
 
-typedef double real;
+typedef ad_scalar_t real;
 __device__ inline ad_t fmaxr(ad_t a, ad_t b) { return (a > b) ? a : b; }
 __device__ inline ad_t fminr(ad_t a, ad_t b) { return (a < b) ? a : b; }
 
@@ -161,7 +161,11 @@ void gfs_drag_suite_psl_tl(
         } else if (dxc <= dxmin_ls) {
             ls_taper = ((ad_t)(0.));
         } else {
+            #ifdef AD_PURE_FP32
+            ls_taper = ((ad_t)(0.5f)) * (ad_t(::__sinf((pi * (dxc - ((ad_t)(0.5f)) * (dxmax_ls + dxmin_ls)) / (dxmax_ls - dxmin_ls)).v)) + ((ad_t)(1.f)));
+#else
             ls_taper = ((ad_t)(0.5)) * (sin(pi * (dxc - ((ad_t)(0.5)) * (dxmax_ls + dxmin_ls)) / (dxmax_ls - dxmin_ls)) + ((ad_t)(1.)));
+#endif
         }
         const ad_t ss_taper = ((ad_t)(1.));
         const ad_t var_stoch = var[c], varss_stoch = varss[c];

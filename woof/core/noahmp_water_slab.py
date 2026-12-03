@@ -332,22 +332,28 @@ def evaluate_water_slab(fields: dict, n: int, *, opt_inf=1, opt_run=3, opt_infdv
         if opt_inf == 1 and opt_run == 3 and soil_update_steps==1 and calculate_soil and opt_tdrn==0 and opt_irr==0 and opt_snow_compact==1 and not wetland:
             kernel = get_kernel("noahmp_water", "k_water")
         elif wetland:
+            from woof.core import regional_speed
             from woof.core.noahmp_kernel_sources import compile_runtime_unit
             card = cp.cuda.runtime.getDevice()
-            if card not in _SELECTED_MODULES:
-                _SELECTED_MODULES[card] = compile_runtime_unit(
+            fast_libm = regional_speed.fast_libm_enabled()
+            skey = (card, fast_libm)
+            if skey not in _SELECTED_MODULES:
+                _SELECTED_MODULES[skey] = compile_runtime_unit(
                     "noahmp_water", module_key="noahmp_water_selected",
-                    selected_options=True)
-            kernel = _SELECTED_MODULES[card].get_function("k_water_wetland")
+                    selected_options=True, fast_libm=fast_libm)
+            kernel = _SELECTED_MODULES[skey].get_function("k_water_wetland")
             extra = (np.int32(opt_inf), np.int32(opt_run), np.int32(opt_tdrn), np.int32(bool(opt_irr)), np.int32(opt_snow_compact))
         else:
+            from woof.core import regional_speed
             from woof.core.noahmp_kernel_sources import compile_runtime_unit
             card = cp.cuda.runtime.getDevice()
-            if card not in _SELECTED_MODULES:
-                _SELECTED_MODULES[card] = compile_runtime_unit(
+            fast_libm = regional_speed.fast_libm_enabled()
+            skey = (card, fast_libm)
+            if skey not in _SELECTED_MODULES:
+                _SELECTED_MODULES[skey] = compile_runtime_unit(
                     "noahmp_water", module_key="noahmp_water_selected",
-                    selected_options=True)
-            kernel = _SELECTED_MODULES[card].get_function("k_water_selected")
+                    selected_options=True, fast_libm=fast_libm)
+            kernel = _SELECTED_MODULES[skey].get_function("k_water_selected")
             extra = (np.int32(opt_inf), np.int32(opt_run), np.int32(opt_infdv),np.int32(soil_update_steps),np.int32(calculate_soil),np.int32(opt_tdrn),np.int32(bool(opt_irr)),np.int32(opt_snow_compact))
         blocks = (n + THREADS - 1) // THREADS
         # Every *input* pointer is made contiguous first.  All three are
@@ -446,12 +452,14 @@ def _evaluate_split(fields, n, *, opt_inf, opt_run, opt_runsub, opt_infdv, soil_
     fout = cp.zeros((n, OUT_STRIDE + len(groundwater_fields) + (4 if opt_irr else 0)), dtype=cp.float32)
     iout = cp.zeros(n, dtype=cp.int32)
     if n:
+        from woof.core import regional_speed
         card = cp.cuda.runtime.getDevice()
-        key = (card, srf, sub)
+        fast_libm = regional_speed.fast_libm_enabled()
+        key = (card, srf, sub, fast_libm)
         if key not in _SPLIT_MODULES:
             _SPLIT_MODULES[key] = compile_runtime_unit(
                 "noahmp_water", module_key=f"noahmp_water_split:{srf}:{sub}",
-                selected_options=True, runoff_split=(srf, sub))
+                selected_options=True, runoff_split=(srf, sub), fast_libm=fast_libm)
         kernel = _SPLIT_MODULES[key].get_function("k_water_split")
         assert fout.flags.c_contiguous and iout.flags.c_contiguous
         kernel(((n + THREADS - 1) // THREADS,), (THREADS,),

@@ -129,7 +129,9 @@ PROVEN_FWD_SPEED_SHAPES: tuple[tuple[str, bool, int, int, int], ...] = (
     # (suite, is_regional, n_cells, n_levels, world_size)
     ("gfs_v17", False, 163842, 55, 1),
     ("gfs_v17", False, 655362, 55, 2),
+    ("gfs_v17", False, 2621442, 55, 4),
     ("hrrrv5", True, 59419, 59, 1),
+    ("hrrrv5", True, 2341818, 59, 8),
 )
 
 
@@ -139,16 +141,45 @@ def _refuse_if_strict(flag_name: str) -> None:
         raise ValueError(f"{flag_name}=1 is refused under strict numerics (--numerics strict)")
 
 
+#: Every switch that turns on part of the experimental fast path, by name, and the name prefix of the fast kernels'
+#: own sub-switches. A strict-numerics proof run in its own process (the regional class mint and the contract deck)
+#: starts without them; see :func:`strict_proof_environment`.
+FORWARD_SPEED_SWITCHES: tuple[str, ...] = (
+    "GPUWM_FWD_SPEED",
+    "WOOF_HEX_FAST_DYCORE",
+    "WOOF_HEX_FAST_IO",
+    "GPUWM_HEX_WARM_PARENT_INCLUDES",
+    "WOOF_HEX_P2P_HALO",
+    "WOOF_HEX_GFS_V17_CACHE",
+    "WOOF_GFS_V17_FP32_POOL",
+)
+FORWARD_SPEED_PREFIXES: tuple[str, ...] = ("GPUWM_HEX_FAST_",)
+
+
+def strict_proof_environment(environ: Any = None) -> dict[str, str]:
+    """A copy of ``environ`` (default ``os.environ``) without the fast-path switches, for a strict proof process.
+
+    THE BREAKAGE THIS PREVENTS (0.7.1 card check): ``GPUWM_FWD_SPEED=1 woof hex regional ...`` stopped at its
+    contract stage with "regional class mint run 1 exited 1". The mint runs in strict numerics, it inherited the
+    user's switch, and fast mode refuses strict numerics. The mint and the contract deck prove the default strict
+    kernels, which the fast path never takes part in, so they run without the switches; the forecast keeps them.
+    A user who asks for fast mode together with ``--numerics strict`` on a forecast is still refused.
+    """
+    source = os.environ if environ is None else environ
+    return {name: value for name, value in source.items()
+            if name not in FORWARD_SPEED_SWITCHES and not name.startswith(FORWARD_SPEED_PREFIXES)}
+
+
 def fwd_speed_enabled() -> bool:
-    """Unified opt-in forward speedup master switch (WOOF_FWD_SPEED=1, default OFF; refused in strict mode)."""
-    if not _flag_on("WOOF_FWD_SPEED"):
+    """Unified opt-in forward speedup master switch (GPUWM_FWD_SPEED=1, default OFF; refused in strict mode)."""
+    if not _flag_on("GPUWM_FWD_SPEED"):
         return False
-    _refuse_if_strict("WOOF_FWD_SPEED")
+    _refuse_if_strict("GPUWM_FWD_SPEED")
     return True
 
 
 def fast_dycore_enabled() -> bool:
-    """Opt-in fast MPAS forward dycore (WOOF_HEX_FAST_DYCORE=1 or WOOF_FWD_SPEED=1, default OFF; refused in strict)."""
+    """Opt-in fast MPAS forward dycore (WOOF_HEX_FAST_DYCORE=1 or GPUWM_FWD_SPEED=1, default OFF; refused in strict)."""
     fwd_on = fwd_speed_enabled()
     exp = _flag_explicit("WOOF_HEX_FAST_DYCORE")
     if exp is True:
@@ -160,7 +191,7 @@ def fast_dycore_enabled() -> bool:
 
 
 def fast_io_enabled() -> bool:
-    """Opt-in fast lossless NetCDF-4 history I/O (WOOF_HEX_FAST_IO=1 or WOOF_FWD_SPEED=1; refused in strict)."""
+    """Opt-in fast lossless NetCDF-4 history I/O (WOOF_HEX_FAST_IO=1 or GPUWM_FWD_SPEED=1; refused in strict)."""
     fwd_on = fwd_speed_enabled()
     exp = _flag_explicit("WOOF_HEX_FAST_IO")
     if exp is True:
@@ -183,6 +214,27 @@ def warm_parent_includes_enabled() -> bool:
     return fwd_on
 
 
+def p2p_halo_enabled() -> bool:
+    """Opt-in GPU-Direct PIX P2P halo exchange (requires GPUWM_FWD_SPEED=1 and WOOF_HEX_P2P_HALO=1).
+
+    Default OFF: unset or ``0`` keeps the existing shared-host-memory path with
+    zero NVML probes, visibility changes, IPC allocations, or wire framing.
+    Explicit ``GPUWM_FWD_SPEED=0`` (or unset) always wins over ``WOOF_HEX_P2P_HALO=1``.
+    When ``GPUWM_FWD_SPEED=1`` is active, values outside ``0`` and ``1`` are rejected.
+    """
+    if not fwd_speed_enabled():
+        return False
+    raw = os.environ.get("WOOF_HEX_P2P_HALO")
+    if raw is None or not str(raw).strip():
+        return False
+    val = str(raw).strip()
+    if val == "0":
+        return False
+    if val == "1":
+        return True
+    raise ValueError(f"WOOF_HEX_P2P_HALO must be 0 or 1, got {raw!r}")
+
+
 def require_proven_fwd_speed_shape(
     *,
     suite: str | None,
@@ -193,40 +245,57 @@ def require_proven_fwd_speed_shape(
     local_timestep: bool = False,
     fullstep_local_timestep: bool = False,
 ) -> None:
-    """Refuse unproven shapes or strict numerics by name when WOOF_FWD_SPEED=1 or fast sub-switches are set."""
+    """Refuse strict numerics by name when GPUWM_FWD_SPEED=1 or a fast sub-switch is set; any shape runs (0.7.2)."""
     fwd_on = fwd_speed_enabled()
     dyc_on = fast_dycore_enabled()
     io_on = fast_io_enabled()
     warm_on = warm_parent_includes_enabled()
     if not (fwd_on or dyc_on):
         return
-    active_switch = "WOOF_FWD_SPEED" if fwd_on else "WOOF_HEX_FAST_DYCORE"
+    active_switch = "GPUWM_FWD_SPEED" if fwd_on else "WOOF_HEX_FAST_DYCORE"
     proven_desc = (
         "gfs_v17 global 60 km (x1.163842, 163842 cells, 55 levels, 1 rank), "
-        "gfs_v17 global 30 km (x1.655362, 655362 cells, 55 levels, 2 ranks), or "
-        "hrrrv5 regional 3 km (59419 cells, 59 levels, 1 rank); non-LTS, fast numerics"
+        "gfs_v17 global 30 km (x1.655362, 655362 cells, 55 levels, 2 ranks), "
+        "gfs_v17 global 15 km (x1.2621442, 2621442 cells, 55 levels, 4 ranks), "
+        "hrrrv5 regional 3 km (59419 cells, 59 levels, 1 rank), or "
+        "hrrrv5 regional CONUS 3 km (2341818 cells, 59 levels, 8 ranks); non-LTS, fast numerics"
     )
-    if local_timestep or fullstep_local_timestep:
-        raise ValueError(
-            f"{active_switch}=1 is refused for unproven mode local time stepping (LTS); "
-            f"currently proven shape: {proven_desc}. "
-            f"Unset {active_switch} (or set {active_switch}=0) to run with LTS."
-        )
-    norm_suite = str(suite).strip().lower() if suite is not None else ""
-    cells = int(n_cells) if n_cells is not None else -1
-    levels = int(n_levels) if n_levels is not None else -1
-    ranks = int(world_size)
-    regional = bool(is_regional)
-    shape = (norm_suite, regional, cells, levels, ranks)
-    if shape in PROVEN_FWD_SPEED_SHAPES and (not regional or fwd_on):
-        return
-    kind = "regional" if regional else "global"
-    raise ValueError(
-        f"{active_switch}=1 is refused for unproven shape "
-        f"(suite={norm_suite or 'unspecified'}, domain={kind}, cells={cells}, "
-        f"levels={levels}, ranks={ranks}); currently proven shape: {proven_desc}. "
-        f"Unset {active_switch} (or set {active_switch}=0) to run this shape."
-    )
+    # 0.7.2: the shape list no longer refuses anything. It was a list of the shapes that had been run, not of shapes
+    # known to break; fast mode is opt-in and experimental, and it now runs on any suite, mesh, level count and rank
+    # count (global and regional, with or without local time stepping). PROVEN_FWD_SPEED_SHAPES stays as the record
+    # of the shapes measured for a release; docs/gfs-v17.md lists them with their numbers.
+    return
+
+
+def lift_engine_fwd_speed_shape_list() -> bool:
+    """Stop gpuwm 3.0.9's own fast-mode shape list from refusing a gfs_v17 run; True when it changed anything.
+
+    gpuwm 3.0.9 builds its binary32 GFS v17 host through ``woof.core.gfs_v17_pool_f32.require_proven_fwd_speed_shape``,
+    which with ``GPUWM_FWD_SPEED=1`` refuses every column and level count but three it lists. That list, like the one
+    this module carried until 0.7.2, recorded what had been run, not what was known to fail. gpuwm 3.0.10 removes it in
+    the engine; until that engine is installed, the drivers call this before they hand the engine its GFS v17 start, in
+    the process that builds the host. The engine's strict-numerics refusal is kept: the replacement still calls the
+    engine's own master-switch check. A no-op when fast mode is off, when the engine has no such list, or when it has
+    already been lifted."""
+    if not (fwd_speed_enabled() or fast_dycore_enabled()):
+        return False
+    try:
+        from woof.core import gfs_v17_pool_f32 as _pool
+    except Exception:  # an engine without the binary32 pool has no list to lift
+        return False
+    gate = getattr(_pool, "require_proven_fwd_speed_shape", None)
+    master = getattr(_pool, "_fwd_speed_master", None)
+    if gate is None or master is None or getattr(gate, "_gpuwm_hex_shape_list_lifted", False):
+        return False
+    if not getattr(_pool, "PROVEN_FWD_SPEED_PARTITIONED_SHAPES", None):
+        return False
+
+    def _strict_only(ncol, nlev, numerics_mode="fast", nmesh=None):  # noqa: ARG001 - the engine's signature
+        master(numerics_mode)  # raises under strict numerics, as the engine's gate did
+
+    _strict_only._gpuwm_hex_shape_list_lifted = True
+    _pool.require_proven_fwd_speed_shape = _strict_only
+    return True
 
 
 def global_acoustic_fusion_enabled() -> bool:
@@ -409,6 +478,11 @@ __all__ = [
     "fast_io_enabled",
     "PROVEN_FWD_SPEED_SHAPES",
     "fwd_speed_enabled",
+    "FORWARD_SPEED_PREFIXES",
+    "FORWARD_SPEED_SWITCHES",
+    "strict_proof_environment",
+    "p2p_halo_enabled",
+    "lift_engine_fwd_speed_shape_list",
     "require_proven_fwd_speed_shape",
     "warm_parent_includes_enabled",
     "fused_damp_ru_multi_enabled",

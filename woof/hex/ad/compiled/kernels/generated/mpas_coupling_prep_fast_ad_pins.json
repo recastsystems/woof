@@ -1,0 +1,42 @@
+{
+  "generator": "tools/ad/gen_fast_gather_coupling.py",
+  "cu_sha256": "11ada6c597417ddc3d33174e0f454bb8c3b20021f16b47cd033ba39cfb4770d1",
+  "kernels": {
+    "recover_edge_f32": {
+      "source": "cuda_horizontal.py",
+      "sha256": "9c40a647f8235cf792b20a6a9eae64fed71c5d6fa66215d502d623c9ee19d265"
+    },
+    "couple_cells_v841_f32": {
+      "source": "cuda_physics_v841.py",
+      "sha256": "4ee83b5e82ce06ff75b3a7c052e3ef052c11241b88aa1aabeb9d883406895156"
+    },
+    "project_edges_v841_f32": {
+      "source": "cuda_physics_v841.py",
+      "sha256": "90e6700f342208f475e979aee72dd8704c1c503e4a60261db4a43f691159d2eb"
+    },
+    "clamp_wsm6_v841_f32": {
+      "source": "cuda_physics_v841.py",
+      "sha256": "c7a59b0f1c83695962f2403ac8121b4ca111051db287a01e1a4699a1fc8377d1"
+    },
+    "prep_mass_v841_f32": {
+      "source": "cuda_physics_prep_v841.py",
+      "sha256": "9ff7d97073ad2d45492846bc460ed49a8ee199431b95239cd20b066c167ae56c"
+    },
+    "reconstruct_winds_v841_f32": {
+      "source": "cuda_physics_prep_v841.py",
+      "sha256": "0ba76415cc2131f0e01dcc6add7bdbb3a3a7da8f5c002e99465dbf4024a7e497"
+    },
+    "prep_interfaces_v841_f32": {
+      "source": "cuda_physics_prep_v841.py",
+      "sha256": "faac5e858711800e273799d251a60f1d7b85ae13c35aabc0d64a71c5250c4bd5"
+    },
+    "external_tendency_f32": {
+      "source": "ad/external_tendency.py",
+      "sha256": "e8b53d32f801a628d346216fb82060774cbda5c6d413990ebfc6628ccbb9d60c"
+    },
+    "add_lagged_diabatic_theta_v842_f32": {
+      "source": "cuda_driver.py",
+      "sha256": "8ca660177ae3bff03dc73cd6fbff1d6892cc5c008a4903901920f4e9da8c7059"
+    }
+  }
+}

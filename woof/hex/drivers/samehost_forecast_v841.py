@@ -564,18 +564,63 @@ def _assemble_streamed(layouts, pending, pads, frame, meta, static):
         # The streamed assembly (identity contract 2) has no native padding: a regional frame is assembled whole.
         arrays = [rank.result() for rank in pending]
         return _assemble_into(layouts, arrays, {name: _history_kind(name) for name in arrays[0]}, pads, frame.out)
-    from concurrent.futures import ThreadPoolExecutor
+    from concurrent.futures import ThreadPoolExecutor, as_completed
     from woof.hex.drivers import samehost_identity_v841 as identity
-    names = sorted(_pending_names(pending[0]))
-    frame.declare(names, meta=meta, static=static)
+    from woof.hex.partition_executor_v841 import ExecutorError
+    from woof.hex.partition_samehost_tables_v841 import build_all
 
-    def one(name):
-        array = identity.assemble_owned_field(layouts, pending, name, _history_kind(name), out=frame.out)
-        frame.ready(name, {name: array})
-        return name, array
-    # Sorted order is the order the fields arrive in and the order the encoder reads them.
-    with ThreadPoolExecutor(max_workers=min(len(names) or 1, 4), thread_name_prefix="hex-history-field") as pool:
-        return dict(pool.map(one, names))
+    def _abort_all(error):
+        for rank_frame in pending:
+            abort = getattr(rank_frame, "abort", None)
+            if callable(abort):
+                try:
+                    abort(f"streamed assembly failed: {type(error).__name__}: {error}")
+                except Exception:
+                    pass
+
+    layouts = tuple(layouts)
+    pool = None
+    futures = []
+    try:
+        # Validate partition ownership ONCE per frame instead of re-running build_all(layouts) for every field (~50x/frame).
+        build_all(layouts)
+        first_names = set(_pending_names(pending[0]))
+        for rank_frame in pending[1:]:
+            if set(_pending_names(rank_frame)) != first_names:
+                raise ExecutorError("history field paths diverge between ranks")
+        names = sorted(first_names)
+        frame.declare(names, meta=meta, static=static)
+
+        def one(name):
+            array = identity.assemble_owned_field(layouts, pending, name, _history_kind(name), out=frame.out,
+                                                  _validated=True)
+            frame.ready(name, {name: array})
+            return name, array
+
+        # Sorted order is the order the fields arrive in and the order the encoder reads them.
+        pool = ThreadPoolExecutor(max_workers=min(len(names) or 1, 4), thread_name_prefix="hex-history-field")
+        futures = [pool.submit(one, name) for name in names]
+        assembled_unordered = {}
+        for fut in as_completed(futures):
+            name, array = fut.result()
+            assembled_unordered[name] = array
+    except BaseException as error:
+        # Abort every participating receiver frame immediately so a failed validation/declare/scatter never
+        # leaves TCP staging charged or sibling field workers deadlocked.
+        for fut in futures:
+            fut.cancel()
+        _abort_all(error)
+        if pool is not None:
+            pool.shutdown(wait=True, cancel_futures=True)
+        raise
+    else:
+        pool.shutdown(wait=True)
+    # Require every rank frame's terminal wire/schema validation before declaring assembly complete.
+    for rank_frame in pending:
+        done_fn = getattr(rank_frame, "done_future", None)
+        if callable(done_fn):
+            done_fn().result()
+    return {name: assembled_unordered[name] for name in names}
 
 
 def _call_build(build, *args, frame=None):
@@ -676,16 +721,25 @@ class _AsyncHistoryWriter:
         # captured host arrays. Queue(maxsize) alone excludes active frames.
         self._slots = threading.BoundedSemaphore(self.workers)
         self._closed = False
+        self._admitting = 0
+        self._admit_cond = threading.Condition(self._lock)
         self.slot_wait_seconds = 0.0
         from woof.hex import history_pipeline
         use_pipeline = history_pipeline.enabled() if pipeline is None else bool(pipeline)
         self._pipeline = None
+        self._complete_queue = None
+        self._complete_thread = None
         if use_pipeline:
             self._pipeline = history_pipeline.HistoryPipeline(
                 write, array_sha256, frames_in_flight=self.workers, constants=self._constants,
                 species=tuple(species) if species is not None else None, registry=registry,
                 remote_hosts=remote_hosts, describe=describe,
                 hash_workers=_off_path_workers("WOOF_HEX_GATHER_THREADS", 8))
+            self._complete_queue = queue.Queue()
+            self._complete_thread = threading.Thread(
+                target=self._complete_loop, name="hex-history-complete", daemon=True
+            )
+            self._complete_thread.start()
         self._threads = [threading.Thread(target=self._run, name=f"hex-history-writer-{index}", daemon=True)
                          for index in range(self.workers)]
         for thread in self._threads:
@@ -708,54 +762,167 @@ class _AsyncHistoryWriter:
             self._slots.release()
             raise RuntimeError(f"history writer failed earlier: {self._error!r}") from self._error
 
+    class _SlotReservation:
+        """Truthy reservation token for non-pipeline mode so close() tracks in-flight admissions identically."""
+
+        __slots__ = ("_from_reserve",)
+
+        def __init__(self):
+            self._from_reserve = True
+
     def reserve(self, step, path):
         """Wait for room for one more frame (saying so when it waits); the token goes to ``capture``.
 
         A separate call so the forecast can account the wait apart (``wall_accounting.history_slot_wait``)."""
-        if self._error is not None:
-            raise RuntimeError(f"history writer failed earlier: {self._error!r}") from self._error
-        if self._pipeline is not None:
-            before = self._pipeline.slot_wait_seconds
-            handle = self._pipeline.reserve(step, path)
-            self.slot_wait_seconds += self._pipeline.slot_wait_seconds - before
-            return handle
-        self._next_step = step
-        self._reserve()
-        return True
+        import threading
+        with self._admit_cond:
+            if self._closed:
+                raise RuntimeError("history writer is closed")
+            if self._error is not None:
+                raise RuntimeError(f"history writer failed earlier: {self._error!r}") from self._error
+            self._admitting += 1
+        handle = None
+        slot_acquired = False
+        try:
+            if self._pipeline is not None:
+                before = self._pipeline.slot_wait_seconds
+                handle = self._pipeline.reserve(step, path)
+                self.slot_wait_seconds += self._pipeline.slot_wait_seconds - before
+                # Bind completion ticket at reservation time so strict reservation order is preserved even if
+                # submit() calls arrive out of order, and close() waits for admission before posting sentinels.
+                ticket = {
+                    "step": step,
+                    "path": path,
+                    "frame": handle,
+                    "future": None,
+                    "ready": threading.Event(),
+                    "hashes": None,
+                    "began": None,
+                    "build_error": None,
+                    "cancelled": False,
+                }
+                handle._complete_ticket = ticket
+                handle._from_reserve = True
+                self._complete_queue.put(ticket)
+                return handle
+            self._next_step = step
+            self._reserve()
+            slot_acquired = True
+            return self._SlotReservation()
+        except BaseException as error:
+            if handle is not None and not handle.verdict_sent:
+                try:
+                    handle.cancel(error)
+                except BaseException:
+                    pass
+            elif slot_acquired:
+                self._slots.release()
+            with self._admit_cond:
+                self._admitting = max(0, self._admitting - 1)
+                self._admit_cond.notify_all()
+            raise
 
     def _release_reservation(self, reservation, error):
         """A capture that failed before its frame existed gives its room back; the forecast raises the error."""
-        if self._pipeline is not None:
-            reservation.cancel(error)
-        else:
-            self._slots.release()
+        was_reserved = bool(getattr(reservation, "_from_reserve", False))
+        if was_reserved:
+            reservation._from_reserve = False
+        try:
+            if self._pipeline is not None:
+                ticket = getattr(reservation, "_complete_ticket", None)
+                if ticket is not None:
+                    ticket["cancelled"] = True
+                    ticket["build_error"] = error
+                    ticket["ready"].set()
+                reservation.cancel(error)
+            else:
+                self._slots.release()
+        finally:
+            if was_reserved:
+                with self._admit_cond:
+                    self._admitting = max(0, self._admitting - 1)
+                    self._admit_cond.notify_all()
 
-    def _submit_reserved(self, step, path, build, reservation=None):
+    def _submit_reserved(self, step, path, build, reservation=None, *, _pre_reserved: bool = False):
         from concurrent.futures import Future
-        future = Future()
-        self._queue.put((step, path, build, future, reservation))
+        import threading
+        ticket = getattr(reservation, "_complete_ticket", None) if self._pipeline is not None else None
+        try:
+            if _pre_reserved and reservation is not None and getattr(reservation, "_from_reserve", False):
+                reservation._from_reserve = False
+            if self._pipeline is not None and reservation is not None:
+                reservation.timings["handover_at"] = time.perf_counter()
+            future = Future()
+            with self._admit_cond:
+                if self._closed:
+                    raise RuntimeError("history writer is closed")
+                if self._pipeline is not None:
+                    if ticket is None:
+                        # Direct reservation created outside reserve() (e.g. unit test calling _pipeline.reserve() directly).
+                        ticket = {
+                            "step": step,
+                            "path": path,
+                            "frame": reservation,
+                            "future": future,
+                            "ready": threading.Event(),
+                            "hashes": None,
+                            "began": None,
+                            "build_error": None,
+                            "cancelled": False,
+                        }
+                        reservation._complete_ticket = ticket
+                        self._complete_queue.put(ticket)
+                    else:
+                        ticket["future"] = future
+                self._queue.put((step, path, build, future, reservation, ticket))
+        except BaseException as error:
+            # Never leave a ticket unsignaled or reservation orphaned if Future()/handover/queue insertion or close fails!
+            if ticket is not None:
+                ticket["cancelled"] = True
+                ticket["build_error"] = error
+                ticket["ready"].set()
+            if self._pipeline is not None and reservation is not None and not reservation.verdict_sent:
+                try:
+                    reservation.cancel(error)
+                except BaseException:
+                    pass
+            elif self._pipeline is None and _pre_reserved:
+                self._slots.release()
+            raise
+        finally:
+            if _pre_reserved:
+                with self._admit_cond:
+                    self._admitting = max(0, self._admitting - 1)
+                    self._admit_cond.notify_all()
         return future
 
     def submit(self, step, path, build, reservation=None):
+        pre_reserved = bool(getattr(reservation, "_from_reserve", False))
         if reservation is None:
             reservation = self.reserve(step, path)
-        if self._pipeline is not None:
-            reservation.timings["handover_at"] = time.perf_counter()
-        return self._submit_reserved(step, path, functools.partial(_call_build, build), reservation)
+            pre_reserved = True
+        try:
+            wrapped = functools.partial(_call_build, build)
+        except BaseException as error:
+            if pre_reserved:
+                self._release_reservation(reservation, error)
+            raise
+        return self._submit_reserved(step, path, wrapped, reservation, _pre_reserved=pre_reserved)
 
     def capture(self, step, path, gather, build, reservation=None):
         # Reserve BEFORE allocating another frame's pinned storage. A slow
         # disk or product consumer cannot grow the history buffer inventory.
+        pre_reserved = bool(getattr(reservation, "_from_reserve", False))
         if reservation is None:
             reservation = self.reserve(step, path)
+            pre_reserved = True
         try:
             arrays = gather()
+            wrapped = functools.partial(_call_build, build, arrays)
         except BaseException as error:
             self._release_reservation(reservation, error)
             raise
-        if self._pipeline is not None:
-            reservation.timings["handover_at"] = time.perf_counter()
-        return self._submit_reserved(step, path, functools.partial(_call_build, build, arrays), reservation)
+        return self._submit_reserved(step, path, wrapped, reservation, _pre_reserved=pre_reserved)
 
     def _run(self):
         while True:
@@ -766,7 +933,7 @@ class _AsyncHistoryWriter:
                 self._run_pipelined(*item)
                 item = None   # an idle writer thread must not hold the last frame's build (and its arrays)
                 continue
-            step, path, build, future, _ = item
+            step, path, build, future, _, _ = item
             began = time.perf_counter()
             try:
                 if self._error is not None:
@@ -814,59 +981,125 @@ class _AsyncHistoryWriter:
                 item = build = snapshot = static = items = pending = checked_hashes = None
                 self._slots.release()
 
-    def _run_pipelined(self, step, path, build, future, frame):
-        """One frame on the pipeline: build into the map, hand it over, hash and gate beside the encoder."""
+    @staticmethod
+    def _set_future_result(future, value):
+        from concurrent.futures import InvalidStateError
+        if not future.done():
+            try:
+                future.set_result(value)
+            except InvalidStateError:
+                pass
+
+    @staticmethod
+    def _set_future_exception(future, error):
+        from concurrent.futures import InvalidStateError
+        if not future.done():
+            try:
+                future.set_exception(error)
+            except InvalidStateError:
+                pass
+
+    def _run_pipelined(self, step, path, build, future, frame, ticket):
+        """One frame on the pipeline: assemble into the map, publish, hash/gate, then release input leases immediately.
+
+        Post-verdict completion (awaiting the writer process's durable/digest result and appending ``history-ready.jsonl``)
+        runs on ``_complete_thread`` in strict reservation order so slow whole-file SHA-256 digests never starve
+        build workers, never hold rank frame leases open, and never invert ready-manifest order.
+        """
         began = time.perf_counter()
         snapshot = static = placed = None
         try:
             if self._error is not None:
                 raise RuntimeError(f"history writer failed earlier: {self._error!r}") from self._error
             with output_span("forecast.output.history", step):
-                try:
-                    mark = time.perf_counter()
-                    snapshot, static = build(frame=frame)
-                    frame.timings["build_seconds"] = round(time.perf_counter() - mark, 3)
-                    placed = frame.publish(snapshot, static)
-                    hashes = frame.finish()
-                except BaseException as error:
-                    if not frame.verdict_sent:
-                        try:
-                            frame.finish(error)
-                        except BaseException:  # noqa: BLE001 - this error is the one raised
-                            pass
-                    raise
-                snapshot = placed = None          # the map pages go back at the durable mark
-                record = frame.future.result()
-            seconds = time.perf_counter() - began
-            record = dict(record)
-            timings = record.get("pipeline") or {}
-            record["handoff"] = {"mode": "frame-map", "buffer_bytes": timings.get("map_bytes"),
-                                 "seconds": timings.get("map_copy_seconds", 0.0),
-                                 "hash_wait_seconds": timings.get("hash_wait_seconds"),
-                                 "writer_process": "long-lived"}
-            with self._lock:
-                self._hashes[str(step)] = hashes
-                self._records[str(step)] = record
-                self.frames += 1
-                if self._ready is not None:
-                    from datetime import datetime, timezone
-                    line = {"step": int(step), "path": str(path), "seconds": round(seconds, 3),
-                            "utc": datetime.now(timezone.utc).isoformat()}
-                    for key in ("handover_to_durable_seconds", "durable_after_last_byte_seconds", "sha256_seconds"):
-                        if timings.get(key) is not None:
-                            line[key] = timings[key]
-                    with self._ready.open("a", encoding="utf-8") as stream:
-                        stream.write(json.dumps(line) + "\n")
-            future.set_result(record)
+                mark = time.perf_counter()
+                snapshot, static = build(frame=frame)
+                frame.timings["build_seconds"] = round(time.perf_counter() - mark, 3)
+                placed = frame.publish(snapshot, static)
+                hashes = frame.finish()
+                # Drop all assembled/input array references BEFORE awaiting the writer child's disk/SHA-256 completion,
+                # so rank-transport leases return immediately and the next forecast hour never stalls on this worker.
+                build = snapshot = static = placed = None
+            ticket["hashes"] = hashes
+            ticket["began"] = began
+            ticket["ready"].set()
         except BaseException as error:  # noqa: BLE001 - re-raised on the coordinator by submit()/close()
-            future.set_exception(error)
+            # ALWAYS give the writer child a terminal disposition (cancel or refusal verdict) so shutdown never hangs!
+            if frame is not None and not frame.verdict_sent:
+                try:
+                    if frame.declared is None:
+                        frame.cancel(error)
+                    else:
+                        frame.finish(error)
+                except BaseException:  # noqa: BLE001 - preserve the originating error
+                    pass
             with self._lock:
                 if self._error is None:
                     self._error = error
+            ticket["build_error"] = error
+            ticket["began"] = began
+            ticket["ready"].set()
         finally:
-            with self._lock:
-                self.write_seconds += time.perf_counter() - began
-            build = snapshot = static = placed = frame = None
+            build = snapshot = static = placed = frame = ticket = None
+
+    def _complete_loop(self):
+        """Wait for pipelined frames' durable+digest completion in strict reservation order off the build workers."""
+        while True:
+            ticket = self._complete_queue.get()
+            if ticket is None:
+                return
+            step = ticket["step"]
+            path = ticket["path"]
+            frame = ticket["frame"]
+            future = ticket["future"]
+            began = time.perf_counter()
+            record = hashes = None
+            try:
+                ticket["ready"].wait()
+                future = ticket["future"]
+                if ticket["began"] is not None:
+                    began = ticket["began"]
+                if ticket.get("cancelled"):
+                    if future is not None and ticket["build_error"] is not None:
+                        self._set_future_exception(future, ticket["build_error"])
+                    continue
+                build_error = ticket["build_error"]
+                if build_error is not None:
+                    if future is not None:
+                        self._set_future_exception(future, build_error)
+                    continue
+                hashes = ticket["hashes"]
+                record = frame.future.result()
+                seconds = time.perf_counter() - began
+                record = dict(record)
+                timings = record.get("pipeline") or {}
+                record["handoff"] = {"mode": "frame-map", "buffer_bytes": timings.get("map_bytes"),
+                                     "seconds": timings.get("map_copy_seconds", 0.0),
+                                     "hash_wait_seconds": timings.get("hash_wait_seconds"),
+                                     "writer_process": "long-lived"}
+                with self._lock:
+                    if self._ready is not None:
+                        from datetime import datetime, timezone
+                        line = {"step": int(step), "path": str(path), "seconds": round(seconds, 3),
+                                "utc": datetime.now(timezone.utc).isoformat()}
+                        for key in ("handover_to_durable_seconds", "durable_after_last_byte_seconds", "sha256_seconds"):
+                            if timings.get(key) is not None:
+                                line[key] = timings[key]
+                        with self._ready.open("a", encoding="utf-8") as stream:
+                            stream.write(json.dumps(line) + "\n")
+                    self._hashes[str(step)] = hashes
+                    self._records[str(step)] = record
+                    self.frames += 1
+                self._set_future_result(future, record)
+            except BaseException as error:  # noqa: BLE001 - re-raised on the coordinator by submit()/close()
+                with self._lock:
+                    if self._error is None:
+                        self._error = error
+                self._set_future_exception(future, error)
+            finally:
+                with self._lock:
+                    self.write_seconds += time.perf_counter() - began
+                ticket = frame = hashes = future = record = None
 
     _CHILD = (
         "import importlib, json, sys\n"
@@ -912,14 +1145,30 @@ class _AsyncHistoryWriter:
             return record
 
     def close(self):
-        if not self._closed:
-            self._closed = True
-            for _ in self._threads:
-                self._queue.put(None)
+        should_join = False
+        with self._admit_cond:
+            if not self._closed:
+                self._closed = True
+                self._admit_cond.notify_all()
+                while self._admitting > 0:
+                    self._admit_cond.wait()
+                for _ in self._threads:
+                    self._queue.put(None)
+                should_join = True
+        if should_join:
             for thread in self._threads:
                 thread.join()
-            if self._pipeline is not None:
-                self._pipeline.close()
+            try:
+                if self._pipeline is not None:
+                    self._pipeline.close()
+            except BaseException as error:
+                with self._lock:
+                    if self._error is None:
+                        self._error = error
+            finally:
+                if self._complete_thread is not None:
+                    self._complete_queue.put(None)
+                    self._complete_thread.join()
         for mapping in (self._records, self._hashes, self._gates):
             if mapping is not None:
                 ordered = sorted(mapping.items(), key=lambda item: int(item[0]))
@@ -945,39 +1194,114 @@ class _AsyncBoundaryWriter:
     ``WOOF_HEX_ASYNC_BOUNDARY=0`` restores the inline path.
     """
 
-    def __init__(self, process):
+    def __init__(self, process, *, max_pending: int = 1):
         import queue
         import threading
+        if int(max_pending) < 1:
+            raise ValueError("boundary writer max_pending must be positive")
         self._process = process
         self._queue = queue.Queue()
+        self._cond = threading.Condition()
+        self._max_pending = int(max_pending)
+        self._in_flight = 0
+        self._admitting = 0
         self._error = None
+        self._closed = False
         self.seconds = 0.0
+        self.wait_seconds = 0.0
         self._thread = threading.Thread(target=self._run, name="hex-boundary-writer", daemon=True)
         self._thread.start()
 
-    def submit(self, step, collected):
-        if self._error is not None:
-            raise RuntimeError(f"boundary writer failed earlier: {self._error!r}") from self._error
-        self._queue.put((step, collected))
+    def reserve(self):
+        """Wait for the previous boundary to finish and drop its leases BEFORE collecting another boundary."""
+        began = time.perf_counter()
+        with self._cond:
+            while True:
+                if self._error is not None:
+                    raise RuntimeError(f"boundary writer failed earlier: {self._error!r}") from self._error
+                if self._closed:
+                    raise RuntimeError("boundary writer is closed")
+                if self._in_flight < self._max_pending:
+                    self._in_flight += 1
+                    self._admitting += 1
+                    self.wait_seconds += time.perf_counter() - began
+                    return True
+                self._cond.wait()
+
+    def _cancel_reservation(self):
+        with self._cond:
+            self._in_flight = max(0, self._in_flight - 1)
+            self._admitting = max(0, self._admitting - 1)
+            self._cond.notify_all()
+
+    def capture(self, step, collect):
+        """Reserve bounded capacity BEFORE calling ``collect()``, releasing the slot if collection fails."""
+        self.reserve()
+        try:
+            collected = collect()
+        except BaseException:
+            self._cancel_reservation()
+            raise
+        self.submit(step, collected, _reserved=True)
+
+    def submit(self, step, collected, *, _reserved: bool = False):
+        if not _reserved:
+            self.reserve()
+        with self._cond:
+            if self._error is not None:
+                self._in_flight = max(0, self._in_flight - 1)
+                self._admitting = max(0, self._admitting - 1)
+                self._cond.notify_all()
+                raise RuntimeError(f"boundary writer failed earlier: {self._error!r}") from self._error
+            if self._closed:
+                self._in_flight = max(0, self._in_flight - 1)
+                self._admitting = max(0, self._admitting - 1)
+                self._cond.notify_all()
+                raise RuntimeError("boundary writer is closed")
+            try:
+                self._queue.put((step, collected))
+            except BaseException:
+                self._in_flight = max(0, self._in_flight - 1)
+                self._admitting = max(0, self._admitting - 1)
+                self._cond.notify_all()
+                raise
+            self._admitting = max(0, self._admitting - 1)
+            self._cond.notify_all()
 
     def _run(self):
         while True:
             item = self._queue.get()
             if item is None:
                 return
-            if self._error is not None:
-                continue
             began = time.perf_counter()
             try:
-                self._process(*item)
+                if self._error is None:
+                    self._process(*item)
             except BaseException as error:
-                self._error = error
+                with self._cond:
+                    if self._error is None:
+                        self._error = error
             finally:
                 self.seconds += time.perf_counter() - began
+                # Release all rank-frame references BEFORE waking the next boundary admission or blocking on get().
+                item = None
+                with self._cond:
+                    self._in_flight = max(0, self._in_flight - 1)
+                    self._cond.notify_all()
 
     def close(self):
-        self._queue.put(None)
-        self._thread.join()
+        should_join = False
+        with self._cond:
+            if not self._closed:
+                self._closed = True
+                self._cond.notify_all()
+                # Wait for any admitted producer still inside collect() before enqueuing the sentinel.
+                while self._admitting > 0:
+                    self._cond.wait()
+                self._queue.put(None)
+                should_join = True
+        if should_join:
+            self._thread.join()
         if self._error is not None:
             raise RuntimeError(f"boundary writer failed: {self._error!r}") from self._error
 
@@ -1734,9 +2058,10 @@ def _execute_samehost(forecast, *, physics_scope, devices, layouts_path, part_pa
         # The fence argument needs every rank array in its compute stream's
         # arena; default-stream construction keeps the completion contract.
         field_release = "completion"
+    from woof.hex.cuda_backend import cupy_cache as _cupy_cache
     compile_cache_root = Path(os.environ.get("MPAS_PORT_CUDA_CACHE_DIR")
                               or os.environ.get("CUPY_CACHE_DIR")
-                              or Path.home() / ".cache" / "woof hex" / "cuda")
+                              or _cupy_cache.forecast_directory(Path.home() / ".cache" / "woof hex" / "cuda"))
     setup_workers = int(os.environ.get("WOOF_HEX_SETUP_WORKERS", str(len(devices))))
     if setup_workers < 1 or setup_workers > len(devices):
         raise ValueError("WOOF_HEX_SETUP_WORKERS must be between one and the rank count")
@@ -1790,15 +2115,28 @@ def _execute_samehost(forecast, *, physics_scope, devices, layouts_path, part_pa
                 from woof.hex.mpasphys.samehost_v842 import start_peer_gate
                 process_receipt["nccl_peer_gate"] = start_peer_gate(sorted(set(devices))).result()
             process_receipt["process_transport"] = process_word
-            for request in requests[1:]:
+            p2p_rank_configs = {}
+            if (process_word in ("auto", "shared") and nccl_uid is None and hosts_session is None
+                    and not cp.cuda.runtime.is_hip):
+                from woof.hex.turbo_controls import p2p_halo_enabled
+                if p2p_halo_enabled():
+                    from woof.hex.partition_p2p_ipc_v841 import build_p2p_launch_plan
+                    p2p_plan = build_p2p_launch_plan(devices, group.neighbours)
+                    group.group.peer_visibility = p2p_plan["peer_visibility"]
+                    p2p_rank_configs = p2p_plan["rank_configs"]
+                    process_receipt["p2p_halo_plan"] = p2p_plan["summary"]
+            for rank_idx, request in enumerate(requests[1:], 1):
                 request["process_transport"] = process_word
+                if rank_idx in p2p_rank_configs:
+                    request["p2p_config"] = p2p_rank_configs[rank_idx]
             process_receipt.update(group.start(requests))
             requests = None
             from woof.hex.process_transport import process_halo_transport as ProcessHaloTransport
             with cp.cuda.Device(devices[0]):
                 group.ctx.transport = ProcessHaloTransport(tables, list(devices), 0, group.halo_links, xp=cp,
                                                            timeout=timeout, field_halo_indices=field_indices,
-                                                           requested=process_word, nccl_uid=nccl_uid)
+                                                           requested=process_word, nccl_uid=nccl_uid,
+                                                           p2p_config=p2p_rank_configs.get(0))
             process_receipt["rank_request_seconds"] = time.perf_counter() - began
         view = rank_group.attach_view(host) if processes else None
         per_rank = []
@@ -1940,6 +2278,7 @@ def _execute_samehost(forecast, *, physics_scope, devices, layouts_path, part_pa
         async_history = os.environ.get("WOOF_HEX_ASYNC_HISTORY", "1")
         if async_history not in ("0", "1"):
             raise ValueError("WOOF_HEX_ASYNC_HISTORY must be 0 or 1; prevents an ambiguous history-writer receipt")
+        serial_boundary = rank_group.boundary_serial_enabled()
         history_async = (_AsyncHistoryWriter(proof.write_snapshot_netcdf, proof.array_sha256, frame_records, frame_hashes,
                                              workers=_off_path_workers("WOOF_HEX_HISTORY_WRITERS", 2),
                                              ready_path=Path(output_root) / "history-ready.jsonl",
@@ -1997,10 +2336,10 @@ def _execute_samehost(forecast, *, physics_scope, devices, layouts_path, part_pa
 
                 def boundary(step):
                     with measure_wall("fingerprints"):
-                        collected = group.call("collect_owned")
                         if boundary_async is not None:
-                            boundary_async.submit(step, collected)
+                            boundary_async.capture(step, lambda: group.call("collect_owned", serial=serial_boundary))
                             return
+                        collected = group.call("collect_owned", serial=serial_boundary)
                         record_boundary(step, collected)
                 def capture(step):
                     rank_group.wave_output(group, float(step) * dt)
@@ -2068,11 +2407,18 @@ def _execute_samehost(forecast, *, physics_scope, devices, layouts_path, part_pa
                             return assemble_snapshot(step, arrays, frame=frame), static
                         # The wait for room (frames in flight, map bytes) is its own wall category, apart from
                         # the gather: a writer that falls behind shows there, with its plain line on the log.
-                        with measure_wall("history_slot_wait"):
-                            reservation = history_async.reserve(step, history_path)
-                        with measure_wall("history_submission_with_gather"):
-                            future = history_async.capture(step, history_path, gather, build,
-                                                           reservation=reservation)
+                        reservation = None
+                        try:
+                            with measure_wall("history_slot_wait"):
+                                reservation = history_async.reserve(step, history_path)
+                            with measure_wall("history_submission_with_gather"):
+                                res_handover, reservation = reservation, None
+                                future = history_async.capture(step, history_path, gather, build,
+                                                               reservation=res_handover)
+                        except BaseException as error:
+                            if reservation is not None:
+                                history_async._release_reservation(reservation, error)
+                            raise
                         if product_ready is not None:
                             product_ready.watch(future, step=step, label=schedule["labels"][step],
                                                 valid_time=schedule["valid_times"][step])
@@ -2249,6 +2595,7 @@ def _execute_samehost(forecast, *, physics_scope, devices, layouts_path, part_pa
                                            "longer includes it",
                 "history_pipeline": history_async.receipt() if history_async is not None else None,
                 "async_boundary": boundary_async is not None,
+                "boundary_serial": serial_boundary,
                 "garbage_collection": gc_policy.receipt()},
             "schema": "mpas-port.samehost-forecast/v1", "devices": list(devices),
             "card_selection": card_selection,

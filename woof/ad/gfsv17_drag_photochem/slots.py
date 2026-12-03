@@ -11,6 +11,7 @@ import ast
 import inspect
 import textwrap
 from datetime import datetime
+import os
 
 import numpy as np
 
@@ -207,6 +208,15 @@ class Ugwpv1Gsldrag(SlotTwin):
             "sigma_pressure_hybrid_coordinate_b_coefficient",
             "cell_area",
             "statistical_measures_of_subgrid_orography_collection_array",
+            "standard_deviation_of_subgrid_orography",
+            "convexity_of_subgrid_orography",
+            "asymmetry_of_subgrid_orography",
+            "fraction_of_grid_box_with_subgrid_orography_higher_than_critical_height",
+            "maximum_subgrid_orography",
+            "standard_deviation_of_subgrid_orography_small_scale",
+            "convexity_of_subgrid_orography_small_scale",
+            "asymmetry_of_subgrid_orography_small_scale",
+            "fraction_of_grid_box_with_subgrid_orography_higher_than_critical_height_small_scale",
             "characteristic_grid_lengthscale",
             "latitude_in_degree",
             "sine_of_latitude",
@@ -242,13 +252,39 @@ class Ugwpv1Gsldrag(SlotTwin):
                            "woof.ad.gfs_v17.pool.forward_record(twin, binding) after the forward's call")
         return rec
 
+    @staticmethod
+    def _use_fast_ad() -> bool:
+        return os.environ.get("WOOF_GFS_V17_ANALYTICAL_AD", "0").strip().lower() in ("1", "true", "yes", "on")
+
     def _build_twin(self, f):
+        import cupy as cp
         from .drag import GfsV17DragTwin
         drag = self._forward(f)["drag"]
-        if self._twin is None or self._src is not drag:
-            self._twin = GfsV17DragTwin(_binary64(drag))
-            self._src = drag
-        return self._twin
+        use_fast = self._use_fast_ad()
+        try:
+            dev_id = int(cp.cuda.Device().id)
+        except cp.cuda.runtime.CUDARuntimeError:
+            dev_id = -1   # no card in this process (host stand-ins in the CPU tests)
+        cache = getattr(self, "_twin_cache", None)
+        if cache is None:
+            cache = self._twin_cache = {}
+        key = (dev_id, use_fast, id(drag))
+        entry = cache.get(key)
+        if entry is not None and entry[0] is drag:
+            tw = entry[1]
+        else:
+            d64 = _binary64(drag)
+            if use_fast:
+                from .drag_fast import UgwpAdFastTwin
+                tw = UgwpAdFastTwin(d64, held_orographic=False)
+            else:
+                tw = GfsV17DragTwin(d64)
+            if len(cache) >= 4:
+                cache.clear()
+            cache[key] = (drag, tw)
+        self._twin = tw
+        self._src = drag
+        return tw
 
     def _pack(self, f):
         """The columns, statistics and time step exactly as GfsV17DragSlot packs them for the kernels."""
@@ -396,14 +432,30 @@ class GfsPhotochemistry(SlotTwin):
         h2o_on = bool(B.scalar(f, "flag_for_stratospheric_water_vapor_physics"))
         if bool(B.scalar(f, "flag_for_nrl_2006_ozone_scheme", False)):
             raise NotImplementedError("GFS_photochemistry twin: oz_phys_2006 is not GFS v17's scheme")
-        iso = tuple(int(x) for x in cp.asnumpy(cp.asarray(f["date_and_time_at_model_initialization_in_iso_order"]))[:5])
+        raw_iso = f["date_and_time_at_model_initialization_in_iso_order"]
+        raw_arr = cp.asnumpy(raw_iso) if isinstance(raw_iso, cp.ndarray) else np.asarray(raw_iso)
+        iso_full = tuple(int(x) for x in raw_arr[:6])
+        iso_fwd = iso_full[:5]  # match pinned forward GfsV17Bindings.photochemistry
         lat = B.need(f, "latitude_in_degree", self.slot)
-        key = (oz_on, h2o_on, iso, int(lat.size), float(cp.asnumpy(lat[0])) if lat.size else 0.0)
+        try:
+            dev_id = int(cp.cuda.Device().id)
+        except cp.cuda.runtime.CUDARuntimeError:
+            dev_id = -1   # no card in this process (host stand-ins in the CPU tests)
+        key = (dev_id, oz_on, h2o_on, iso_full)
         if self._twin is None or self._key != key:
-            pc = G.GfsPhotochemistry(latitude_deg=lat, start_time=datetime(*iso),
+            pc = G.GfsPhotochemistry(latitude_deg=lat, start_time=datetime(*iso_fwd),
                                      ozone=oz_on, h2o=h2o_on, precision="double")
             self._twin = GfsPhotochemTwin(pc)
             self._key = key
+        else:
+            # Update latitude view directly on GPU (forcing tables oz/h2o are latitude-independent;
+            # eliminates both per-chunk forcing reloads and equal-width chunk latitude collisions!).
+            lat_f64 = cp.ascontiguousarray(cp.asarray(lat, dtype=cp.float64))
+            self._twin.pc.latitude_deg = lat_f64
+            self._twin.pc._dev["lat"] = lat_f64
+            self._twin.pc.ncol = int(lat_f64.size)
+            if self._twin._dev_f32 is not None:
+                self._twin._dev_f32["lat"] = cp.ascontiguousarray(lat_f64, dtype=cp.float32)
         return self._twin, oz_on, h2o_on
 
     def _x(self, f):

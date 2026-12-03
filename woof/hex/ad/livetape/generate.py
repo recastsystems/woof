@@ -82,6 +82,20 @@ UNITS = {
         "column": "sm_ad", "column_source": GFSV17_COLUMN_SOURCE, "forward_unit": GFSV17_TEMPO_UNIT,
         "column_transform": "exact_opt_ad",
         "kernels": ("satmedmf_gfsv17_tempo_column_ad",)},
+    # Pure-FP32 (0 .f64 PTX ops) generated GFS v17 SA-TKE-EDMF tangent & reverse-mode adjoint units:
+    # generated directly from satmedmf_column_gfsv17.cuh with float-literal narrowing, im=1 SMScalar
+    # promotion, analytic Thomas tridiagonal adjoints (sm_tridi_analytic), and exact register-mode
+    # TKE substep sensitivity (sm_tke_substep_exact).
+    "satmedmf_gfsv17_tempo_f32_column_tl": {
+        "templates": ("satmedmf_df32_core.cuh", "satmedmf_column_f32_tl_vocab.cuh", "@column", "satmedmf_gfsv17_tempo_f32_column_tl_entry.cuh"),
+        "column": "sm_tl_f32", "column_source": GFSV17_COLUMN_SOURCE, "forward_unit": GFSV17_TEMPO_UNIT,
+        "precision": "f32", "column_transform": "f32_tl",
+        "kernels": ("satmedmf_gfsv17_tempo_f32_column_tl",)},
+    "satmedmf_gfsv17_tempo_f32_column_ad": {
+        "templates": ("satmedmf_df32_core.cuh", "satmedmf_gfsv17_tempo_s2s_f32_vocab.cuh", "@column_s2s", "satmedmf_gfsv17_tempo_s2s_f32_entry.cuh"),
+        "column": "sm_s2s_f32", "column_source": GFSV17_COLUMN_SOURCE, "forward_unit": GFSV17_TEMPO_UNIT,
+        "precision": "f32",
+        "kernels": ("satmedmf_gfsv17_tempo_s2s_f32_column_ad",)},
     # NAMED APPROXIMATION, opt-in (options "gfs_v17_tempo_heldk"): the same twin with the eddy diffusivities dku, dkt
     # and dkq held at the trajectory's values once the scheme has set them (simplified vertical diffusion, as ECMWF's
     # linearised physics holds the exchange coefficients).  Not the derivative of the forward: it drops the
@@ -229,12 +243,68 @@ def _held_massflux_opt_ad(text: str) -> str:
     return _exact_opt_ad(_held_massflux(text))
 
 
+_FLOAT_LIT = re.compile(
+    r"(?<![A-Za-z0-9_])"
+    r"(?:"
+    r"0[xX][0-9a-fA-F]+(?:\.[0-9a-fA-F]*)?[pP][+-]?\d+"
+    r"|\d+\.\d*(?:[eE][+-]?\d+)?"
+    r"|\.\d+(?:[eE][+-]?\d+)?"
+    r"|\d+[eE][+-]?\d+"
+    r")"
+    r"(?![A-Za-z0-9_fFlL])"
+)
+_SCALAR_VIEW_RE = re.compile(
+    r"SMView<(\w+)>\s+(\w+)\(ws\.alloc<\1>\(\(im\)\*\(1\)\*\(1\)\),\s*im,\s*1,\s*1,\s*1,\s*1,\s*1\);"
+)
+
+
+def _df32_lit_str(s: str) -> str:
+    import struct
+    v = float.fromhex(s) if s.lower().startswith("0x") else float(s)
+    hi = struct.unpack("f", struct.pack("f", v))[0]
+    lo = struct.unpack("f", struct.pack("f", v - hi))[0]
+    if lo == 0.0:
+        return f"df32({hi!r}f)"
+    return f"df32({hi!r}f,{lo!r}f)"
+
+
+def _narrow_literals_f32(text: str) -> str:
+    out = _FLOAT_LIT.sub(lambda m: _df32_lit_str(m.group(0)), text)
+    return out.replace("one = df32(1.0f);", "one = 1;")
+
+
+def _promote_im1_scalars(text: str) -> str:
+    candidates = _SCALAR_VIEW_RE.findall(text)
+    body_without_decl = _SCALAR_VIEW_RE.sub("", text)
+    promotable = set()
+    for _ty, nm in candidates:
+        if not re.findall(rf"\b{re.escape(nm)}\b(?!\s*\()", body_without_decl):
+            promotable.add(nm)
+    if not promotable:
+        return text
+    def _sub(m):
+        ty, nm = m.group(1), m.group(2)
+        return f"SMScalar<{ty}> {nm};" if nm in promotable else m.group(0)
+    return _SCALAR_VIEW_RE.sub(_sub, text)
+
+
+def _f32_tl(text: str) -> str:
+    return _promote_im1_scalars(_narrow_literals_f32(text))
+
+
+def _f32_exact_opt_ad(text: str) -> str:
+    # Apply exact_opt_ad BEFORE literal narrowing so anchors match verbatim, then narrow literals and promote scalars
+    return _promote_im1_scalars(_narrow_literals_f32(_exact_opt_ad(text)))
+
+
 COLUMN_TRANSFORMS = {
     "held_diffusivity": _held_diffusivity,
     "held_massflux": _held_massflux,
     "exact_opt_ad": _exact_opt_ad,
     "held_diffusivity_opt_ad": _held_diffusivity_opt_ad,
     "held_massflux_opt_ad": _held_massflux_opt_ad,
+    "f32_tl": _f32_tl,
+    "f32_exact_opt_ad": _f32_exact_opt_ad,
 }
 
 #: The units of the default (hr4, tempo_edmf) twin; engine_mismatch() with no unit checks these only, so a change to the
@@ -274,9 +344,16 @@ def build(kdir: Path | None = None) -> tuple[dict[str, str], dict]:
     files, units = {}, {}
     for unit, spec in UNITS.items():
         body = []
-        used = list(ENGINE_HEADERS)
+        is_f32 = (spec.get("precision") == "f32")
+        unit_headers = ("gfs_physcons.cuh",) if is_f32 else ENGINE_HEADERS
+        used = list(unit_headers)
         for part in spec["templates"]:
-            if part == "@column":
+            if part == "@column_s2s":
+                from .source_reverse import generate_s2s_column_ad
+                column = spec.get("column_source", GFSV17_COLUMN_SOURCE)
+                body.append(generate_s2s_column_ad(sources[column]))
+                used.append(column)
+            elif part == "@column":
                 column = spec.get("column_source", COLUMN_SOURCE)
                 text = _transform_column(sources[column])
                 if spec.get("column_transform"):
@@ -295,8 +372,10 @@ def build(kdir: Path | None = None) -> tuple[dict[str, str], dict]:
         banner += ["// " + line for line in NOTICE.splitlines()]
         banner += ["//", "// made from (woof/core/kernels, sha256):"]
         banner += [f"//   {name} {_sha(sources[name])}" for name in used]
-        banner += [f"//   templates/{part} {_sha(templates[part])}" for part in spec["templates"] if part != "@column"]
-        text = "\n".join(banner) + "\n" + '#include "ad_dual_rev.cuh"\n' + headers + "\n" + "\n".join(body)
+        banner += [f"//   templates/{part} {_sha(templates[part])}" for part in spec["templates"] if part not in ("@column", "@column_s2s")]
+        hdr_text = "\n".join(sources[name] for name in unit_headers)
+        inc_line = "" if is_f32 else '#include "ad_dual_rev.cuh"\n'
+        text = "\n".join(banner) + "\n" + inc_line + hdr_text + "\n" + "\n".join(body)
         files[f"{unit}.cu"] = text
         units[unit] = {"file": f"kernels/{unit}.cu", "sha256": _sha(text), "kernels": list(spec["kernels"]),
                        "engine_sources": used,

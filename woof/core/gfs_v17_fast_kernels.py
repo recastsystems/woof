@@ -247,27 +247,55 @@ def _f64_table_to_df32_dev(tb64: np.ndarray):
 class SharedScratchArena:
     """Single sequential uint8 GPU scratch arena shared across SATMEDMF, SAMF, and UGWP."""
 
-    def __init__(self):
+    def __init__(self, cap_bytes: int | None = None):
         self._buf = None
+        self._cap_bytes = None if cap_bytes is None else int(cap_bytes)
+        self._generation = 0
+
+    @property
+    def generation(self) -> int:
+        return self._generation
+
+    @property
+    def ptr(self) -> int:
+        return 0 if self._buf is None else int(self._buf.data.ptr)
+
+    @property
+    def cap_bytes(self) -> int | None:
+        return self._cap_bytes
+
+    @property
+    def nbytes(self) -> int:
+        return 0 if self._buf is None else int(self._buf.nbytes)
 
     def ensure(self, nbytes: int):
         import cupy as cp
         nbytes = int(nbytes)
+        if self._cap_bytes is not None and self._cap_bytes > 0 and nbytes > self._cap_bytes:
+            raise MemoryError(
+                f"SharedScratchArena request ({nbytes} B) exceeds configured cap ({self._cap_bytes} B)"
+            )
         if self._buf is None or self._buf.nbytes < nbytes:
             self._buf = None
             self._buf = cp.zeros(nbytes, dtype=cp.uint8)
+            self._generation += 1
         return self._buf
 
     def budget_bytes(self, max_fraction: float = 0.28, ceiling_bytes: int = 16 * 1024 ** 3,
                      floor_bytes: int = 512 * 1024 ** 2) -> int:
         import cupy as cp
+        if self._cap_bytes is not None and self._cap_bytes > 0:
+            ceiling_bytes = min(int(ceiling_bytes), self._cap_bytes)
+            floor_bytes = min(int(floor_bytes), ceiling_bytes)
         free_b, _ = cp.cuda.runtime.memGetInfo()
         existing = self._buf.nbytes if self._buf is not None else 0
         avail = int((free_b + existing) * max_fraction)
         return max(floor_bytes, min(ceiling_bytes, avail))
 
     def release(self) -> None:
-        self._buf = None
+        if self._buf is not None:
+            self._buf = None
+            self._generation += 1
 
 
 # ===================================================================================================
@@ -527,7 +555,9 @@ def build_satmedmf_gfs_pool_df32_source() -> str:
 def _satmedmf_gfs_pool_kernel():
     import cupy as cp
     src = build_satmedmf_gfs_pool_df32_source()
-    maxr = os.environ.get("WOOF_SATMEDMF_MAXRREG", "128")
+    # Uncapped ("0") eliminates all ~1.5 KB/thread local-memory spill loads on sm_120 & sm_103
+    # (232-236 regs, 0 B stack, 0 B spills, still 256 thr/SM = 2x128 blocks/SM!). Override via env.
+    maxr = os.environ.get("WOOF_SATMEDMF_MAXRREG", "0")
     opts = ("-std=c++17", "--fmad=true") + ((f"--maxrregcount={maxr}",) if maxr and maxr != "0" else ())
     from woof.certify.kernel_manifest import record_module
     mod = cp.RawModule(code=src, options=opts, backend="nvrtc")
@@ -546,10 +576,15 @@ class SatmedmfGfsF32:
         self.ncol = int(ncol)
         self.km = int(km)
         self.ntrac = int(ntrac)
+        self._arena = arena if arena is not None else SharedScratchArena()
+        self._t16_active = False
+        from woof.core import gfs_v17_pbl_conv_gwd_fast as _t16
+        if _t16.use_t16_satmedmf():
+            _t16.init_satmedmf_t16(self, nthr=nthr)
+            return
         # Peak is (78+8*nt)*k - 2*nt + 68 (lower with promoted scalars); +26*k+512 gives >20% headroom!
         self.capacity = min(satmedmf.workspace_capacity(self.km, self.ntrac),
                             (104 + 8 * self.ntrac) * self.km + 512)
-        self._arena = arena if arena is not None else SharedScratchArena()
         bytes_per_thr = self.capacity * 8  # df32 = 8 bytes
         ncol_r = ((self.ncol + 31) // 32) * 32
         if nthr is not None:
@@ -560,8 +595,15 @@ class SatmedmfGfsF32:
                 want = ((int(env_nthr) + 31) // 32) * 32
             else:
                 budget = self._arena.budget_bytes()
-                max_fit = max(8192, (budget // bytes_per_thr) & ~31)
+                fit_budget = max(32, (budget // bytes_per_thr) & ~31)
+                if self._arena.cap_bytes is not None and self._arena.cap_bytes > 0:
+                    max_fit = fit_budget
+                else:
+                    max_fit = max(8192, fit_budget)
                 want = min(ncol_r, max_fit)
+        if self._arena.cap_bytes is not None and self._arena.cap_bytes > 0:
+            cap_fit = max(32, (self._arena.cap_bytes // bytes_per_thr) & ~31)
+            want = min(want, cap_fit)
         self.nthr = max(32, min(ncol_r, want))
         self._ws_bytes = self.nthr * bytes_per_thr
         self._arena.ensure(self._ws_bytes)
@@ -569,6 +611,10 @@ class SatmedmfGfsF32:
         self._fn = _satmedmf_gfs_pool_kernel()
 
     def run_pool(self, f: dict, dt_phys: float, ntke: int) -> None:
+        if getattr(self, "_t16_active", False):
+            from woof.core import gfs_v17_pbl_conv_gwd_fast as _t16
+            _t16.launch_satmedmf_t16(self, f, dt_phys, ntke)
+            return
         from woof.core import gfs_v17_bind as _bind
         s = "satmedmfvdifq"
         tk_pool = _bind.get(f, "vertical_turbulent_kinetic_energy_at_interface")
@@ -616,8 +662,134 @@ class SatmedmfGfsF32:
 # ===================================================================================================
 # 2. Warp-Tiled Full Dekker df32 Zero-Copy Direct-Pool SAMF Deep + Shallow + Post + cnvc90 (0 .f64!)
 # ===================================================================================================
+_SAMF_POST_EXTRA_SRC = r"""
+// Fused SAMF post: updates ONLY active tracer rows (qv, ntiw, ntcw, trmap[0..ntrans-1]) directly
+// from registers (skipping untouched qr/qs/qg/ni/nr passes) AND folds samf_cnv_post_col under idx < ncol.
+extern "C" __global__ void samf_cnv_post_fused_f32(
+    int ncol, int km, int ntrac, int nn, int ntrans, const int* __restrict__ trmap,
+    int ntcw, int ntiw, int refill_clw12,
+    float delt, float frain, float dtf,
+    float* __restrict__ gt0, float* __restrict__ gu0, float* __restrict__ gv0, float* __restrict__ gq0,
+    const float* __restrict__ ten_t, const float* __restrict__ ten_u, const float* __restrict__ ten_v,
+    float* __restrict__ ten_q, const float* __restrict__ dclw, float* __restrict__ clw,
+    float* __restrict__ cnvw, float* __restrict__ cnvw_phy_f3d,
+    const float* __restrict__ rain1, const float* __restrict__ cld1d,
+    float* __restrict__ rainc, float* __restrict__ cldwrk, int deep)
+{
+    const long long idx = (long long)blockIdx.x * blockDim.x + threadIdx.x;
+    const long long plane = (long long)ncol * km;
+    if (idx < plane) {
+        gt0[idx] = gt0[idx] + delt * ten_t[idx];
+        gu0[idx] = gu0[idx] + delt * ten_u[idx];
+        gv0[idx] = gv0[idx] + delt * ten_v[idx];
+        // Active tracer 1: water vapor (index 0)
+        gq0[idx] = gq0[idx] + delt * ten_q[idx];
+        // Active cloud tracers (ntiw, ntcw)
+        if (ntcw > 0) {
+            if (ntiw > 0) {
+                float d0 = dclw[idx];
+                float d1 = dclw[plane + idx];
+                long long o_iw = (long long)(ntiw - 1) * plane + idx;
+                long long o_cw = (long long)(ntcw - 1) * plane + idx;
+                ten_q[o_iw] = d0;
+                ten_q[o_cw] = d1;
+                float g_iw = gq0[o_iw] + delt * d0;
+                float g_cw = gq0[o_cw] + delt * d1;
+                gq0[o_iw] = g_iw;
+                gq0[o_cw] = g_cw;
+                if (deep && refill_clw12) {
+                    clw[idx] = g_iw;
+                    clw[plane + idx] = g_cw;
+                }
+            } else {
+                float dc = dclw[idx] + dclw[plane + idx];
+                long long o_cw = (long long)(ntcw - 1) * plane + idx;
+                ten_q[o_cw] = dc;
+                gq0[o_cw] = gq0[o_cw] + delt * dc;
+            }
+        }
+        // Active transported tracers (trmap[j], e.g. sgs_tke, o3mr)
+        for (int j = 0; j < ntrans; ++j) {
+            const int n = trmap[j];
+            long long o_clw = (long long)(j + 2) * plane + idx;
+            long long o_q = (long long)(n - 1) * plane + idx;
+            float dtq = dclw[o_clw];
+            ten_q[o_q] = dtq;
+            float g_new = gq0[o_q] + delt * dtq;
+            gq0[o_q] = g_new;
+            if (deep) {
+                clw[o_clw] = g_new;
+            }
+        }
+        if (deep) {
+            cnvw_phy_f3d[idx] = cnvw[idx];
+            cnvw[idx] = 0.0f;
+        } else {
+            cnvw_phy_f3d[idx] = cnvw_phy_f3d[idx] + cnvw[idx];
+        }
+    }
+    if (idx < (long long)ncol) {
+        if (deep) {
+            rainc[idx] = frain * rain1[idx];
+            cldwrk[idx] = cldwrk[idx] + cld1d[idx] * dtf;
+        } else {
+            rainc[idx] = rainc[idx] + frain * rain1[idx];
+        }
+    }
+}
+
+extern "C" __global__ void samf_cnvc90_box_f32(
+    int ncol, int km, const GfsStepParamsF32* __restrict__ params, const float* __restrict__ rn,
+    const int* __restrict__ kbot, const int* __restrict__ ktop, const float* __restrict__ prsi,
+    float* __restrict__ acv, float* __restrict__ acvb, float* __restrict__ acvt, float* __restrict__ cv,
+    float* __restrict__ cvb, float* __restrict__ cvt)
+{
+    const int i = blockIdx.x * blockDim.x + threadIdx.x;
+    if (i >= ncol) return;
+    const float clstp = params->clstp;
+    const float cc[9] = {0.f, 0.1f, 0.2f, 0.3f, 0.4f, 0.5f, 0.6f, 0.7f, 0.8f};
+    const float p[9] = {.14f, .31f, .70f, 1.6f, 3.4f, 7.7f, 17.f, 38.f, 85.f};
+    const float cvb0 = 100.f;
+    int lz = 0, lc = 0;
+    if (clstp >= 1000.f) lz = 1;
+    if (clstp >= 1100.f || (clstp < 1000.f && clstp >= 100.f)) lc = 1;
+    const float ah = fmodf(clstp, 100.0f);
+    if (lz != 0) { acv[i] = 0.f; acvb[i] = cvb0; acvt[i] = 0.f; }
+    if (lc != 0) {
+        if (rn[i] > 0.f) {
+            acv[i] = acv[i] + rn[i];
+            const float rb = (float)kbot[i];
+            acvb[i] = (rb < acvb[i] || acvb[i] != acvb[i]) ? rb : acvb[i];
+            const float rt = (float)ktop[i];
+            acvt[i] = (rt > acvt[i] || acvt[i] != acvt[i]) ? rt : acvt[i];
+        }
+    }
+    if (ah > 0.01f && ah < 99.99f) {
+        if (acv[i] > 0.f) {
+            const int itop = (int)roundf(acvt[i]);
+            cvt[i] = prsi[(long long)itop * ncol + i];
+            const int ibot = (int)roundf(acvb[i]);
+            cvb[i] = prsi[(long long)(ibot - 1) * ncol + i];
+        } else {
+            cvb[i] = 0.f; cvt[i] = 0.f;
+        }
+        const float pmd = acv[i] * (24.e+3f / ah);
+        int nmd = 0;
+        for (int n = 1; n <= 9; ++n) if (pmd > p[n - 1]) nmd = n;
+        if (nmd == 0) { cv[i] = 0.f; cvb[i] = 0.f; cvt[i] = 0.f; }
+        else if (nmd == 9) { cv[i] = cc[8]; }
+        else {
+            const float cc1 = cc[nmd - 1], cc2 = cc[nmd], p1 = p[nmd - 1], p2 = p[nmd];
+            cv[i] = cc1 + (cc2 - cc1) * (pmd - p1) / (p2 - p1);
+        }
+    }
+}
+"""
+
+
 def _samf_to_pure_f32(src: str) -> str:
-    """Eliminate EVERY double/f64 operation from samf_post.cu."""
+    """Eliminate EVERY double/f64 operation from samf_post.cu and append fused/box entries."""
+    from woof.core.gfs_v17_fast_graph import STEP_PARAMS_CUH
     src = src.replace("__longlong_as_double(0x7ff0000000000000LL)", "__int_as_float(0x7f800000)")
     src = src.replace("__longlong_as_double(0xfff0000000000000LL)", "__int_as_float(0xff800000)")
     macros = (
@@ -637,7 +809,7 @@ def _samf_to_pure_f32(src: str) -> str:
             out_lines.append(_suffix_float_lits(code_part) + "//" + cmt)
         else:
             out_lines.append(_suffix_float_lits(line))
-    return macros + "\n".join(out_lines) + "\n"
+    return STEP_PARAMS_CUH + "\n" + macros + "\n".join(out_lines) + "\n" + _SAMF_POST_EXTRA_SRC + "\n"
 
 
 def build_samf_warptiled_df32_source(cuh_path: Path, side_path: Path, km: int, nn: int, ntr: int):
@@ -753,31 +925,48 @@ class SamfGfsF32:
         self.ncol = int(ncol)
         self.s = sc.SamfSettings()
         self.tr = sc.GFSV17_TEMPO
-        self.mdeep, self.sdeep, wpw_d, self.mshal, self.sshal, wpw_s, self.mpost = _samf_df32_modules(
-            self.km, self.tr.nn, len(self.tr.transported)
-        )
-        self.kdeep = self.mdeep.get_function(self.sdeep["kernel"])
-        self.kshal = self.mshal.get_function(self.sshal["kernel"])
-        self.kpost = self.mpost.get_function("samf_cnv_post")
-        self.kpostc = self.mpost.get_function("samf_cnv_post_col")
-        self.kcnvc90 = self.mpost.get_function("samf_cnvc90")
-        self._wpw = max(wpw_d, wpw_s)
         self._arena = arena if arena is not None else SharedScratchArena()
-        ncol_r = ((self.ncol + 31) // 32) * 32
-        if tile is not None:
-            want = ((int(tile) + 31) // 32) * 32
+        self._t16_active = False
+        from woof.core import gfs_v17_pbl_conv_gwd_fast as _t16
+        if _t16.use_t16_samf():
+            _t16.init_samf_t16(self, tile=tile)
         else:
-            env_tile = os.environ.get("WOOF_SAMF_TILE", "").strip()
-            if env_tile:
-                want = ((int(env_tile) + 31) // 32) * 32
+            self.mdeep, self.sdeep, wpw_d, self.mshal, self.sshal, wpw_s, self.mpost = _samf_df32_modules(
+                self.km, self.tr.nn, len(self.tr.transported)
+            )
+            self.kdeep = self.mdeep.get_function(self.sdeep["kernel"])
+            self.kshal = self.mshal.get_function(self.sshal["kernel"])
+            self.kpost = self.mpost.get_function("samf_cnv_post")
+            self.kpostc = self.mpost.get_function("samf_cnv_post_col")
+            self.kcnvc90 = self.mpost.get_function("samf_cnvc90")
+            self._wpw = max(wpw_d, wpw_s)
+            ncol_r = ((self.ncol + 31) // 32) * 32
+            if tile is not None:
+                want = ((int(tile) + 31) // 32) * 32
             else:
-                budget = self._arena.budget_bytes()
-                max_warps = max(512, budget // self._wpw)
-                want = min(ncol_r, max_warps * 32)
-        self.nt = max(32, min(ncol_r, want))
-        self._ws_bytes = (self.nt // 32) * self._wpw
-        self._arena.ensure(self._ws_bytes)
-        self.fpvs = _f64_table_to_df32_dev(sc.fpvs_table())
+                env_tile = os.environ.get("WOOF_SAMF_TILE", "").strip()
+                if env_tile:
+                    want = ((int(env_tile) + 31) // 32) * 32
+                else:
+                    budget = self._arena.budget_bytes()
+                    fit_warps = max(1, budget // self._wpw)
+                    if self._arena.cap_bytes is not None and self._arena.cap_bytes > 0:
+                        max_warps = fit_warps
+                    else:
+                        max_warps = max(512, fit_warps)
+                    want = min(ncol_r, max_warps * 32)
+            if self._arena.cap_bytes is not None and self._arena.cap_bytes > 0:
+                cap_warps = max(1, self._arena.cap_bytes // self._wpw)
+                want = min(want, cap_warps * 32)
+            self.nt = max(32, min(ncol_r, want))
+            self._ws_bytes = (self.nt // 32) * self._wpw
+            self._arena.ensure(self._ws_bytes)
+            self.fpvs = _f64_table_to_df32_dev(sc.fpvs_table())
+        self.kpost_fused = self.mpost.get_function("samf_cnv_post_fused_f32")
+        self.kcnvc90_box = self.mpost.get_function("samf_cnvc90_box_f32")
+        self._validate_tracer_ranges(self.tr)
+        self._use_fused_post = self._can_use_fused_post(self.tr)
+        self._scalar_arg_cache: dict[tuple, list] = {}
         self.trmap = cp.asarray(np.array(self.tr.transported, dtype=np.int32))
         z2 = lambda: cp.zeros((self.km, self.ncol), dtype=cp.float32)
         z1 = lambda: cp.zeros(self.ncol, dtype=cp.float32)
@@ -789,9 +978,43 @@ class SamfGfsF32:
             ud_mf_deep=z2(), dt_mf_deep=z2(), dd_mf_shal=z2(), cldwrk_shal=z1(),
             kbot_deep=cp.zeros(self.ncol, dtype=cp.int32),
             ktop_deep=cp.zeros(self.ncol, dtype=cp.int32),
-            clw_pad=cp.zeros((self.tr.nn, self.km, self.ncol), dtype=cp.float32),
-            dqtr_pad=cp.zeros((self.tr.nn, self.km, self.ncol), dtype=cp.float32),
         )
+        # Lazy fallback pads (allocated ONLY if pool clw/dqtr lack 9-row zero-copy backing; saves ~2.42 GiB at 15 km!)
+        self._clw_pad = None
+        self._dqtr_pad = None
+
+    @staticmethod
+    def _validate_tracer_ranges(tr) -> None:
+        """Reject out-of-range tracer indices before any kernel can index gq0/ten_q out of bounds."""
+        ntrac = int(tr.ntrac)
+        if ntrac < 1:
+            raise ValueError(f"SamfGfsF32: invalid ntrac={ntrac}")
+        if int(tr.nn) < 2 + len(tr.transported):
+            raise ValueError(f"SamfGfsF32: nn={tr.nn} < 2 + len(transported)={2 + len(tr.transported)}")
+        if int(tr.ntcw) > 0 and not (1 <= int(tr.ntcw) <= ntrac):
+            raise ValueError(f"SamfGfsF32: ntcw={tr.ntcw} out of range 1..{ntrac}")
+        if int(tr.ntiw) > 0 and not (1 <= int(tr.ntiw) <= ntrac):
+            raise ValueError(f"SamfGfsF32: ntiw={tr.ntiw} out of range 1..{ntrac}")
+        for n in tr.transported:
+            ni = int(n)
+            if not (1 <= ni <= ntrac):
+                raise ValueError(f"SamfGfsF32: transported tracer {ni} out of range 1..{ntrac}")
+
+    @staticmethod
+    def _can_use_fused_post(tr) -> bool:
+        """Return True iff active tracer indices (qv=1, ntcw, ntiw, transported) are in-range and pairwise disjoint."""
+        try:
+            SamfGfsF32._validate_tracer_ranges(tr)
+        except ValueError:
+            return False
+        active = [1]
+        if int(tr.ntcw) > 0:
+            active.append(int(tr.ntcw))
+            if int(tr.ntiw) > 0:
+                active.append(int(tr.ntiw))
+        for n in tr.transported:
+            active.append(int(n))
+        return len(active) == len(set(active))
 
     def _scalars(self, deep: bool, delt: float, first_time_step: bool, restart: bool) -> dict:
         from woof.core import samf_ccpp as sc
@@ -813,18 +1036,29 @@ class SamfGfsF32:
             cat_adj_deep=s.cat_adj_deep, cat_adj_shal=s.cat_adj_shal, dt_decay=s.dt_decay,
         )
 
-    def _launch(self, kern, side, arrays, scal, extents):
-        args = []
-        for p in side["params"]:
-            n = p["name"]
-            if p["array"]:
-                args.append(arrays[n])
-            elif "extent_of" in p:
-                args.append(np.int32(extents.get(p["extent_of"], [None, self.km, None])[p["dim"] - 1]))
-            elif p["ctype"] == "double":
-                args.append(_to_df32_scalar(scal[n]))
-            else:
-                args.append({"int": np.int32, "float": np.float32, "bool": np.bool_}[p["ctype"]](scal[n]))
+    def _launch(self, kern, side, arrays, deep: bool, delt: float, first_time_step: bool, restart: bool, extents):
+        if getattr(self, "_t16_active", False):
+            from woof.core import gfs_v17_pbl_conv_gwd_fast as _t16
+            scal = self._scalars(deep, delt, first_time_step, restart)
+            _t16.launch_samf_t16(self, deep=(side is self.sdeep), arrays=arrays, scal=scal, extents=extents)
+            return
+        cache_key = (id(side), bool(deep), float(delt), bool(first_time_step), bool(restart))
+        template = self._scalar_arg_cache.get(cache_key)
+        if template is None:
+            scal = self._scalars(deep, delt, first_time_step, restart)
+            template = []
+            for p in side["params"]:
+                n = p["name"]
+                if p["array"]:
+                    template.append(("arr", n))
+                elif "extent_of" in p:
+                    template.append(("val", np.int32(extents.get(p["extent_of"], [None, self.km, None])[p["dim"] - 1])))
+                elif p["ctype"] == "double":
+                    template.append(("val", _to_df32_scalar(scal[n])))
+                else:
+                    template.append(("val", {"int": np.int32, "float": np.float32, "bool": np.bool_}[p["ctype"]](scal[n])))
+            self._scalar_arg_cache[cache_key] = template
+        args = [arrays[v] if kind == "arr" else v for kind, v in template]
         ws = self._arena.ensure(self._ws_bytes)
         block = 128
         for col0 in range(0, self.ncol, self.nt):
@@ -832,6 +1066,16 @@ class SamfGfsF32:
             kern(((nt_this + block - 1) // block,), (block,),
                  tuple(args) + (self.fpvs, np.int32(self.ncol), np.int32(col0), np.int32(self.ncol),
                                 np.int32(nt_this), ws))
+
+    @staticmethod
+    def _backed_full_array(arr, want_rows: int, km: int, ncol: int):
+        """Return zero-copy full (want_rows, km, ncol) backing if ``arr`` is its prefix view."""
+        base = getattr(arr, "base", None)
+        if (base is not None and base.shape == (want_rows, km, ncol)
+                and base.dtype == arr.dtype and base.flags.c_contiguous
+                and int(base.data.ptr) == int(arr.data.ptr)):
+            return base
+        return None
 
     def run_pool(self, f: dict, *, delt: float, first_time_step: bool = False, restart: bool = False) -> None:
         from woof.core import gfs_v17_bind as _bind
@@ -842,12 +1086,19 @@ class SamfGfsF32:
         gv0 = _bind.need(f, "y_wind", s)
         gq0 = _bind.need(f, "tracer_concentration", s)
         clw_pool = _bind.need(f, "convective_transportable_tracers", s)
-        if clw_pool.shape[0] < tr.nn:
-            clw = b["clw_pad"]
+        clw_backed = self._backed_full_array(clw_pool, tr.nn, km, ncol)
+        clw_needs_copy = False
+        if clw_pool.shape[0] >= tr.nn:
+            clw = clw_pool
+        elif clw_backed is not None:
+            clw = clw_backed
+        else:
+            if self._clw_pad is None:
+                self._clw_pad = self.cp.zeros((tr.nn, km, ncol), dtype=self.cp.float32)
+            clw = self._clw_pad
             clw[:clw_pool.shape[0]] = clw_pool
             clw[clw_pool.shape[0]:].fill(0)
-        else:
-            clw = clw_pool
+            clw_needs_copy = True
         prsl = _bind.need(f, "air_pressure", s)
         delp = _bind.need(f, "air_pressure_difference_between_midlayers", s)
         phil = _bind.need(f, "geopotential", s)
@@ -880,7 +1131,17 @@ class SamfGfsF32:
         ten_v = _bind.need(f, "tendency_of_y_wind", s)
         ten_q = _bind.need(f, "tendency_of_tracer_concentration", s)
         dqtr_pool = _bind.need(f, "tendency_of_convective_transportable_tracers", s)
-        dqtr = b["dqtr_pad"] if dqtr_pool.shape[0] < tr.nn else dqtr_pool
+        dqtr_backed = self._backed_full_array(dqtr_pool, tr.nn, km, ncol)
+        dqtr_needs_copy = False
+        if dqtr_pool.shape[0] >= tr.nn:
+            dqtr = dqtr_pool
+        elif dqtr_backed is not None:
+            dqtr = dqtr_backed
+        else:
+            if self._dqtr_pad is None:
+                self._dqtr_pad = self.cp.zeros((tr.nn, km, ncol), dtype=self.cp.float32)
+            dqtr = self._dqtr_pad
+            dqtr_needs_copy = True
         cnvc = _bind.need(f, "convective_cloud_cover", s)
         cnvw = _bind.need(f, "convective_cloud_water_mixing_ratio", s)
         dd_mf_pool = _bind.need(f, "instantaneous_atmosphere_downdraft_convective_mass_flux", s)
@@ -910,55 +1171,82 @@ class SamfGfsF32:
             dd_mf=dd_mf_pool, ud_mf=b["ud_mf_deep"], dt_mf=b["dt_mf_deep"],
             cldwrk=cldwrk_inst, rn=rn_deep, kbot=b["kbot_deep"], ktop=b["ktop_deep"],
         )
-        self._launch(self.kdeep, self.sdeep, deep_arrays, self._scalars(True, delt, first_time_step, restart), ext)
+        self._launch(self.kdeep, self.sdeep, deep_arrays, True, delt, first_time_step, restart, ext)
 
         plane = km * ncol
         block = 128
-        self.kpost(((plane + block - 1) // block,), (block,), (
-            np.int32(ncol), np.int32(km), np.int32(tr.ntrac), np.int32(tr.nn),
-            np.int32(len(tr.transported)), self.trmap, np.int32(tr.ntcw), np.int32(tr.ntiw),
-            np.int32(1 if tr.imp_physics == 8 else 0), np.float32(delt),
-            gt0, gu0, gv0, gq0, ten_t, ten_u, ten_v, ten_q, dqtr, clw, cnvw, cnvw_phy, np.int32(1),
-        ))
-        self.kpostc(((ncol + block - 1) // block,), (block,), (
-            np.int32(ncol), np.int32(1), np.float32(1.0), np.float32(delt),
-            rn_deep, cldwrk_inst, rainc, cldwrk_acc,
-        ))
+        if self._use_fused_post:
+            self.kpost_fused(((plane + block - 1) // block,), (block,), (
+                np.int32(ncol), np.int32(km), np.int32(tr.ntrac), np.int32(tr.nn),
+                np.int32(len(tr.transported)), self.trmap, np.int32(tr.ntcw), np.int32(tr.ntiw),
+                np.int32(1 if tr.imp_physics == 8 else 0), np.float32(delt), np.float32(1.0), np.float32(delt),
+                gt0, gu0, gv0, gq0, ten_t, ten_u, ten_v, ten_q, dqtr, clw, cnvw, cnvw_phy,
+                rn_deep, cldwrk_inst, rainc, cldwrk_acc, np.int32(1),
+            ))
+        else:
+            self.kpost(((plane + block - 1) // block,), (block,), (
+                np.int32(ncol), np.int32(km), np.int32(tr.ntrac), np.int32(tr.nn),
+                np.int32(len(tr.transported)), self.trmap, np.int32(tr.ntcw), np.int32(tr.ntiw),
+                np.int32(1 if tr.imp_physics == 8 else 0), np.float32(delt),
+                gt0, gu0, gv0, gq0, ten_t, ten_u, ten_v, ten_q, dqtr, clw, cnvw, cnvw_phy, np.int32(1),
+            ))
+            self.kpostc(((ncol + block - 1) // block,), (block,), (
+                np.int32(ncol), np.int32(1), np.float32(1.0), np.float32(delt),
+                rn_deep, cldwrk_inst, rainc, cldwrk_acc,
+            ))
 
         shal_arrays = dict(
             base_arrays,
             dd_mf=b["dd_mf_shal"], ud_mf=ud_mf_pool, dt_mf=dt_mf_pool,
             cldwrk=b["cldwrk_shal"], rn=rn_shal, kbot=kbot_pool, ktop=ktop_pool,
         )
-        self._launch(self.kshal, self.sshal, shal_arrays, self._scalars(False, delt, first_time_step, restart), ext)
+        self._launch(self.kshal, self.sshal, shal_arrays, False, delt, first_time_step, restart, ext)
 
-        self.kpost(((plane + block - 1) // block,), (block,), (
-            np.int32(ncol), np.int32(km), np.int32(tr.ntrac), np.int32(tr.nn),
-            np.int32(len(tr.transported)), self.trmap, np.int32(tr.ntcw), np.int32(tr.ntiw),
-            np.int32(1 if tr.imp_physics == 8 else 0), np.float32(delt),
-            gt0, gu0, gv0, gq0, ten_t, ten_u, ten_v, ten_q, dqtr, clw, cnvw, cnvw_phy, np.int32(0),
-        ))
-        self.kpostc(((ncol + block - 1) // block,), (block,), (
-            np.int32(ncol), np.int32(0), np.float32(1.0), np.float32(delt),
-            rn_shal, b["cldwrk_shal"], rainc, cldwrk_acc,
-        ))
-        if clw_pool.shape[0] < tr.nn:
+        if self._use_fused_post:
+            self.kpost_fused(((plane + block - 1) // block,), (block,), (
+                np.int32(ncol), np.int32(km), np.int32(tr.ntrac), np.int32(tr.nn),
+                np.int32(len(tr.transported)), self.trmap, np.int32(tr.ntcw), np.int32(tr.ntiw),
+                np.int32(1 if tr.imp_physics == 8 else 0), np.float32(delt), np.float32(1.0), np.float32(delt),
+                gt0, gu0, gv0, gq0, ten_t, ten_u, ten_v, ten_q, dqtr, clw, cnvw, cnvw_phy,
+                rn_shal, b["cldwrk_shal"], rainc, cldwrk_acc, np.int32(0),
+            ))
+        else:
+            self.kpost(((plane + block - 1) // block,), (block,), (
+                np.int32(ncol), np.int32(km), np.int32(tr.ntrac), np.int32(tr.nn),
+                np.int32(len(tr.transported)), self.trmap, np.int32(tr.ntcw), np.int32(tr.ntiw),
+                np.int32(1 if tr.imp_physics == 8 else 0), np.float32(delt),
+                gt0, gu0, gv0, gq0, ten_t, ten_u, ten_v, ten_q, dqtr, clw, cnvw, cnvw_phy, np.int32(0),
+            ))
+            self.kpostc(((ncol + block - 1) // block,), (block,), (
+                np.int32(ncol), np.int32(0), np.float32(1.0), np.float32(delt),
+                rn_shal, b["cldwrk_shal"], rainc, cldwrk_acc,
+            ))
+        if clw_needs_copy:
             clw_pool[...] = clw[:clw_pool.shape[0]]
-        if dqtr_pool.shape[0] < tr.nn:
+        if dqtr_needs_copy:
             dqtr_pool[...] = dqtr[:dqtr_pool.shape[0]]
 
-    def run_cnvc90(self, f: dict, clstp: float) -> None:
+    def run_cnvc90(self, f: dict, clstp: float, d_params=None) -> None:
         from woof.core import gfs_v17_bind as _bind
         s = "cnvc90"
         n = _bind.local_to_standard(s)
         block = 128
-        self.kcnvc90(((self.ncol + block - 1) // block,), (block,), (
-            np.int32(self.ncol), np.int32(self.km), np.float32(clstp),
-            _bind.need(f, n["rn"], s), _bind.need(f, n["kbot"], s), _bind.need(f, n["ktop"], s),
-            _bind.need(f, n["prsi"], s),
-            _bind.need(f, n["acv"], s), _bind.need(f, n["acvb"], s), _bind.need(f, n["acvt"], s),
-            _bind.need(f, n["cv"], s), _bind.need(f, n["cvb"], s), _bind.need(f, n["cvt"], s),
-        ))
+        if d_params is not None:
+            self.kcnvc90_box(((self.ncol + block - 1) // block,), (block,), (
+                np.int32(self.ncol), np.int32(self.km), d_params,
+                _bind.need(f, n["rn"], s), _bind.need(f, n["kbot"], s), _bind.need(f, n["ktop"], s),
+                _bind.need(f, n["prsi"], s),
+                _bind.need(f, n["acv"], s), _bind.need(f, n["acvb"], s), _bind.need(f, n["acvt"], s),
+                _bind.need(f, n["cv"], s), _bind.need(f, n["cvb"], s), _bind.need(f, n["cvt"], s),
+            ))
+        else:
+            self.kcnvc90(((self.ncol + block - 1) // block,), (block,), (
+                np.int32(self.ncol), np.int32(self.km), np.float32(clstp),
+                _bind.need(f, n["rn"], s), _bind.need(f, n["kbot"], s), _bind.need(f, n["ktop"], s),
+                _bind.need(f, n["prsi"], s),
+                _bind.need(f, n["acv"], s), _bind.need(f, n["acvb"], s), _bind.need(f, n["acvt"], s),
+                _bind.need(f, n["cv"], s), _bind.need(f, n["cvb"], s), _bind.need(f, n["cvt"], s),
+            ))
 
 
 # ===================================================================================================
@@ -1005,6 +1293,45 @@ extern "C" __global__ void gfs_ugwp_combine_and_post_f32(
         acc_q[o] = 0.0f;
     }
     if (kdis_gw) kdis_gw[idx] = kdis_ngw[idx];
+}
+
+extern "C" __global__ void gfs_ugwp_combine_and_post_v2_f32(
+    long long plane, int ntrac, int ncol, float dtp, float dtf, int do_diag,
+    const float* __restrict__ du_oro, const float* __restrict__ dv_oro, const float* __restrict__ dt_oro,
+    const float* __restrict__ du_ngw, const float* __restrict__ dv_ngw, const float* __restrict__ dt_ngw,
+    const float* __restrict__ kdis_ngw, float* __restrict__ kdis_gw,
+    float* __restrict__ u, float* __restrict__ v, float* __restrict__ t,
+    float* __restrict__ acc_u, float* __restrict__ acc_v, float* __restrict__ acc_t,
+    float* __restrict__ ten_u, float* __restrict__ ten_v, float* __restrict__ ten_t,
+    float* __restrict__ gq, const float* __restrict__ ten_q_pbl,
+    const float* __restrict__ dusfc, const float* __restrict__ dvsfc,
+    float* __restrict__ int_x, float* __restrict__ int_y)
+{
+    long long idx = (long long)blockIdx.x * blockDim.x + threadIdx.x;
+    if (idx < plane) {
+        float du = du_oro[idx] + du_ngw[idx];
+        float dv = dv_oro[idx] + dv_ngw[idx];
+        float dt = dt_oro[idx] + dt_ngw[idx];
+        u[idx] = u[idx] + dtp * (acc_u[idx] + du);
+        v[idx] = v[idx] + dtp * (acc_v[idx] + dv);
+        t[idx] = t[idx] + dtp * (acc_t[idx] + dt);
+        acc_u[idx] = 0.0f;
+        acc_v[idx] = 0.0f;
+        acc_t[idx] = 0.0f;
+        ten_u[idx] = du;
+        ten_v[idx] = dv;
+        ten_t[idx] = dt;
+        // Consume PBL tracer tendency directly (acc_q bypassed and stays 0.0f -> saves 5 full 10-tracer HBM passes!).
+        for (int tr = 0; tr < ntrac; ++tr) {
+            long long o = (long long)tr * plane + idx;
+            gq[o] = gq[o] + dtp * ten_q_pbl[o];
+        }
+        if (kdis_gw) kdis_gw[idx] = kdis_ngw[idx];
+    }
+    if (do_diag && idx < (long long)ncol) {
+        int_x[idx] += dusfc[idx] * dtf;
+        int_y[idx] += dvsfc[idx] * dtf;
+    }
 }
 
 extern "C" __global__ void gfs_ugwp_diag_stress_f32(
@@ -1444,7 +1771,24 @@ def _ugwp_fast_source() -> str:
     src = U.module_source().replace("floor(", "floorf(")
     tail_orig = src[src.index("for (int ist = 1; ist <= nstab"):]
     tail_orig = re.sub(r"#undef\s+(?:S4|SW|FPU|UI|DFDZV|DFDZH|FLUX|FLUXM|WACT)\b[^\n]*", "", tail_orig)
-    full_src = src + "\n" + _UGWP_NGW_FAST_HEAD + tail_orig
+    # 25-wave / 4-azimuth specialized NGW kernel: cuts private _flux frame 816 -> 400 B/thread on sm_120 & sm_103,
+    # AND computes zmet/zmeti = __fmul_rn(phi, rgrav) directly on load (bit-identical 0-ULP FP32 height conversion
+    # vs gfs_ugwp_zmet_f32 even under --fmad=true, eliminating gfs_ugwp_zmet_f32 + 2 full 3D arrays!).
+    head25 = (_UGWP_NGW_FAST_HEAD
+              .replace("void gfs_ugwpv1_ngw_fast(", "void gfs_ugwpv1_ngw_fast25(")
+              .replace("float _flux[4][48];", "float _flux[4][25];")
+              .replace("const real_t * __restrict__ zmet, const real_t * __restrict__ prsi,\n    const real_t * __restrict__ zmeti,",
+                       "const real_t * __restrict__ phil_in, const real_t * __restrict__ prsi,\n    const real_t * __restrict__ phii_in,")
+              .replace("C(zmet, ksrc)", "__fmul_rn(C(phil_in, ksrc), k_.rgrav)")
+              .replace("C(zmeti, jk + 1) - C(zmeti, jk)",
+                       "(__fmul_rn(C(phii_in, jk + 1), k_.rgrav) - __fmul_rn(C(phii_in, jk), k_.rgrav))")
+              .replace("C(zmet, jk) - ((jk - 1 >= 1) ? C(zmeti, jk - 1) : R(0.))",
+                       "(__fmul_rn(C(phil_in, jk), k_.rgrav) - ((jk - 1 >= 1) ? __fmul_rn(C(phii_in, jk - 1), k_.rgrav) : R(0.)))")
+              .replace("C(zmet, jk) * k_.rh4", "(__fmul_rn(C(phil_in, jk), k_.rgrav) * k_.rh4)")
+              .replace("C(zmeti, jkp) >= zsp_gw", "(__fmul_rn(C(phii_in, jkp), k_.rgrav) >= zsp_gw)"))
+    assert ("gfs_ugwpv1_ngw_fast25(" in head25 and "float _flux[4][25];" in head25
+            and re.search(r"\bzmeti?\b", head25) is None)
+    full_src = src + "\n" + _UGWP_NGW_FAST_HEAD + tail_orig + "\n" + head25 + tail_orig
     out_lines = []
     for line in full_src.splitlines():
         st = line.lstrip()
@@ -1507,30 +1851,54 @@ class UgwpGfsF32:
             "sinlat": f32(_bind.need(f, "sine_of_latitude", s)),
         }
         nwav, nazd = len(self.tables.zci), len(self.tables.zcosang)
+        self._use_fast25_ngw = (nwav <= 25 and nazd <= 4 and self.nlev <= 158)
         self._use_fast_ngw = (nwav <= 48 and nazd <= 4 and self.nlev <= 158)
-        env_nthr = int(os.environ.get("WOOF_UGWP_NTHR", "131072"))
-        ncol_r = ((self.ncol + 31) // 32) * 32
-        self.nthr = int(min(ncol_r, ((nthr or env_nthr) + 31) // 32 * 32))
         lp = self.nlev + 2
         if self._use_fast_ngw:
             per_thread = max(9 * lp, 29 * lp)
         else:
             per_thread = max(7 * lp, U.NGW_ARRAYS * lp + 4 * nazd * lp + 3 * nwav * nazd)
         self._arena = arena if arena is not None else SharedScratchArena()
+        bytes_per_thr = per_thread * 4
+        ncol_r = ((self.ncol + 31) // 32) * 32
+        env_raw = os.environ.get("WOOF_UGWP_NTHR", "").strip()
+        if nthr is not None:
+            want = ((int(nthr) + 31) // 32) * 32
+        elif env_raw:
+            want = ((int(env_raw) + 31) // 32) * 32
+        else:
+            budget = self._arena.budget_bytes()
+            fit_thr = max(32, (budget // bytes_per_thr) & ~31)
+            if self._arena.cap_bytes is not None and self._arena.cap_bytes > 0:
+                want = min(131072, fit_thr)
+            else:
+                want = min(131072, max(8192, fit_thr))
+        if self._arena.cap_bytes is not None and self._arena.cap_bytes > 0:
+            cap_fit = max(32, (self._arena.cap_bytes // bytes_per_thr) & ~31)
+            want = min(want, cap_fit)
+        self.nthr = int(max(32, min(ncol_r, want)))
         self._ws_bytes = per_thread * self.nthr * 4
         self._arena.ensure(self._ws_bytes)
         self._du_oro = cp.empty((self.nlev, self.ncol), dtype=cp.float32)
         self._dv_oro = cp.empty((self.nlev, self.ncol), dtype=cp.float32)
         self._dt_oro = cp.empty((self.nlev, self.ncol), dtype=cp.float32)
-        self._zmet = cp.empty((self.nlev, self.ncol), dtype=cp.float32)
-        self._zmeti = cp.empty((self.nlev + 1, self.ncol), dtype=cp.float32)
+        self._zmet = None if self._use_fast25_ngw else cp.empty((self.nlev, self.ncol), dtype=cp.float32)
+        self._zmeti = None if self._use_fast25_ngw else cp.empty((self.nlev + 1, self.ncol), dtype=cp.float32)
         self._slmsk_f32 = None
         self._mod_main, self._mod_aux = _ugwp_fast_modules()
         self._kpsl = self._mod_main.get_function("gfs_drag_suite_psl")
-        self._kngw = self._mod_main.get_function("gfs_ugwpv1_ngw_fast" if self._use_fast_ngw else "gfs_ugwpv1_ngw")
+        if self._use_fast25_ngw:
+            self._kngw = self._mod_main.get_function("gfs_ugwpv1_ngw_fast25")
+        else:
+            self._kngw = self._mod_main.get_function("gfs_ugwpv1_ngw_fast" if self._use_fast_ngw else "gfs_ugwpv1_ngw")
         self._kzmet = self._mod_aux.get_function("gfs_ugwp_zmet_f32")
         self._kpost = self._mod_aux.get_function("gfs_ugwp_combine_and_post_f32")
+        self._kpost_v2 = self._mod_aux.get_function("gfs_ugwp_combine_and_post_v2_f32")
         self._kdiag = self._mod_aux.get_function("gfs_ugwp_diag_stress_f32")
+        self._t16_psl_active = False
+        from woof.core import gfs_v17_pbl_conv_gwd_fast as _t16
+        if _t16.use_t16_ugwp_psl():
+            _t16.init_ugwp_psl_t16(self)
 
     def run_pool_and_post(self, f: dict, dtp: float, dtf: float, do_diag: bool) -> None:
         import cupy as cp
@@ -1577,40 +1945,60 @@ class UgwpGfsF32:
         null = np.uint64(0)
         scratch = self._arena.ensure(self._ws_bytes)
         grid = ((nthr + 127) // 128,)
-        self._kpsl(grid, (128,), (
-            np.int32(nc), np.int32(L), np.int32(nthr),
-            u, v, t, q, prsl, prslk, phil, prsi,
-            kpbl, sc["var"], sc["oc1"], sc["oa4"], sc["ol4"], sc["varss"], sc["oc1ss"], sc["oa4ss"], sc["ol4ss"],
-            sc["elvmax"], slmsk_f, br1, hpbl, vtype, gm["dx"],
-            np.float32(dtp), np.float32(pc["g"]), np.float32(pc["cp"]), np.float32(pc["rd"]),
-            np.float32(pc["fvirt"]), np.float32(pc["pi"]),
-            np.float32(st.alpha_fd), np.float32(st.psl_gwd_dx_factor),
-            np.int32(st.do_gsl_drag_ls_bl), np.int32(st.do_gsl_drag_ss), np.int32(st.do_gsl_drag_tofd),
-            self._du_oro, self._dv_oro, self._dt_oro, dusfc, dvsfc, rdxzb,
-            null, null, scratch,
-        ))
+        if getattr(self, "_t16_psl_active", False):
+            from woof.core import gfs_v17_pbl_conv_gwd_fast as _t16
+            _t16.launch_ugwp_psl_t16(
+                self,
+                u=u, v=v, t=t, q=q, prsl=prsl, prslk=prslk, phil=phil, prsi=prsi,
+                kpbl=kpbl, slmsk_f=slmsk_f, br1=br1, hpbl=hpbl, vtype=vtype,
+                dtp=dtp, dusfc=dusfc, dvsfc=dvsfc, rdxzb=rdxzb, scratch=scratch,
+            )
+        else:
+            self._kpsl(grid, (128,), (
+                np.int32(nc), np.int32(L), np.int32(nthr),
+                u, v, t, q, prsl, prslk, phil, prsi,
+                kpbl, sc["var"], sc["oc1"], sc["oa4"], sc["ol4"], sc["varss"], sc["oc1ss"], sc["oa4ss"], sc["ol4ss"],
+                sc["elvmax"], slmsk_f, br1, hpbl, vtype, gm["dx"],
+                np.float32(dtp), np.float32(pc["g"]), np.float32(pc["cp"]), np.float32(pc["rd"]),
+                np.float32(pc["fvirt"]), np.float32(pc["pi"]),
+                np.float32(st.alpha_fd), np.float32(st.psl_gwd_dx_factor),
+                np.int32(st.do_gsl_drag_ls_bl), np.int32(st.do_gsl_drag_ss), np.int32(st.do_gsl_drag_tofd),
+                self._du_oro, self._dv_oro, self._dt_oro, dusfc, dvsfc, rdxzb,
+                null, null, scratch,
+            ))
         plane = L * nc
         plane_i = (L + 1) * nc
         if st.do_ugwp_v1:
-            rgrav = np.float32(self.tables.named["rgrav"])
-            self._kzmet(((plane_i + 255) // 256,), (256,), (
-                np.int64(plane), np.int64(plane_i), rgrav, phil, phii, self._zmet, self._zmeti,
-            ))
             d = self._dev
-            self._kngw(grid, (128,), (
-                np.int32(nc), np.int32(L), np.int32(nthr), np.int32(len(self.tables.zci)),
-                np.int32(len(self.tables.zcosang)),
-                u, v, t, q, prsl, prslk, self._zmet, prsi, self._zmeti,
-                gm["xlat_d"], gm["sinlat"], rain, d["zci"], d["zdci"], d["zcosang"], d["zsinang"],
-                d["kvg"], d["kion"], np.float32(dtp), d["constants"],
-                du_ngw, dv_ngw, dt_ngw, kdis_ngw, zngw, tau_ngw, scratch,
-            ))
+            if self._use_fast25_ngw:
+                self._kngw(grid, (128,), (
+                    np.int32(nc), np.int32(L), np.int32(nthr), np.int32(len(self.tables.zci)),
+                    np.int32(len(self.tables.zcosang)),
+                    u, v, t, q, prsl, prslk, phil, prsi, phii,
+                    gm["xlat_d"], gm["sinlat"], rain, d["zci"], d["zdci"], d["zcosang"], d["zsinang"],
+                    d["kvg"], d["kion"], np.float32(dtp), d["constants"],
+                    du_ngw, dv_ngw, dt_ngw, kdis_ngw, zngw, tau_ngw, scratch,
+                ))
+            else:
+                rgrav = np.float32(self.tables.named["rgrav"])
+                self._kzmet(((plane_i + 255) // 256,), (256,), (
+                    np.int64(plane), np.int64(plane_i), rgrav, phil, phii, self._zmet, self._zmeti,
+                ))
+                self._kngw(grid, (128,), (
+                    np.int32(nc), np.int32(L), np.int32(nthr), np.int32(len(self.tables.zci)),
+                    np.int32(len(self.tables.zcosang)),
+                    u, v, t, q, prsl, prslk, self._zmet, prsi, self._zmeti,
+                    gm["xlat_d"], gm["sinlat"], rain, d["zci"], d["zdci"], d["zcosang"], d["zsinang"],
+                    d["kvg"], d["kion"], np.float32(dtp), d["constants"],
+                    du_ngw, dv_ngw, dt_ngw, kdis_ngw, zngw, tau_ngw, scratch,
+                ))
         else:
             du_ngw.fill(0); dv_ngw.fill(0); dt_ngw.fill(0); kdis_ngw.fill(0)
         gq = _bind.need(f, "tracer_concentration", s)
-        acc_q = _bind.need(f, "process_split_cumulative_tendency_of_tracers", s)
-        self._kpost(((plane + 255) // 256,), (256,), (
-            np.int64(plane), np.int32(gq.shape[0]), np.float32(dtp),
+        ten_q_pbl = _bind.need(f, "tendency_of_tracer_concentration", s)
+        self._kpost_v2(((plane + 255) // 256,), (256,), (
+            np.int64(plane), np.int32(gq.shape[0]), np.int32(nc), np.float32(dtp),
+            np.float32(dtf), np.int32(1 if do_diag else 0),
             self._du_oro, self._dv_oro, self._dt_oro,
             du_ngw, dv_ngw, dt_ngw,
             kdis_ngw, kdis_gw if kdis_gw is not None else null,
@@ -1621,14 +2009,11 @@ class UgwpGfsF32:
             _bind.need(f, "tendency_of_x_wind", s),
             _bind.need(f, "tendency_of_y_wind", s),
             _bind.need(f, "tendency_of_air_temperature", s),
-            gq, acc_q,
+            gq, ten_q_pbl,
+            dusfc, dvsfc,
+            f["time_integral_of_x_stress_due_to_gravity_wave_drag"],
+            f["time_integral_of_y_stress_due_to_gravity_wave_drag"],
         ))
-        if do_diag:
-            self._kdiag(((nc + 255) // 256,), (256,), (
-                np.int32(nc), np.float32(dtf), dusfc, dvsfc,
-                f["time_integral_of_x_stress_due_to_gravity_wave_drag"],
-                f["time_integral_of_y_stress_due_to_gravity_wave_drag"],
-            ))
 
 
 # ===================================================================================================
@@ -1640,17 +2025,98 @@ extern "C" __global__ void nmp_pack_bool_from_i32(const int* __restrict__ src, b
     if (i < n) dst[i] = (src[i] != 0);
 }
 extern "C" __global__ void nmp_patch_scalars(
-    char* __restrict__ args_bytes, int off_itime, int itime, int off_julian, float julian)
+    char* __restrict__ args_bytes, int off_itime, int itime, int off_julian, float julian,
+    int off_delt, float delt)
 {
     if (threadIdx.x == 0 && blockIdx.x == 0) {
         if (off_itime >= 0) *(int*)(args_bytes + off_itime) = itime;
         if (off_julian >= 0) *(float*)(args_bytes + off_julian) = julian;
+        if (off_delt >= 0) *(float*)(args_bytes + off_delt) = delt;
     }
+}
+extern "C" __global__ void nmp_prep_step_f32(
+    char* __restrict__ args_bytes, int off_itime, int itime, int off_julian, float julian,
+    int off_delt, float delt,
+    const int* __restrict__ fiter_src, bool* __restrict__ fiter_dst, int n)
+{
+    int i = blockIdx.x * blockDim.x + threadIdx.x;
+    if (i == 0) {
+        if (off_itime >= 0) *(int*)(args_bytes + off_itime) = itime;
+        if (off_julian >= 0) *(float*)(args_bytes + off_julian) = julian;
+        if (off_delt >= 0) *(float*)(args_bytes + off_delt) = delt;
+    }
+    if (fiter_src && fiter_dst && i < n) fiter_dst[i] = (fiter_src[i] != 0);
+}
+extern "C" __global__ void nmp_prep_step_box_f32(
+    char* __restrict__ args_bytes, int off_itime, int off_julian, int off_delt,
+    const GfsStepParamsF32* __restrict__ params,
+    const int* __restrict__ fiter_src, bool* __restrict__ fiter_dst, int n)
+{
+    int i = blockIdx.x * blockDim.x + threadIdx.x;
+    if (i == 0) {
+        if (off_itime >= 0) *(int*)(args_bytes + off_itime) = params->itime;
+        if (off_julian >= 0) *(float*)(args_bytes + off_julian) = params->julian;
+        if (off_delt >= 0) *(float*)(args_bytes + off_delt) = params->dt_dyn;
+    }
+    if (fiter_src && fiter_dst && i < n) fiter_dst[i] = (fiter_src[i] != 0);
 }
 """
 
 
+def narrow_noahmp_f32_source(src: str) -> str:
+    """Eliminate residual FP64 statements in noahmp_gfs_gen.cuh for pure-FP32 builds (-DNMP_FP32).
+
+    Keeps noahmp_gfs_gen.cuh and noahmp_gfs.py untouched on disk (preserving AD twin SHA256 pins
+    and bit-identical strict/binary64 builds) while narrowing the groundwater `s_node` floor and
+    all 13 surface-layer stability helpers (`psih_*`, `psim_*`, `zolrib`) from `double` to `real_t`.
+    """
+    s_node_old = "s_node = (real_t)(nmp_max<double>((double)(s_node),(double)((double)(RL(0.01)))));"
+    s_node_new = "s_node = nmp_max<real_t>(s_node, RL(0.01));"
+    if src.count(s_node_old) != 1:
+        raise RuntimeError(f"noahmp_gfs f32: expected 1 s_node nmp_max<double>, found {src.count(s_node_old)}")
+    src = src.replace(s_node_old, s_node_new, 1)
+
+    for old, new, expected in (
+        ("__device__ double ", "__device__ real_t ", 26),
+        ("  double _result = 0;\n", "  real_t _result = RL(0.0);\n", 13),
+        ("_result = (double)(", "_result = (real_t)(", 18),
+    ):
+        found = src.count(old)
+        if found != expected:
+            raise RuntimeError(f"noahmp_gfs f32: expected {expected} occurrence(s) of {old!r}, found {found}")
+        src = src.replace(old, new)
+
+    zolrib_max_pairs = (
+        (
+            "psit2 = (real_t)(nmp_max<double>((double)((logzt-(nmp_lsm::psih_unstable(ms, zol3, psi_opt)-nmp_lsm::psih_unstable(ms, zolt, psi_opt)))),(double)(RL(1.0))));",
+            "psit2 = nmp_max<real_t>((real_t)(logzt-(nmp_lsm::psih_unstable(ms, zol3, psi_opt)-nmp_lsm::psih_unstable(ms, zolt, psi_opt))), RL(1.0));",
+        ),
+        (
+            "psix2 = (real_t)(nmp_max<double>((double)((logz0-(nmp_lsm::psim_unstable(ms, zol3, psi_opt)-nmp_lsm::psim_unstable(ms, zol20, psi_opt)))),(double)(RL(1.0))));",
+            "psix2 = nmp_max<real_t>((real_t)(logz0-(nmp_lsm::psim_unstable(ms, zol3, psi_opt)-nmp_lsm::psim_unstable(ms, zol20, psi_opt))), RL(1.0));",
+        ),
+        (
+            "psit2 = (real_t)(nmp_max<double>((double)((logzt-(nmp_lsm::psih_stable(ms, zol3, psi_opt)-nmp_lsm::psih_stable(ms, zolt, psi_opt)))),(double)(RL(1.0))));",
+            "psit2 = nmp_max<real_t>((real_t)(logzt-(nmp_lsm::psih_stable(ms, zol3, psi_opt)-nmp_lsm::psih_stable(ms, zolt, psi_opt))), RL(1.0));",
+        ),
+        (
+            "psix2 = (real_t)(nmp_max<double>((double)((logz0-(nmp_lsm::psim_stable(ms, zol3, psi_opt)-nmp_lsm::psim_stable(ms, zol20, psi_opt)))),(double)(RL(1.0))));",
+            "psix2 = nmp_max<real_t>((real_t)(logz0-(nmp_lsm::psim_stable(ms, zol3, psi_opt)-nmp_lsm::psim_stable(ms, zol20, psi_opt))), RL(1.0));",
+        ),
+    )
+    for old, new in zolrib_max_pairs:
+        if src.count(old) != 1:
+            raise RuntimeError(f"noahmp_gfs f32: expected 1 zolrib nmp_max<double> line, found {src.count(old)}")
+        src = src.replace(old, new, 1)
+
+    for forbidden in ("nmp_max<double>", "double _result", "_result = (double)", "__device__ double "):
+        if forbidden in src:
+            raise RuntimeError(f"noahmp_gfs f32: residual FP64 token {forbidden!r} remained after narrowing")
+    return src
+
+
 def _build_noahmp_compact_f32_source() -> str:
+    from woof.core.gfs_v17_fast_graph import STEP_PARAMS_CUH
     src = (_KDIR / "noahmp_gfs" / "noahmp_gfs_gen.cuh").read_text(encoding="utf-8")
     old_libm = (
         "template <typename T> __device__ __forceinline__ T nmp_tanh(T x) { return ::tanh(x); }\n"
@@ -1676,8 +2142,7 @@ def _build_noahmp_compact_f32_source() -> str:
     new_fpvs = "struct NmpFpvs { float c1xpvs, c2xpvs; float tbpvs[7501]; };"
     assert old_fpvs in src, "noahmp_gfs_gen.cuh NmpFpvs struct changed"
     src = src.replace(old_fpvs, new_fpvs)
-    src = src.replace("__device__ double psih_unstable", "__device__ real_t psih_unstable")
-    src = src.replace("__device__ double ", "__device__ real_t ")
+    src = narrow_noahmp_f32_source(src)
     idx = src.rfind('extern "C" __global__ void noahmpdrv_run_kernel(')
     assert idx > 0, "noahmp_gfs_kernel not found"
     orig_entry = src[idx:]
@@ -1692,7 +2157,7 @@ def _build_noahmp_compact_f32_source() -> str:
         "  int col = active_idx[tid];"
     )
     assert "noahmp_gfs_kernel_compact" in compact_entry
-    return src + "\n" + compact_entry + "\n" + _NMP_HELPER_SRC
+    return STEP_PARAMS_CUH + "\n" + src + "\n" + compact_entry + "\n" + _NMP_HELPER_SRC
 
 
 @cuda_cache(maxsize=None, ready=True)
@@ -1734,6 +2199,8 @@ class NoahmpGfsCompactF32:
         self._kcompact = self._mod.get_function("noahmp_gfs_kernel_compact")
         self._kbool = self._mod.get_function("nmp_pack_bool_from_i32")
         self._kpatch = self._mod.get_function("nmp_patch_scalars")
+        self._kprep = self._mod.get_function("nmp_prep_step_f32")
+        self._kprep_box = self._mod.get_function("nmp_prep_step_box_f32")
         self._specs = list(self.layout["drv_args"])
         self._bound = False
         self._d_args = None
@@ -1744,10 +2211,44 @@ class NoahmpGfsCompactF32:
         self._n_land = 0
         self._off_itime = -1
         self._off_julian = -1
+        self._off_delt = -1
         self._keep = {}
+        self._bound_sig: tuple = ()
+        self._bind_generation = 0
+
+    def invalidate(self) -> None:
+        """Force rebind of pointers, dry bool buffer, and land compaction list on next pass."""
+        self._bound = False
+        self._bound_sig = ()
+
+    def _current_pool_sig(self, f: dict, names: dict, get_fn) -> tuple:
+        sig = []
+        for spec in self._specs:
+            if spec["kind"] != "array":
+                continue
+            std = names.get(spec["name"].lower())
+            a = get_fn(f, std) if std else None
+            if a is None:
+                sig.append(None)
+            else:
+                sig.append((int(a.data.ptr), tuple(a.shape), tuple(a.strides), str(a.dtype), bool(a.flags.c_contiguous)))
+        return tuple(sig)
+
+    def prepare_for_graph(self, f: dict, names: dict, get_fn, scalar_fn) -> bool:
+        """Pre-bind device args (refreshing on ANY live pointer/shape/stride/dtype change) and check contiguous int32 flags."""
+        if not self._bound or self._current_pool_sig(f, names, get_fn) != self._bound_sig:
+            self._bind_once(f, names, get_fn, scalar_fn)
+        cp = self.cp
+        for src, _ in self._bool_src:
+            if src.dtype != cp.int32 or not src.flags.c_contiguous:
+                return False
+        return True
 
     def _bind_once(self, f: dict, names: dict, get_fn, scalar_fn) -> None:
         cp = self.cp
+        if self._d_args is not None:
+            # Rare live rebind: drain any pending graph/kernel before replacing _d_args/_bool_bufs/_land_idx.
+            cp.cuda.Device().synchronize()
         from woof.core import noahmp_gfs as ng
         want = {"real_t": np.float32, "double": np.float32, "int": np.int32, "bool": np.bool_}
         fields = []
@@ -1761,6 +2262,7 @@ class NoahmpGfsCompactF32:
         rec = np.zeros(1, dtype=struct_dt)
         self._off_itime = struct_dt.fields["itime"][1] if "itime" in struct_dt.fields else -1
         self._off_julian = struct_dt.fields["julian"][1] if "julian" in struct_dt.fields else -1
+        self._off_delt = struct_dt.fields["delt"][1] if "delt" in struct_dt.fields else -1
 
         dry_arr = None
         keep = {}
@@ -1802,26 +2304,75 @@ class NoahmpGfsCompactF32:
                     rec[nm] = ng.NSOIL
                 else:
                     rec[nm] = scalar_fn(f, std)
-        self._d_args = cp.asarray(rec.view(np.uint8))
+        # Validate dry mask size and stage land compaction list BEFORE mutating ANY live binding state!
+        land_idx_new = None
+        n_land_new = None
+        if dry_arr is not None:
+            if int(dry_arr.size) != self.ncol:
+                raise ValueError(
+                    f"NoahmpGfsCompactF32 dry mask size {int(dry_arr.size)} != ncol {self.ncol}"
+                )
+            dry_np = cp.asnumpy(dry_arr).reshape(-1) != 0
+            land_np = np.flatnonzero(dry_np).astype(np.int32)
+            land_idx_new = cp.asarray(land_np)
+            n_land_new = int(land_np.size)
+        d_args_new = cp.asarray(rec.view(np.uint8))
+        new_sig = self._current_pool_sig(f, names, get_fn)
+        self._d_args = d_args_new
         self._keep = keep
         self._bool_src = bool_src
-        if dry_arr is not None:
-            dry_np = cp.asnumpy(dry_arr) != 0
-            land_np = np.flatnonzero(dry_np).astype(np.int32)
-            self._land_idx = cp.asarray(land_np)
-            self._n_land = int(land_np.size)
+        self._bound_sig = new_sig
+        self._bind_generation += 1
+        if land_idx_new is not None:
+            self._land_idx = land_idx_new
+            self._n_land = n_land_new
         self._bound = True
 
-    def run_pass(self, f: dict, names: dict, intents: dict, get_fn, scalar_fn) -> None:
-        if not self._bound:
+    def run_pass(self, f: dict, names: dict, intents: dict, get_fn, scalar_fn, d_params=None) -> None:
+        cp = self.cp
+        if not self._bound or (d_params is None and self._current_pool_sig(f, names, get_fn) != self._bound_sig):
             self._bind_once(f, names, get_fn, scalar_fn)
         else:
-            for src, dst in self._bool_src:
-                self._kbool(((src.size + 255) // 256,), (256,), (src, dst, np.int32(src.size)))
-            itime = int(scalar_fn(f, names["itime"]))
-            julian = float(scalar_fn(f, names["julian"]))
-            self._kpatch((1,), (1,), (self._d_args, np.int32(self._off_itime), np.int32(itime),
-                                      np.int32(self._off_julian), np.float32(julian)))
+            null = np.uint64(0)
+            if len(self._bool_src) == 1:
+                src, dst = self._bool_src[0]
+                n = int(src.size)
+                grid = ((n + 255) // 256,)
+                if d_params is not None:
+                    self._kprep_box(grid, (256,), (
+                        self._d_args, np.int32(self._off_itime), np.int32(self._off_julian),
+                        np.int32(self._off_delt), d_params, src, dst, np.int32(n),
+                    ))
+                else:
+                    src_i32 = (src if (src.dtype == cp.int32 and src.flags.c_contiguous)
+                               else cp.ascontiguousarray(src != 0, dtype=cp.int32))
+                    itime = int(scalar_fn(f, names["itime"]))
+                    julian = float(scalar_fn(f, names["julian"]))
+                    delt = float(scalar_fn(f, names["delt"]))
+                    self._kprep(grid, (256,), (
+                        self._d_args, np.int32(self._off_itime), np.int32(itime),
+                        np.int32(self._off_julian), np.float32(julian),
+                        np.int32(self._off_delt), np.float32(delt), src_i32, dst, np.int32(n),
+                    ))
+            else:
+                for src, dst in self._bool_src:
+                    src_i32 = (src if (src.dtype == cp.int32 and src.flags.c_contiguous)
+                               else cp.ascontiguousarray(src != 0, dtype=cp.int32))
+                    self._kbool(((src_i32.size + 255) // 256,), (256,), (src_i32, dst, np.int32(src_i32.size)))
+                if d_params is not None:
+                    self._kprep_box((1,), (1,), (
+                        self._d_args, np.int32(self._off_itime), np.int32(self._off_julian),
+                        np.int32(self._off_delt), d_params, null, null, np.int32(0),
+                    ))
+                else:
+                    itime = int(scalar_fn(f, names["itime"]))
+                    julian = float(scalar_fn(f, names["julian"]))
+                    delt = float(scalar_fn(f, names["delt"]))
+                    self._kpatch((1,), (1,), (
+                        self._d_args, np.int32(self._off_itime), np.int32(itime),
+                        np.int32(self._off_julian), np.float32(julian),
+                        np.int32(self._off_delt), np.float32(delt),
+                    ))
         if self._n_land > 0:
             self._kcompact(((self._n_land + 127) // 128,), (128,),
                            (self.d_tables, self.d_fpvs, self._d_args, self._land_idx, np.int32(self._n_land)))
@@ -1876,6 +2427,45 @@ class SiceCompactF32:
         self._ice_idx = cp.asarray(ice_np)
         self._n_ice = int(ice_np.size)
 
+    def invalidate(self, f: dict | None = None) -> None:
+        """Rebuild active sea-ice column index list (e.g. after restore_state or coupled ocean update)."""
+        if f is None:
+            return
+        from woof.core import gfs_v17_bind as _bind
+        cp = self.cp
+        slmsk = cp.asnumpy(_bind.need(f, "sea_land_ice_mask", "sfc_sice"))
+        fice = cp.asnumpy(_bind.need(f, "sea_ice_area_fraction_of_sea_area_fraction", "sfc_sice"))
+        ice_np = np.flatnonzero((slmsk == 2) | (fice > 0.0)).astype(np.int32)
+        self._ice_idx = cp.asarray(ice_np)
+        self._n_ice = int(ice_np.size)
+
+    def prepare_for_graph(self, f: dict) -> bool:
+        """Validate contiguous FP32/int32 SICE pool layouts before capture."""
+        if self._n_ice == 0:
+            return True
+        from woof.core import gfs_sice_ocean as so, gfs_v17_bind as _bind
+        cp = self.cp
+        s = "sfc_sice"
+        names = _bind.local_to_standard(s)
+        for nm in so.SICE_IN:
+            a = _bind.need(f, names[nm.lower()], s)
+            if a.dtype != cp.float32 or not a.flags.c_contiguous:
+                return False
+        for k in ("flag_iter", "use_lake_model", "islmsk"):
+            a = _bind.need(f, names[k], s)
+            if a.dtype != cp.int32 or not a.flags.c_contiguous:
+                return False
+        tiice = _bind.need(f, names["tiice"], s)
+        if tiice.dtype != cp.float32 or not tiice.flags.c_contiguous or tiice.shape[0] < 2:
+            return False
+        for nm in so.SICE_INOUT:
+            if nm in ("tiice1", "tiice2"):
+                continue
+            a = _bind.need(f, names[nm.lower()], s)
+            if a.dtype != cp.float32 or not a.flags.c_contiguous:
+                return False
+        return True
+
     def run_pass(self, f: dict) -> None:
         if self._n_ice == 0:
             return
@@ -1902,19 +2492,206 @@ class SiceCompactF32:
 _MP_POST_F32_SRC = r"""
 __device__ __forceinline__ float gfs_wet_bulb_f32(float t, float td, float p_sfc) {
     const float gamma_const = 0.00066f;
-    float p_hpa = (p_sfc > 2000.0f) ? (p_sfc * 0.01f) : p_sfc;
+    float p_hpa = (p_sfc > 2000.0f) ? __fdiv_rn(p_sfc, 100.0f) : p_sfc;
     float e_actual = 6.112f * expf((17.67f * td) / (td + 243.5f));
     float tw = 0.5f * (t + td);
-    for (int iter = 0; iter < 50; ++iter) {
+    for (int iter = 1; iter <= 5; ++iter) {
         float d = tw + 243.5f;
         float es_tw = 6.112f * expf((17.67f * tw) / d);
         float f = (es_tw - e_actual) + (gamma_const * p_hpa) * (tw - t);
         float f_prime = (es_tw * (17.67f * 243.5f)) / (d * d) + (gamma_const * p_hpa);
         float delta = f / f_prime;
-        tw -= delta;
+        tw = tw - delta;
+        tw = fminf(fmaxf(tw, td), t);
         if (fabsf(delta) < 0.001f) break;
     }
     return tw;
+}
+
+__device__ __forceinline__ float gfs_mp_generic_post_col_f32(
+    int i, int ncol, int levs, int nncl, int ntcw_idx, int nbuckets,
+    float dtp, float dtf, float frain, float rainmin, float con_g, float con_t0c, int do_diag,
+    const float* __restrict__ rain_m_in, const float* __restrict__ sr_in,
+    const float* __restrict__ snow_m_in, const float* __restrict__ graupel_m_in,
+    const float* __restrict__ ice_m_in, const float* __restrict__ rain0_m_in,
+    const float* __restrict__ rainc, const float* __restrict__ tsfc,
+    const float* __restrict__ t2m, const float* __restrict__ dpt2m,
+    const float* __restrict__ u10m, const float* __restrict__ v10m,
+    const float* __restrict__ lsmask, const float* __restrict__ prsl,
+    const float* __restrict__ del, const float* __restrict__ gq0,
+    const float* __restrict__ phil, const float* __restrict__ gt0, const int* __restrict__ htop,
+    float* __restrict__ refl_10cm,
+    float* __restrict__ p_rain1, float* __restrict__ p_rain0, float* __restrict__ p_snow0,
+    float* __restrict__ p_graupel0, float* __restrict__ p_ice0, float* __restrict__ p_sr,
+    float* __restrict__ rain_out, float* __restrict__ tprcp_out, float* __restrict__ ice_out,
+    float* __restrict__ snow_out, float* __restrict__ graupel_out, float* __restrict__ srflag_out,
+    float* __restrict__ pwat_out,
+    float* const* __restrict__ prv_ptrs,
+    float* const* __restrict__ acc_ptrs,
+    float* __restrict__ cnvprcpb, float* __restrict__ totprcpb)
+{
+    long long plane = (long long)levs * ncol;
+
+    float rain1 = fmaxf(rain_m_in[i], 0.0f);
+    float snow0 = snow_m_in ? fmaxf(snow_m_in[i], 0.0f) : 0.0f;
+    float graupel0 = graupel_m_in ? fmaxf(graupel_m_in[i], 0.0f) : 0.0f;
+    float ice0 = ice_m_in ? fmaxf(ice_m_in[i], 0.0f) : 0.0f;
+    float rain0 = rain0_m_in ? fmaxf(rain0_m_in[i], 0.0f) : fmaxf(rain1 - snow0 - graupel0 - ice0, 0.0f);
+    float sr_v = sr_in[i];
+    p_rain1[i] = rain1; p_rain0[i] = rain0; p_snow0[i] = snow0;
+    p_graupel0[i] = graupel0; p_ice0[i] = ice0; p_sr[i] = sr_v;
+
+    // :204
+    float rc = rainc[i];
+    float r = rc + frain * rain1;
+    rain_out[i] = r;
+
+    // :209-251 convective reflectivity merged into TEMPO's (exact stock search direction & -20 dBZ floor)
+    int ht = htop[i];
+    if (refl_10cm != nullptr && rc > 0.0f && ht > 0 && ht <= levs) {
+        float onebg = 1.0f / con_g;
+        float zfrz = phil[i] * onebg;
+        bool lfrz = true;
+        for (int k = levs; k >= 1; --k) {
+            long long ik = (long long)(k - 1) * ncol + i;
+            if (gt0[ik] >= con_t0c && lfrz) { zfrz = phil[ik] * onebg; lfrz = false; }
+        }
+        float ztop = phil[(long long)(ht - 1) * ncol + i] * onebg;
+        float factor = -2.0f / fmaxf(1000.0f, ztop - zfrz);
+        float cuprate = (rc * 3.6e6f) / dtp;
+        float ze_conv0 = 300.0f * powf(cuprate, 1.4f);
+        for (int k = 1; k <= ht; ++k) {
+            long long ik = (long long)(k - 1) * ncol + i;
+            float delz = phil[ik] * onebg - zfrz;
+            float fctz = (delz < 0.0f) ? 1.0f : powf(10.0f, factor * delz);
+            float ze_conv = fctz * ze_conv0;
+            float ze_mp = powf(10.0f, 0.1f * refl_10cm[ik]);
+            refl_10cm[ik] = fmaxf(-20.0f, 10.0f * log10f(ze_mp + ze_conv));
+        }
+    }
+
+    // :358-362 time-step precipitation for the land model
+    float tp = fmaxf(0.0f, r);
+    float gr = frain * graupel0;
+    float ic = frain * ice0;
+    float sn = frain * snow0;
+    tprcp_out[i] = tp;
+    graupel_out[i] = gr;
+    ice_out[i] = ic;
+    snow_out[i] = sn;
+
+    // :368-384 Noah-MP: this step's amounts and rates (explicit total rain1; rate = 1/(dtp*0.001))
+    float rcp = rc;
+    float rnp = frain * rain1;
+    prv_ptrs[0][i] = rcp;
+    prv_ptrs[1][i] = rnp;
+    prv_ptrs[2][i] = ic;
+    prv_ptrs[3][i] = sn;
+    prv_ptrs[4][i] = gr;
+    float tem = 1.0f / (dtp * 0.001f);
+    prv_ptrs[5][i] = tem * rcp;
+    prv_ptrs[6][i] = tem * rnp;
+    prv_ptrs[7][i] = tem * ic;
+    prv_ptrs[8][i] = tem * sn;
+    prv_ptrs[9][i] = tem * gr;
+
+    // :497-517 snow ratio for the land model (lsm /= lsm_ruc).
+    // Exact IEEE-754 float32 threshold for binary64 (double)tsfc >= 273.15:
+    // float(273.15) == 273.149993896484375 < 273.15, so (double)x >= 273.15 <=> x >= 273.1500244140625f (0 .f64!).
+    const float t0c_sr_ge = 273.1500244140625f;
+    float sr_out = 0.0f;
+    float csnow = (tsfc[i] >= t0c_sr_ge) ? 0.0f : rc;
+    float total = (((snow0 + ice0) + graupel0) + rain0) + rc;
+    if (total > rainmin) {
+        sr_out = (((snow0 + ice0) + graupel0) + csnow) / total;
+    }
+    srflag_out[i] = sr_out;
+
+    // :254-298 & :547-562 freezing rain (wet-bulb ILR), snow/graupel & diagnostic accumulations (lssav)
+    if (do_diag) {
+        // Exact 2-part float32 Dekker subtraction of 273.15 = 273.149993896484375f + 6.103515625e-6f (0 .f64!):
+        // preserves sign at the exact float32(273.15) boundary (273.149993896484375 - 273.15 == -6.103515625e-6 < 0).
+        const float t0c_hi = 273.149993896484375f;
+        const float t0c_lo = 6.103515625e-6f;
+        float t2_c = (t2m[i] - t0c_hi) - t0c_lo;
+        float td_c = (dpt2m[i] - t0c_hi) - t0c_lo;
+        float twet = gfs_wet_bulb_f32(t2_c, td_c, prsl[i]);
+        if (twet < -7.0f) twet = -7.0f;
+        float frampr = ((rain0 * 39.37f) * 3600.0f) / dtp;
+        float u10 = u10m[i], v10 = v10m[i];
+        float framv10m = sqrtf(u10 * u10 + v10 * v10) * 1.944f;
+        if ((int)roundf(lsmask[i]) == 1 && twet < 0.0f && frampr > 0.01f) {
+            float ILRp = 0.1395f * powf(frampr, -0.541f);
+            float ILRt = (-0.0071f * (twet * twet * twet) - 0.1039f * (twet * twet) - 0.3904f * twet) + 0.5545f;
+            float ILRv = (0.0014f * (framv10m * framv10m) + 0.0027f * framv10m) + 0.7574f;
+            float ILR;
+            if (twet > -0.35f)         ILR = (0.7f * ILRp + 0.29f * ILRt) + 0.01f * ILRv;
+            else if (framv10m > 12.0f) ILR = (0.73f * ILRp + 0.01f * ILRt) + 0.26f * ILRv;
+            else                       ILR = (0.79f * ILRp + 0.2f * ILRt) + 0.01f * ILRv;
+            ILR = fmaxf(0.0f, fminf(ILR, 2.0f));
+            float frzr_inc = ILR * rain0;
+            acc_ptrs[0][i] += frzr_inc;
+            acc_ptrs[1][i] += frzr_inc;
+        }
+        acc_ptrs[4][i] += snow0;
+        acc_ptrs[5][i] += snow0;
+        acc_ptrs[2][i] += graupel0;
+        acc_ptrs[3][i] += graupel0;
+        acc_ptrs[6][i] += rc;
+        acc_ptrs[7][i] += r;
+        acc_ptrs[8][i] += ic;
+        acc_ptrs[9][i] += sn;
+        acc_ptrs[10][i] += gr;
+        acc_ptrs[11][i] += ic;
+        acc_ptrs[12][i] += sn;
+        acc_ptrs[13][i] += gr;
+        for (int b = 0; b < nbuckets; ++b) {
+            long long bi = (long long)b * ncol + i;
+            cnvprcpb[bi] += rc;
+            totprcpb[bi] += r;
+        }
+    }
+
+    // :610-628 precipitable water
+    float pw = 0.0f;
+    for (int k = 0; k < levs; ++k) {
+        long long ik = (long long)k * ncol + i;
+        float w = 0.0f;
+        for (int c = 0; c < nncl; ++c) {
+            w += gq0[(long long)(ntcw_idx + c) * plane + ik];
+        }
+        pw += del[ik] * (gq0[ik] + w);
+    }
+    pwat_out[i] = pw * (1.0f / con_g);
+    return r;
+}
+
+__device__ __forceinline__ void gfs_maximum_hourly_col_f32(
+    int i, int reset, float dtp,
+    float u, float v, float pgr_i, float gt0_0_i, float t2, float q2, float rain_i,
+    float* __restrict__ spd10max, float* __restrict__ u10max, float* __restrict__ v10max,
+    float* __restrict__ t02max, float* __restrict__ t02min,
+    float* __restrict__ rh02max, float* __restrict__ rh02min, float* __restrict__ pratemax)
+{
+    const float PQ0 = 379.90516f, A2A = 17.2693882f, A3 = 273.16f, A4 = 35.86f, RHmin = 1.0e-6f;
+    if (reset) {
+        spd10max[i] = -999.0f; u10max[i] = -999.0f; v10max[i] = -999.0f;
+        t02max[i] = -999.0f; t02min[i] = 999.0f;
+        rh02max[i] = -999.0f; rh02min[i] = 999.0f;
+        pratemax[i] = 0.0f;
+    }
+    float tem = sqrtf(u * u + v * v);
+    if (tem > spd10max[i]) { spd10max[i] = tem; u10max[i] = u; v10max[i] = v; }
+    float pshltr = pgr_i * expf(-0.068283f / gt0_0_i);
+    float QCQ = (PQ0 / pshltr) * expf((A2A * (t2 - A3)) / (t2 - A4));
+    float rh02 = q2 / QCQ;
+    if (rh02 > 1.0f) rh02 = 1.0f;
+    if (rh02 < RHmin) rh02 = RHmin;
+    rh02max[i] = fmaxf(rh02max[i], rh02);
+    rh02min[i] = fminf(rh02min[i], rh02);
+    t02max[i] = fmaxf(t02max[i], t2);
+    t02min[i] = fminf(t02min[i], t2);
+    pratemax[i] = fmaxf(pratemax[i], (3.6e6f / dtp) * rain_i);
 }
 
 extern "C" __global__ void gfs_mp_generic_post_pool_f32(
@@ -1941,110 +2718,13 @@ extern "C" __global__ void gfs_mp_generic_post_pool_f32(
 {
     int i = blockIdx.x * blockDim.x + threadIdx.x;
     if (i >= ncol) return;
-    long long plane = (long long)levs * ncol;
-
-    float rain1 = fmaxf(rain_m_in[i], 0.0f);
-    float snow0 = snow_m_in ? fmaxf(snow_m_in[i], 0.0f) : 0.0f;
-    float graupel0 = graupel_m_in ? fmaxf(graupel_m_in[i], 0.0f) : 0.0f;
-    float ice0 = ice_m_in ? fmaxf(ice_m_in[i], 0.0f) : 0.0f;
-    float rain0 = rain0_m_in ? fmaxf(rain0_m_in[i], 0.0f) : fmaxf(rain1 - snow0 - graupel0 - ice0, 0.0f);
-    float sr_v = sr_in[i];
-    p_rain1[i] = rain1; p_rain0[i] = rain0; p_snow0[i] = snow0;
-    p_graupel0[i] = graupel0; p_ice0[i] = ice0; p_sr[i] = sr_v;
-
-    float rc = rainc[i];
-    float r = rc + frain * rain1;
-    rain_out[i] = r;
-    tprcp_out[i] = fmaxf(0.0f, r);
-
-    if (refl_10cm != nullptr && rc > 0.0f) {
-        float onebg = 1.0f / con_g;
-        float zfrz = phil[i] * onebg;
-        for (int k = 0; k < levs; ++k) {
-            long long ik = (long long)k * ncol + i;
-            if (gt0[ik] <= con_t0c) { zfrz = phil[ik] * onebg; break; }
-        }
-        int ht = htop[i] - 1;
-        if (ht < 0) ht = 0;
-        if (ht >= levs) ht = levs - 1;
-        float ztop = phil[(long long)ht * ncol + i] * onebg;
-        float factor = -2.0f / fmaxf(1000.0f, ztop - zfrz);
-        float cuprate = (rc * 3.6e6f) / dtp;
-        float ze_conv0 = 300.0f * powf(cuprate, 1.4f);
-        for (int k = 0; k <= ht; ++k) {
-            long long ik = (long long)k * ncol + i;
-            float delz = phil[ik] * onebg - zfrz;
-            float fctz = (delz < 0.0f) ? 1.0f : powf(10.0f, factor * delz);
-            float ze = fctz * ze_conv0 + powf(10.0f, 0.1f * refl_10cm[ik]);
-            refl_10cm[ik] = 10.0f * log10f(ze);
-        }
-    }
-
-    float r_ice = frain * ice0;
-    float r_snow = frain * snow0;
-    float r_graupel = frain * graupel0;
-    ice_out[i] = r_ice;
-    snow_out[i] = r_snow;
-    graupel_out[i] = r_graupel;
-
-    float fr = 0.0f;
-    if (lsmask[i] != 0.0f) {
-        float twet = gfs_wet_bulb_f32(t2m[i] - 273.15f, dpt2m[i] - 273.15f, prsl[i]);
-        if (twet <= 0.0f) fr = 1.0f;
-    } else if (tsfc[i] <= con_t0c) {
-        fr = 1.0f;
-    }
-    srflag_out[i] = fr;
-
-    float inv_dtp = 1.0f / dtp;
-    prv_ptrs[0][i] = rc;
-    prv_ptrs[1][i] = frain * rain0;
-    prv_ptrs[2][i] = r_ice;
-    prv_ptrs[3][i] = r_snow;
-    prv_ptrs[4][i] = r_graupel;
-    prv_ptrs[5][i] = rc * inv_dtp;
-    prv_ptrs[6][i] = (frain * rain0) * inv_dtp;
-    prv_ptrs[7][i] = r_ice * inv_dtp;
-    prv_ptrs[8][i] = r_snow * inv_dtp;
-    prv_ptrs[9][i] = r_graupel * inv_dtp;
-
-    if (do_diag) {
-        if (r > rainmin) {
-            float frz = (tsfc[i] <= con_t0c) ? r : 0.0f;
-            float frzr_v = (t2m[i] <= con_t0c) ? (frain * rain0) : 0.0f;
-            acc_ptrs[0][i] += frzr_v;
-            acc_ptrs[1][i] += frzr_v;
-            acc_ptrs[2][i] += frz;
-            acc_ptrs[3][i] += frz;
-        }
-        float sn_tot = r_snow + r_graupel + r_ice;
-        acc_ptrs[4][i] += sn_tot;
-        acc_ptrs[5][i] += sn_tot;
-        acc_ptrs[6][i] += rc;
-        acc_ptrs[7][i] += r;
-        acc_ptrs[8][i] += r_ice;
-        acc_ptrs[9][i] += r_snow;
-        acc_ptrs[10][i] += r_graupel;
-        acc_ptrs[11][i] += r_ice;
-        acc_ptrs[12][i] += r_snow;
-        acc_ptrs[13][i] += r_graupel;
-        for (int b = 0; b < nbuckets; ++b) {
-            long long bi = (long long)b * ncol + i;
-            cnvprcpb[bi] += rc;
-            totprcpb[bi] += r;
-        }
-    }
-
-    float pw = 0.0f;
-    for (int k = 0; k < levs; ++k) {
-        long long ik = (long long)k * ncol + i;
-        float qsum = gq0[ik];
-        for (int c = 0; c < nncl; ++c) {
-            qsum += gq0[(long long)(ntcw_idx + c) * plane + ik];
-        }
-        pw += del[ik] * qsum;
-    }
-    pwat_out[i] = pw / con_g;
+    gfs_mp_generic_post_col_f32(
+        i, ncol, levs, nncl, ntcw_idx, nbuckets, dtp, dtf, frain, rainmin, con_g, con_t0c, do_diag,
+        rain_m_in, sr_in, snow_m_in, graupel_m_in, ice_m_in, rain0_m_in,
+        rainc, tsfc, t2m, dpt2m, u10m, v10m, lsmask, prsl, del, gq0, phil, gt0, htop, refl_10cm,
+        p_rain1, p_rain0, p_snow0, p_graupel0, p_ice0, p_sr,
+        rain_out, tprcp_out, ice_out, snow_out, graupel_out, srflag_out, pwat_out,
+        prv_ptrs, acc_ptrs, cnvprcpb, totprcpb);
 }
 
 extern "C" __global__ void gfs_maximum_hourly_pool_f32(
@@ -2059,28 +2739,50 @@ extern "C" __global__ void gfs_maximum_hourly_pool_f32(
 {
     int i = blockIdx.x * blockDim.x + threadIdx.x;
     if (i >= ncol) return;
-    float u = u10m[i], v = v10m[i];
-    float spd = sqrtf(u * u + v * v);
-    float t2 = t2m[i], q2 = q2m[i];
-    float p = pgr[i];
-    float tc = t2 - 273.15f;
-    float es = 611.2f * expf(17.67f * tc / (tc + 243.5f));
-    float qs = 0.622f * es / fmaxf(p - 0.378f * es, 1.0f);
-    float rh = fminf(fmaxf(100.0f * q2 / fmaxf(qs, 1.0e-12f), 0.0f), 100.0f);
-    float prate = rain[i] * 1000.0f / dtp;
-    if (reset) {
-        spd10max[i] = spd; u10max[i] = u; v10max[i] = v;
-        t02max[i] = t2; t02min[i] = t2;
-        rh02max[i] = rh; rh02min[i] = rh;
-        pratemax[i] = prate;
-    } else {
-        if (spd > spd10max[i]) { spd10max[i] = spd; u10max[i] = u; v10max[i] = v; }
-        if (t2 > t02max[i]) t02max[i] = t2;
-        if (t2 < t02min[i]) t02min[i] = t2;
-        if (rh > rh02max[i]) rh02max[i] = rh;
-        if (rh < rh02min[i]) rh02min[i] = rh;
-        if (prate > pratemax[i]) pratemax[i] = prate;
-    }
+    gfs_maximum_hourly_col_f32(
+        i, reset, dtp, u10m[i], v10m[i], pgr[i], gt0_0[i], t2m[i], q2m[i], rain[i],
+        spd10max, u10max, v10max, t02max, t02min, rh02max, rh02min, pratemax);
+}
+
+extern "C" __global__ void gfs_mp_post_and_hourly_f32(
+    int ncol, int levs, int nncl, int ntcw_idx, int nbuckets,
+    float dtp, float dtf, float frain, float rainmin, float con_g, float con_t0c,
+    int do_diag, int hourly_reset,
+    const float* __restrict__ rain_m_in, const float* __restrict__ sr_in,
+    const float* __restrict__ snow_m_in, const float* __restrict__ graupel_m_in,
+    const float* __restrict__ ice_m_in, const float* __restrict__ rain0_m_in,
+    const float* __restrict__ rainc, const float* __restrict__ tsfc,
+    const float* __restrict__ t2m, const float* __restrict__ dpt2m,
+    const float* __restrict__ q2m, const float* __restrict__ pgr,
+    const float* __restrict__ u10m, const float* __restrict__ v10m,
+    const float* __restrict__ lsmask, const float* __restrict__ prsl,
+    const float* __restrict__ del, const float* __restrict__ gq0,
+    const float* __restrict__ phil, const float* __restrict__ gt0, const int* __restrict__ htop,
+    float* __restrict__ refl_10cm,
+    float* __restrict__ p_rain1, float* __restrict__ p_rain0, float* __restrict__ p_snow0,
+    float* __restrict__ p_graupel0, float* __restrict__ p_ice0, float* __restrict__ p_sr,
+    float* __restrict__ rain_out, float* __restrict__ tprcp_out, float* __restrict__ ice_out,
+    float* __restrict__ snow_out, float* __restrict__ graupel_out, float* __restrict__ srflag_out,
+    float* __restrict__ pwat_out,
+    float* const* __restrict__ prv_ptrs,
+    float* const* __restrict__ acc_ptrs,
+    float* __restrict__ cnvprcpb, float* __restrict__ totprcpb,
+    float* __restrict__ spd10max, float* __restrict__ u10max, float* __restrict__ v10max,
+    float* __restrict__ t02max, float* __restrict__ t02min,
+    float* __restrict__ rh02max, float* __restrict__ rh02min, float* __restrict__ pratemax)
+{
+    int i = blockIdx.x * blockDim.x + threadIdx.x;
+    if (i >= ncol) return;
+    float r = gfs_mp_generic_post_col_f32(
+        i, ncol, levs, nncl, ntcw_idx, nbuckets, dtp, dtf, frain, rainmin, con_g, con_t0c, do_diag,
+        rain_m_in, sr_in, snow_m_in, graupel_m_in, ice_m_in, rain0_m_in,
+        rainc, tsfc, t2m, dpt2m, u10m, v10m, lsmask, prsl, del, gq0, phil, gt0, htop, refl_10cm,
+        p_rain1, p_rain0, p_snow0, p_graupel0, p_ice0, p_sr,
+        rain_out, tprcp_out, ice_out, snow_out, graupel_out, srflag_out, pwat_out,
+        prv_ptrs, acc_ptrs, cnvprcpb, totprcpb);
+    gfs_maximum_hourly_col_f32(
+        i, hourly_reset, dtp, u10m[i], v10m[i], pgr[i], gt0[i], t2m[i], q2m[i], r,
+        spd10max, u10max, v10max, t02max, t02min, rh02max, rh02min, pratemax);
 }
 """
 
@@ -2095,6 +2797,14 @@ def _mp_post_f32_module():
     return mod
 
 
+def _f32_ge_threshold(val_f64: float) -> np.float32:
+    """Exact float32 threshold T_f32 such that ``x_f32 >= T_f32`` iff ``float64(x_f32) >= val_f64`` (0 .f64 ops!)."""
+    lo = np.float32(val_f64)
+    if float(lo) < float(val_f64):
+        return np.nextafter(lo, np.float32(np.inf))
+    return lo
+
+
 class MpPostGfsF32:
     """Zero-copy pure-FP32 after_microphysics (GFS_MP_generic_post + maximum_hourly_diagnostics)."""
 
@@ -2107,18 +2817,41 @@ class MpPostGfsF32:
         mod = _mp_post_f32_module()
         self._kpost = mod.get_function("gfs_mp_generic_post_pool_f32")
         self._kmax = mod.get_function("gfs_maximum_hourly_pool_f32")
+        self._kfused = mod.get_function("gfs_mp_post_and_hourly_f32")
+        self._prv_ptrs = None
+        self._acc_ptrs = None
+        self._ptrs_key = None
+        self._last_done = cp.cuda.Event(disable_timing=True)
+        self._has_pending = False
+        self._ensure_ptr_tables(f)
+
+    def _ensure_ptr_tables(self, f: dict) -> None:
+        from woof.core import gfs_mp_post as mp_post, gfs_v17_bind as _bind
+        cp = self.cp
         n = _bind.local_to_standard("GFS_MP_generic_post")
         s = "GFS_MP_generic_post"
-        self._prv_ptrs = cp.asarray(np.array([int(_bind.need(f, n[k], s).data.ptr) for k in mp_post.PRV], dtype=np.uint64))
-        self._acc_ptrs = cp.asarray(np.array([int(_bind.need(f, n[k], s).data.ptr) for k in mp_post.ACC], dtype=np.uint64))
+        prv = tuple(int(_bind.need(f, n[k], s).data.ptr) for k in mp_post.PRV)
+        acc = tuple(int(_bind.need(f, n[k], s).data.ptr) for k in mp_post.ACC)
+        key = (prv, acc)
+        if key != self._ptrs_key:
+            # Drain any pending MP kernel launch BEFORE releasing the previous pointer tables!
+            if self._has_pending:
+                self._last_done.synchronize()
+                self._has_pending = False
+            self._prv_ptrs = cp.asarray(np.array(prv, dtype=np.uint64))
+            self._acc_ptrs = cp.asarray(np.array(acc, dtype=np.uint64))
+            self._ptrs_key = key
 
     def run(self, host, *, rain_m, frozen_fraction, snow_m=None, graupel_m=None, ice_m=None,
             rain0_m=None, refl_10cm=None) -> None:
         from woof.core import gfs_mp_post as mp_post, gfs_v17_bind as _bind
         cp = self.cp
         f = host.f
+        self._ensure_ptr_tables(f)
         n = _bind.local_to_standard("GFS_MP_generic_post")
         s = "GFS_MP_generic_post"
+        nm = _bind.local_to_standard("maximum_hourly_diagnostics")
+        sm = "maximum_hourly_diagnostics"
         null = np.uint64(0)
         f32c = lambda a: cp.ascontiguousarray(cp.asarray(a, dtype=cp.float32)).reshape(-1)
         rain_a = f32c(rain_m)
@@ -2134,17 +2867,20 @@ class MpPostGfsF32:
         tot_b = _bind.need(f, n["totprcpb"], s)
         nbuckets = int(cnv_b.shape[0]) if cnv_b.ndim == 2 else 1
         do_diag = 1 if bool(_bind.scalar(f, "flag_for_diagnostics", True)) else 0
+        reset = 1 if mp_post.hourly_reset_due(host.kdt, host.dt) else 0
+        f["flag_reset_maximum_hourly_fields"] = 1 if reset else 0
         grid = ((self.ncol + 127) // 128,)
-        self._kpost(grid, (128,), (
+        self._kfused(grid, (128,), (
             np.int32(self.ncol), np.int32(self.nlev), np.int32(nncl), np.int32(ntcw - 1), np.int32(nbuckets),
             np.float32(host.dt), np.float32(host.dt), np.float32(1.0),
             np.float32(_bind.scalar(f, "lwe_thickness_of_minimum_rain_amount", 1.0e-13)),
             np.float32(_bind.scalar(f, "gravitational_acceleration", 9.80665)),
-            np.float32(_bind.scalar(f, "temperature_at_zero_celsius", 273.15)),
-            np.int32(do_diag),
+            _f32_ge_threshold(float(_bind.scalar(f, "temperature_at_zero_celsius", 273.15))),
+            np.int32(do_diag), np.int32(reset),
             rain_a, sr_a, snow_a, graupel_a, ice_a, rain0_a,
             _bind.need(f, n["rainc"], s), _bind.need(f, n["tsfc"], s),
             _bind.need(f, n["t2m"], s), _bind.need(f, n["dpt2m"], s),
+            _bind.need(f, nm["q2m"], sm), _bind.need(f, nm["pgr"], sm),
             _bind.need(f, n["u10m"], s), _bind.need(f, n["v10m"], s),
             _bind.need(f, n["lsmask"], s), _bind.need(f, n["prsl"], s),
             _bind.need(f, n["del"], s), _bind.need(f, "tracer_concentration", s),
@@ -2161,18 +2897,10 @@ class MpPostGfsF32:
             _bind.need(f, n["graupel"], s), _bind.need(f, n["srflag"], s),
             _bind.need(f, n["pwat"], s),
             self._prv_ptrs, self._acc_ptrs, cnv_b, tot_b,
-        ))
-        nm = _bind.local_to_standard("maximum_hourly_diagnostics")
-        sm = "maximum_hourly_diagnostics"
-        reset = 1 if mp_post.hourly_reset_due(host.kdt, host.dt) else 0
-        self._kmax(grid, (128,), (
-            np.int32(self.ncol), np.int32(reset), np.float32(host.dt),
-            _bind.need(f, nm["u10m"], sm), _bind.need(f, nm["v10m"], sm),
-            _bind.need(f, nm["pgr"], sm), _bind.need(f, nm["gt0"], sm),
-            _bind.need(f, nm["t2m"], sm), _bind.need(f, nm["q2m"], sm),
-            _bind.need(f, nm["rain"], sm),
             *(_bind.need(f, nm[k], sm) for k in mp_post.MAX),
         ))
+        self._last_done.record(cp.cuda.get_current_stream())
+        self._has_pending = True
 
 
 # ===================================================================================================
@@ -2307,6 +3035,156 @@ extern "C" __global__ void gfs_dcyc_surf_pack_f32(
     int i = blockIdx.x * blockDim.x + threadIdx.x;
     if (i < ncol) surf_out[i] = (dry[i] != 0 ? 1 : 0) + (icy[i] != 0 ? 2 : 0) + (wet[i] != 0 ? 4 : 0);
 }
+
+// V2 PBL post: skips acc_q completely (UGWP V2 consumes ten_q directly; acc_q stays 0.0f!).
+extern "C" __global__ void gfs_pbl_post_fused_v2_f32(
+    long long plane, int ncol, float dtf, int do_diag,
+    float* __restrict__ acc_t, const float* __restrict__ ten_t, float* __restrict__ t_pbl_out,
+    float* __restrict__ acc_u, const float* __restrict__ ten_u,
+    float* __restrict__ acc_v, const float* __restrict__ ten_v,
+    const float* __restrict__ ten_q0, float* __restrict__ q_pbl_out,
+    const float* __restrict__ hffac, const float* __restrict__ du, const float* __restrict__ dv,
+    const float* __restrict__ dts, const float* __restrict__ dqs,
+    float* __restrict__ cum_du, float* __restrict__ cum_dv,
+    float* __restrict__ inst_du, float* __restrict__ inst_dv,
+    float* __restrict__ inst_sh, float* __restrict__ inst_lh,
+    float* __restrict__ cum_sh, float* __restrict__ cum_lh)
+{
+    long long idx = (long long)blockIdx.x * blockDim.x + threadIdx.x;
+    if (idx < plane) {
+        float tt = ten_t[idx];
+        acc_t[idx] += tt;
+        t_pbl_out[idx] = tt;
+        acc_u[idx] += ten_u[idx];
+        acc_v[idx] += ten_v[idx];
+        q_pbl_out[idx] = ten_q0[idx];
+    }
+    if (do_diag && idx < (long long)ncol) {
+        float u = du[idx], v = dv[idx], ti = dts[idx] * hffac[idx], lh = dqs[idx];
+        cum_du[idx] += u * dtf;
+        cum_dv[idx] += v * dtf;
+        inst_du[idx] = u;
+        inst_dv[idx] = v;
+        inst_sh[idx] = ti;
+        inst_lh[idx] = lh;
+        cum_sh[idx] += ti * dtf;
+        cum_lh[idx] += lh * dtf;
+    }
+}
+
+// Fused GFS_suite_interstitial_1: replaces 15 CuPy ops with 1 launch (skips acc_q zeroing!).
+extern "C" __global__ void gfs_interstitial_1_fused_f32(
+    long long plane, int ncol, int init_w, float dxmin, float dxinv,
+    const float* __restrict__ slmsk, const float* __restrict__ area, const float* __restrict__ ps,
+    int* __restrict__ islimsk, float* __restrict__ w1_out, float* __restrict__ w2_out,
+    float* __restrict__ ps_diag,
+    float* __restrict__ acc_u, float* __restrict__ acc_v, float* __restrict__ acc_t)
+{
+    long long idx = (long long)blockIdx.x * blockDim.x + threadIdx.x;
+    if (idx < plane) {
+        acc_u[idx] = 0.0f;
+        acc_v[idx] = 0.0f;
+        acc_t[idx] = 0.0f;
+    }
+    if (idx < (long long)ncol) {
+        islimsk[idx] = (int)rintf(slmsk[idx]);
+        ps_diag[idx] = ps[idx];
+        if (init_w) {
+            float w = fminf(1.0f, fmaxf(0.0f, (logf(area[idx]) - dxmin) * dxinv));
+            w1_out[idx] = w;
+            w2_out[idx] = 1.0f - w;
+        }
+    }
+}
+
+// Fused extra-reset kernel: replaces Python loop of f[std].fill(val) with 1 launch.
+// kinds: 0=float32, 1=int32
+extern "C" __global__ void gfs_reset_extra_ptrs_f32(
+    int ncol, int nfields,
+    const unsigned long long* __restrict__ ptrs,
+    const float* __restrict__ vals,
+    const int* __restrict__ kinds)
+{
+    int i = blockIdx.x * blockDim.x + threadIdx.x;
+    if (i >= ncol) return;
+    for (int f = 0; f < nfields; ++f) {
+        if (kinds[f] == 0) {
+            ((float*)ptrs[f])[i] = vals[f];
+        } else {
+            ((int*)ptrs[f])[i] = (int)vals[f];
+        }
+    }
+}
+
+// Batch surface non-aliased gather (pool -> S[row]): kinds 0=float32, 1=int32
+extern "C" __global__ void gfs_sfc_batch_gather_f32(
+    float* __restrict__ S, long long ncol, int nfields,
+    const int* __restrict__ rows,
+    const unsigned long long* __restrict__ src_ptrs,
+    const int* __restrict__ src_kinds)
+{
+    long long i = (long long)blockIdx.x * blockDim.x + threadIdx.x;
+    if (i >= ncol) return;
+    for (int f = 0; f < nfields; ++f) {
+        float val = (src_kinds[f] == 0)
+            ? ((const float*)src_ptrs[f])[i]
+            : (float)(((const int*)src_ptrs[f])[i]);
+        S[(long long)rows[f] * ncol + i] = val;
+    }
+}
+
+// Batch surface non-aliased scatter (S[row] -> pool): kinds 0=float32, 1=int32(rint), 2=logical(int32 !=0)
+extern "C" __global__ void gfs_sfc_batch_scatter_f32(
+    const float* __restrict__ S, long long ncol, int nfields,
+    const int* __restrict__ rows,
+    const unsigned long long* __restrict__ dst_ptrs,
+    const int* __restrict__ dst_kinds)
+{
+    long long i = (long long)blockIdx.x * blockDim.x + threadIdx.x;
+    if (i >= ncol) return;
+    for (int f = 0; f < nfields; ++f) {
+        float val = S[(long long)rows[f] * ncol + i];
+        int k = dst_kinds[f];
+        if (k == 0) {
+            ((float*)dst_ptrs[f])[i] = val;
+        } else if (k == 2) {
+            ((int*)dst_ptrs[f])[i] = (val != 0.0f) ? 1 : 0;
+        } else {
+            ((int*)dst_ptrs[f])[i] = (int)rintf(val);
+        }
+    }
+}
+
+// Fused GFS_surface_generic_post diagnostics + land accumulators (replaces ~29 CuPy launches with 1!).
+extern "C" __global__ void gfs_surface_generic_post_land_fused_f32(
+    int ncol, float dtf, int do_diag,
+    const float* __restrict__ s_t1, const float* __restrict__ s_q1,
+    const float* __restrict__ s_u1, const float* __restrict__ s_v1,
+    float* __restrict__ diag_t1, float* __restrict__ diag_q1,
+    float* __restrict__ diag_u1, float* __restrict__ diag_v1,
+    int npairs,
+    const unsigned long long* __restrict__ acc_ptrs,
+    const unsigned long long* __restrict__ rate_ptrs,
+    float* __restrict__ runoff_acc, const float* __restrict__ drain_r, const float* __restrict__ runof_r,
+    float* __restrict__ twa_dst, const float* __restrict__ waxy_src)
+{
+    int i = blockIdx.x * blockDim.x + threadIdx.x;
+    if (i >= ncol) return;
+    diag_t1[i] = s_t1[i];
+    diag_q1[i] = s_q1[i];
+    diag_u1[i] = s_u1[i];
+    diag_v1[i] = s_v1[i];
+    if (!do_diag) return;
+    for (int p = 0; p < npairs; ++p) {
+        ((float*)acc_ptrs[p])[i] += ((const float*)rate_ptrs[p])[i] * dtf;
+    }
+    if (runoff_acc && drain_r && runof_r) {
+        runoff_acc[i] += (drain_r[i] + runof_r[i]) * dtf;
+    }
+    if (twa_dst && waxy_src) {
+        twa_dst[i] = waxy_src[i];
+    }
+}
 """
 
 
@@ -2333,3 +3211,750 @@ def _photochem_f32_only_kernel():
     mod = cp.RawModule(code=src, options=opts, backend="nvrtc")
     record_module("gfs_v17:gfs_v17_fast_kernels:_photochem_f32_kernel", source=src, options=opts, module=mod)
     return mod.get_function("gfs_photochem_f32")
+
+
+# ===================================================================================================
+# 8. V2 Zero-Sync Direct-Pool dcyc2t3, Fused Pre-Bracketed Photochem, and Batch Surface Sync
+# ===================================================================================================
+_DCYC_POOL_F32_SRC = r"""
+struct DcycPoolPtrs {
+    const float* coszen; const float* lon; const float* lat;
+    const float* tf; const float* tsflw; const float* sfcdlw;
+    const float* tsfc_lnd; const float* tsfc_ice; const float* tsfc_wat;
+    const float* emis_lnd; const float* emis_ice; const float* emis_wat;
+    const int* dry; const int* icy; const int* wet;
+    const float* sfcnsw; const float* sfcdsw; const float* sfcdswc;
+    const float* nirbmu; const float* nirdfu; const float* visbmu; const float* visdfu;
+    const float* nirbmd; const float* nirdfd; const float* visbmd; const float* visdfd;
+    const float* swh; const float* hlw;
+    float* xcosz; float* xmu; float* adjsfcdlw;
+    float* adjulw_lnd; float* adjulw_ice; float* adjulw_wat;
+    float* adjsfcnsw; float* adjsfcdsw; float* adjsfcdswc;
+    float* adjnirbmu; float* adjnirdfu; float* adjvisbmu; float* adjvisdfu;
+    float* adjnirbmd; float* adjnirdfd; float* adjvisbmd; float* adjvisdfd;
+    float* ten_t; float* dtdt_acc;
+};
+
+__device__ __forceinline__ void gfs_dcyc2t3_pool_impl(
+    int i, int nc, int nlay,
+    float solhr, float slag, float sdec, float cdec, float deltim, float fhswr,
+    float con_pi, float con_sbc, const DcycPoolPtrs& p)
+{
+    const float f_eps = 0.0001f, hour12 = 12.0f;
+    const float f3600 = __fdiv_rn(1.0f, 3600.0f);
+    const float f7200 = __fdiv_rn(1.0f, 7200.0f);
+    const float tem1r = fhswr / deltim;
+    int nstp = (int)roundf(tem1r); if (nstp < 6) nstp = 6;
+    int nstl = (int)roundf((float)nstp / tem1r); if (nstl < 1) nstl = 1;
+    const float pid12 = __fdiv_rn(con_pi, hour12);
+    float sinl, cosl;
+    __sincosf(p.lat[i], &sinl, &cosl);
+    float xcosz;
+    if (nstl == 1) {
+        const float cns = pid12 * (solhr + deltim * f7200 - hour12) + slag;
+        xcosz = sdec * sinl + cdec * cosl * __cosf(cns + p.lon[i]);
+    } else if (nstl == nstp) {
+        xcosz = p.coszen[i];
+    } else {
+        const float rstl = 1.0f / (float)nstl;
+        const float solang = pid12 * (solhr - hour12);
+        const float anginc = pid12 * deltim * f3600 * rstl;
+        xcosz = 0.0f; int ist = 0;
+        for (int it = 1; it <= nstl; ++it) {
+            const float cns = solang + ((float)it - 0.5f) * anginc + slag;
+            const float czn = sdec * sinl + cdec * cosl * __cosf(cns + p.lon[i]);
+            xcosz += fmaxf(0.0f, czn);
+            if (czn > 0.0001f) ist += 1;
+        }
+        if (ist > 0) xcosz /= (float)ist;
+    }
+    p.xcosz[i] = xcosz;
+    const float t1 = p.tf[i] / p.tsflw[i];
+    float t2 = t1 * t1;
+    const float adl = p.sfcdlw[i] * t2 * t2;
+    p.adjsfcdlw[i] = adl;
+    const int has_lnd = (p.dry[i] != 0);
+    const int has_ice = (p.icy[i] != 0);
+    const int has_wat = (p.wet[i] != 0);
+    if (has_lnd) {
+        t2 = p.tsfc_lnd[i] * p.tsfc_lnd[i];
+        p.adjulw_lnd[i] = p.emis_lnd[i] * con_sbc * t2 * t2 + (1.0f - p.emis_lnd[i]) * adl;
+    } else {
+        p.adjulw_lnd[i] = 0.0f;
+    }
+    if (has_ice) {
+        t2 = p.tsfc_ice[i] * p.tsfc_ice[i];
+        p.adjulw_ice[i] = p.emis_ice[i] * con_sbc * t2 * t2 + (1.0f - p.emis_ice[i]) * adl;
+    } else {
+        p.adjulw_ice[i] = 0.0f;
+    }
+    if (has_wat) {
+        t2 = p.tsfc_wat[i] * p.tsfc_wat[i];
+        p.adjulw_wat[i] = p.emis_wat[i] * con_sbc * t2 * t2 + (1.0f - p.emis_wat[i]) * adl;
+    } else {
+        p.adjulw_wat[i] = 0.0f;
+    }
+    const float xmu = (xcosz > f_eps && p.coszen[i] > f_eps) ? (xcosz / p.coszen[i]) : 0.0f;
+    p.xmu[i] = xmu;
+    p.adjsfcnsw[i] = p.sfcnsw[i] * xmu;
+    p.adjsfcdsw[i] = p.sfcdsw[i] * xmu;
+    p.adjsfcdswc[i] = p.sfcdswc[i] * xmu;
+    p.adjnirbmu[i] = p.nirbmu[i] * xmu;
+    p.adjnirdfu[i] = p.nirdfu[i] * xmu;
+    p.adjvisbmu[i] = p.visbmu[i] * xmu;
+    p.adjvisdfu[i] = p.visdfu[i] * xmu;
+    p.adjnirbmd[i] = p.nirbmd[i] * xmu;
+    p.adjnirdfd[i] = p.nirdfd[i] * xmu;
+    p.adjvisbmd[i] = p.visbmd[i] * xmu;
+    p.adjvisdfd[i] = p.visdfd[i] * xmu;
+    for (int k = 0; k < nlay; ++k) {
+        long long idx = (long long)k * nc + i;
+        float tt = p.swh[idx] * xmu + p.hlw[idx];
+        p.ten_t[idx] = tt;
+        p.dtdt_acc[idx] += tt;
+    }
+}
+
+extern "C" __global__ void gfs_dcyc2t3_pool_f32(
+    int nc, int nlay, float solhr, float slag, float sdec, float cdec,
+    float deltim, float fhswr, float con_pi, float con_sbc, const DcycPoolPtrs* __restrict__ pp)
+{
+    int i = blockIdx.x * blockDim.x + threadIdx.x;
+    if (i >= nc) return;
+    const DcycPoolPtrs p = *pp;
+    gfs_dcyc2t3_pool_impl(i, nc, nlay, solhr, slag, sdec, cdec, deltim, fhswr, con_pi, con_sbc, p);
+}
+
+extern "C" __global__ void gfs_dcyc2t3_pool_box_f32(
+    int nc, int nlay, const GfsStepParamsF32* __restrict__ params,
+    float con_pi, float con_sbc, const DcycPoolPtrs* __restrict__ pp)
+{
+    int i = blockIdx.x * blockDim.x + threadIdx.x;
+    if (i >= nc) return;
+    const DcycPoolPtrs p = *pp;
+    gfs_dcyc2t3_pool_impl(
+        i, nc, nlay, params->solhr, params->slag, params->sdec, params->cdec,
+        params->dt_dyn, params->fhswr, con_pi, con_sbc, p);
+}
+"""
+
+
+def _build_dcyc_pool_f32_source() -> str:
+    from woof.core.gfs_v17_fast_graph import STEP_PARAMS_CUH
+    return STEP_PARAMS_CUH + "\n" + _DCYC_POOL_F32_SRC
+
+
+@cuda_cache(maxsize=None, ready=True)
+def _dcyc_pool_f32_module():
+    import cupy as cp
+    src = _build_dcyc_pool_f32_source()
+    from woof.certify.kernel_manifest import record_module
+    opts = ("-std=c++17", "--fmad=true")
+    mod = cp.RawModule(code=src, options=opts, backend="nvrtc")
+    record_module("gfs_v17:gfs_v17_fast_kernels:_dcyc_pool_f32_module", source=src, options=opts, module=mod)
+    return mod
+
+
+_DCYC_POOL_FIELD_ORDER: tuple[str, ...] = (
+    # inputs (28)
+    "cosine_of_solar_zenith_angle_for_daytime_points_on_radiation_timestep",
+    "longitude",
+    "__lat__",
+    "physics_timestep_initial_air_temperature_at_surface_adjacent_layer",
+    "air_temperature_at_surface_adjacent_layer_on_radiation_timestep",
+    "surface_downwelling_longwave_flux_on_radiation_timestep",
+    "surface_skin_temperature_over_land",
+    "surface_skin_temperature_over_ice",
+    "surface_skin_temperature_over_water",
+    "surface_longwave_emissivity_over_land",
+    "surface_longwave_emissivity_over_ice",
+    "surface_longwave_emissivity_over_water",
+    "flag_nonzero_land_surface_fraction",
+    "flag_nonzero_sea_ice_surface_fraction",
+    "flag_nonzero_wet_surface_fraction",
+    "surface_net_downwelling_shortwave_flux_on_radiation_timestep",
+    "surface_downwelling_shortwave_flux_on_radiation_timestep",
+    "surface_downwelling_shortwave_flux_on_radiation_timestep_assuming_clear_sky",
+    "surface_upwelling_direct_nir_shortwave_flux_on_radiation_timestep",
+    "surface_upwelling_diffuse_nir_shortwave_flux_on_radiation_timestep",
+    "surface_upwelling_direct_uv_and_vis_shortwave_flux_on_radiation_timestep",
+    "surface_upwelling_diffuse_uv_and_vis_shortwave_flux_on_radiation_timestep",
+    "surface_downwelling_direct_nir_shortwave_flux_on_radiation_timestep",
+    "surface_downwelling_diffuse_nir_shortwave_flux_on_radiation_timestep",
+    "surface_downwelling_direct_uv_and_vis_shortwave_flux_on_radiation_timestep",
+    "surface_downwelling_diffuse_uv_and_vis_shortwave_flux_on_radiation_timestep",
+    "tendency_of_air_temperature_due_to_shortwave_heating_on_radiation_timestep",
+    "tendency_of_air_temperature_due_to_longwave_heating_on_radiation_timestep",
+    # outputs (19)
+    "instantaneous_cosine_of_zenith_angle",
+    "zenith_angle_temporal_adjustment_factor_for_shortwave_fluxes",
+    "surface_downwelling_longwave_flux",
+    "surface_upwelling_longwave_flux_over_land",
+    "surface_upwelling_longwave_flux_over_ice",
+    "surface_upwelling_longwave_flux_over_water",
+    "surface_net_downwelling_shortwave_flux",
+    "surface_downwelling_shortwave_flux",
+    "surface_downwelling_shortwave_flux_assuming_clear_sky",
+    "surface_upwelling_direct_near_infrared_shortwave_flux",
+    "surface_upwelling_diffuse_near_infrared_shortwave_flux",
+    "surface_upwelling_direct_ultraviolet_and_visible_shortwave_flux",
+    "surface_upwelling_diffuse_ultraviolet_and_visible_shortwave_flux",
+    "surface_downwelling_direct_near_infrared_shortwave_flux",
+    "surface_downwelling_diffuse_near_infrared_shortwave_flux",
+    "surface_downwelling_direct_ultraviolet_and_visible_shortwave_flux",
+    "surface_downwelling_diffuse_ultraviolet_and_visible_shortwave_flux",
+    "tendency_of_air_temperature",
+    "process_split_cumulative_tendency_of_air_temperature",
+)
+
+
+class Dcyc2t3PoolF32:
+    """Zero-copy, zero-sync, zero-alloc direct-pool dcyc2t3 (replaces 20+ allocs/copies + stream.synchronize())."""
+
+    def __init__(self, ncol: int, nlev: int):
+        import cupy as cp
+        self.cp = cp
+        self.ncol = int(ncol)
+        self.nlev = int(nlev)
+        mod = _dcyc_pool_f32_module()
+        self._keager = mod.get_function("gfs_dcyc2t3_pool_f32")
+        self._kbox = mod.get_function("gfs_dcyc2t3_pool_box_f32")
+        self._d_ptrs = None
+        self._ptrs_key = None
+        self._lat_buf = None
+
+    def invalidate(self) -> None:
+        self._ptrs_key = None
+        self._lat_buf = None
+
+    def prepare_for_graph(self, f: dict) -> bool:
+        """Pre-populate pointer table and verify zero-alloc contiguous layouts before capture."""
+        from woof.core import gfs_v17_bind as _bind
+        cp = self.cp
+        s = "dcyc2t3"
+        lat = _bind.get(f, "latitude")
+        if lat is None:
+            sinl = _bind.get(f, "sine_of_latitude")
+            if sinl is None:
+                return False
+            if self._lat_buf is None:
+                self._lat_buf = cp.arcsin(sinl).astype(cp.float32)
+            lat = self._lat_buf
+        int_fields = {
+            "flag_nonzero_land_surface_fraction",
+            "flag_nonzero_sea_ice_surface_fraction",
+            "flag_nonzero_wet_surface_fraction",
+        }
+        fields_2d = {
+            "tendency_of_air_temperature_due_to_shortwave_heating_on_radiation_timestep",
+            "tendency_of_air_temperature_due_to_longwave_heating_on_radiation_timestep",
+            "tendency_of_air_temperature",
+            "process_split_cumulative_tendency_of_air_temperature",
+        }
+        exp_1d = (self.ncol,)
+        exp_2d = (self.nlev, self.ncol)
+        for std in _DCYC_POOL_FIELD_ORDER:
+            arr = lat if std == "__lat__" else _bind.get(f, std)
+            if arr is None or not isinstance(arr, cp.ndarray) or not arr.flags.c_contiguous:
+                return False
+            want_dt = cp.int32 if std in int_fields else cp.float32
+            want_sh = exp_2d if std in fields_2d else exp_1d
+            if arr.dtype != want_dt or arr.shape != want_sh:
+                return False
+        ten_a = _bind.get(f, "tendency_of_air_temperature")
+        dtdt_a = _bind.get(f, "process_split_cumulative_tendency_of_air_temperature")
+        p1, p2 = int(ten_a.data.ptr), int(dtdt_a.data.ptr)
+        if p1 != p2 and max(p1, p2) < min(p1 + int(ten_a.nbytes), p2 + int(dtdt_a.nbytes)):
+            return False
+        self._ensure_ptrs(f)
+        return True
+
+    def _ensure_ptrs(self, f: dict) -> None:
+        from woof.core import gfs_v17_bind as _bind
+        cp = self.cp
+        s = "dcyc2t3"
+        lat = _bind.get(f, "latitude")
+        if lat is None:
+            if self._lat_buf is None:
+                self._lat_buf = cp.arcsin(_bind.need(f, "sine_of_latitude", s))
+            lat = self._lat_buf
+        ptrs = []
+        for std in _DCYC_POOL_FIELD_ORDER:
+            arr = lat if std == "__lat__" else _bind.need(f, std, s)
+            ptrs.append(int(arr.data.ptr))
+        key = tuple(ptrs)
+        if key != self._ptrs_key:
+            self._d_ptrs = cp.asarray(np.asarray(ptrs, dtype=np.uint64))
+            self._ptrs_key = key
+
+    def run_pool(self, f: dict, *, solhr: float, slag: float, sdec: float, cdec: float,
+                 deltim: float, fhswr: float, d_params=None) -> None:
+        from woof.core import gfs_radiation as gr
+        self._ensure_ptrs(f)
+        grid = ((self.ncol + 127) // 128,)
+        if d_params is not None:
+            self._kbox(grid, (128,), (
+                np.int32(self.ncol), np.int32(self.nlev), d_params,
+                np.float32(gr.CON_PI), np.float32(gr.CON_SBC), self._d_ptrs,
+            ))
+        else:
+            self._keager(grid, (128,), (
+                np.int32(self.ncol), np.int32(self.nlev),
+                np.float32(solhr), np.float32(slag), np.float32(sdec), np.float32(cdec),
+                np.float32(deltim), np.float32(fhswr),
+                np.float32(gr.CON_PI), np.float32(gr.CON_SBC), self._d_ptrs,
+            ))
+
+
+# --- Fused pre-bracketed Photochem (eliminates lat scan, 469 MB zeroing, and 2 post AXPY launches!) ---
+_PHOTOCHEM_FUSED_EXTRA_SRC = r"""
+extern "C" __global__ void gfs_photochem_precompute_lat_f32(
+    int ncol, const float* __restrict__ lat_deg,
+    const float* __restrict__ table_lat, int nlat,
+    int* __restrict__ j1_out, int* __restrict__ j2_out, float* __restrict__ ddy_out)
+{
+    int i = blockIdx.x * blockDim.x + threadIdx.x;
+    if (i >= ncol) return;
+    int j1, j2; float ddy;
+    gp_lat_index<float>(lat_deg[i], table_lat, nlat, &j1, &j2, &ddy);
+    j1_out[i] = j1;
+    j2_out[i] = j2;
+    ddy_out[i] = ddy;
+}
+
+__device__ __forceinline__ void gp_column_apply_f32_impl(
+    int i, int ncol, int nlev, float dt, float con_1ovg, float pmaxl, float prsmax,
+    const float* __restrict__ p, const float* __restrict__ dp, const float* __restrict__ t,
+    float* __restrict__ oz, float* __restrict__ qv,
+    float* __restrict__ ten_oz, float* __restrict__ ten_q,
+    int do_oz, const int* __restrict__ oz_j1, const int* __restrict__ oz_j2, const float* __restrict__ oz_ddy,
+    const float* __restrict__ oz_plog, const float* __restrict__ oz_data,
+    int oz_nlat, int oz_nlev, int oz_ncf, int oz_n1, int oz_n2, float oz_tx1, float oz_tx2,
+    int do_h2o, const int* __restrict__ h_j1, const int* __restrict__ h_j2, const float* __restrict__ h_ddy,
+    const float* __restrict__ h_plog, const float* __restrict__ h_data,
+    int h_nlat, int h_nlev, int h_ncf, int h_n1, int h_n2, float h_tx1, float h_tx2)
+{
+    if (do_oz) {
+        int j1 = oz_j1[i], j2 = oz_j2[i];
+        float ddy = oz_ddy[i];
+        float colo3 = 0.0f, coloz = 0.0f;
+        float prod[6];
+        for (int k = nlev - 1; k >= 0; --k) {
+            const long ik = (long)k * ncol + i;
+            const float wk1 = logf(p[ik]);
+            gp_vertical<float, 6>(wk1, oz_plog, oz_data, oz_nlat, oz_nlev, oz_ncf, j1, j2, ddy,
+                                  oz_n1, oz_n2, oz_tx1, oz_tx2, prod);
+            const float ozi = oz[ik];
+            const float dpk = dp[ik];
+            colo3 = colo3 + ozi * dpk * con_1ovg;
+            coloz = coloz + prod[5] * dpk * con_1ovg;
+            prod[1] = prod[1] < 0.0f ? prod[1] : 0.0f;
+            const float tk = t[ik];
+            const float tem = prod[0] - prod[1] * prod[5] + prod[2] * (tk - prod[4]) + prod[3] * (colo3 - coloz);
+            const float oznew = (ozi + tem * dt) / (1.0f - prod[1] * dt);
+            const float rate = (oznew - ozi) / dt;
+            ten_oz[ik] = rate;
+            oz[ik] = ozi + dt * rate;
+        }
+    }
+    if (do_h2o) {
+        int j1 = h_j1[i], j2 = h_j2[i];
+        float ddy = h_ddy[i];
+        float pltc[3];
+        for (int k = 0; k < nlev; ++k) {
+            const long ik = (long)k * ncol + i;
+            const float pk = p[ik];
+            const float wk1 = logf(pk);
+            if (wk1 < pmaxl) {
+                gp_vertical<float, 3>(wk1, h_plog, h_data, h_nlat, h_nlev, h_ncf, j1, j2, ddy,
+                                      h_n1, h_n2, h_tx1, h_tx2, pltc);
+            } else {
+                pltc[0] = pltc[1] = pltc[2] = 0.0f;
+            }
+            const float h2oi = qv[ik];
+            float h2o = h2oi;
+            if (pk < prsmax && pltc[1] != 0.0f) {
+                const float temp = 1.0f / pltc[1];
+                h2o = (h2oi + (pltc[0] + pltc[2] * temp) * dt) / (1.0f + temp * dt);
+            }
+            const float rate = (h2o - h2oi) / dt;
+            ten_q[ik] = rate;
+            qv[ik] = h2oi + dt * rate;
+        }
+    }
+}
+
+extern "C" __global__ void gfs_photochem_apply_f32(
+    int ncol, int nlev, float dt, float con_1ovg, float pmaxl, float prsmax,
+    const float* __restrict__ p, const float* __restrict__ dp, const float* __restrict__ t,
+    float* __restrict__ oz, float* __restrict__ qv,
+    float* __restrict__ ten_oz, float* __restrict__ ten_q,
+    int do_oz, const int* __restrict__ oz_j1, const int* __restrict__ oz_j2, const float* __restrict__ oz_ddy,
+    const float* __restrict__ oz_plog, const float* __restrict__ oz_data,
+    int oz_nlat, int oz_nlev, int oz_ncf, int oz_n1, int oz_n2, float oz_tx1, float oz_tx2,
+    int do_h2o, const int* __restrict__ h_j1, const int* __restrict__ h_j2, const float* __restrict__ h_ddy,
+    const float* __restrict__ h_plog, const float* __restrict__ h_data,
+    int h_nlat, int h_nlev, int h_ncf, int h_n1, int h_n2, float h_tx1, float h_tx2)
+{
+    int i = blockIdx.x * blockDim.x + threadIdx.x;
+    if (i >= ncol) return;
+    gp_column_apply_f32_impl(
+        i, ncol, nlev, dt, con_1ovg, pmaxl, prsmax, p, dp, t, oz, qv, ten_oz, ten_q,
+        do_oz, oz_j1, oz_j2, oz_ddy, oz_plog, oz_data, oz_nlat, oz_nlev, oz_ncf, oz_n1, oz_n2, oz_tx1, oz_tx2,
+        do_h2o, h_j1, h_j2, h_ddy, h_plog, h_data, h_nlat, h_nlev, h_ncf, h_n1, h_n2, h_tx1, h_tx2);
+}
+
+extern "C" __global__ void gfs_photochem_apply_box_f32(
+    int ncol, int nlev, const GfsStepParamsF32* __restrict__ params, float con_1ovg, float pmaxl, float prsmax,
+    const float* __restrict__ p, const float* __restrict__ dp, const float* __restrict__ t,
+    float* __restrict__ oz, float* __restrict__ qv,
+    float* __restrict__ ten_oz, float* __restrict__ ten_q,
+    int do_oz, const int* __restrict__ oz_j1, const int* __restrict__ oz_j2, const float* __restrict__ oz_ddy,
+    const float* __restrict__ oz_plog, const float* __restrict__ oz_data,
+    int oz_nlat, int oz_nlev, int oz_ncf,
+    int do_h2o, const int* __restrict__ h_j1, const int* __restrict__ h_j2, const float* __restrict__ h_ddy,
+    const float* __restrict__ h_plog, const float* __restrict__ h_data,
+    int h_nlat, int h_nlev, int h_ncf)
+{
+    int i = blockIdx.x * blockDim.x + threadIdx.x;
+    if (i >= ncol) return;
+    gp_column_apply_f32_impl(
+        i, ncol, nlev, params->dt_phys, con_1ovg, pmaxl, prsmax, p, dp, t, oz, qv, ten_oz, ten_q,
+        do_oz, oz_j1, oz_j2, oz_ddy, oz_plog, oz_data, oz_nlat, oz_nlev, oz_ncf,
+        params->oz_n1, params->oz_n2, params->oz_tx1, params->oz_tx2,
+        do_h2o, h_j1, h_j2, h_ddy, h_plog, h_data, h_nlat, h_nlev, h_ncf,
+        params->h_n1, params->h_n2, params->h_tx1, params->h_tx2);
+}
+"""
+
+
+def _build_photochem_fused_f32_source() -> str:
+    from woof.core.gfs_v17_fast_graph import STEP_PARAMS_CUH
+    src = (_KDIR / "gfs_photochem.cu").read_text(encoding="utf-8")
+    src = src.replace("GP_ENTRY(gfs_photochem_d64, double, double)", "// d64 omitted")
+    src = src.replace("GP_ENTRY(gfs_photochem_f64, float, double)", "// f64 omitted")
+    src = src.replace("GP_ENGINE(gfs_photochem_engine_f64, double)", "// engine_f64 omitted")
+    return STEP_PARAMS_CUH + "\n" + src + "\n" + _PHOTOCHEM_FUSED_EXTRA_SRC
+
+
+@cuda_cache(maxsize=None, ready=True)
+def _photochem_fused_f32_module():
+    import cupy as cp
+    src = _build_photochem_fused_f32_source()
+    from woof.certify.kernel_manifest import record_module
+    opts = ("-std=c++17", "--fmad=true", f"-I{_KDIR}")
+    mod = cp.RawModule(code=src, options=opts, backend="nvrtc")
+    record_module("gfs_v17:gfs_v17_fast_kernels:_photochem_fused_f32_module", source=src, options=opts, module=mod)
+    return mod
+
+
+class PhotochemF32:
+    """Pre-bracketed, fused pure-FP32 photochemistry + post update (1 launch, 0 full-pool clears)."""
+
+    def __init__(self, pc, ncol: int, nlev: int):
+        import cupy as cp
+        self.cp = cp
+        self.pc = pc
+        self.ncol = int(ncol)
+        self.nlev = int(nlev)
+        mod = _photochem_fused_f32_module()
+        self._kpre = mod.get_function("gfs_photochem_precompute_lat_f32")
+        self._keager = mod.get_function("gfs_photochem_apply_f32")
+        self._kbox = mod.get_function("gfs_photochem_apply_box_f32")
+        d = pc._dev
+        grid = ((self.ncol + 127) // 128,)
+        self._oz_j1 = cp.empty(self.ncol, dtype=cp.int32)
+        self._oz_j2 = cp.empty(self.ncol, dtype=cp.int32)
+        self._oz_ddy = cp.empty(self.ncol, dtype=cp.float32)
+        self._kpre(grid, (128,), (
+            np.int32(self.ncol), d["lat"], d["oz_lat"], np.int32(pc.oz.nlat),
+            self._oz_j1, self._oz_j2, self._oz_ddy,
+        ))
+        if pc.h2of is not None:
+            self._h_j1 = cp.empty(self.ncol, dtype=cp.int32)
+            self._h_j2 = cp.empty(self.ncol, dtype=cp.int32)
+            self._h_ddy = cp.empty(self.ncol, dtype=cp.float32)
+            self._kpre(grid, (128,), (
+                np.int32(self.ncol), d["lat"], d["h_lat"], np.int32(pc.h2of.nlat),
+                self._h_j1, self._h_j2, self._h_ddy,
+            ))
+        else:
+            self._h_j1 = self._h_j2 = self._h_ddy = None
+
+    def run_and_apply(self, f: dict, *, oz_on: bool, h2o_on: bool, dtp: float,
+                      n1: int, n2: int, tx1: float, tx2: float,
+                      m1: int, m2: int, hx1: float, hx2: float, d_params=None) -> None:
+        from woof.core import gfs_photochem as G, gfs_v17_bind as _bind
+        s = "GFS_photochemistry"
+        pc = self.pc
+        d = pc._dev
+        h = pc.h2of
+        null = np.uint64(0)
+        q = _bind.need(f, "tracer_concentration", s)
+        tq = _bind.need(f, "tendency_of_tracer_concentration", s)
+        ntoz = int(_bind.scalar(f, "index_of_ozone_mixing_ratio_in_tracer_concentration_array")) - 1
+        ntqv = int(_bind.scalar(f, "index_of_specific_humidity_in_tracer_concentration_array")) - 1
+        prsl = _bind.need(f, "air_pressure", s)
+        dp = _bind.need(f, "air_pressure_difference_between_midlayers", s)
+        t = _bind.need(f, "air_temperature", s)
+        grid = ((self.ncol + 127) // 128,)
+        h_flag = 1 if (h2o_on and h is not None) else 0
+        if d_params is not None:
+            self._kbox(grid, (128,), (
+                np.int32(self.ncol), np.int32(self.nlev), d_params,
+                np.float32(1.0 / G.CON_G), np.float32(G.H2O_PMAXL), np.float32(G.H2O_PRSMAX),
+                prsl, dp, t, q[ntoz], q[ntqv], tq[ntoz], tq[ntqv],
+                np.int32(1 if oz_on else 0), self._oz_j1, self._oz_j2, self._oz_ddy,
+                d["oz_plog"], d["oz_data"], np.int32(pc.oz.nlat), np.int32(pc.oz.nlev), np.int32(pc.oz.ncf),
+                np.int32(h_flag),
+                self._h_j1 if h_flag else null, self._h_j2 if h_flag else null, self._h_ddy if h_flag else null,
+                d.get("h_plog", null), d.get("h_data", null),
+                np.int32(h.nlat if h else 0), np.int32(h.nlev if h else 0), np.int32(h.ncf if h else 0),
+            ))
+        else:
+            self._keager(grid, (128,), (
+                np.int32(self.ncol), np.int32(self.nlev), np.float32(dtp),
+                np.float32(1.0 / G.CON_G), np.float32(G.H2O_PMAXL), np.float32(G.H2O_PRSMAX),
+                prsl, dp, t, q[ntoz], q[ntqv], tq[ntoz], tq[ntqv],
+                np.int32(1 if oz_on else 0), self._oz_j1, self._oz_j2, self._oz_ddy,
+                d["oz_plog"], d["oz_data"], np.int32(pc.oz.nlat), np.int32(pc.oz.nlev), np.int32(pc.oz.ncf),
+                np.int32(n1), np.int32(n2), np.float32(tx1), np.float32(tx2),
+                np.int32(h_flag),
+                self._h_j1 if h_flag else null, self._h_j2 if h_flag else null, self._h_ddy if h_flag else null,
+                d.get("h_plog", null), d.get("h_data", null),
+                np.int32(h.nlat if h else 0), np.int32(h.nlev if h else 0), np.int32(h.ncf if h else 0),
+                np.int32(m1), np.int32(m2), np.float32(hx1), np.float32(hx2),
+            ))
+
+
+class SurfaceSyncF32:
+    """Batch gather/scatter and fused land-diag launcher replacing ~160 CuPy launches/step in _sfc."""
+
+    _POST_LAND_PAIRS: tuple[tuple[str, str], ...] = (
+        ("evbsa", "evbs"), ("evcwa", "evcw"), ("transa", "trans"), ("sbsnoa", "sbsno"),
+        ("snowca", "snowc"), ("snohfa", "snohf"), ("srunoff", "runof"), ("tecan", "ecan"),
+        ("tetran", "etran"), ("tedir", "edir"), ("paha", "pah"),
+    )
+
+    def __init__(self, ncol: int):
+        import cupy as cp
+        self.cp = cp
+        self.ncol = int(ncol)
+        mod = _fused_inter_module()
+        self._kgather = mod.get_function("gfs_sfc_batch_gather_f32")
+        self._kscatter = mod.get_function("gfs_sfc_batch_scatter_f32")
+        self._kpost_land = mod.get_function("gfs_surface_generic_post_land_fused_f32")
+        self._gather_cache: dict[str, tuple[tuple, object, object, object, int]] = {}
+        self._scatter_cache: dict[str, tuple[tuple, object, object, object, int]] = {}
+        self._post_land_cache = None
+
+    def invalidate(self) -> None:
+        self._gather_cache.clear()
+        self._scatter_cache.clear()
+        self._post_land_cache = None
+
+    def prepare_for_graph(self, g, f: dict, ins_by_scheme: dict, outs_by_scheme: dict) -> bool:
+        """Pre-populate all gather/scatter/post_land pointer tables outside capture and reject non-contiguous layouts."""
+        from woof.core import gfs_surface as _gs, gfs_v17_bind as _bind
+        cp = self.cp
+        for scheme, ins in ins_by_scheme.items():
+            rows, ptrs, kinds = [], [], []
+            for idx, std in ins:
+                v = _bind.get(f, std)
+                if v is None:
+                    continue
+                if not v.flags.c_contiguous or v.dtype not in (cp.float32, cp.int32):
+                    return False
+                rows.append(int(idx))
+                ptrs.append(int(v.data.ptr))
+                kinds.append(0 if v.dtype == cp.float32 else 1)
+            if scheme == "GFS_surface_generic_pre":
+                phil1 = _bind.get(f, "geopotential")
+                vt = _bind.get(f, "vegetation_type_classification")
+                if phil1 is None or vt is None:
+                    return False
+                for idx_e, arr_e in ((_gs.INDEX["phil1"], phil1[0]), (_gs.INDEX["vegtype"], vt)):
+                    if not arr_e.flags.c_contiguous or arr_e.dtype not in (cp.float32, cp.int32):
+                        return False
+                    rows.append(int(idx_e))
+                    ptrs.append(int(arr_e.data.ptr))
+                    kinds.append(0 if arr_e.dtype == cp.float32 else 1)
+            if rows:
+                key = (tuple(rows), tuple(ptrs), tuple(kinds))
+                cached = self._gather_cache.get(scheme)
+                if cached is None or cached[0] != key:
+                    d_rows = cp.asarray(np.asarray(rows, dtype=np.int32))
+                    d_ptrs = cp.asarray(np.asarray(ptrs, dtype=np.uint64))
+                    d_kinds = cp.asarray(np.asarray(kinds, dtype=np.int32))
+                    self._gather_cache[scheme] = (key, d_rows, d_ptrs, d_kinds, len(rows))
+        for scheme, outs in outs_by_scheme.items():
+            rows, ptrs, kinds = [], [], []
+            for idx, std, ftype in outs:
+                cur = _bind.get(f, std)
+                if cur is None or not cur.flags.c_contiguous or cur.dtype not in (cp.float32, cp.int32):
+                    return False
+                rows.append(int(idx))
+                ptrs.append(int(cur.data.ptr))
+                if cur.dtype == cp.float32:
+                    kinds.append(0)
+                elif ftype == "logical":
+                    kinds.append(2)
+                else:
+                    kinds.append(1)
+            if rows:
+                key = (tuple(rows), tuple(ptrs), tuple(kinds))
+                cached = self._scatter_cache.get(scheme)
+                if cached is None or cached[0] != key:
+                    d_rows = cp.asarray(np.asarray(rows, dtype=np.int32))
+                    d_ptrs = cp.asarray(np.asarray(ptrs, dtype=np.uint64))
+                    d_kinds = cp.asarray(np.asarray(kinds, dtype=np.int32))
+                    self._scatter_cache[scheme] = (key, d_rows, d_ptrs, d_kinds, len(rows))
+        # Pre-populate generic_post_land tables & allocate twa outside capture if waxy is present
+        s = "GFS_surface_generic_post"
+        n = _bind.local_to_standard(s)
+        acc_ptrs, rate_ptrs = [], []
+        for acc, rate in self._POST_LAND_PAIRS:
+            a, r = _bind.get(f, n[acc]), _bind.get(f, n[rate])
+            if a is not None and r is not None:
+                if (a.dtype != cp.float32 or not a.flags.c_contiguous
+                        or r.dtype != cp.float32 or not r.flags.c_contiguous):
+                    return False
+                acc_ptrs.append(int(a.data.ptr))
+                rate_ptrs.append(int(r.data.ptr))
+        key_pl = (tuple(acc_ptrs), tuple(rate_ptrs))
+        if self._post_land_cache is None or self._post_land_cache[0] != key_pl:
+            d_acc = cp.asarray(np.asarray(acc_ptrs or [0], dtype=np.uint64))
+            d_rate = cp.asarray(np.asarray(rate_ptrs or [0], dtype=np.uint64))
+            self._post_land_cache = (key_pl, d_acc, d_rate, len(acc_ptrs))
+        for k_diag in (
+            "air_temperature_at_lowest_model_layer_for_diag",
+            "water_vapor_specific_humidity_at_lowest_model_layer_for_diag",
+            "x_wind_at_lowest_model_layer_for_diag",
+            "y_wind_at_lowest_model_layer_for_diag",
+        ):
+            a = f.get(k_diag)
+            if a is None or a.dtype != cp.float32 or not a.flags.c_contiguous:
+                return False
+        runoff_acc = _bind.get(f, n["runoff"])
+        if runoff_acc is not None:
+            for a in (runoff_acc, _bind.get(f, n["drain"]), _bind.get(f, n["runof"])):
+                if a is None or a.dtype != cp.float32 or not a.flags.c_contiguous:
+                    return False
+        waxy_src = _bind.get(f, n["waxy"])
+        if waxy_src is not None:
+            if waxy_src.dtype != cp.float32 or not waxy_src.flags.c_contiguous:
+                return False
+            twa_dst = _bind.get(f, n["twa"])
+            if twa_dst is None:
+                f[n["twa"]] = cp.empty_like(waxy_src)
+                twa_dst = f[n["twa"]]
+            elif twa_dst.dtype != cp.float32 or not twa_dst.flags.c_contiguous:
+                return False
+        return True
+
+    def gather(self, scheme: str, g, f: dict, ins: list) -> None:
+        from woof.core import gfs_surface as _gs, gfs_v17_bind as _bind
+        cp = self.cp
+        rows, ptrs, kinds = [], [], []
+        for idx, std in ins:
+            v = _bind.get(f, std)
+            if v is not None and v.flags.c_contiguous and v.dtype in (cp.float32, cp.int32):
+                rows.append(int(idx))
+                ptrs.append(int(v.data.ptr))
+                kinds.append(0 if v.dtype == cp.float32 else 1)
+            elif v is not None:
+                g.S[idx] = v.astype(cp.float32)
+        if scheme == "GFS_surface_generic_pre":
+            phil1 = _bind.need(f, "geopotential", scheme)[0]
+            vt = _bind.need(f, "vegetation_type_classification", scheme)
+            for idx_e, arr_e in ((_gs.INDEX["phil1"], phil1), (_gs.INDEX["vegtype"], vt)):
+                if arr_e.flags.c_contiguous and arr_e.dtype in (cp.float32, cp.int32):
+                    rows.append(int(idx_e))
+                    ptrs.append(int(arr_e.data.ptr))
+                    kinds.append(0 if arr_e.dtype == cp.float32 else 1)
+                else:
+                    g.S[idx_e] = arr_e.astype(cp.float32)
+        if not rows:
+            return
+        key = (tuple(rows), tuple(ptrs), tuple(kinds))
+        cached = self._gather_cache.get(scheme)
+        if cached is None or cached[0] != key:
+            d_rows = cp.asarray(np.asarray(rows, dtype=np.int32))
+            d_ptrs = cp.asarray(np.asarray(ptrs, dtype=np.uint64))
+            d_kinds = cp.asarray(np.asarray(kinds, dtype=np.int32))
+            cached = (key, d_rows, d_ptrs, d_kinds, len(rows))
+            self._gather_cache[scheme] = cached
+        _, d_rows, d_ptrs, d_kinds, nf = cached
+        self._kgather(((self.ncol + 255) // 256,), (256,), (
+            g.S, np.int64(self.ncol), np.int32(nf), d_rows, d_ptrs, d_kinds,
+        ))
+
+    def scatter(self, scheme: str, g, f: dict, outs: list, fallback_put) -> None:
+        from woof.core import gfs_v17_bind as _bind
+        cp = self.cp
+        rows, ptrs, kinds = [], [], []
+        for idx, std, ftype in outs:
+            cur = _bind.get(f, std)
+            if cur is not None and cur.flags.c_contiguous and cur.dtype in (cp.float32, cp.int32):
+                rows.append(int(idx))
+                ptrs.append(int(cur.data.ptr))
+                if cur.dtype == cp.float32:
+                    kinds.append(0)
+                elif ftype == "logical":
+                    kinds.append(2)
+                else:
+                    kinds.append(1)
+            else:
+                fallback_put(f, std, g.S[idx], ftype)
+        if not rows:
+            return
+        key = (tuple(rows), tuple(ptrs), tuple(kinds))
+        cached = self._scatter_cache.get(scheme)
+        if cached is None or cached[0] != key:
+            d_rows = cp.asarray(np.asarray(rows, dtype=np.int32))
+            d_ptrs = cp.asarray(np.asarray(ptrs, dtype=np.uint64))
+            d_kinds = cp.asarray(np.asarray(kinds, dtype=np.int32))
+            cached = (key, d_rows, d_ptrs, d_kinds, len(rows))
+            self._scatter_cache[scheme] = cached
+        _, d_rows, d_ptrs, d_kinds, nf = cached
+        self._kscatter(((self.ncol + 255) // 256,), (256,), (
+            g.S, np.int64(self.ncol), np.int32(nf), d_rows, d_ptrs, d_kinds,
+        ))
+
+    def generic_post_land(self, g, f: dict, dtf: float, do_diag: bool) -> None:
+        from woof.core import gfs_surface as _gs, gfs_v17_bind as _bind
+        cp = self.cp
+        s = "GFS_surface_generic_post"
+        n = _bind.local_to_standard(s)
+        acc_ptrs, rate_ptrs = [], []
+        for acc, rate in self._POST_LAND_PAIRS:
+            a, r = _bind.get(f, n[acc]), _bind.get(f, n[rate])
+            if a is not None and r is not None:
+                acc_ptrs.append(int(a.data.ptr))
+                rate_ptrs.append(int(r.data.ptr))
+        key = (tuple(acc_ptrs), tuple(rate_ptrs))
+        if self._post_land_cache is None or self._post_land_cache[0] != key:
+            d_acc = cp.asarray(np.asarray(acc_ptrs or [0], dtype=np.uint64))
+            d_rate = cp.asarray(np.asarray(rate_ptrs or [0], dtype=np.uint64))
+            self._post_land_cache = (key, d_acc, d_rate, len(acc_ptrs))
+        _, d_acc, d_rate, npairs = self._post_land_cache
+        null = np.uint64(0)
+        runoff_acc = _bind.get(f, n["runoff"])
+        drain_r = _bind.need(f, n["drain"], s) if runoff_acc is not None else null
+        runof_r = _bind.need(f, n["runof"], s) if runoff_acc is not None else null
+        waxy_src = _bind.get(f, n["waxy"])
+        twa_dst = _bind.get(f, n["twa"]) if waxy_src is not None else None
+        if waxy_src is not None and twa_dst is None:
+            f[n["twa"]] = cp.empty_like(waxy_src)
+            twa_dst = f[n["twa"]]
+        self._kpost_land(((self.ncol + 255) // 256,), (256,), (
+            np.int32(self.ncol), np.float32(dtf), np.int32(1 if do_diag else 0),
+            g.S[_gs.INDEX["t1"]], g.S[_gs.INDEX["q1"]], g.S[_gs.INDEX["u1"]], g.S[_gs.INDEX["v1"]],
+            f["air_temperature_at_lowest_model_layer_for_diag"],
+            f["water_vapor_specific_humidity_at_lowest_model_layer_for_diag"],
+            f["x_wind_at_lowest_model_layer_for_diag"],
+            f["y_wind_at_lowest_model_layer_for_diag"],
+            np.int32(npairs), d_acc, d_rate,
+            runoff_acc if runoff_acc is not None else null, drain_r, runof_r,
+            twa_dst if twa_dst is not None else null, waxy_src if waxy_src is not None else null,
+        ))

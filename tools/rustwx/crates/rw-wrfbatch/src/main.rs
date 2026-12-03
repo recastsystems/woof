@@ -149,7 +149,8 @@ gpuwm-rw-wrfbatch-sections-v1\tSECTIONFILL\tslug\tlo\thi\tabsence\trule\t\
 gpuwm-rw-wrfbatch-inputs-json-v1\t\
 gpuwm-rw-wrfbatch-vocabulary-v2\tgeneric\tvar:\tvariables\txsec:\tmesh:\tmeshdiff:\tselectable_slugs\t\
 gpuwm-rw-wrfbatch-layout-v1\t--layout\tauto\tfixed\t--size-class\t--scale\t--pair-sheet\t\
-gpuwm-rw-wrfbatch-difference-v2\t--diff-against\t--diff-inputs-json\t--diff-label-a\t--diff-label-b\t--diff-labels\t--diff-sheet\tDIFFERENCE\tdiffering_cells\tRUSTWX_DIFFERENCE_TABLE";
+gpuwm-rw-wrfbatch-difference-v2\t--diff-against\t--diff-inputs-json\t--diff-label-a\t--diff-label-b\t--diff-labels\t--diff-sheet\tDIFFERENCE\tdiffering_cells\tRUSTWX_DIFFERENCE_TABLE\t\
+gpuwm-rw-wrfbatch-scale-override-v1\t--range\t--ladder";
 
 #[derive(Debug, Clone)]
 struct Args {
@@ -247,11 +248,83 @@ struct Args {
     inputs: Vec<PathBuf>,
 }
 
+/// `--range` rows from the environment, `;`-separated: `1km_reflectivity=5:75;...`.
+const RANGES_ENV: &str = "RUSTWX_RANGES";
+/// `--ladder` rows from the environment, `;`-separated.
+const LADDERS_ENV: &str = "RUSTWX_LADDERS";
+
+/// One `--range PRODUCT=LOW:HIGH[:STEP]` or `--ladder PRODUCT=NAME|FILE`.
+fn scale_override_entry(
+    flag: &str,
+    value: &str,
+    ranges: &mut Vec<(String, rustwx_render::ladder::ValueRange)>,
+    ladders: &mut Vec<(String, rustwx_render::ladder::ColorLadder)>,
+) -> Result<(), String> {
+    let (product, spec) = value
+        .split_once('=')
+        .map(|(product, spec)| (product.trim(), spec.trim()))
+        .filter(|(product, spec)| !product.is_empty() && !spec.is_empty())
+        .ok_or_else(|| {
+            format!(
+                "{flag} {value:?} is not PRODUCT=VALUE (for example                  1km_reflectivity=5:75 or 1km_reflectivity=nws-reflectivity)"
+            )
+        })?;
+    if flag == "--range" {
+        let range = rustwx_render::ladder::ValueRange::parse(spec)
+            .map_err(|error| format!("--range {product}: {error}"))?;
+        ranges.push((product.to_string(), range));
+    } else {
+        let ladder = rustwx_render::ladder::ColorLadder::resolve(spec, None)
+            .map_err(|error| format!("--ladder {product}: {error}"))?;
+        ladders.push((product.to_string(), ladder));
+    }
+    Ok(())
+}
+
+/// The theme with the command line's `--range`/`--ladder` rows laid over it,
+/// and every colour override keyed by a product's slug also keyed by the
+/// field name the renderer draws that product's scale under.
+///
+/// THE BREAKAGE THIS PREVENTS: a theme's `colormaps.levels` named
+/// `1km_reflectivity` changed nothing, because a direct product's scale is
+/// keyed by its field (`radar_reflectivity_1km_agl`), a name a user never
+/// sees.  No overrides and no theme returns `None`: the renderer's own look,
+/// byte for byte.
+fn with_scale_overrides(
+    theme: Option<rustwx_render::RenderTheme>,
+    ranges: Vec<(String, rustwx_render::ladder::ValueRange)>,
+    ladders: Vec<(String, rustwx_render::ladder::ColorLadder)>,
+) -> Option<rustwx_render::RenderTheme> {
+    if theme.is_none() && ranges.is_empty() && ladders.is_empty() {
+        return None;
+    }
+    let mut theme = theme.unwrap_or_else(rustwx_render::RenderTheme::default_theme);
+    for (product, range) in ranges {
+        theme.set_range(&product, range);
+    }
+    for (product, ladder) in ladders {
+        theme.set_ladder(&product, ladder);
+    }
+    for name in theme.scale_override_names() {
+        // A `var:NAME` product's scale is keyed `var_NAME`.
+        if let Some(variable) = name.strip_prefix("var:") {
+            theme.alias_scale_overrides(&name, &format!("var_{variable}"));
+        }
+        if let Some(recipe) = rustwx_models::plot_recipe(&name) {
+            theme.alias_scale_overrides(&name, recipe.filled.key);
+            if let Some(selector) = recipe.filled.selector {
+                theme.alias_scale_overrides(&name, &selector.key());
+            }
+        }
+    }
+    Some(theme)
+}
+
 fn usage() -> &'static str {
     "usage: rw_wrfbatch --store-root DIR --out-dir DIR [--products all|SLUGS] \
 [--frames all|N] [--layout auto|fixed] [--size-class standard|phone|large] [--scale S] \
 [--width N] [--height N] [--heavy] [--streamlines|--barbs] \
-[--source-label TEXT] [--theme NAME|FILE.json] [--radar-colors standard|classic] [--section lat,lon,lat,lon|FILE.json] \
+[--source-label TEXT] [--theme NAME|FILE.json] [--radar-colors standard|classic] [--range PRODUCT=LOW:HIGH[:STEP]]... [--ladder PRODUCT=NAME|FILE]... [--section lat,lon,lat,lon|FILE.json] \
 [--section-across KM] [--isotherms L,L,...[@H]] [--section-top-km N] \
 [--section-size WxH] [--section-reference-km N] \
 [--mesh-grid FILE.nc] [--mesh-reference DIR|FILE] [--mesh-labels A,B] [--mesh-bounds W,E,S,N] [--bounds W,E,S,N] [--bare-frame W,E,S,N [--bare-inside W,E,S,N --bare-under DIR]] [--forecast-start YYYY-MM-DD_HH:MM:SS] \
@@ -778,6 +851,10 @@ fn parse_args_from(raw: impl IntoIterator<Item = String>) -> Result<Invocation, 
     let mut annotate_path: Option<PathBuf> = None;
     let mut theme_spec: Option<String> = None;
     let mut radar_colors_spec: Option<String> = None;
+    // `--range PRODUCT=LOW:HIGH[:STEP]` and `--ladder PRODUCT=NAME|FILE`:
+    // rows of the theme's per-product colour overrides (rustwx_render::ladder).
+    let mut range_specs: Vec<(String, rustwx_render::ladder::ValueRange)> = Vec::new();
+    let mut ladder_specs: Vec<(String, rustwx_render::ladder::ColorLadder)> = Vec::new();
     let mut section_spec: Option<String> = None;
     let mut section_across_km: Option<f64> = None;
     let mut isotherms_spec: Option<String> = None;
@@ -916,6 +993,13 @@ fn parse_args_from(raw: impl IntoIterator<Item = String>) -> Result<Invocation, 
             // The radar colour set: `standard` (the radar tables) or
             // `classic` (the reflectivity ladder and blue-red velocity scale
             // they replaced).  One name selects every radar-table product.
+            "--range" | "--ladder" => {
+                let value = raw
+                    .next()
+                    .ok_or_else(|| format!("{arg} requires PRODUCT=VALUE"))?;
+                scale_override_entry(&arg, &value, &mut range_specs, &mut ladder_specs)
+                    .map_err(CliError::Usage)?;
+            }
             "--radar-colors" => {
                 radar_colors_spec = Some(
                     raw.next()
@@ -1211,6 +1295,21 @@ fn parse_args_from(raw: impl IntoIterator<Item = String>) -> Result<Invocation, 
         .map(|spec| rustwx_render::RenderTheme::resolve(&spec))
         .transpose()
         .map_err(CliError::Usage)?;
+    // The environment spelling (`woof render --range/--ladder` sets it, so
+    // every worker and sibling binary sees the same rows) comes first; a
+    // flag for the same product outranks it.
+    let (mut env_ranges, mut env_ladders) = (Vec::new(), Vec::new());
+    for (variable, flag) in [(RANGES_ENV, "--range"), (LADDERS_ENV, "--ladder")] {
+        if let Ok(value) = std::env::var(variable) {
+            for entry in value.split(';').map(str::trim).filter(|entry| !entry.is_empty()) {
+                scale_override_entry(flag, entry, &mut env_ranges, &mut env_ladders)
+                    .map_err(|error| CliError::Usage(format!("{variable}: {error}")))?;
+            }
+        }
+    }
+    env_ranges.extend(range_specs);
+    env_ladders.extend(ladder_specs);
+    let theme = with_scale_overrides(theme, env_ranges, env_ladders);
     let radar_colors = match radar_colors_spec {
         Some(name) => rustwx_render::RadarColorSet::parse(&name)
             .map_err(|error| CliError::Usage(format!("--radar-colors: {error}")))?,

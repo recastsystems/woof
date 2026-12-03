@@ -5526,18 +5526,62 @@ extern "C" __global__ void ruc_math_probe(float *x,float *y,float *out,int n) {
 ''')
 
 
+def fast_math_source():
+    """Pure-FP32 hardware CUDA math + native FMA for RUC LSM under GPUWM_FWD_SPEED=1 (0 .f64 ops)."""
+    return r"""typedef float real;
+__device__ __forceinline__ float ruc_fadd(float a, float b) { return a + b; }
+__device__ __forceinline__ float ruc_fsub(float a, float b) { return a - b; }
+__device__ __forceinline__ float ruc_fmul(float a, float b) { return a * b; }
+__device__ __forceinline__ float ruc_fdiv(float a, float b) { return a / b; }
+__device__ __forceinline__ float ruc_fsqrt(float a) { return sqrtf(a); }
+__device__ __forceinline__ float gfk_log(float x) { return __logf(x); }
+__device__ __forceinline__ float gfk_exp_fma(float x) { return __expf(x); }
+__device__ __noinline__ float ruc_pow_slow(float x, float y) { return powf(x, y); }
+__device__ __forceinline__ float gfk_pow(float x, float y) {
+    return (x > 0.0f && isfinite(x) && isfinite(y)) ? exp2f(y * __log2f(x)) : ruc_pow_slow(x, y);
+}
+__device__ __forceinline__ float glibc_cosf(float x) { return __cosf(x); }
+__device__ __forceinline__ float sfire_tanhf(float x) { return tanhf(x); }
+__device__ __forceinline__ float ruc_log10f_rn(float x) { return __log10f(x); }
+extern "C" __global__ void ruc_math_probe(float *x,float *y,float *out,int n) {
+ int i=blockIdx.x*blockDim.x+threadIdx.x;if(i>=n)return;
+ out[i]=ruc_fmul(x[i],y[i]);
+ out[n+i]=gfk_pow(x[i],y[i]);
+ out[2*n+i]=gfk_log(x[i]);
+ out[3*n+i]=gfk_exp_fma(x[i]);
+ out[4*n+i]=sfire_tanhf(x[i]);
+ out[5*n+i]=glibc_cosf(x[i]);
+ out[6*n+i]=ruc_log10f_rn(x[i]);
+}
+"""
+
+
+@lru_cache(maxsize=2)
+def fast_cuda_source():
+    """RUC LSM CUDA source with pure-FP32 hardware math & FFMA enabled (GPUWM_FWD_SPEED=1 only)."""
+    src = CUDA_SOURCE
+    src = (
+        src.replace("__fadd_rn(", "ruc_fadd(")
+        .replace("__fsub_rn(", "ruc_fsub(")
+        .replace("__fmul_rn(", "ruc_fmul(")
+        .replace("__fdiv_rn(", "ruc_fdiv(")
+        .replace("__fsqrt_rn(", "ruc_fsqrt(")
+    )
+    return fast_math_source() + src
+
+
 def source_digest():
     return hashlib.sha256((shared_math_source() + CUDA_SOURCE).encode()).hexdigest()
 
 
 @lru_cache(maxsize=None)
-def _module(device, ice_entry_context=False):
+def _module_cached(device, ice_entry_context=False, fast_speed=False, explicit_image=''):
     import cupy as cp
     from cupy.cuda import compiler
     with cp.cuda.Device(device):
-        image = os.environ.get('MPAS_RUC_ICE_DEVICE_IMAGE' if ice_entry_context else 'MPAS_RUC_DEVICE_IMAGE')
-        if image:
-            path = Path(image)
+        module = cp.cuda.function.Module()
+        if explicit_image:
+            path = Path(explicit_image)
             metadata = json.loads(path.with_suffix('.json').read_text())
             binary = path.read_bytes()
             if metadata['source_sha256'] != source_digest() or metadata['image_sha256'] != hashlib.sha256(binary).hexdigest():
@@ -5546,16 +5590,55 @@ def _module(device, ice_entry_context=False):
                 raise ValueError('RUC device image native entry-context mode differs')
             if metadata['arch'] != _compilation_target(device, xp=cp):
                 raise ValueError('RUC device image architecture differs from selected CUDA device')
+            module.load(binary)
+        elif fast_speed:
+            from cupy_backends.cuda.libs import nvrtc as _nvrtc
+            arch = _compilation_target(device, xp=cp)
+            nvrtc_ver = '.'.join(map(str, _nvrtc.getVersion()))
+            opts = (
+                "--std=c++17", "--fmad=true", "--ftz=true",
+                "--prec-div=false", "--prec-sqrt=false",
+            ) + (('-DRUC_ICE_ENTRY_CONTEXT',) if ice_entry_context else ())
+            src = fast_cuda_source()
+            cdir = Path(os.environ.get('XDG_CACHE_HOME', str(Path.home() / '.cache'))) / 'woof hex' / 'ruc-fast'
+            ckey = hashlib.sha256((src + "|" + arch + "|" + nvrtc_ver + "|" + "|".join(opts)).encode("utf-8")).hexdigest()[:24]
+            cfile = cdir / f"ruc_fast_{'ice_' if ice_entry_context else ''}{arch}_{ckey}.cubin"
+            loaded = False
+            if cfile.exists():
+                try:
+                    module.load(cfile.read_bytes())
+                    loaded = True
+                except Exception:
+                    try:
+                        cfile.unlink(missing_ok=True)
+                    except OSError:
+                        pass
+                    module = cp.cuda.function.Module()
+            if not loaded:
+                binary, _ = compiler.compile_using_nvrtc(src, options=opts, arch=arch, cache_in_memory=True)
+                module.load(binary)
+                try:
+                    cdir.mkdir(parents=True, exist_ok=True)
+                    tmp = cfile.with_suffix(f".tmp.{os.getpid()}.{id(binary)}")
+                    tmp.write_bytes(binary)
+                    tmp.replace(cfile)
+                except OSError:
+                    pass
         else:
             binary, _ = compiler.compile_using_nvrtc(shared_math_source() + CUDA_SOURCE,
                 options=_hex_numerics.options(CUDA_OPTIONS, keep_ftz=True)+(('-DRUC_ICE_ENTRY_CONTEXT',) if ice_entry_context else ()), arch=_compilation_target(device, xp=cp), cache_in_memory=True)
-        module = cp.cuda.function.Module()
-        module.load(binary)
+            module.load(binary)
         # The shared saturation table every land and sea-ice launch of this module reads (ruc_tbq_init), filled
         # once per loaded module and complete before any stream of this device launches an entry.
         module.get_function('ruc_tbq_init')((1,), (1,), ())
         cp.cuda.runtime.deviceSynchronize()
         return module
+
+
+def _module(device, ice_entry_context=False):
+    from ...turbo_controls import fwd_speed_enabled as _fwd_ruc
+    explicit = os.environ.get('MPAS_RUC_ICE_DEVICE_IMAGE' if ice_entry_context else 'MPAS_RUC_DEVICE_IMAGE') or ''
+    return _module_cached(device, ice_entry_context, bool(_fwd_ruc()), explicit)
 
 
 @lru_cache(maxsize=None)

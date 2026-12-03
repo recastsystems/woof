@@ -144,6 +144,15 @@ pub fn read_mesh_coordinates(path: &Path, expect_sha256: Option<&str>) -> MpasRe
         }
     }
     let file = netcrust::File::open(path)?;
+    read_mesh_coordinates_from_file(&file, path, digest)
+}
+
+/// Read `latCell`/`lonCell` from an already-opened mesh file with a caller-supplied digest.
+pub fn read_mesh_coordinates_from_file(
+    file: &netcrust::File,
+    path: &Path,
+    digest: String,
+) -> MpasResult<MeshCoordinates> {
     let mut declared: Vec<String> = Vec::new();
     for name in ["latCell", "lonCell"] {
         let variable = file.variable(name).ok_or_else(|| {
@@ -159,8 +168,20 @@ pub fn read_mesh_coordinates(path: &Path, expect_sha256: Option<&str>) -> MpasRe
     }
     let latitude = file.read_f64("latCell")?;
     let longitude = file.read_f64("lonCell")?;
-    let max_abs_lat = latitude.iter().fold(0.0f64, |m, v| m.max(v.abs()));
-    let max_abs_lon = longitude.iter().fold(0.0f64, |m, v| m.max(v.abs()));
+    let (max_abs_lat, lat_nonfinite) = latitude
+        .par_iter()
+        .fold(
+            || (0.0f64, false),
+            |(m, nf), &v| (m.max(v.abs()), nf || !v.is_finite()),
+        )
+        .reduce(|| (0.0f64, false), |(m1, n1), (m2, n2)| (m1.max(m2), n1 || n2));
+    let (max_abs_lon, lon_nonfinite) = longitude
+        .par_iter()
+        .fold(
+            || (0.0f64, false),
+            |(m, nf), &v| (m.max(v.abs()), nf || !v.is_finite()),
+        )
+        .reduce(|| (0.0f64, false), |(m1, n1), (m2, n2)| (m1.max(m2), n1 || n2));
     let mut angle_units = AngleUnits::Declared;
     for (name, text) in ["latCell", "lonCell"].iter().zip(declared.iter()) {
         let resolved = resolve_angle_units(text, max_abs_lat, max_abs_lon).map_err(|e| {
@@ -184,7 +205,15 @@ pub fn read_mesh_coordinates(path: &Path, expect_sha256: Option<&str>) -> MpasRe
             "mesh latCell/lonCell shapes disagree".to_string(),
         ));
     }
-    if latitude.iter().chain(longitude.iter()).any(|v| !v.is_finite()) {
+    if latitude.len() > i32::MAX as usize {
+        return Err(MpasError::Refusal(format!(
+            "mesh has {} cells, exceeding the maximum {} indexable by nearest-cell weights",
+            latitude.len(),
+            i32::MAX
+        )));
+    }
+
+    if lat_nonfinite || lon_nonfinite {
         return Err(MpasError::Refusal(
             "mesh coordinates are not finite".to_string(),
         ));
@@ -197,12 +226,18 @@ pub fn read_mesh_coordinates(path: &Path, expect_sha256: Option<&str>) -> MpasRe
         )));
     }
     let deg = 180.0 / std::f64::consts::PI;
+    let (latitude_degrees, longitude_degrees) = rayon::join(
+        || latitude.par_iter().map(|v| v * deg).collect(),
+        || {
+            longitude
+                .par_iter()
+                .map(|v| (v * deg + 180.0).rem_euclid(360.0) - 180.0)
+                .collect()
+        },
+    );
     Ok(MeshCoordinates {
-        latitude_degrees: latitude.iter().map(|v| v * deg).collect(),
-        longitude_degrees: longitude
-            .iter()
-            .map(|v| (v * deg + 180.0).rem_euclid(360.0) - 180.0)
-            .collect(),
+        latitude_degrees,
+        longitude_degrees,
         source_path: path.to_path_buf(),
         source_sha256: digest,
         angle_units,
@@ -288,12 +323,16 @@ pub fn detect_index_base(min: i64, max: i64, count: usize, name: &str) -> MpasRe
 /// every cell is interior (a global mesh), so nothing changes for those.
 pub fn read_boundary_rings(path: &Path) -> MpasResult<Option<Vec<i32>>> {
     let file = netcrust::File::open(path)?;
+    read_boundary_rings_from_file(&file, path)
+}
+
+pub fn read_boundary_rings_from_file(file: &netcrust::File, path: &Path) -> MpasResult<Option<Vec<i32>>> {
     if file.variable("bdyMaskCell").is_none() {
         return Ok(None);
     }
     let raw = file.read_f64("bdyMaskCell")?;
     if raw
-        .iter()
+        .par_iter()
         .any(|v| !v.is_finite() || *v < 0.0 || *v > 7.0 || v.fract() != 0.0)
     {
         return Err(MpasError::Refusal(format!(
@@ -302,8 +341,8 @@ pub fn read_boundary_rings(path: &Path) -> MpasResult<Option<Vec<i32>>> {
             path.display()
         )));
     }
-    let rings: Vec<i32> = raw.iter().map(|v| *v as i32).collect();
-    Ok(if rings.iter().any(|&r| r > 0) { Some(rings) } else { None })
+    let rings: Vec<i32> = raw.par_iter().map(|v| *v as i32).collect();
+    Ok(if rings.par_iter().any(|&r| r > 0) { Some(rings) } else { None })
 }
 
 /// Read one horizontal spacing per cell off a mesh file, in metres.
@@ -320,6 +359,20 @@ pub fn read_boundary_rings(path: &Path) -> MpasResult<Option<Vec<i32>>> {
 /// buys nothing.
 pub fn read_mesh_cell_spacing(path: &Path) -> MpasResult<MeshSpacing> {
     let file = netcrust::File::open(path)?;
+    read_mesh_cell_spacing_from_file(&file, path)
+}
+
+pub fn read_mesh_cell_spacing_from_file(file: &netcrust::File, path: &Path) -> MpasResult<MeshSpacing> {
+    read_mesh_cell_spacing_and_area_from_file(file, path).map(|(spacing, _)| spacing)
+}
+
+/// Like [`read_mesh_cell_spacing_from_file`], also returning the raw `areaCell`
+/// vector when spacing was derived from `areaCell` so callers that also read
+/// mesh topology never read `areaCell` twice.
+pub fn read_mesh_cell_spacing_and_area_from_file(
+    file: &netcrust::File,
+    path: &Path,
+) -> MpasResult<(MeshSpacing, Option<Vec<f64>>)> {
     let sphere_radius = match file.attribute("sphere_radius").and_then(|a| a.as_f64()) {
         Some(r) if r.is_finite() && r > 0.0 => r,
         Some(r) => {
@@ -353,24 +406,30 @@ pub fn read_mesh_cell_spacing(path: &Path) -> MpasResult<MeshSpacing> {
             )));
         }
         let scale = 1.0 / (sphere_radius * sphere_radius);
-        let mut spacing = Vec::with_capacity(area.len());
-        for (i, &a) in area.iter().enumerate() {
-            let unit_area = a * scale;
-            if !unit_area.is_finite() || unit_area <= 0.0 {
-                return Err(MpasError::Refusal(format!(
-                    "mesh {} has areaCell[{i}] = {a} on sphere_radius {sphere_radius}; a cell \
-                     with no positive area has no spacing, and the window would be sized from \
-                     a zero or a NaN",
-                    path.display()
-                )));
-            }
-            spacing.push((2.0 * unit_area / 3f64.sqrt()).sqrt() * MPAS_EARTH_RADIUS_M);
+        let sqrt3 = 3f64.sqrt();
+        if let Some((i, &a)) = area.iter().enumerate().find(|&(_, &a)| {
+            let ua = a * scale;
+            !ua.is_finite() || ua <= 0.0
+        }) {
+            return Err(MpasError::Refusal(format!(
+                "mesh {} has areaCell[{i}] = {a} on sphere_radius {sphere_radius}; a cell \
+                 with no positive area has no spacing, and the window would be sized from \
+                 a zero or a NaN",
+                path.display()
+            )));
         }
-        return Ok(MeshSpacing {
-            spacing_metres: spacing,
-            source: SpacingSource::AreaCell,
-            sphere_radius,
-        });
+        let spacing: Vec<f64> = area
+            .par_iter()
+            .map(|&a| (2.0 * (a * scale) / sqrt3).sqrt() * MPAS_EARTH_RADIUS_M)
+            .collect();
+        return Ok((
+            MeshSpacing {
+                spacing_metres: spacing,
+                source: SpacingSource::AreaCell,
+                sphere_radius,
+            },
+            Some(area),
+        ));
     }
 
     // Otherwise the edge lengths, with the index base established from the
@@ -453,11 +512,14 @@ pub fn read_mesh_cell_spacing(path: &Path) -> MpasResult<MeshSpacing> {
         }
         spacing[c] = sum / used as f64 * scale;
     }
-    Ok(MeshSpacing {
-        spacing_metres: spacing,
-        source: SpacingSource::MeanEdgeLength,
-        sphere_radius,
-    })
+    Ok((
+        MeshSpacing {
+            spacing_metres: spacing,
+            source: SpacingSource::MeanEdgeLength,
+            sphere_radius,
+        },
+        None,
+    ))
 }
 
 pub(crate) fn unit_vector(lat_deg: f64, lon_deg: f64) -> [f64; 3] {
@@ -497,15 +559,14 @@ fn build_range(
     points: &[[f64; 3]],
     order: &mut [u32],
     axis_of: &mut [u8],
-    lo: usize,
-    hi: usize,
 ) {
-    if hi <= lo {
+    let n = order.len();
+    if n == 0 {
         return;
     }
     let mut min = [f64::INFINITY; 3];
     let mut max = [f64::NEG_INFINITY; 3];
-    for &idx in &order[lo..hi] {
+    for &idx in order.iter() {
         let p = points[idx as usize];
         for k in 0..3 {
             if p[k] < min[k] {
@@ -524,13 +585,24 @@ fn build_range(
             axis = k;
         }
     }
-    let mid = lo + (hi - lo) / 2;
-    order[lo..hi].select_nth_unstable_by(mid - lo, |&a, &b| {
+    let mid = n / 2;
+    order.select_nth_unstable_by(mid, |&a, &b| {
         points[a as usize][axis].total_cmp(&points[b as usize][axis])
     });
     axis_of[mid] = axis as u8;
-    build_range(points, order, axis_of, lo, mid);
-    build_range(points, order, axis_of, mid + 1, hi);
+    let (left_order, rest_order) = order.split_at_mut(mid);
+    let right_order = &mut rest_order[1..];
+    let (left_axis, rest_axis) = axis_of.split_at_mut(mid);
+    let right_axis = &mut rest_axis[1..];
+    if n >= 8192 {
+        rayon::join(
+            || build_range(points, left_order, left_axis),
+            || build_range(points, right_order, right_axis),
+        );
+    } else {
+        build_range(points, left_order, left_axis);
+        build_range(points, right_order, right_axis);
+    }
 }
 
 impl KdTree {
@@ -590,14 +662,33 @@ impl KdTree {
 
     pub fn build(points: Vec<[f64; 3]>) -> KdTree {
         let n = points.len();
+        assert!(
+            n < u32::MAX as usize,
+            "KdTree cannot index {n} points (maximum is {})",
+            u32::MAX - 1
+        );
         let mut order: Vec<u32> = (0..n as u32).collect();
         let mut axis = vec![0u8; n];
-        build_range(&points, &mut order, &mut axis, 0, n);
+        build_range(&points, &mut order, &mut axis);
         KdTree {
             points,
             order,
             axis,
         }
+    }
+
+    /// Build a k-d tree directly from a mesh's cell centres using Rayon for unit vectors.
+    pub fn build_from_mesh(mesh: &MeshCoordinates) -> KdTree {
+        let cells: Vec<[f64; 3]> = (0..mesh.n_cells())
+            .into_par_iter()
+            .map(|i| unit_vector(mesh.latitude_degrees[i], mesh.longitude_degrees[i]))
+            .collect();
+        KdTree::build(cells)
+    }
+
+    /// Original-order unit-sphere points stored in this tree.
+    pub fn points(&self) -> &[[f64; 3]] {
+        &self.points
     }
 
     /// How many points the tree holds.
@@ -614,6 +705,31 @@ impl KdTree {
     pub fn nearest(&self, target: [f64; 3]) -> (u32, f64) {
         let mut best = (u32::MAX, f64::INFINITY);
         self.search(0, self.order.len(), target, &mut best);
+        best
+    }
+
+    /// Exact [`Self::nearest`] seeded with a candidate cell hint to tighten
+    /// subtree pruning while preserving identical tree-order tie breaking.
+    ///
+    /// Starting `best.1` at `d_hint.next_up()` with sentinel index `u32::MAX`
+    /// guarantees the true minimum `d_min <= d_hint < d_hint.next_up()` is
+    /// strictly smaller, so the exact same first-in-tree-order cell wins ties.
+    pub fn nearest_with_hint(&self, target: [f64; 3], hint: u32) -> (u32, f64) {
+        let mut bound = f64::INFINITY;
+        if let Some(&p) = self.points.get(hint as usize) {
+            let d = (p[0] - target[0]).powi(2)
+                + (p[1] - target[1]).powi(2)
+                + (p[2] - target[2]).powi(2);
+            if d.is_finite() {
+                bound = d.next_up();
+            }
+        }
+        let mut best = (u32::MAX, bound);
+        self.search(0, self.order.len(), target, &mut best);
+        if best.0 == u32::MAX {
+            // Fallback in the unlikely case of NaN targets or overflowing bound.
+            return self.nearest(target);
+        }
         best
     }
 
@@ -705,20 +821,16 @@ impl NearestCellWeights {
                 "a footprint factor of {factor} would mask points inside the                  mesh: every point of a cell of spacing d lies within                  d/sqrt(3) of its centre, so the factor cannot go below 1"
             )));
         }
-        let mut marked = 0usize;
         self.off_mesh = self
             .cell_index
-            .iter()
-            .zip(self.distance_km.iter())
+            .par_iter()
+            .zip(self.distance_km.par_iter())
             .map(|(&cell, &km)| {
                 let limit = factor * spacing_metres[cell as usize] / 1000.0;
-                let outside = f64::from(km) > limit;
-                if outside {
-                    marked += 1;
-                }
-                outside
+                f64::from(km) > limit
             })
             .collect();
+        let marked = self.off_mesh.par_iter().filter(|&&b| b).count();
         Ok(marked)
     }
 
@@ -834,7 +946,7 @@ impl NearestCellWeights {
     }
 }
 
-fn weights_digest(
+pub(crate) fn weights_digest(
     window_name: &str,
     spec_compact: &str,
     mesh_sha256: &str,
@@ -855,11 +967,13 @@ fn weights_digest(
     digest.update([0u8]);
     digest.update(mesh_sha256.as_bytes());
     digest.update([0u8]);
-    let mut bytes = Vec::with_capacity(cell_index.len() * 4);
-    for &v in cell_index {
-        bytes.extend_from_slice(&v.to_le_bytes());
+    let mut chunk = [0u8; 64 * 1024];
+    for slice in cell_index.chunks(chunk.len() / 4) {
+        for (dst, &v) in chunk.chunks_exact_mut(4).zip(slice.iter()) {
+            dst.copy_from_slice(&v.to_le_bytes());
+        }
+        digest.update(&chunk[..slice.len() * 4]);
     }
-    digest.update(&bytes);
     hex(&digest.finalize())
 }
 
@@ -878,10 +992,7 @@ pub fn build_weights(
     window: &Window,
 ) -> MpasResult<NearestCellWeights> {
     let started = std::time::Instant::now();
-    let cells: Vec<[f64; 3]> = (0..mesh.n_cells())
-        .map(|i| unit_vector(mesh.latitude_degrees[i], mesh.longitude_degrees[i]))
-        .collect();
-    let tree = KdTree::build(cells);
+    let tree = KdTree::build_from_mesh(mesh);
     let mut weights = build_weights_on(mesh, &tree, window_name, window)?;
     weights.build_seconds = started.elapsed().as_secs_f64();
     Ok(weights)
@@ -902,6 +1013,13 @@ pub fn build_weights_on(
         return Err(MpasError::Refusal(
             "window coordinates do not match its shape".to_string(),
         ));
+    }
+    if mesh.n_cells() > i32::MAX as usize {
+        return Err(MpasError::Refusal(format!(
+            "mesh has {} cells, exceeding the maximum {} indexable by nearest-cell weights",
+            mesh.n_cells(),
+            i32::MAX
+        )));
     }
     if tree.len() != mesh.n_cells() {
         return Err(MpasError::Refusal(format!(
@@ -943,7 +1061,13 @@ pub fn build_weights_on(
         window: window.clone(),
         target_latitude,
         target_longitude,
-        cell_index: cell_index.clone(),
+        weights_sha256: weights_digest(
+            window_name,
+            &spec_compact,
+            &mesh.source_sha256,
+            &cell_index,
+        ),
+        cell_index,
         off_mesh: Vec::new(),
         distance_km,
         mesh_sha256: mesh.source_sha256.clone(),
@@ -952,12 +1076,6 @@ pub fn build_weights_on(
         n_cells: mesh.n_cells(),
         ny,
         nx,
-        weights_sha256: weights_digest(
-            window_name,
-            &spec_compact,
-            &mesh.source_sha256,
-            &cell_index,
-        ),
         build_seconds: started.elapsed().as_secs_f64(),
     })
 }
@@ -999,6 +1117,47 @@ mod tests {
             }
             assert_eq!(got as usize, best.0, "index differs");
             assert_eq!(got_d, best.1, "distance differs");
+        }
+    }
+
+    #[test]
+    fn nearest_with_hint_matches_nearest_bit_for_bit_including_ties() {
+        // Include symmetric points on axes so exact distance ties occur.
+        let mut cells = vec![
+            [1.0, 0.0, 0.0],
+            [-1.0, 0.0, 0.0],
+            [0.0, 1.0, 0.0],
+            [0.0, -1.0, 0.0],
+            [0.0, 0.0, 1.0],
+            [0.0, 0.0, -1.0],
+        ];
+        let mut state = 0x2026_1202_u64;
+        let mut next = || {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            (state >> 11) as f64 / (1u64 << 53) as f64
+        };
+        // > 8192 points so parallel KdTree::build_range is exercised too.
+        for _ in 0..9000 {
+            cells.push(unit_vector(next() * 180.0 - 90.0, next() * 360.0 - 180.0));
+        }
+        let tree = KdTree::build(cells.clone());
+        let mut probes = vec![
+            [1.0, 0.0, 0.0], // exact zero distance
+            [0.0, 0.0, 0.0], // equidistant from all unit vectors (exact tie!)
+            [std::f64::consts::FRAC_1_SQRT_2, std::f64::consts::FRAC_1_SQRT_2, 0.0],
+        ];
+        for _ in 0..1000 {
+            probes.push(unit_vector(next() * 180.0 - 90.0, next() * 360.0 - 180.0));
+        }
+        for target in probes {
+            let expected = tree.nearest(target);
+            for hint in [0u32, 1, 2, 3, expected.0, (cells.len() - 1) as u32, u32::MAX] {
+                let got = tree.nearest_with_hint(target, hint);
+                assert_eq!(got.0, expected.0, "tie/index mismatch for hint {hint}");
+                assert_eq!(got.1.to_bits(), expected.1.to_bits(), "distance bit mismatch for hint {hint}");
+            }
         }
     }
 

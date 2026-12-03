@@ -116,7 +116,7 @@ def render(path):
             "The global benchmarks use the 21 May 2024 00 UTC cycle and hourly history output. "
             "The regional case covers southern California on 30 November 2026 at 12 UTC. "
             "Cold runs start with empty kernel caches. Warm runs repeat the forecast with those caches populated.", "",
-            "Experimental fast mode (`WOOF_FWD_SPEED=1`) uses binary32 GFS physics state, faster physics and dynamics kernels, "
+            "Experimental fast mode (`GPUWM_FWD_SPEED=1`) uses binary32 GFS physics state, faster physics and dynamics kernels, "
             "and a faster history writer. The binary32 pool can also run by itself with the speed switch off. "
             f"In the experimental 60 km comparison the root-mean-square difference from default at hour 24 was {diff['60-24-u10']['rms_d']:.2f} m/s "
             f"in the eastward 10 m wind and {diff['60-24-surface_pressure']['rms_d']:.1f} Pa in surface pressure. "

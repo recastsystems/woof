@@ -982,7 +982,7 @@ class _ADCompiler:
                 ops.append(_Op("assign", tname, (vv,)))
                 ad_rev_blocks.append(self._emit_rev_ops(ops, indent))
             elif self.pool_mode == "state_in" and tname == "q":
-                tl_out.append(pad + f"_d_{tname} = cp.zeros_like({tname}, dtype=cp.float64)")
+                tl_out.append(pad + f"_d_{tname} = cp.zeros_like({tname}, dtype=dtype)")
                 active_vars[tname] = True
             return
 
@@ -1135,7 +1135,7 @@ class _ADCompiler:
                     lines.append(pad + f"    _adj[{vb!r}] = _ad_acc(_adj.get({vb!r}), cp.sum(_g, axis=0))")
                 else:
                     lines.append(pad + f"    _ab = _adj.get({vb!r})")
-                    lines.append(pad + f"    if _ab is None: _ab = cp.zeros_like({vb}, dtype=cp.float64)")
+                    lines.append(pad + f"    if _ab is None: _ab = cp.zeros_like({vb}, dtype=getattr(_ap, 'dtype', cp.float64))")
                     if is_adv:
                         lines.append(pad + f"    cp.add.at(_ab, ({idx_expr}), _g)")
                     else:
@@ -1493,7 +1493,7 @@ def _runtime_helpers_code() -> str:
                     sh[key] = base.copy()
                 else:
                     import cupy as cp
-                    sh[key] = cp.zeros((_nlev(f) + 1, _ncol(f)), dtype=cp.float64)
+                    sh[key] = cp.zeros((_nlev(f) + 1, _ncol(f)), dtype=getattr(f.get("air_temperature"), "dtype", cp.float64))
             return sh[key]
 
 
@@ -1722,10 +1722,11 @@ def generate_handover() -> str:
         'FORWARD_IN = ("gfs_state.from_column_state",)\n',
         'FORWARD_OUT = ("gfs_state.tendencies",)\n\n',
         textwrap.dedent('''\
-            def _c(a):
+            def _c(a, _dt=None):
                 import cupy as cp
+                _dt = cp.float64 if _dt is None else _dt
                 a = cp.asarray(a)
-                return a.reshape(a.shape[0], -1).astype(cp.float64) if a.ndim == 3 else a.astype(cp.float64)
+                return a.reshape(a.shape[0], -1).astype(_dt) if a.ndim == 3 else a.astype(_dt)
 
 
             def _z(dsrc, src, key):
@@ -1773,14 +1774,14 @@ def generate_handover() -> str:
         "\n",
         "def state_in_tl(atmosphere, scalars, datm, dscal, d) -> None:\n",
         "    import cupy as cp\n",
-        "    dtype = cp.float64\n",
+        "    dtype = getattr(d, 'dtype', cp.float64)\n",
         "    _dp = d\n",
         "    f = {}\n",
         "    _sh = {}\n",
         "\n".join(in_tl) + "\n\n\n",
         "def state_in_ad(atmosphere, scalars, a) -> tuple[dict, dict]:\n",
         "    import cupy as cp\n",
-        "    dtype = cp.float64\n",
+        "    dtype = getattr(a, 'dtype', cp.float64)\n",
         "    _ap = a\n",
         "    f = {}\n",
         "    _sh = {}\n",
@@ -1791,10 +1792,10 @@ def generate_handover() -> str:
         "\n".join(in_ar) + "\n",
         "    for _k in ATM_KEYS:\n",
         "        if _k not in aatm:\n",
-        "            aatm[_k] = cp.zeros_like(_c(atmosphere[_k]), dtype=cp.float64)\n",
+        "            aatm[_k] = cp.zeros_like(_c(atmosphere[_k], dtype), dtype=dtype)\n",
         "    for _n, _name, _key in _carried(scalars):\n",
         "        if _key not in ascal:\n",
-        "            ascal[_key] = cp.zeros_like(_c(scalars[_key]), dtype=cp.float64)\n",
+        "            ascal[_key] = cp.zeros_like(_c(scalars[_key], dtype), dtype=dtype)\n",
         "    return aatm, ascal\n\n\n",
         "def state_out_tl(state, d, dt: float) -> dict:\n",
         "    import cupy as cp\n",

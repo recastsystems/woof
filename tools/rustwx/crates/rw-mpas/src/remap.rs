@@ -74,16 +74,33 @@ fn read_int(file: &netcrust::File, name: &str, path: &Path) -> MpasResult<Vec<i6
             path.display()
         )));
     }
-    Ok(file
-        .read_f64(name)?
-        .into_iter()
-        .map(|v| v.round() as i64)
-        .collect())
+    let raw = file.read_f64(name)?;
+    Ok(raw.par_iter().map(|v| v.round() as i64).collect())
 }
 
 /// Read `nEdgesOnCell`, `verticesOnCell`, `cellsOnVertex` and `areaCell`.
 pub fn read_mesh_topology(path: &Path, n_cells: usize) -> MpasResult<MeshTopology> {
     let file = netcrust::File::open(path)?;
+    read_mesh_topology_from_file(&file, path, n_cells)
+}
+
+/// Read `nEdgesOnCell`, `verticesOnCell`, `cellsOnVertex` and `areaCell` from an already-opened file.
+pub fn read_mesh_topology_from_file(
+    file: &netcrust::File,
+    path: &Path,
+    n_cells: usize,
+) -> MpasResult<MeshTopology> {
+    read_mesh_topology_from_file_with_area(file, path, n_cells, None)
+}
+
+/// Like [`read_mesh_topology_from_file`], optionally reusing an `areaCell`
+/// slice already read from the same file handle.
+pub fn read_mesh_topology_from_file_with_area(
+    file: &netcrust::File,
+    path: &Path,
+    n_cells: usize,
+    preloaded_area: Option<&[f64]>,
+) -> MpasResult<MeshTopology> {
     let sphere_radius = file
         .attribute("sphere_radius")
         .and_then(|a| a.as_f64())
@@ -95,10 +112,17 @@ pub fn read_mesh_topology(path: &Path, n_cells: usize) -> MpasResult<MeshTopolog
                 path.display()
             ))
         })?;
-    let n_edges_on_cell = read_int(&file, "nEdgesOnCell", path)?;
-    let vertices_on_cell = read_int(&file, "verticesOnCell", path)?;
-    let cells_on_vertex = read_int(&file, "cellsOnVertex", path)?;
-    let area = file.read_f64("areaCell")?;
+    let n_edges_on_cell = read_int(file, "nEdgesOnCell", path)?;
+    let vertices_on_cell = read_int(file, "verticesOnCell", path)?;
+    let cells_on_vertex = read_int(file, "cellsOnVertex", path)?;
+    let area_owned: Vec<f64>;
+    let area: &[f64] = match preloaded_area {
+        Some(a) => a,
+        None => {
+            area_owned = file.read_f64("areaCell")?;
+            &area_owned
+        }
+    };
     if n_edges_on_cell.len() != n_cells || area.len() != n_cells {
         return Err(MpasError::Refusal(format!(
             "mesh {} carries {} nEdgesOnCell and {} areaCell values for {n_cells} cells",
@@ -144,7 +168,7 @@ pub fn read_mesh_topology(path: &Path, n_cells: usize) -> MpasResult<MeshTopolog
         vertex_offsets.push(vertices.len() as u32);
     }
     let cells_on_vertex: Vec<[u32; 3]> = cells_on_vertex
-        .chunks_exact(3)
+        .par_chunks_exact(3)
         .map(|row| {
             let mut out = [u32::MAX; 3];
             for k in 0..3 {
@@ -157,8 +181,8 @@ pub fn read_mesh_topology(path: &Path, n_cells: usize) -> MpasResult<MeshTopolog
         })
         .collect();
     let scale = 1.0 / (sphere_radius * sphere_radius);
-    let area_unit: Vec<f64> = area.iter().map(|a| a * scale).collect();
-    if area_unit.iter().any(|a| !a.is_finite() || *a <= 0.0) {
+    let area_unit: Vec<f64> = area.par_iter().map(|a| a * scale).collect();
+    if area_unit.par_iter().any(|a| !a.is_finite() || *a <= 0.0) {
         return Err(MpasError::Refusal(format!(
             "mesh {} has a non-positive or non-finite areaCell",
             path.display()
@@ -190,11 +214,12 @@ fn cross(a: [f64; 3], b: [f64; 3]) -> [f64; 3] {
 /// normalised so `x + y + z = 1`.  `None` for a degenerate triangle or one on
 /// the far side of the sphere.
 pub fn spherical_barycentric(p: [f64; 3], a: [f64; 3], b: [f64; 3], c: [f64; 3]) -> Option<[f64; 3]> {
-    let det = dot(a, cross(b, c));
+    let bc = cross(b, c);
+    let det = dot(a, bc);
     if det.abs() < 1e-300 {
         return None;
     }
-    let x = dot(p, cross(b, c)) / det;
+    let x = dot(p, bc) / det;
     let y = dot(a, cross(p, c)) / det;
     let z = dot(a, cross(b, p)) / det;
     let s = x + y + z;
@@ -407,6 +432,31 @@ pub(crate) fn build_conservative(
     nx: usize,
     off_mesh: &[bool],
 ) -> ConservativeWeights {
+    build_conservative_with_nearest(tree, spacing_m, n_cells, centres_grid, ny, nx, off_mesh, None)
+}
+
+pub(crate) fn build_conservative_with_nearest(
+    tree: &KdTree,
+    spacing_m: &[f64],
+    n_cells: usize,
+    centres_grid: &[[f64; 3]],
+    ny: usize,
+    nx: usize,
+    off_mesh: &[bool],
+    nearest_cell: Option<&[i32]>,
+) -> ConservativeWeights {
+    if ny == 0 || nx == 0 {
+        return ConservativeWeights {
+            offsets: vec![0],
+            cells: Vec::new(),
+            overlap: Vec::new(),
+            pixel_area: Vec::new(),
+            samples_min: 0,
+            samples_max: 0,
+            samples_total: 0,
+            sampled_cell_area: vec![0.0; n_cells],
+        };
+    }
     let at = |j: isize, i: isize| -> [f64; 3] {
         // Ghost extrapolation: 2*edge - inner, which keeps a lat-lon grid's
         // ghost on its own meridian/parallel (it crosses the pole there).
@@ -427,8 +477,7 @@ pub(crate) fn build_conservative(
             2.0 * base[2] - inner[2],
         ])
     };
-    let corner = |j: isize, i: isize| -> [f64; 3] {
-        // corner between centres (j-1..j, i-1..i)
+    let corner_at = |j: isize, i: isize| -> [f64; 3] {
         let a = at(j - 1, i - 1);
         let b = at(j - 1, i);
         let c = at(j, i - 1);
@@ -439,71 +488,151 @@ pub(crate) fn build_conservative(
             a[2] + b[2] + c[2] + d[2],
         ])
     };
-    let rows: Vec<(Vec<(u32, f64)>, u32)> = (0..ny * nx)
-        .into_par_iter()
-        .map(|slot| {
-            if !off_mesh.is_empty() && off_mesh[slot] {
-                return (Vec::new(), 0);
-            }
-            let j = (slot / nx) as isize;
-            let i = (slot % nx) as isize;
-            let c00 = corner(j, i);
-            let c10 = corner(j, i + 1);
-            let c01 = corner(j + 1, i);
-            let c11 = corner(j + 1, i + 1);
-            let centre = centres_grid[slot];
-            let (near, _) = tree.nearest(centre);
-            // Pixel size from its diagonals, in km on the sphere.
-            let diag = |a: [f64; 3], b: [f64; 3]| dot(a, b).clamp(-1.0, 1.0).acos();
-            let pixel_km = 0.5 * (diag(c00, c11) + diag(c10, c01)) / std::f64::consts::SQRT_2
-                * MPAS_EARTH_RADIUS_M
-                / 1000.0;
-            let cell_km = spacing_m[near as usize] / 1000.0;
-            let side = ((CONSERVATIVE_SAMPLES_PER_CELL * pixel_km / cell_km).ceil() as u32)
-                .clamp(CONSERVATIVE_MIN_SIDE, CONSERVATIVE_MAX_SIDE);
-            let mut acc: Vec<(u32, f64)> = Vec::with_capacity(8);
-            let inv = 1.0 / side as f64;
-            for sj in 0..side {
-                let t = (sj as f64 + 0.5) * inv;
-                for si in 0..side {
-                    let s = (si as f64 + 0.5) * inv;
-                    let mut x = [0.0; 3];
-                    let mut xs = [0.0; 3];
-                    let mut xt = [0.0; 3];
-                    for k in 0..3 {
-                        x[k] = (1.0 - s) * (1.0 - t) * c00[k]
-                            + s * (1.0 - t) * c10[k]
-                            + (1.0 - s) * t * c01[k]
-                            + s * t * c11[k];
-                        xs[k] = (1.0 - t) * (c10[k] - c00[k]) + t * (c11[k] - c01[k]);
-                        xt[k] = (1.0 - s) * (c01[k] - c00[k]) + s * (c11[k] - c10[k]);
-                    }
-                    let r2 = dot(x, x);
-                    let jac = dot(x, cross(xs, xt)).abs() / (r2 * r2.sqrt());
-                    let w = jac * inv * inv;
-                    let (cell, _) = tree.nearest(normalized(x));
-                    match acc.iter_mut().find(|(c, _)| *c == cell) {
-                        Some(entry) => entry.1 += w,
-                        None => acc.push((cell, w)),
-                    }
+    let eval_pixel = |slot: usize, c00: [f64; 3], c10: [f64; 3], c01: [f64; 3], c11: [f64; 3]| -> (Vec<(u32, f64)>, u32) {
+        let near = match nearest_cell {
+            Some(nc) => nc[slot] as u32,
+            None => tree.nearest(centres_grid[slot]).0,
+        };
+        // Pixel size from its diagonals, in km on the sphere.
+        let diag = |a: [f64; 3], b: [f64; 3]| dot(a, b).clamp(-1.0, 1.0).acos();
+        let pixel_km = 0.5 * (diag(c00, c11) + diag(c10, c01)) / std::f64::consts::SQRT_2
+            * MPAS_EARTH_RADIUS_M
+            / 1000.0;
+        let cell_km = spacing_m[near as usize] / 1000.0;
+        let side = ((CONSERVATIVE_SAMPLES_PER_CELL * pixel_km / cell_km).ceil() as u32)
+            .clamp(CONSERVATIVE_MIN_SIDE, CONSERVATIVE_MAX_SIDE);
+        let mut acc: Vec<(u32, f64)> = Vec::with_capacity(8);
+        let inv = 1.0 / side as f64;
+        let mut hint = near;
+        for sj in 0..side {
+            let t = (sj as f64 + 0.5) * inv;
+            for si in 0..side {
+                let s = (si as f64 + 0.5) * inv;
+                let mut x = [0.0; 3];
+                let mut xs = [0.0; 3];
+                let mut xt = [0.0; 3];
+                for k in 0..3 {
+                    x[k] = (1.0 - s) * (1.0 - t) * c00[k]
+                        + s * (1.0 - t) * c10[k]
+                        + (1.0 - s) * t * c01[k]
+                        + s * t * c11[k];
+                    xs[k] = (1.0 - t) * (c10[k] - c00[k]) + t * (c11[k] - c01[k]);
+                    xt[k] = (1.0 - s) * (c01[k] - c00[k]) + s * (c11[k] - c10[k]);
+                }
+                let r2 = dot(x, x);
+                let jac = dot(x, cross(xs, xt)).abs() / (r2 * r2.sqrt());
+                let w = jac * inv * inv;
+                let (cell, _) = tree.nearest_with_hint(normalized(x), hint);
+                hint = cell;
+                match acc.iter_mut().find(|(c, _)| *c == cell) {
+                    Some(entry) => entry.1 += w,
+                    None => acc.push((cell, w)),
                 }
             }
-            acc.sort_by_key(|(c, _)| *c);
-            (acc, side * side)
-        })
-        .collect();
+        }
+        acc.sort_by_key(|(c, _)| *c);
+        (acc, side * side)
+    };
+    let cnx = nx + 1;
+    // Compute shared corners per 16-row horizontal band: skips all-masked bands
+    // with zero corner work and keeps corner storage L2-sized (~650 KB/worker)
+    // instead of materialising a whole (ny+1)x(nx+1) corner grid up front.
+    const BAND_ROWS: usize = 16;
+    let n_target = ny * nx;
+    let has_mask = !off_mesh.is_empty();
+    if has_mask {
+        assert_eq!(
+            off_mesh.len(),
+            n_target,
+            "off_mesh mask length ({}) must match target grid size ({n_target})",
+            off_mesh.len()
+        );
+    }
+    let bands: Vec<Vec<(Vec<(u32, f64)>, u32)>> = if ny <= BAND_ROWS * 2 {
+        let any_active = !has_mask || off_mesh[..n_target].iter().any(|&o| !o);
+        if !any_active {
+            vec![vec![(Vec::new(), 0); n_target]]
+        } else {
+            let corners: Vec<[f64; 3]> = (0..(ny + 1) * cnx)
+                .into_par_iter()
+                .map(|idx| corner_at((idx / cnx) as isize, (idx % cnx) as isize))
+                .collect();
+            let one_band = (0..n_target)
+                .into_par_iter()
+                .map(|slot| {
+                    if has_mask && off_mesh[slot] {
+                        return (Vec::new(), 0);
+                    }
+                    let j = slot / nx;
+                    let i = slot % nx;
+                    eval_pixel(
+                        slot,
+                        corners[j * cnx + i],
+                        corners[j * cnx + i + 1],
+                        corners[(j + 1) * cnx + i],
+                        corners[(j + 1) * cnx + i + 1],
+                    )
+                })
+                .collect();
+            vec![one_band]
+        }
+    } else {
+        let band_starts: Vec<usize> = (0..ny).step_by(BAND_ROWS).collect();
+        band_starts
+            .into_par_iter()
+            .map(|j0| {
+                let j1 = (j0 + BAND_ROWS).min(ny);
+                let band_h = j1 - j0;
+                let slot0 = j0 * nx;
+                let slot1 = j1 * nx;
+                let any_active = !has_mask || off_mesh[slot0..slot1].iter().any(|&o| !o);
+                if !any_active {
+                    return vec![(Vec::new(), 0); band_h * nx];
+                }
+                let mut corners = Vec::with_capacity((band_h + 1) * cnx);
+                for j in j0..=j1 {
+                    for i in 0..cnx {
+                        corners.push(corner_at(j as isize, i as isize));
+                    }
+                }
+                let mut band_out = Vec::with_capacity(band_h * nx);
+                for lj in 0..band_h {
+                    let row_slot = (j0 + lj) * nx;
+                    let c_top = lj * cnx;
+                    let c_bot = (lj + 1) * cnx;
+                    for i in 0..nx {
+                        let slot = row_slot + i;
+                        if has_mask && off_mesh[slot] {
+                            band_out.push((Vec::new(), 0));
+                            continue;
+                        }
+                        band_out.push(eval_pixel(
+                            slot,
+                            corners[c_top + i],
+                            corners[c_top + i + 1],
+                            corners[c_bot + i],
+                            corners[c_bot + i + 1],
+                        ));
+                    }
+                }
+                band_out
+            })
+            .collect()
+    };
     let mut out = ConservativeWeights {
-        offsets: Vec::with_capacity(ny * nx + 1),
+        offsets: Vec::with_capacity(n_target + 1),
         cells: Vec::new(),
         overlap: Vec::new(),
-        pixel_area: Vec::with_capacity(ny * nx),
+        pixel_area: Vec::with_capacity(n_target),
         samples_min: u32::MAX,
         samples_max: 0,
         samples_total: 0,
         sampled_cell_area: vec![0.0; n_cells],
     };
     out.offsets.push(0);
-    for (acc, samples) in rows {
+    // Stream each band directly into CSR storage (no flat copy while bands are live).
+    for band in bands {
+        for (acc, samples) in band {
         let mut area = 0.0;
         for (cell, w) in acc {
             out.cells.push(cell);
@@ -517,6 +646,7 @@ pub(crate) fn build_conservative(
             out.samples_min = out.samples_min.min(samples);
             out.samples_max = out.samples_max.max(samples);
             out.samples_total += u64::from(samples);
+        }
         }
     }
     if out.samples_min == u32::MAX {
@@ -587,6 +717,72 @@ pub struct ProductRemap<'a> {
     pub build_seconds: f64,
 }
 
+/// A [`LinearWeights`] bound to the exact `(mesh_sha256, weights_sha256)`
+/// pair it was constructed from. Only crate-internal prepared-view builders
+/// can construct this token, preventing cross-window or cross-mesh mix-ups.
+#[derive(Debug, Clone)]
+pub struct BoundLinear {
+    linear: LinearWeights,
+    weights_sha256: String,
+    mesh_sha256: String,
+}
+
+impl BoundLinear {
+    pub(crate) fn new(linear: LinearWeights, weights_sha256: String, mesh_sha256: String) -> Self {
+        Self {
+            linear,
+            weights_sha256,
+            mesh_sha256,
+        }
+    }
+
+    pub fn into_inner(self) -> LinearWeights {
+        self.linear
+    }
+}
+
+fn validate_linear_weights(linear: &LinearWeights, n_target: usize, n_cells: usize) -> MpasResult<()> {
+    if linear.cells.len() != n_target || linear.weights.len() != n_target {
+        return Err(MpasError::Refusal(format!(
+            "linear remap carries {} cell triples and {} weight triples for {n_target} target points",
+            linear.cells.len(),
+            linear.weights.len()
+        )));
+    }
+    let counted = linear
+        .contained
+        .checked_add(linear.widened)
+        .and_then(|s| s.checked_add(linear.clamped));
+    if counted != Some(n_target) {
+        return Err(MpasError::Refusal(format!(
+            "linear remap category counts ({} + {} + {}) do not sum to {n_target}",
+            linear.contained, linear.widened, linear.clamped
+        )));
+    }
+    let bad_cell = linear
+        .cells
+        .par_iter()
+        .any(|tri| tri.iter().any(|&c| (c as usize) >= n_cells));
+    if bad_cell {
+        return Err(MpasError::Refusal(format!(
+            "linear remap references a cell index outside the {n_cells}-cell mesh"
+        )));
+    }
+    let bad_weight = linear.weights.par_iter().any(|w| {
+        if w.iter().any(|&v| !v.is_finite() || v < 0.0 || v > 1.0) {
+            return true;
+        }
+        let s = f64::from(w[0]) + f64::from(w[1]) + f64::from(w[2]);
+        !(0.999..=1.001).contains(&s)
+    });
+    if bad_weight {
+        return Err(MpasError::Refusal(
+            "linear remap carries non-finite, out-of-range, or unnormalised weights".to_string(),
+        ));
+    }
+    Ok(())
+}
+
 impl<'a> ProductRemap<'a> {
     /// Build both maps for the nearest map's window.
     pub fn build(
@@ -604,25 +800,110 @@ impl<'a> ProductRemap<'a> {
                 mesh.n_cells()
             )));
         }
-        let centres: Vec<[f64; 3]> = (0..mesh.n_cells())
-            .map(|i| unit_vector(mesh.latitude_degrees[i], mesh.longitude_degrees[i]))
-            .collect();
+        let tree = KdTree::build_from_mesh(mesh);
+        Self::build_with_tree_inner(mesh, topology, spacing_m, nearest, &tree, None, started)
+    }
+
+    /// Build both maps reusing a caller-owned k-d tree, avoiding duplicate
+    /// centre conversion and duplicate tree construction.
+    pub fn build_with_tree(
+        mesh: &MeshCoordinates,
+        topology: &MeshTopology,
+        spacing_m: &[f64],
+        nearest: &'a NearestCellWeights,
+        tree: &KdTree,
+    ) -> MpasResult<ProductRemap<'a>> {
+        let started = std::time::Instant::now();
+        Self::build_with_tree_inner(mesh, topology, spacing_m, nearest, tree, None, started)
+    }
+
+    /// Build a product remap reusing a caller-owned k-d tree and a sealed
+    /// [`BoundLinear`] token obtained from [`crate::keep::maps::PreparedView::take_bound_linear`].
+    /// Verifies that the token's mesh and weights digests match `mesh` and `nearest`.
+    pub fn build_with_bound_linear(
+        mesh: &MeshCoordinates,
+        topology: &MeshTopology,
+        spacing_m: &[f64],
+        nearest: &'a NearestCellWeights,
+        tree: &KdTree,
+        bound: BoundLinear,
+    ) -> MpasResult<ProductRemap<'a>> {
+        let started = std::time::Instant::now();
+        if bound.mesh_sha256 != mesh.source_sha256
+            || nearest.mesh_sha256 != mesh.source_sha256
+            || bound.weights_sha256 != nearest.weights_sha256
+        {
+            return Err(MpasError::Refusal(
+                "bound linear remap does not match this mesh or window weights identity".to_string(),
+            ));
+        }
+        Self::build_with_tree_inner(
+            mesh,
+            topology,
+            spacing_m,
+            nearest,
+            tree,
+            Some(bound.linear),
+            started,
+        )
+    }
+
+    fn build_with_tree_inner(
+        mesh: &MeshCoordinates,
+        topology: &MeshTopology,
+        spacing_m: &[f64],
+        nearest: &'a NearestCellWeights,
+        tree: &KdTree,
+        prebuilt_linear: Option<LinearWeights>,
+        started: std::time::Instant,
+    ) -> MpasResult<ProductRemap<'a>> {
+        if topology.n_cells != mesh.n_cells() || spacing_m.len() != mesh.n_cells() {
+            return Err(MpasError::Refusal(format!(
+                "the product remap's topology ({} cells), spacing ({}) and centres ({}) disagree",
+                topology.n_cells,
+                spacing_m.len(),
+                mesh.n_cells()
+            )));
+        }
+        if tree.len() != mesh.n_cells() {
+            return Err(MpasError::Refusal(format!(
+                "the k-d tree holds {} centres and the mesh {} cells",
+                tree.len(),
+                mesh.n_cells()
+            )));
+        }
+        let n_target = nearest.cell_index.len();
+        if nearest.target_latitude.len() != n_target
+            || nearest.target_longitude.len() != n_target
+            || nearest.ny.checked_mul(nearest.nx) != Some(n_target)
+            || (!nearest.off_mesh.is_empty() && nearest.off_mesh.len() != n_target)
+        {
+            return Err(MpasError::Refusal(
+                "nearest-cell weights target arrays or off_mesh mask disagree with grid dimensions".to_string(),
+            ));
+        }
+        if let Some(ref lw) = prebuilt_linear {
+            validate_linear_weights(lw, n_target, mesh.n_cells())?;
+        }
         let targets: Vec<[f64; 3]> = nearest
             .target_latitude
-            .iter()
-            .zip(nearest.target_longitude.iter())
+            .par_iter()
+            .zip(nearest.target_longitude.par_iter())
             .map(|(&la, &lo)| unit_vector(la, lo))
             .collect();
-        let linear = build_linear(&centres, topology, &nearest.cell_index, &targets);
-        let tree = KdTree::build(centres);
-        let conservative = build_conservative(
-            &tree,
+        let linear = match prebuilt_linear {
+            Some(lw) => lw,
+            None => build_linear(tree.points(), topology, &nearest.cell_index, &targets),
+        };
+        let conservative = build_conservative_with_nearest(
+            tree,
             spacing_m,
             mesh.n_cells(),
             &targets,
             nearest.ny,
             nearest.nx,
             &nearest.off_mesh,
+            Some(&nearest.cell_index),
         );
         let sha256 = remap_digest(&nearest.weights_sha256, &linear, &conservative);
         Ok(ProductRemap {
@@ -699,15 +980,26 @@ impl<'a> ProductRemap<'a> {
             RemapClass::Linear => self.linear.gather(values, levels),
             RemapClass::Conservative => self.conservative.gather(values, levels),
         };
-        if !self.nearest.off_mesh.is_empty() {
+        if !self.nearest.off_mesh.is_empty()
+            && self.nearest.off_mesh.par_iter().any(|&outside| outside)
+        {
             let points = self.nearest.off_mesh.len();
-            for level in 0..levels {
-                for (slot, &outside) in self.nearest.off_mesh.iter().enumerate() {
-                    if outside {
-                        out[level * points + slot] = OFF_MESH_FILL;
-                    }
-                }
-            }
+            let off_mesh = &self.nearest.off_mesh;
+            const MASK_BAND: usize = 64 * 1024;
+            out.par_chunks_mut(points).for_each(|plane| {
+                plane
+                    .par_chunks_mut(MASK_BAND)
+                    .enumerate()
+                    .for_each(|(band, dst)| {
+                        let first = band * MASK_BAND;
+                        let mask = &off_mesh[first..first + dst.len()];
+                        for (slot, &outside) in dst.iter_mut().zip(mask.iter()) {
+                            if outside {
+                                *slot = OFF_MESH_FILL;
+                            }
+                        }
+                    });
+            });
         }
         Ok(out)
     }
@@ -772,20 +1064,1008 @@ fn remap_digest(nearest: &str, linear: &LinearWeights, conservative: &Conservati
     h.update(PRODUCT_REMAP_SCHEMA.as_bytes());
     h.update([0u8]);
     h.update(nearest.as_bytes());
+    let mut buf = Vec::with_capacity(64 * 1024);
+    let flush = |h: &mut Sha256, buf: &mut Vec<u8>| {
+        if !buf.is_empty() {
+            h.update(buf.as_slice());
+            buf.clear();
+        }
+    };
     for (cells, w) in linear.cells.iter().zip(linear.weights.iter()) {
+        if buf.len() + 24 > buf.capacity() {
+            flush(&mut h, &mut buf);
+        }
         for k in 0..3 {
-            h.update(cells[k].to_le_bytes());
-            h.update(w[k].to_le_bytes());
+            buf.extend_from_slice(&cells[k].to_le_bytes());
+            buf.extend_from_slice(&w[k].to_le_bytes());
         }
     }
     for o in &conservative.offsets {
-        h.update(o.to_le_bytes());
+        if buf.len() + 4 > buf.capacity() {
+            flush(&mut h, &mut buf);
+        }
+        buf.extend_from_slice(&o.to_le_bytes());
     }
     for (c, w) in conservative.cells.iter().zip(conservative.overlap.iter()) {
-        h.update(c.to_le_bytes());
-        h.update(w.to_le_bytes());
+        if buf.len() + 12 > buf.capacity() {
+            flush(&mut h, &mut buf);
+        }
+        buf.extend_from_slice(&c.to_le_bytes());
+        buf.extend_from_slice(&w.to_le_bytes());
     }
+    flush(&mut h, &mut buf);
     crate::weights::hex(&h.finalize())
+}
+
+// ---------------------------------------------------------------------------
+// Verified, zero-unsafe streaming on-disk cache (v3) for NearestCellWeights and
+// ProductRemap across hourly launches.
+//
+// Only the irreducible lookup/weight tables (`cell_index`, `linear`, and CSR
+// `offsets`/`cells`/`overlap`) are persisted. All derived quantities
+// (`target_latitude`, `target_longitude`, `distance_km`, `off_mesh`,
+// `off_mesh_points`, `boundary_zone`, `pixel_area`, `sampled_cell_area`, and
+// `area_unit`) are recomputed deterministically from the live mesh, window,
+// footprint/boundary policy, and verified CSR rows on load, making silent mask
+// or area/budget drift impossible even against a checksum-valid forged file.
+// ---------------------------------------------------------------------------
+
+const REMAP_CACHE_MAGIC: &[u8; 8] = b"RWMPASRC";
+const REMAP_CACHE_VERSION: u32 = 3;
+/// Bump whenever k-d tie-breaking, barycentric/conservative quadrature,
+/// footprint masking, or digest semantics change.
+pub const REMAP_NUMERICAL_CONTRACT_VERSION: u32 = 1;
+const CACHE_IO_BUF_BYTES: usize = 256 * 1024;
+const CACHE_CHUNK_BYTES: usize = 64 * 1024;
+
+pub struct RemapCacheExpectation<'a> {
+    pub window_name: &'a str,
+    pub window: &'a crate::window::Window,
+    pub remap_mode: &'a str,
+    pub keep_boundary_zone: bool,
+    pub footprint_factor: f64,
+    pub spacing_metres: &'a [f64],
+    pub boundary_rings: Option<&'a [i32]>,
+    pub mesh_area_unit: Option<&'a [f64]>,
+    pub expect_product: bool,
+    pub expect_cells_flag: bool,
+    pub expect_conservative_built: bool,
+}
+
+pub struct CachedRemapBundle {
+    pub weights: NearestCellWeights,
+    pub off_mesh_points: usize,
+    pub boundary_zone: Option<(usize, usize)>,
+    pub product: Option<CachedProductPayload>,
+    pub weights_load_seconds: f64,
+    pub product_load_seconds: f64,
+}
+
+pub struct CachedProductPayload {
+    pub cells: bool,
+    pub linear: LinearWeights,
+    pub conservative: ConservativeWeights,
+    pub conservative_built: bool,
+    pub area_unit: Vec<f64>,
+    pub sha256: String,
+}
+
+impl CachedProductPayload {
+    pub fn into_remap<'a>(self, nearest: &'a NearestCellWeights, load_seconds: f64) -> ProductRemap<'a> {
+        ProductRemap {
+            nearest,
+            cells: self.cells,
+            linear: self.linear,
+            conservative: self.conservative,
+            conservative_built: self.conservative_built,
+            area_unit: self.area_unit,
+            sha256: self.sha256,
+            build_seconds: load_seconds,
+        }
+    }
+}
+
+fn is_valid_cache_key(key: &str) -> bool {
+    key.len() == 64 && key.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+}
+
+fn remap_cache_dir() -> Option<std::path::PathBuf> {
+    if let Ok(v) = std::env::var("GPUWM_REMAP_CACHE") {
+        let t = v.trim().to_ascii_lowercase();
+        if matches!(t.as_str(), "0" | "false" | "off" | "no") {
+            return None;
+        }
+    }
+    if let Ok(dir) = std::env::var("GPUWM_REMAP_CACHE_DIR") {
+        if !dir.trim().is_empty() {
+            return Some(std::path::PathBuf::from(dir));
+        }
+    }
+    let home = std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE"))?;
+    Some(std::path::PathBuf::from(home).join(".cache").join("rw-mpas").join("remap-v3"))
+}
+
+pub fn remap_cache_key(
+    mesh_sha256: &str,
+    window_name: &str,
+    window_spec_compact: &str,
+    remap_mode: &str,
+    keep_boundary_zone: bool,
+    footprint_factor: f64,
+) -> String {
+    remap_cache_key_with_contract(
+        mesh_sha256,
+        window_name,
+        window_spec_compact,
+        remap_mode,
+        keep_boundary_zone,
+        footprint_factor,
+        REMAP_NUMERICAL_CONTRACT_VERSION,
+    )
+}
+
+pub fn remap_cache_key_with_contract(
+    mesh_sha256: &str,
+    window_name: &str,
+    window_spec_compact: &str,
+    remap_mode: &str,
+    keep_boundary_zone: bool,
+    footprint_factor: f64,
+    numerical_contract_version: u32,
+) -> String {
+    let mut h = Sha256::new();
+    h.update(REMAP_CACHE_MAGIC);
+    h.update(REMAP_CACHE_VERSION.to_le_bytes());
+    h.update(numerical_contract_version.to_le_bytes());
+    h.update(crate::weights::WEIGHTS_SCHEMA.as_bytes());
+    h.update([0u8]);
+    h.update(crate::weights::RESAMPLE_METHOD.as_bytes());
+    h.update([0u8]);
+    h.update(PRODUCT_REMAP_SCHEMA.as_bytes());
+    h.update([0u8]);
+    h.update(mesh_sha256.as_bytes());
+    h.update([0u8]);
+    h.update(window_name.as_bytes());
+    h.update([0u8]);
+    h.update(window_spec_compact.as_bytes());
+    h.update([0u8]);
+    h.update(remap_mode.as_bytes());
+    h.update([0u8]);
+    h.update([u8::from(keep_boundary_zone)]);
+    h.update(footprint_factor.to_le_bytes());
+    h.update(CONSERVATIVE_SAMPLES_PER_CELL.to_le_bytes());
+    h.update(CONSERVATIVE_MIN_SIDE.to_le_bytes());
+    h.update(CONSERVATIVE_MAX_SIDE.to_le_bytes());
+    crate::weights::hex(&h.finalize())
+}
+
+struct HashingBufReader<R: std::io::Read> {
+    reader: std::io::BufReader<R>,
+    hasher: Sha256,
+    remaining_payload: u64,
+    scratch: Vec<u8>,
+}
+
+impl<R: std::io::Read> HashingBufReader<R> {
+    fn new(inner: R, total_file_len: u64) -> Option<Self> {
+        if total_file_len < 32 {
+            return None;
+        }
+        Some(Self {
+            reader: std::io::BufReader::with_capacity(CACHE_IO_BUF_BYTES, inner),
+            hasher: Sha256::new(),
+            remaining_payload: total_file_len - 32,
+            scratch: vec![0u8; CACHE_CHUNK_BYTES],
+        })
+    }
+
+    fn read_exact_hashed(&mut self, buf: &mut [u8]) -> Option<()> {
+        let len_u64 = buf.len() as u64;
+        if len_u64 > self.remaining_payload {
+            return None;
+        }
+        std::io::Read::read_exact(&mut self.reader, buf).ok()?;
+        self.hasher.update(&*buf);
+        self.remaining_payload -= len_u64;
+        Some(())
+    }
+
+    fn read_u8(&mut self) -> Option<u8> {
+        let mut b = [0u8; 1];
+        self.read_exact_hashed(&mut b)?;
+        Some(b[0])
+    }
+
+    fn read_bool(&mut self) -> Option<bool> {
+        match self.read_u8()? {
+            0 => Some(false),
+            1 => Some(true),
+            _ => None,
+        }
+    }
+
+    fn read_u32(&mut self) -> Option<u32> {
+        let mut b = [0u8; 4];
+        self.read_exact_hashed(&mut b)?;
+        Some(u32::from_le_bytes(b))
+    }
+
+    fn read_u64(&mut self) -> Option<u64> {
+        let mut b = [0u8; 8];
+        self.read_exact_hashed(&mut b)?;
+        Some(u64::from_le_bytes(b))
+    }
+
+    fn read_usize(&mut self) -> Option<usize> {
+        usize::try_from(self.read_u64()?).ok()
+    }
+
+    fn read_string(&mut self, max_len: usize) -> Option<String> {
+        let len = self.read_usize()?;
+        if len > max_len || (len as u64) > self.remaining_payload {
+            return None;
+        }
+        let mut bytes = Vec::new();
+        bytes.try_reserve_exact(len).ok()?;
+        bytes.resize(len, 0u8);
+        self.read_exact_hashed(&mut bytes)?;
+        String::from_utf8(bytes).ok()
+    }
+
+    fn read_i32_vec(&mut self, expected_len: usize) -> Option<Vec<i32>> {
+        let len = self.read_usize()?;
+        if len != expected_len {
+            return None;
+        }
+        let bytes_needed = (len as u64).checked_mul(4)?;
+        if bytes_needed > self.remaining_payload {
+            return None;
+        }
+        let mut out = Vec::new();
+        out.try_reserve_exact(len).ok()?;
+        let elems_per_chunk = self.scratch.len() / 4;
+        let mut left = len;
+        while left > 0 {
+            let n = left.min(elems_per_chunk);
+            let mut buf = std::mem::take(&mut self.scratch);
+            let res = self.read_exact_hashed(&mut buf[..n * 4]);
+            if res.is_none() {
+                self.scratch = buf;
+                return None;
+            }
+            for c in buf[..n * 4].chunks_exact(4) {
+                out.push(i32::from_le_bytes([c[0], c[1], c[2], c[3]]));
+            }
+            self.scratch = buf;
+            left -= n;
+        }
+        Some(out)
+    }
+
+    fn read_u32_vec_exact(&mut self, expected_len: usize) -> Option<Vec<u32>> {
+        let len = self.read_usize()?;
+        if len != expected_len {
+            return None;
+        }
+        let bytes_needed = (len as u64).checked_mul(4)?;
+        if bytes_needed > self.remaining_payload {
+            return None;
+        }
+        let mut out = Vec::new();
+        out.try_reserve_exact(len).ok()?;
+        let elems_per_chunk = self.scratch.len() / 4;
+        let mut left = len;
+        while left > 0 {
+            let n = left.min(elems_per_chunk);
+            let mut buf = std::mem::take(&mut self.scratch);
+            let res = self.read_exact_hashed(&mut buf[..n * 4]);
+            if res.is_none() {
+                self.scratch = buf;
+                return None;
+            }
+            for c in buf[..n * 4].chunks_exact(4) {
+                out.push(u32::from_le_bytes([c[0], c[1], c[2], c[3]]));
+            }
+            self.scratch = buf;
+            left -= n;
+        }
+        Some(out)
+    }
+
+    fn read_f64_vec_exact(&mut self, expected_len: usize) -> Option<Vec<f64>> {
+        let len = self.read_usize()?;
+        if len != expected_len {
+            return None;
+        }
+        let bytes_needed = (len as u64).checked_mul(8)?;
+        if bytes_needed > self.remaining_payload {
+            return None;
+        }
+        let mut out = Vec::new();
+        out.try_reserve_exact(len).ok()?;
+        let elems_per_chunk = self.scratch.len() / 8;
+        let mut left = len;
+        while left > 0 {
+            let n = left.min(elems_per_chunk);
+            let mut buf = std::mem::take(&mut self.scratch);
+            let res = self.read_exact_hashed(&mut buf[..n * 8]);
+            if res.is_none() {
+                self.scratch = buf;
+                return None;
+            }
+            for c in buf[..n * 8].chunks_exact(8) {
+                out.push(f64::from_le_bytes([c[0], c[1], c[2], c[3], c[4], c[5], c[6], c[7]]));
+            }
+            self.scratch = buf;
+            left -= n;
+        }
+        Some(out)
+    }
+
+    fn read_u32_triples(&mut self, expected_len: usize) -> Option<Vec<[u32; 3]>> {
+        let len = self.read_usize()?;
+        if len != expected_len {
+            return None;
+        }
+        let bytes_needed = (len as u64).checked_mul(12)?;
+        if bytes_needed > self.remaining_payload {
+            return None;
+        }
+        let mut out = Vec::new();
+        out.try_reserve_exact(len).ok()?;
+        let elems_per_chunk = self.scratch.len() / 12;
+        let mut left = len;
+        while left > 0 {
+            let n = left.min(elems_per_chunk);
+            let mut buf = std::mem::take(&mut self.scratch);
+            let res = self.read_exact_hashed(&mut buf[..n * 12]);
+            if res.is_none() {
+                self.scratch = buf;
+                return None;
+            }
+            for c in buf[..n * 12].chunks_exact(12) {
+                out.push([
+                    u32::from_le_bytes([c[0], c[1], c[2], c[3]]),
+                    u32::from_le_bytes([c[4], c[5], c[6], c[7]]),
+                    u32::from_le_bytes([c[8], c[9], c[10], c[11]]),
+                ]);
+            }
+            self.scratch = buf;
+            left -= n;
+        }
+        Some(out)
+    }
+
+    fn read_f32_triples(&mut self, expected_len: usize) -> Option<Vec<[f32; 3]>> {
+        let len = self.read_usize()?;
+        if len != expected_len {
+            return None;
+        }
+        let bytes_needed = (len as u64).checked_mul(12)?;
+        if bytes_needed > self.remaining_payload {
+            return None;
+        }
+        let mut out = Vec::new();
+        out.try_reserve_exact(len).ok()?;
+        let elems_per_chunk = self.scratch.len() / 12;
+        let mut left = len;
+        while left > 0 {
+            let n = left.min(elems_per_chunk);
+            let mut buf = std::mem::take(&mut self.scratch);
+            let res = self.read_exact_hashed(&mut buf[..n * 12]);
+            if res.is_none() {
+                self.scratch = buf;
+                return None;
+            }
+            for c in buf[..n * 12].chunks_exact(12) {
+                out.push([
+                    f32::from_le_bytes([c[0], c[1], c[2], c[3]]),
+                    f32::from_le_bytes([c[4], c[5], c[6], c[7]]),
+                    f32::from_le_bytes([c[8], c[9], c[10], c[11]]),
+                ]);
+            }
+            self.scratch = buf;
+            left -= n;
+        }
+        Some(out)
+    }
+
+    fn finish_and_verify(mut self) -> Option<()> {
+        if self.remaining_payload != 0 {
+            return None;
+        }
+        let mut expected = [0u8; 32];
+        std::io::Read::read_exact(&mut self.reader, &mut expected).ok()?;
+        let mut extra = [0u8; 1];
+        if std::io::Read::read(&mut self.reader, &mut extra).ok()? != 0 {
+            return None;
+        }
+        let actual = self.hasher.finalize();
+        if actual.as_slice() != expected.as_slice() {
+            return None;
+        }
+        Some(())
+    }
+}
+
+struct HashingBufWriter<W: std::io::Write> {
+    writer: std::io::BufWriter<W>,
+    hasher: Sha256,
+    scratch: Vec<u8>,
+}
+
+impl<W: std::io::Write> HashingBufWriter<W> {
+    fn new(inner: W) -> Self {
+        Self {
+            writer: std::io::BufWriter::with_capacity(CACHE_IO_BUF_BYTES, inner),
+            hasher: Sha256::new(),
+            scratch: Vec::with_capacity(CACHE_CHUNK_BYTES),
+        }
+    }
+
+    fn write_hashed(&mut self, bytes: &[u8]) -> std::io::Result<()> {
+        self.hasher.update(bytes);
+        std::io::Write::write_all(&mut self.writer, bytes)
+    }
+
+    fn flush_scratch(&mut self) -> std::io::Result<()> {
+        if !self.scratch.is_empty() {
+            self.hasher.update(&self.scratch);
+            std::io::Write::write_all(&mut self.writer, &self.scratch)?;
+            self.scratch.clear();
+        }
+        Ok(())
+    }
+
+    fn write_u8(&mut self, v: u8) -> std::io::Result<()> {
+        self.write_hashed(&[v])
+    }
+
+    fn write_u32(&mut self, v: u32) -> std::io::Result<()> {
+        self.write_hashed(&v.to_le_bytes())
+    }
+
+    fn write_u64(&mut self, v: u64) -> std::io::Result<()> {
+        self.write_hashed(&v.to_le_bytes())
+    }
+
+    fn write_string(&mut self, s: &str) -> std::io::Result<()> {
+        self.write_u64(s.len() as u64)?;
+        self.write_hashed(s.as_bytes())
+    }
+
+    fn write_i32_slice(&mut self, slice: &[i32]) -> std::io::Result<()> {
+        self.write_u64(slice.len() as u64)?;
+        self.scratch.clear();
+        for &v in slice {
+            if self.scratch.len() + 4 > CACHE_CHUNK_BYTES {
+                self.flush_scratch()?;
+            }
+            self.scratch.extend_from_slice(&v.to_le_bytes());
+        }
+        self.flush_scratch()
+    }
+
+    fn write_u32_slice(&mut self, slice: &[u32]) -> std::io::Result<()> {
+        self.write_u64(slice.len() as u64)?;
+        self.scratch.clear();
+        for &v in slice {
+            if self.scratch.len() + 4 > CACHE_CHUNK_BYTES {
+                self.flush_scratch()?;
+            }
+            self.scratch.extend_from_slice(&v.to_le_bytes());
+        }
+        self.flush_scratch()
+    }
+
+    fn write_f64_slice(&mut self, slice: &[f64]) -> std::io::Result<()> {
+        self.write_u64(slice.len() as u64)?;
+        self.scratch.clear();
+        for &v in slice {
+            if self.scratch.len() + 8 > CACHE_CHUNK_BYTES {
+                self.flush_scratch()?;
+            }
+            self.scratch.extend_from_slice(&v.to_le_bytes());
+        }
+        self.flush_scratch()
+    }
+
+    fn write_u32_triples(&mut self, slice: &[[u32; 3]]) -> std::io::Result<()> {
+        self.write_u64(slice.len() as u64)?;
+        self.scratch.clear();
+        for tri in slice {
+            if self.scratch.len() + 12 > CACHE_CHUNK_BYTES {
+                self.flush_scratch()?;
+            }
+            self.scratch.extend_from_slice(&tri[0].to_le_bytes());
+            self.scratch.extend_from_slice(&tri[1].to_le_bytes());
+            self.scratch.extend_from_slice(&tri[2].to_le_bytes());
+        }
+        self.flush_scratch()
+    }
+
+    fn write_f32_triples(&mut self, slice: &[[f32; 3]]) -> std::io::Result<()> {
+        self.write_u64(slice.len() as u64)?;
+        self.scratch.clear();
+        for tri in slice {
+            if self.scratch.len() + 12 > CACHE_CHUNK_BYTES {
+                self.flush_scratch()?;
+            }
+            self.scratch.extend_from_slice(&tri[0].to_le_bytes());
+            self.scratch.extend_from_slice(&tri[1].to_le_bytes());
+            self.scratch.extend_from_slice(&tri[2].to_le_bytes());
+        }
+        self.flush_scratch()
+    }
+
+    fn finish(mut self) -> std::io::Result<()> {
+        let digest = self.hasher.finalize();
+        std::io::Write::write_all(&mut self.writer, &digest)?;
+        std::io::Write::flush(&mut self.writer)
+    }
+}
+
+struct TempFileGuard {
+    path: Option<std::path::PathBuf>,
+}
+
+impl TempFileGuard {
+    fn new(path: std::path::PathBuf) -> Self {
+        Self { path: Some(path) }
+    }
+
+    fn disarm(&mut self) {
+        self.path = None;
+    }
+}
+
+impl Drop for TempFileGuard {
+    fn drop(&mut self) {
+        if let Some(p) = self.path.take() {
+            let _ = std::fs::remove_file(p);
+        }
+    }
+}
+
+pub fn try_load_remap_cache(
+    key: &str,
+    mesh: &MeshCoordinates,
+    expect: &RemapCacheExpectation<'_>,
+) -> Option<CachedRemapBundle> {
+    let dir = remap_cache_dir()?;
+    try_load_remap_cache_in(&dir, key, mesh, expect)
+}
+
+pub fn try_load_remap_cache_in(
+    dir: &Path,
+    key: &str,
+    mesh: &MeshCoordinates,
+    expect: &RemapCacheExpectation<'_>,
+) -> Option<CachedRemapBundle> {
+    if !is_valid_cache_key(key) {
+        return None;
+    }
+    if expect.spacing_metres.len() != mesh.n_cells() {
+        return None;
+    }
+    let area_unit_from_mesh: Option<Vec<f64>> = if expect.expect_product {
+        let au = expect.mesh_area_unit?;
+        if au.len() != mesh.n_cells() {
+            return None;
+        }
+        if au.par_iter().any(|&a| !a.is_finite() || a <= 0.0) {
+            return None;
+        }
+        let total: f64 = au.iter().sum();
+        if !total.is_finite() || total <= 0.0 {
+            return None;
+        }
+        Some(au.to_vec())
+    } else {
+        None
+    };
+
+    let path = dir.join(format!("{key}.bin"));
+    let file = std::fs::File::open(&path).ok()?;
+    let total_len = file.metadata().ok()?.len();
+    let mut r = HashingBufReader::new(file, total_len)?;
+
+    let t_weights = std::time::Instant::now();
+    let mut magic = [0u8; 8];
+    r.read_exact_hashed(&mut magic)?;
+    if &magic != REMAP_CACHE_MAGIC {
+        return None;
+    }
+    if r.read_u32()? != REMAP_CACHE_VERSION {
+        return None;
+    }
+    if r.read_u32()? != REMAP_NUMERICAL_CONTRACT_VERSION {
+        return None;
+    }
+    let stored_key = r.read_string(128)?;
+    if stored_key != key {
+        return None;
+    }
+    let stored_mode = r.read_string(64)?;
+    if stored_mode != expect.remap_mode {
+        return None;
+    }
+    let stored_keep_bdy = r.read_bool()?;
+    if stored_keep_bdy != expect.keep_boundary_zone {
+        return None;
+    }
+    let n_cells = r.read_usize()?;
+    let ny = r.read_usize()?;
+    let nx = r.read_usize()?;
+    let (exp_ny, exp_nx) = expect.window.shape().ok()?;
+    if n_cells != mesh.n_cells() || ny != exp_ny || nx != exp_nx {
+        return None;
+    }
+    let n_target = ny.checked_mul(nx)?;
+
+    let stored_weights_sha = r.read_string(128)?;
+    let cell_index = r.read_i32_vec(n_target)?;
+
+    let has_product = r.read_bool()?;
+    if has_product != expect.expect_product {
+        return None;
+    }
+    let weights_io_s = t_weights.elapsed().as_secs_f64();
+
+    let t_prod_io = std::time::Instant::now();
+    let product_raw = if has_product {
+        let cells_flag = r.read_bool()?;
+        let conservative_built = r.read_bool()?;
+        if cells_flag != expect.expect_cells_flag
+            || conservative_built != expect.expect_conservative_built
+        {
+            return None;
+        }
+        let stored_prod_sha = r.read_string(128)?;
+        let contained = r.read_usize()?;
+        let widened = r.read_usize()?;
+        let clamped = r.read_usize()?;
+        let linear_cells = r.read_u32_triples(n_target)?;
+        let linear_weights = r.read_f32_triples(n_target)?;
+
+        let samples_min = r.read_u32()?;
+        let samples_max = r.read_u32()?;
+        let samples_total = r.read_u64()?;
+        let expected_offsets = if conservative_built {
+            n_target.checked_add(1)?
+        } else {
+            1
+        };
+        let offsets = r.read_u32_vec_exact(expected_offsets)?;
+        // Validate CSR offset invariants BEFORE allocating `cons_cells` or `overlap`.
+        if offsets.first().copied() != Some(0) {
+            return None;
+        }
+        if conservative_built {
+            if offsets.windows(2).any(|w| w[1] < w[0]) {
+                return None;
+            }
+            if samples_min > samples_max {
+                return None;
+            }
+        } else if samples_min != 0 || samples_max != 0 || samples_total != 0 {
+            return None;
+        }
+        let expected_entries = usize::try_from(*offsets.last()?).ok()?;
+        if !conservative_built && expected_entries != 0 {
+            return None;
+        }
+        let cons_cells = r.read_u32_vec_exact(expected_entries)?;
+        let overlap = r.read_f64_vec_exact(expected_entries)?;
+
+        Some((
+            stored_prod_sha,
+            cells_flag,
+            conservative_built,
+            LinearWeights {
+                cells: linear_cells,
+                weights: linear_weights,
+                contained,
+                widened,
+                clamped,
+            },
+            offsets,
+            cons_cells,
+            overlap,
+            samples_min,
+            samples_max,
+            samples_total,
+        ))
+    } else {
+        None
+    };
+
+    // Verify full-file SHA-256 trailer and exact EOF before accepting any payload.
+    let t_trailer = std::time::Instant::now();
+    r.finish_and_verify()?;
+    let trailer_s = t_trailer.elapsed().as_secs_f64();
+    let prod_io_s = if product_raw.is_some() {
+        t_prod_io.elapsed().as_secs_f64()
+    } else {
+        0.0
+    };
+
+    // Recompute window coordinates, great-circle distances, footprint mask,
+    // boundary-zone mask, and weights_digest directly from the live mesh & policy.
+    let t_weights_verify = std::time::Instant::now();
+    let (target_latitude, target_longitude) = expect.window.coordinates().ok()?;
+    if target_latitude.len() != n_target || target_longitude.len() != n_target {
+        return None;
+    }
+    if cell_index.par_iter().any(|&c| c < 0 || (c as usize) >= n_cells) {
+        return None;
+    }
+    let distance_km: Vec<f32> = (0..n_target)
+        .into_par_iter()
+        .map(|slot| {
+            let c = cell_index[slot] as usize;
+            let t = unit_vector(target_latitude[slot], target_longitude[slot]);
+            let p = unit_vector(mesh.latitude_degrees[c], mesh.longitude_degrees[c]);
+            let chord_squared = (p[0] - t[0]).powi(2) + (p[1] - t[1]).powi(2) + (p[2] - t[2]).powi(2);
+            let chord = chord_squared.sqrt();
+            (2.0 * libm::asin((chord / 2.0).clamp(0.0, 1.0)) * MPAS_EARTH_RADIUS_M / 1000.0) as f32
+        })
+        .collect();
+    let spec_compact = expect.window.spec_json_compact();
+    let recomputed_weights_sha = crate::weights::weights_digest(
+        expect.window_name,
+        &spec_compact,
+        &mesh.source_sha256,
+        &cell_index,
+    );
+    if recomputed_weights_sha != stored_weights_sha {
+        return None;
+    }
+    let mut weights = NearestCellWeights {
+        window_name: expect.window_name.to_string(),
+        window: expect.window.clone(),
+        target_latitude,
+        target_longitude,
+        cell_index,
+        off_mesh: Vec::new(),
+        distance_km,
+        n_cells,
+        ny,
+        nx,
+        mesh_path: mesh.source_path.display().to_string(),
+        mesh_sha256: mesh.source_sha256.clone(),
+        mesh_angle_units: mesh.angle_units,
+        weights_sha256: recomputed_weights_sha.clone(),
+        build_seconds: 0.0,
+    };
+    let off_mesh_points = weights
+        .mark_footprint(expect.spacing_metres, expect.footprint_factor)
+        .ok()?;
+    let boundary_zone = match expect.boundary_rings {
+        Some(rings) => {
+            let zone_cells = rings.iter().filter(|&&r| r > 0).count();
+            let hidden = if expect.keep_boundary_zone {
+                0
+            } else {
+                weights.mask_boundary_zone(rings).ok()?
+            };
+            Some((zone_cells, hidden))
+        }
+        None => None,
+    };
+    let weights_load_seconds = weights_io_s
+        + t_weights_verify.elapsed().as_secs_f64()
+        + if product_raw.is_none() { trailer_s } else { 0.0 };
+    weights.build_seconds = weights_load_seconds;
+
+    // Validate ProductRemap invariants, deterministically recompute pixel_area
+    // and sampled_cell_area from verified CSR overlaps, and verify remap_digest.
+    let t_prod_verify = std::time::Instant::now();
+    let verified_product = match product_raw {
+        None => None,
+        Some((
+            stored_prod_sha,
+            cells_flag,
+            conservative_built,
+            linear,
+            offsets,
+            cons_cells,
+            overlap,
+            samples_min,
+            samples_max,
+            samples_total,
+        )) => {
+            validate_linear_weights(&linear, n_target, n_cells).ok()?;
+            let conservative = if conservative_built {
+                if cons_cells.par_iter().any(|&cid| (cid as usize) >= n_cells) {
+                    return None;
+                }
+                if overlap.par_iter().any(|&w| !w.is_finite() || w < 0.0) {
+                    return None;
+                }
+                // Masked pixels must carry zero CSR entries so a stale/forged
+                // CSR cannot disagree with the live off_mesh policy.
+                let mut pixel_area = Vec::new();
+                pixel_area.try_reserve_exact(n_target).ok()?;
+                let mut sampled_cell_area = Vec::new();
+                sampled_cell_area.try_reserve_exact(n_cells).ok()?;
+                sampled_cell_area.resize(n_cells, 0.0f64);
+                let has_mask = !weights.off_mesh.is_empty();
+                for slot in 0..n_target {
+                    let lo = offsets[slot] as usize;
+                    let hi = offsets[slot + 1] as usize;
+                    if has_mask && weights.off_mesh[slot] && lo != hi {
+                        return None;
+                    }
+                    let mut area = 0.0f64;
+                    for k in lo..hi {
+                        let w = overlap[k];
+                        area += w;
+                        sampled_cell_area[cons_cells[k] as usize] += w;
+                    }
+                    if !area.is_finite() {
+                        return None;
+                    }
+                    pixel_area.push(area);
+                }
+                let sampled_sum: f64 = sampled_cell_area.iter().sum();
+                if !sampled_sum.is_finite() || sampled_sum < 0.0 {
+                    return None;
+                }
+                ConservativeWeights {
+                    offsets,
+                    cells: cons_cells,
+                    overlap,
+                    pixel_area,
+                    samples_min,
+                    samples_max,
+                    samples_total,
+                    sampled_cell_area,
+                }
+            } else {
+                ConservativeWeights {
+                    offsets,
+                    cells: cons_cells,
+                    overlap,
+                    pixel_area: Vec::new(),
+                    samples_min: 0,
+                    samples_max: 0,
+                    samples_total: 0,
+                    sampled_cell_area: Vec::new(),
+                }
+            };
+            let recomputed_prod_sha =
+                remap_digest(&recomputed_weights_sha, &linear, &conservative);
+            if recomputed_prod_sha != stored_prod_sha {
+                return None;
+            }
+            Some(CachedProductPayload {
+                cells: cells_flag,
+                linear,
+                conservative,
+                conservative_built,
+                area_unit: area_unit_from_mesh?,
+                sha256: recomputed_prod_sha,
+            })
+        }
+    };
+    let product_load_seconds = if verified_product.is_some() {
+        prod_io_s + t_prod_verify.elapsed().as_secs_f64()
+    } else {
+        0.0
+    };
+
+    Some(CachedRemapBundle {
+        weights,
+        off_mesh_points,
+        boundary_zone,
+        product: verified_product,
+        weights_load_seconds,
+        product_load_seconds,
+    })
+}
+
+pub fn save_remap_cache(
+    key: &str,
+    remap_mode: &str,
+    keep_boundary_zone: bool,
+    weights: &NearestCellWeights,
+    product: Option<&ProductRemap<'_>>,
+) {
+    let Some(dir) = remap_cache_dir() else {
+        return;
+    };
+    save_remap_cache_in(&dir, key, remap_mode, keep_boundary_zone, weights, product);
+}
+
+pub fn save_remap_cache_in(
+    dir: &Path,
+    key: &str,
+    remap_mode: &str,
+    keep_boundary_zone: bool,
+    weights: &NearestCellWeights,
+    product: Option<&ProductRemap<'_>>,
+) {
+    if !is_valid_cache_key(key) {
+        return;
+    }
+    if std::fs::create_dir_all(dir).is_err() {
+        return;
+    }
+    let path = dir.join(format!("{key}.bin"));
+
+    // Exclusively create a unique temporary file so concurrent workers across
+    // PID namespaces or shared filesystems can never clobber each other's temp.
+    static TMP_COUNTER: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let pid = std::process::id();
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_nanos() as u64)
+        .unwrap_or(0);
+    let mut opened: Option<(std::path::PathBuf, std::fs::File)> = None;
+    for attempt in 0u64..64 {
+        let seq = TMP_COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let candidate = dir.join(format!("{key}.{pid}.{nanos:x}.{seq}.{attempt}.tmp"));
+        match std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&candidate)
+        {
+            Ok(f) => {
+                opened = Some((candidate, f));
+                break;
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(_) => return,
+        }
+    }
+    let Some((tmp_path, file)) = opened else {
+        return;
+    };
+    let mut guard = TempFileGuard::new(tmp_path.clone());
+
+    let write_res = (|| -> std::io::Result<()> {
+        let mut w = HashingBufWriter::new(file);
+        w.write_hashed(REMAP_CACHE_MAGIC)?;
+        w.write_u32(REMAP_CACHE_VERSION)?;
+        w.write_u32(REMAP_NUMERICAL_CONTRACT_VERSION)?;
+        w.write_string(key)?;
+        w.write_string(remap_mode)?;
+        w.write_u8(u8::from(keep_boundary_zone))?;
+        w.write_u64(weights.n_cells as u64)?;
+        w.write_u64(weights.ny as u64)?;
+        w.write_u64(weights.nx as u64)?;
+        w.write_string(&weights.weights_sha256)?;
+        w.write_i32_slice(&weights.cell_index)?;
+        match product {
+            Some(p) => {
+                w.write_u8(1)?;
+                w.write_u8(u8::from(p.cells))?;
+                w.write_u8(u8::from(p.conservative_built))?;
+                w.write_string(&p.sha256)?;
+                w.write_u64(p.linear.contained as u64)?;
+                w.write_u64(p.linear.widened as u64)?;
+                w.write_u64(p.linear.clamped as u64)?;
+                w.write_u32_triples(&p.linear.cells)?;
+                w.write_f32_triples(&p.linear.weights)?;
+                w.write_u32(p.conservative.samples_min)?;
+                w.write_u32(p.conservative.samples_max)?;
+                w.write_u64(p.conservative.samples_total)?;
+                w.write_u32_slice(&p.conservative.offsets)?;
+                w.write_u32_slice(&p.conservative.cells)?;
+                w.write_f64_slice(&p.conservative.overlap)?;
+            }
+            None => {
+                w.write_u8(0)?;
+            }
+        }
+        w.finish()
+    })();
+
+    if write_res.is_ok() && std::fs::rename(&tmp_path, &path).is_ok() {
+        // Atomic publish succeeded (healing any prior rejected/corrupt entry).
+        guard.disarm();
+    }
 }
 
 #[cfg(test)]
@@ -910,5 +2190,178 @@ mod tests {
         // A uniform field stays exactly uniform: every pixel is a mean.
         let flat = cw.gather(&vec![3.5f32; 12], 1);
         assert!(flat.iter().all(|v| (*v - 3.5).abs() < 1e-5));
+    }
+
+    #[test]
+    fn remap_cache_round_trips_derives_areas_and_masks_heals_and_handles_concurrency() {
+        let (centres, topo) = icosahedron();
+        let mesh = MeshCoordinates {
+            latitude_degrees: centres.iter().map(|c| c[2].asin().to_degrees()).collect(),
+            longitude_degrees: centres.iter().map(|c| c[1].atan2(c[0]).to_degrees()).collect(),
+            source_path: std::path::PathBuf::from("test.grid.nc"),
+            source_sha256: "abc123".to_string(),
+            angle_units: crate::weights::AngleUnits::Declared,
+        };
+        let window = crate::window::Window::named("focus").unwrap();
+        let tree = crate::weights::KdTree::build_from_mesh(&mesh);
+        let spacing = vec![7.0e6; 12];
+        let rings = vec![1, 1, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0];
+        let mut weights = crate::weights::build_weights_on(&mesh, &tree, "focus", &window).unwrap();
+        let off = weights
+            .mark_footprint(&spacing, crate::weights::ON_MESH_SPACING_FACTOR)
+            .unwrap();
+        let hidden = weights.mask_boundary_zone(&rings).unwrap();
+        let remap = ProductRemap::build_with_tree(&mesh, &topo, &spacing, &weights, &tree).unwrap();
+        let key = remap_cache_key(
+            &mesh.source_sha256,
+            "focus",
+            &window.spec_json_compact(),
+            "product",
+            false,
+            crate::weights::ON_MESH_SPACING_FACTOR,
+        );
+        let key_v2 = remap_cache_key_with_contract(
+            &mesh.source_sha256,
+            "focus",
+            &window.spec_json_compact(),
+            "product",
+            false,
+            crate::weights::ON_MESH_SPACING_FACTOR,
+            REMAP_NUMERICAL_CONTRACT_VERSION + 1,
+        );
+        assert_ne!(key, key_v2, "contract version must invalidate cache key");
+
+        let dir = std::env::temp_dir().join(format!("rw_mpas_remap_cache_v3_test_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+
+        let expect = RemapCacheExpectation {
+            window_name: "focus",
+            window: &window,
+            remap_mode: "product",
+            keep_boundary_zone: false,
+            footprint_factor: crate::weights::ON_MESH_SPACING_FACTOR,
+            spacing_metres: &spacing,
+            boundary_rings: Some(&rings),
+            mesh_area_unit: Some(&topo.area_unit),
+            expect_product: true,
+            expect_cells_flag: false,
+            expect_conservative_built: true,
+        };
+        assert!(try_load_remap_cache_in(&dir, "../evil", &mesh, &expect).is_none());
+
+        save_remap_cache_in(&dir, &key, "product", false, &weights, Some(&remap));
+
+        let loaded = try_load_remap_cache_in(&dir, &key, &mesh, &expect).expect("cache hit");
+        assert_eq!(loaded.off_mesh_points, off);
+        assert_eq!(loaded.boundary_zone, Some((3, hidden)));
+        assert_eq!(loaded.weights.weights_sha256, weights.weights_sha256);
+        assert_eq!(loaded.weights.cell_index, weights.cell_index);
+        assert_eq!(loaded.weights.off_mesh, weights.off_mesh);
+        assert_eq!(loaded.weights.distance_km, weights.distance_km);
+        assert_eq!(loaded.weights.target_latitude, weights.target_latitude);
+        assert_eq!(loaded.weights.target_longitude, weights.target_longitude);
+
+        let prod = loaded
+            .product
+            .expect("product payload")
+            .into_remap(&loaded.weights, loaded.product_load_seconds);
+        assert_eq!(prod.sha256, remap.sha256);
+        assert_eq!(prod.cells, remap.cells);
+        assert_eq!(prod.conservative_built, remap.conservative_built);
+        assert_eq!(prod.area_unit, remap.area_unit);
+        assert_eq!(prod.linear.cells, remap.linear.cells);
+        assert_eq!(prod.linear.weights, remap.linear.weights);
+        assert_eq!(prod.conservative.offsets, remap.conservative.offsets);
+        assert_eq!(prod.conservative.cells, remap.conservative.cells);
+        assert_eq!(prod.conservative.overlap, remap.conservative.overlap);
+        assert_eq!(prod.conservative.pixel_area, remap.conservative.pixel_area);
+        assert_eq!(prod.conservative.sampled_cell_area, remap.conservative.sampled_cell_area);
+
+        // Verify cold vs warm gathered scientific outputs (including masked cells) are bit-identical.
+        let field: Vec<f32> = (0..12).map(|i| 250.0 + i as f32 * 3.25).collect();
+        for class in [RemapClass::Nearest, RemapClass::Linear, RemapClass::Conservative] {
+            let cold = remap.gather(class, &field, 1).unwrap();
+            let warm = prod.gather(class, &field, 1).unwrap();
+            assert_eq!(cold.len(), warm.len());
+            for (a, b) in cold.iter().zip(warm.iter()) {
+                assert_eq!(a.to_bits(), b.to_bits(), "bit mismatch on {class:?}");
+            }
+        }
+        let cold_cons = remap.gather(RemapClass::Conservative, &field, 1).unwrap();
+        let warm_cons = prod.gather(RemapClass::Conservative, &field, 1).unwrap();
+        let cold_b = remap.conservative.budget(&field, &remap.area_unit, &cold_cons);
+        let warm_b = prod.conservative.budget(&field, &prod.area_unit, &warm_cons);
+        assert_eq!(cold_b.0.to_bits(), warm_b.0.to_bits());
+        assert_eq!(cold_b.1.to_bits(), warm_b.1.to_bits());
+        assert_eq!(cold_b.2.to_bits(), warm_b.2.to_bits());
+
+        // Independent checksum test: start from a KNOWN-VALID cache entry, flip 1 byte -> miss, then heal!
+        let path = dir.join(format!("{key}.bin"));
+        assert!(try_load_remap_cache_in(&dir, &key, &mesh, &expect).is_some());
+        let mut valid_bytes = std::fs::read(&path).unwrap();
+        let mid = valid_bytes.len() / 2;
+        valid_bytes[mid] ^= 0xFF;
+        std::fs::write(&path, &valid_bytes).unwrap();
+        assert!(try_load_remap_cache_in(&dir, &key, &mesh, &expect).is_none(), "single-byte flip must fail checksum");
+        save_remap_cache_in(&dir, &key, "product", false, &weights, Some(&remap));
+        assert!(try_load_remap_cache_in(&dir, &key, &mesh, &expect).is_some(), "healing save must restore cache hit");
+
+        // Reject mismatched mode expectation even with a valid checksum.
+        let wrong_mode = RemapCacheExpectation {
+            expect_cells_flag: true,
+            ..expect
+        };
+        assert!(try_load_remap_cache_in(&dir, &key, &mesh, &wrong_mode).is_none());
+
+        // Reject logically bad checksum-valid cache: NaN linear weight.
+        let mut bad_remap = ProductRemap::build_with_tree(&mesh, &topo, &spacing, &weights, &tree).unwrap();
+        bad_remap.linear.weights[0] = [f32::NAN, 0.0, 0.0];
+        save_remap_cache_in(&dir, &key, "product", false, &weights, Some(&bad_remap));
+        assert!(try_load_remap_cache_in(&dir, &key, &mesh, &expect).is_none());
+
+        // Reject logically bad checksum-valid cache: offsets[0] != 0.
+        let mut bad_csr = ProductRemap::build_with_tree(&mesh, &topo, &spacing, &weights, &tree).unwrap();
+        bad_csr.conservative.offsets[0] = 1;
+        bad_csr.sha256 = remap_digest(&weights.weights_sha256, &bad_csr.linear, &bad_csr.conservative);
+        save_remap_cache_in(&dir, &key, "product", false, &weights, Some(&bad_csr));
+        assert!(try_load_remap_cache_in(&dir, &key, &mesh, &expect).is_none());
+
+        // Concurrent first-use writers/readers must never produce a corrupt file or leftover temp.
+        let _ = std::fs::remove_file(&path);
+        std::thread::scope(|s| {
+            for _ in 0..6 {
+                s.spawn(|| {
+                    save_remap_cache_in(&dir, &key, "product", false, &weights, Some(&remap));
+                    let hit = try_load_remap_cache_in(&dir, &key, &mesh, &expect);
+                    assert!(hit.is_some());
+                });
+            }
+        });
+        let leftover_tmps = std::fs::read_dir(&dir)
+            .unwrap()
+            .filter_map(|e| e.ok())
+            .filter(|e| e.file_name().to_string_lossy().ends_with(".tmp"))
+            .count();
+        assert_eq!(leftover_tmps, 0, "no temporary cache files may remain");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn conservative_handles_empty_and_all_masked_grids() {
+        let (centres, _topo) = icosahedron();
+        let tree = crate::weights::KdTree::build(centres);
+        let spacing = vec![7.0e6; 12];
+        let empty = build_conservative_with_nearest(&tree, &spacing, 12, &[], 0, 0, &[], None);
+        assert_eq!(empty.offsets, vec![0]);
+        assert!(empty.cells.is_empty());
+
+        let ny = 40;
+        let nx = 8;
+        let centres = vec![[1.0, 0.0, 0.0]; ny * nx];
+        let all_masked = vec![true; ny * nx];
+        let masked = build_conservative_with_nearest(&tree, &spacing, 12, &centres, ny, nx, &all_masked, None);
+        assert_eq!(masked.offsets.len(), ny * nx + 1);
+        assert!(masked.cells.is_empty());
+        assert_eq!(masked.samples_total, 0);
     }
 }

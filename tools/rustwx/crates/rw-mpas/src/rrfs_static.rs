@@ -560,6 +560,8 @@ struct Mesh {
     bdy_mask_cell: Vec<i32>,
     bdy_mask_edge: Vec<i32>,
     bdy_mask_vertex: Vec<i32>,
+    cells_f32_cache: std::sync::OnceLock<Vec<[f32; 3]>>,
+    is_regional_cache: std::sync::OnceLock<bool>,
 }
 
 /// RRFSx/MPAS-Model src/core_init_atmosphere/mpas_init_atm_static.F:110-1422 at 1d6e370e (whole module driver boundary).
@@ -929,6 +931,8 @@ impl Mesh {
             bdy_mask_cell,
             bdy_mask_edge,
             bdy_mask_vertex,
+            cells_f32_cache: std::sync::OnceLock::new(),
+            is_regional_cache: std::sync::OnceLock::new(),
         };
         mesh.validate()?;
         Ok(mesh)
@@ -1020,7 +1024,17 @@ impl Mesh {
     /// True when this mesh carries a regional boundary zone.
     /// RRFSx/MPAS-Model src/core_init_atmosphere/mpas_init_atm_static.F:110-1422 at 1d6e370e (whole module driver boundary).
     fn is_regional(&self) -> bool {
-        self.bdy_mask_cell.iter().any(|&v| v != 0)
+        *self
+            .is_regional_cache
+            .get_or_init(|| self.bdy_mask_cell.iter().any(|&v| v != 0))
+    }
+
+    fn cells_f32(&self) -> &[[f32; 3]] {
+        self.cells_f32_cache.get_or_init(|| {
+            (0..self.n_cells)
+                .map(|c| [self.x_cell[c] as f32, self.y_cell[c] as f32, self.z_cell[c] as f32])
+                .collect()
+        })
     }
 
     /// RRFSx/MPAS-Model src/core_init_atmosphere/mpas_init_atm_static.F:110-1422 at 1d6e370e (whole module driver boundary).
@@ -1363,7 +1377,7 @@ struct GlobalWalk<'a> {
     /// Per row: cos(lat), radius * sin(lat) (f32).
     cos_lat: Vec<f32>,
     rsin_lat: Vec<f32>,
-    cells: Vec<[f32; 3]>,
+    cells: &'a [[f32; 3]],
 }
 
 impl<'a> GlobalWalk<'a> {
@@ -1386,9 +1400,7 @@ impl<'a> GlobalWalk<'a> {
             cos_lat.push(lat.cos());
             rsin_lat.push(radius * lat.sin());
         }
-        let cells = (0..mesh.n_cells)
-            .map(|c| [mesh.x_cell[c] as f32, mesh.y_cell[c] as f32, mesh.z_cell[c] as f32])
-            .collect();
+        let cells = mesh.cells_f32();
         Self { mesh, tree, max_distance2, factor, nx, rcos_lon, rsin_lon, cos_lat, rsin_lat, cells }
     }
 
@@ -2322,7 +2334,9 @@ fn categorical_factors(_mesh: &Mesh, cfg: &StaticBuildConfig) -> MpasResult<Cate
 /// The resident, per-worker and cache terms the admission gate plans against.
 /// RRFSx/MPAS-Model src/core_init_atmosphere/mpas_init_atm_static.F:110-1422 at 1d6e370e (whole module driver boundary).
 fn build_footprint(mesh: &Mesh, cfg: &StaticBuildConfig) -> MpasResult<(u64, u64, u64, u64)> {
+    let cells_f32_bytes = if mesh.is_regional() { 0 } else { mesh.n_cells * 12 };
     let resident = ((mesh.n_cells * (12 + 8 + 4) * 8)
+        + cells_f32_bytes
         + (mesh.n_cells * mesh.max_edges * 4 * 4)
         + (mesh.n_edges * 2 * FIFTEEN * 4)
         + (mesh.n_edges * 32)
@@ -3707,7 +3721,9 @@ pub fn build_terrain_reporting(
     progress(&format!("GRID\t{}\t{}\t{}\t{}", mesh.n_cells, mesh.n_edges, mesh.n_vertices, mesh.sphere_radius));
     let footprint = dataset_footprint(&cfg.geog.terrain, cfg.supersample, 1)?;
     // The same conservative mesh/operator resident term used by a full static.
+    let cells_f32_bytes = if mesh.is_regional() { 0 } else { mesh.n_cells * 12 };
     let resident = ((mesh.n_cells * (12 + 8 + 4) * 8)
+        + cells_f32_bytes
         + (mesh.n_cells * mesh.max_edges * 4 * 4)
         + (mesh.n_edges * 2 * FIFTEEN * 4)
         + (mesh.n_edges * 32)

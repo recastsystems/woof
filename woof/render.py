@@ -3327,6 +3327,8 @@ def _diff_main(args: argparse.Namespace) -> int:
     source_label = args.source_label or default_source_label()
     if getattr(args, "radar_colors", None):
         os.environ[rustwx.RADAR_COLORS_ENV] = args.radar_colors
+    os.environ.update(rustwx.scale_override_env(
+        getattr(args, "ranges", None), getattr(args, "ladders", None)))
     diff_table = getattr(args, "diff_table", None)
     if diff_table:
         if diff_table not in rustwx.DIFFERENCE_TABLE_CHOICES:
@@ -3869,6 +3871,10 @@ def render_main(args: argparse.Namespace) -> int:
             # product, no per-product argument.
             if getattr(args, "radar_colors", None):
                 os.environ[rustwx.RADAR_COLORS_ENV] = args.radar_colors
+            # A fixed value range and a colour ladder per product reach it
+            # the same way.
+            os.environ.update(rustwx.scale_override_env(
+                getattr(args, "ranges", None), getattr(args, "ladders", None)))
 
             verdict = bridge_tree_match(rustwx.find_renderer(),
                                         env_var=rustwx.RENDERER_ENV)
@@ -4142,11 +4148,12 @@ def register_cli(subparsers) -> None:
         help="rust engine: draw map overlays given in geographic DEGREES "
              "on every panel -- lines, closed boxes, markers, labels and "
              "range rings.  This is the seam a boundary-zone frame, tile "
-             "seams, storm-report markers and radar sites needed; the "
-             "schema is documented in "
-             "tools/rustwx/crates/rustwx-products/src/"
-             "geographic_overlays.rs.  Omitted, the renderer runs no "
-             "overlay code and the PNGs are byte-identical")
+             "seams, storm-report markers and radar sites needed; marker "
+             "shapes (circle, plus, cross, triangle, triangle_down, square, "
+             "diamond, star), label size and CSV tables of points (cities, "
+             "storm reports) are described with an example in "
+             "docs/public/RENDER-OVERLAYS.md.  Omitted, the renderer runs "
+             "no overlay code and the PNGs are byte-identical")
     parser.add_argument(
         "--annotate", type=Path, metavar="FILE.json",
         help="rust engine: override the panel title and the three "
@@ -4172,6 +4179,22 @@ def register_cli(subparsers) -> None:
              "every radar-table product; RUSTWX_RADAR_COLORS is the "
              "environment spelling, which `woof go` and `woof run` "
              "renders also read")
+    parser.add_argument(
+        "--range", dest="ranges", action="append", default=None,
+        metavar="PRODUCT=LOW:HIGH[:STEP]",
+        help="rust engine: draw PRODUCT on a fixed value range, for example "
+             "1km_reflectivity=5:75 (each value keeps its colour; with a "
+             "STEP, a band edge every STEP).  Repeat for more products.  "
+             "Omitted, every bar is the product's own")
+    parser.add_argument(
+        "--ladder", dest="ladders", action="append", default=None,
+        metavar="PRODUCT=NAME|FILE",
+        help="rust engine: draw PRODUCT with a colour ladder: a built-in "
+             "(nws-reflectivity, gray-reflectivity, velocity) or a text file "
+             "of 'value #rrggbb' rows ending with the top value alone "
+             "(docs/public/RENDER-OVERLAYS.md).  With --range for the same "
+             "product, the ladder is spread over the range.  Repeat for "
+             "more products")
     parser.add_argument(
         "--section", metavar="lat,lon,lat,lon|FILE.json", default=None,
         help="rust engine: the line the vertical-section products "

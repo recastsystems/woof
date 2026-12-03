@@ -395,12 +395,17 @@ def _couple_momentum_faces_kernel(has_msf: bool, stagger: str, boundary: bool):
 def _stage_face_flux_direct(state: DomainState, mu, ru, rv) -> bool:
     """Whether :func:`stage_fluxes` may take the fused face-mass path.
 
-    Needs the switch, fast numerics, contiguous FP32 device arrays of the
-    staggered shapes, and no launch observer attached: the regional adjoint
-    records ``gpuwm_couple_momentum`` launches and has no rule for the fused
-    kernel, so a recorded step keeps the default path (same words).
+    Needs the switch (or ``GPUWM_FWD_SPEED=1`` / ``WOOF_REGIONAL_DYCORE_FAST=1``),
+    fast numerics, contiguous FP32 device arrays of the staggered shapes, and
+    no launch observer attached: the regional adjoint records
+    ``gpuwm_couple_momentum`` launches and has no rule for the fused kernel,
+    so a recorded step keeps the default path (same words).
     """
-    if WRF_EXACT or not _env_flag(STAGE_FACE_FLUX_ENV):
+    from woof.core import regional_speed
+    # Validate requested regional switches BEFORE WRF_EXACT declines legacy flag.
+    if not regional_speed.stage_face_flux_enabled():
+        return False
+    if WRF_EXACT:
         return False
     from woof.core import launch_observer
     if launch_observer.OBSERVER is not None or cp is None or cp is np:
@@ -3410,12 +3415,20 @@ def launch_diff6(f, tend, mut, c1, c2, factor: float, dt: float, opt: int,
     if slope and (dx <= 0.0 or dy <= 0.0):
         raise ValueError("diff_6th_slopeopt >= 1 needs positive dx/dy")
     phb_arg = phb if slope else mut  # not dereferenced without slopeopt
+    if msfu is None or msfv is None or msft is None:
+        from woof.core import regional_speed
+        use_cached_ones = (not WRF_EXACT and regional_speed.dycore_fast_enabled())
+    else:
+        use_cached_ones = False
     msfu_arg = (msfu if msfu is not None
-                else cp.ones((ny, nx + 1), dtype=DTYPE))
+                else (_cached_unit_msf((ny, nx + 1)) if use_cached_ones
+                      else cp.ones((ny, nx + 1), dtype=DTYPE)))
     msfv_arg = (msfv if msfv is not None
-                else cp.ones((ny + 1, nx), dtype=DTYPE))
+                else (_cached_unit_msf((ny + 1, nx)) if use_cached_ones
+                      else cp.ones((ny + 1, nx), dtype=DTYPE)))
     msft_arg = (msft if msft is not None
-                else cp.ones((ny, nx), dtype=DTYPE))
+                else (_cached_unit_msf((ny, nx)) if use_cached_ones
+                      else cp.ones((ny, nx), dtype=DTYPE)))
     # WRF: dzthresh = diff_6th_thresh*9.81*dx (the routine's literal 9.81)
     # Its dx is reconstructed from REAL rdx, rather than kept in binary64.
     dzthr_x = (DTYPE(thresh) * DTYPE(9.81)
@@ -3442,6 +3455,25 @@ def launch_diff6(f, tend, mut, c1, c2, factor: float, dt: float, opt: int,
                            msfu_arg, msfv_arg, msft_arg, coef, opt, slope,
                            dzthr_x, dzthr_y, nlev, ny, nx, bnd_x,
                            base=seam_base)
+
+
+from woof.core.device_cache import cuda_cache as _cuda_cache
+
+
+@_cuda_cache(maxsize=24, ready=True)
+def _cached_unit_msf_ready(shape: tuple[int, int], dtype_str: str):
+    """Read-only unit map-factor slab cached with a cross-stream ready event."""
+    return cp.ones(shape, dtype=np.dtype(dtype_str))
+
+
+def _cached_unit_msf(shape: tuple[int, int]):
+    if cp is None or cp is np:
+        return np.ones(shape, dtype=DTYPE)
+    stream = cp.cuda.get_current_stream()
+    if stream.ptr and stream.is_capturing():
+        # Never publish an unexecuted fill from inside a graph capture.
+        return cp.ones(shape, dtype=DTYPE)
+    return _cached_unit_msf_ready(shape, np.dtype(DTYPE).str)
 
 
 def _launch_diff6_seam(name, f, tend, mut, c1, c2, phb_arg, msfu_arg,
@@ -5101,7 +5133,8 @@ def step(state: DomainState, cfg: RunConfig, *, acoustic: bool = True,
     # Opt-in, experimental: each stage's acoustic substeps replayed as one
     # captured CUDA graph (_replay_acoustic_graph).  Off for open lateral
     # boundaries and for the stage a mass-flux observer reads.
-    use_acoustic_graph = (_env_flag("WOOF_ACOUSTIC_GRAPH")
+    from woof.core import regional_speed as _regional_speed
+    use_acoustic_graph = (_regional_speed.acoustic_graph_enabled()
                           and not (cfg.open_x or cfg.open_y))
     for istage, (nsub, dtau) in enumerate(stages):
         zero_tendencies()

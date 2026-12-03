@@ -158,17 +158,22 @@ __device__ __host__ __forceinline__ double p_exp10(double x)           { return 
 template <typename T>
 __device__ __host__ __forceinline__ T p_digamma(T x) {
     // Accurate digamma(x) via recurrence shift to x >= 8 + Bernoulli asymptotic series
-    double z = static_cast<double>(x);
-    double r = 0.0;
-    if (z <= 0.0) return T(0);
-    while (z < 8.0) {
-        r -= 1.0 / z;
-        z += 1.0;
+#ifdef AD_PURE_FP32
+    using W = typename ad_wide_scalar<T>::type;
+#else
+    using W = double;
+#endif
+    W z = static_cast<W>(x);
+    W r = W(0);
+    if (z <= W(0)) return T(0);
+    while (z < W(8)) {
+        r -= W(1) / z;
+        z += W(1);
     }
-    double inv = 1.0 / z;
-    double inv2 = inv * inv;
-    r += ::log(z) - 0.5 * inv
-       - inv2 * (1.0 / 12.0 - inv2 * (1.0 / 120.0 - inv2 * (1.0 / 252.0 - inv2 * (1.0 / 240.0))));
+    W inv = W(1) / z;
+    W inv2 = inv * inv;
+    r += p_log(z) - W(0.5) * inv
+       - inv2 * (W(1.0 / 12.0) - inv2 * (W(1.0 / 120.0) - inv2 * (W(1.0 / 252.0) - inv2 * W(1.0 / 240.0))));
     return static_cast<T>(r);
 }
 __device__ __host__ __forceinline__ float p_add_rn(float a, float b) {
@@ -682,13 +687,13 @@ template <typename T> __device__ __host__ __forceinline__ Dual<T> rint(const Dua
 template <typename T> __device__ __host__ __forceinline__ Dual<T> rintf(const Dual<T>& x) { return rint(x); }
 template <typename T> __device__ __host__ __forceinline__ Dual<T> nearbyint(const Dual<T>& x) { return Dual<T>(p_nearbyint(x.v), T(0)); }
 template <typename T> __device__ __host__ __forceinline__ Dual<T> nearbyintf(const Dual<T>& x) { return nearbyint(x); }
-template <typename T> __device__ __host__ __forceinline__ long lround(const Dual<T>& x) { return ::lround((double)x.v); }
+template <typename T> __device__ __host__ __forceinline__ long lround(const Dual<T>& x) { if constexpr (sizeof(T) == 4) return ::lroundf((float)x.v); else return ::lround((double)x.v); }
 template <typename T> __device__ __host__ __forceinline__ long lroundf(const Dual<T>& x) { return ::lroundf((float)x.v); }
-template <typename T> __device__ __host__ __forceinline__ long long llround(const Dual<T>& x) { return ::llround((double)x.v); }
+template <typename T> __device__ __host__ __forceinline__ long long llround(const Dual<T>& x) { if constexpr (sizeof(T) == 4) return ::llroundf((float)x.v); else return ::llround((double)x.v); }
 template <typename T> __device__ __host__ __forceinline__ long long llroundf(const Dual<T>& x) { return ::llroundf((float)x.v); }
-template <typename T> __device__ __host__ __forceinline__ long lrint(const Dual<T>& x) { return ::lrint((double)x.v); }
+template <typename T> __device__ __host__ __forceinline__ long lrint(const Dual<T>& x) { if constexpr (sizeof(T) == 4) return ::lrintf((float)x.v); else return ::lrint((double)x.v); }
 template <typename T> __device__ __host__ __forceinline__ long lrintf(const Dual<T>& x) { return ::lrintf((float)x.v); }
-template <typename T> __device__ __host__ __forceinline__ long long llrint(const Dual<T>& x) { return ::llrint((double)x.v); }
+template <typename T> __device__ __host__ __forceinline__ long long llrint(const Dual<T>& x) { if constexpr (sizeof(T) == 4) return ::llrintf((float)x.v); else return ::llrint((double)x.v); }
 template <typename T> __device__ __host__ __forceinline__ long long llrintf(const Dual<T>& x) { return ::llrintf((float)x.v); }
 
 // fmod / fmodf & remainder / remainderf (piecewise linear: d/da = 1, d/db = -q)
@@ -756,11 +761,20 @@ template <typename T> __device__ __forceinline__ Dual<T> __powf(const Dual<T>& a
     T v = (sizeof(T) == 4) ? static_cast<T>(::__powf(static_cast<float>(a.v), static_cast<float>(b.v))) : p_pow(a.v, b.v);
     T d = T(0);
     if (a.d != T(0) && b.v != T(0)) {
+#ifdef AD_PURE_FP32
+        T da = (a.v != T(0)) ? (b.v * v / a.v) : ((b.v == T(1)) ? T(1) : T(0));
+        d += da * a.d;
+#else
         double da = (a.v != T(0)) ? ((double)b.v * (double)v / (double)a.v) : ((b.v == T(1)) ? 1.0 : 0.0);
         d += static_cast<T>(da) * a.d;
+#endif
     }
     if (b.d != T(0) && a.v > T(0) && v != T(0)) {
+#ifdef AD_PURE_FP32
+        d += (v * p_log(a.v)) * b.d;
+#else
         d += static_cast<T>((double)v * p_log((double)a.v)) * b.d;
+#endif
     }
     return Dual<T>(v, d);
 }
@@ -833,6 +847,12 @@ template <typename T> struct ad_tape_type { using type = T; };
 template <> struct ad_tape_type<double> { using type = float; };
 #endif
 template <typename T> using ad_tape_t = typename ad_tape_type<T>::type;
+
+template <typename T> struct ad_wide_scalar { using type = double; };
+#ifdef AD_PURE_FP32
+template <> struct ad_wide_scalar<float> { using type = float; };
+#endif
+template <typename T> using ad_wide_t_of = typename ad_wide_scalar<T>::type;
 
 template <typename T>
 struct RevNode {
@@ -973,6 +993,11 @@ struct RevTape {
             w1_arr = reinterpret_cast<TapeT*>(raw + total * (8u + sizeof(TapeT)));
             adj_arr = reinterpret_cast<TapeT*>(global_adj);
         }
+    }
+
+    __device__ __forceinline__ void reset() {
+        n_nodes = 0u;
+        last_store_node = AD_NONE;
     }
 
     AD_PUSH_QUAL uint32_t push_leaf(uint32_t arr_id, uint64_t global_idx) {
@@ -1172,10 +1197,23 @@ struct RevTape {
 // ---------------------------------------------------------------------------
 // AoS RevTape: thread-major (default) or warp-interleaved (-DAD_TAPE_WARP_STRIDE)
 // ---------------------------------------------------------------------------
-#ifdef AD_TAPE_WARP_STRIDE
+#ifdef AD_TAPE_TILE8
+#define AD_NODE_STRIDE 1ULL
+#define AD_TAPE_OFF(id) ((((size_t)((uint32_t)(id) & ~7u)) << 5) | (size_t)((uint32_t)(id) & 7u))
+#elif defined(AD_TAPE_WARP_STRIDE)
 #define AD_NODE_STRIDE 32ULL
+#define AD_TAPE_OFF(id) ((size_t)(id) * 32ULL)
 #else
 #define AD_NODE_STRIDE 1ULL
+#define AD_TAPE_OFF(id) ((size_t)(id))
+#endif
+
+#ifdef AD_COMPACT_TAPE16
+static constexpr unsigned short AD16_NONE  = 0xFFFFu;
+static constexpr unsigned short AD16_LEAF  = 0xFFFEu;
+static constexpr unsigned short AD16_STORE = 0xFFFDu;
+static constexpr unsigned short AD16_CKPT  = 0xFFFCu;
+static constexpr uint32_t AD16_MAX_NODE    = 0xFFFBu;
 #endif
 
 template <typename T>
@@ -1189,6 +1227,24 @@ struct RevTape {
     uint32_t* thread_n_nodes_slot;
     uint32_t* peak_nodes;
     uint32_t last_store_node;
+#ifdef AD_FAST_STORE_TABLE
+    static constexpr uint32_t STORE_HASH_SZ = 256u;
+    static constexpr uint32_t STORE_MAX = 224u;
+    const T* store_ptrs[STORE_MAX];
+    uint32_t store_idxs[STORE_MAX];
+    alignas(8) unsigned char store_head[STORE_HASH_SZ];
+    unsigned char  store_next[STORE_MAX];
+    unsigned short n_stores;
+    __device__ __forceinline__ void _clear_store_table() {
+        n_stores = 0u;
+        uint64_t* hp = reinterpret_cast<uint64_t*>(store_head);
+        #pragma unroll
+        for (int k = 0; k < 32; ++k) hp[k] = 0xFFFFFFFFFFFFFFFFULL;
+    }
+    __device__ __forceinline__ static uint32_t _store_hash(uint64_t key) {
+        return static_cast<uint32_t>((key >> 2) ^ (key >> 11) ^ (key >> 19)) & (STORE_HASH_SZ - 1u);
+    }
+#endif
 
     __device__ __forceinline__ RevTape(
         RevNode<T>* global_nodes,
@@ -1206,8 +1262,16 @@ struct RevTape {
           peak_nodes(peak_nodes_ptr),
           last_store_node(AD_NONE)
     {
+        #ifdef AD_COMPACT_TAPE16
+        if (tid < max_threads && global_nodes) {
+#else
         if (tid < max_threads && global_nodes && global_adj) {
-#ifdef AD_TAPE_WARP_STRIDE
+#endif
+#ifdef AD_TAPE_TILE8
+            const size_t wid = tid >> 5;
+            const size_t lane = tid & 31ULL;
+            const size_t wbase = wid * (size_t)max_nodes_per_thread * 32ULL + (lane << 3);
+#elif defined(AD_TAPE_WARP_STRIDE)
             const size_t wid = tid >> 5;
             const size_t lane = tid & 31ULL;
             const size_t wbase = wid * (size_t)max_nodes_per_thread * 32ULL + lane;
@@ -1220,6 +1284,17 @@ struct RevTape {
             nodes_lane = nullptr;
             adj_lane = nullptr;
         }
+#ifdef AD_FAST_STORE_TABLE
+        _clear_store_table();
+#endif
+    }
+
+    __device__ __forceinline__ void reset() {
+        n_nodes = 0u;
+        last_store_node = AD_NONE;
+#ifdef AD_FAST_STORE_TABLE
+        _clear_store_table();
+#endif
     }
 
     __device__ __forceinline__ void store_node(uint32_t id, const RevNode<T>& nd) {
@@ -1243,6 +1318,64 @@ struct RevTape {
         }
     }
 
+#ifdef AD_COMPACT_TAPE16
+    __device__ __forceinline__ void store_compact(uint32_t id, uint32_t p01, uint32_t y, uint32_t z) {
+        *reinterpret_cast<uint4*>(nodes_lane + AD_TAPE_OFF(id)) = make_uint4(p01, y, z, 0u);
+    }
+
+    AD_PUSH_QUAL uint32_t push_leaf(uint32_t arr_id, uint64_t global_idx) {
+        if (!nodes_lane || n_nodes >= max_nodes || n_nodes >= AD16_MAX_NODE) {
+            if (overflow) atomicExch(overflow, 1);
+            return AD_NONE;
+        }
+        const uint32_t id = n_nodes++;
+        const uint32_t p01 = static_cast<uint32_t>(AD16_LEAF) | (arr_id << 16);
+        store_compact(id, p01, static_cast<uint32_t>(global_idx), static_cast<uint32_t>(global_idx >> 32));
+        return id;
+    }
+
+    AD_PUSH_QUAL uint32_t push_unary(uint32_t p0, T w0) {
+        const float tw0 = static_cast<float>(w0);
+        if (p0 == AD_NONE || tw0 == 0.0f) return AD_NONE;
+        if (!nodes_lane || n_nodes >= max_nodes || n_nodes >= AD16_MAX_NODE) {
+            if (overflow) atomicExch(overflow, 1);
+            return AD_NONE;
+        }
+        const uint32_t id = n_nodes++;
+        const uint32_t p01 = (p0 & 0xFFFFu) | (static_cast<uint32_t>(AD16_NONE) << 16);
+        store_compact(id, p01, __float_as_uint(tw0), 0u);
+        return id;
+    }
+
+    AD_PUSH_QUAL uint32_t push_binary(uint32_t p0, uint32_t p1, T w0, T w1) {
+        const float tw0 = static_cast<float>(w0);
+        const float tw1 = static_cast<float>(w1);
+        const bool a0 = (p0 != AD_NONE && tw0 != 0.0f);
+        const bool a1 = (p1 != AD_NONE && tw1 != 0.0f);
+        if (!a0 && !a1) return AD_NONE;
+        if (!nodes_lane || n_nodes >= max_nodes || n_nodes >= AD16_MAX_NODE) {
+            if (overflow) atomicExch(overflow, 1);
+            return AD_NONE;
+        }
+        const uint32_t id = n_nodes++;
+        const uint32_t c0 = a0 ? (p0 & 0xFFFFu) : static_cast<uint32_t>(AD16_NONE);
+        const uint32_t c1 = a1 ? (p1 & 0xFFFFu) : static_cast<uint32_t>(AD16_NONE);
+        store_compact(id, c0 | (c1 << 16), a0 ? __float_as_uint(tw0) : 0u, a1 ? __float_as_uint(tw1) : 0u);
+        return id;
+    }
+
+    __device__ __forceinline__ RevVar<T> input(uint32_t arr_id, uint64_t global_idx, T val) {
+        uint32_t id = push_leaf(arr_id, global_idx);
+        return RevVar<T>(val, id, this);
+    }
+
+    __device__ __forceinline__ void seed(uint32_t node_idx, T g) {
+        const float tg = static_cast<float>(g);
+        if (node_idx != AD_NONE && nodes_lane && node_idx < n_nodes && tg != 0.0f) {
+            reinterpret_cast<float*>(nodes_lane + AD_TAPE_OFF(node_idx))[3] += tg;
+        }
+    }
+#else
     AD_PUSH_QUAL uint32_t push_leaf(uint32_t arr_id, uint64_t global_idx) {
         if (!nodes_lane || n_nodes >= max_nodes) {
             if (overflow) atomicExch(overflow, 1);
@@ -1305,10 +1438,30 @@ struct RevTape {
             adj_lane[(size_t)node_idx * AD_NODE_STRIDE] += tg;
         }
     }
+#endif
 
     AD_PUSH_QUAL void record_store(uint32_t val_idx, const T* dout_ptr) {
         if (!nodes_lane || !dout_ptr) return;
         const uint64_t key = reinterpret_cast<uint64_t>(dout_ptr);
+#ifdef AD_FAST_STORE_TABLE
+        const uint32_t h = _store_hash(key);
+        unsigned char cur_s = store_head[h];
+        while (cur_s != 0xFFu) {
+            if (store_ptrs[cur_s] == dout_ptr) {
+                store_idxs[cur_s] = val_idx;
+                return;
+            }
+            cur_s = store_next[cur_s];
+        }
+        if (n_stores < STORE_MAX) {
+            const unsigned char s = static_cast<unsigned char>(n_stores++);
+            store_ptrs[s] = dout_ptr;
+            store_idxs[s] = val_idx;
+            store_next[s] = store_head[h];
+            store_head[h] = s;
+            return;
+        }
+#endif
         uint32_t cur = last_store_node;
         while (cur != AD_NONE) {
             const size_t off = (size_t)cur * AD_NODE_STRIDE;
@@ -1335,6 +1488,18 @@ struct RevTape {
     __device__ __forceinline__ bool find_store(const T* dout_ptr, uint32_t* out_val_idx) const {
         if (!nodes_lane || !dout_ptr) return false;
         const uint64_t key = reinterpret_cast<uint64_t>(dout_ptr);
+#ifdef AD_FAST_STORE_TABLE
+        const uint32_t h = _store_hash(key);
+        unsigned char cur_s = store_head[h];
+        while (cur_s != 0xFFu) {
+            if (store_ptrs[cur_s] == dout_ptr) {
+                *out_val_idx = store_idxs[cur_s];
+                return true;
+            }
+            cur_s = store_next[cur_s];
+        }
+        if (last_store_node == AD_NONE) return false;
+#endif
         uint32_t cur = last_store_node;
         while (cur != AD_NONE) {
             const size_t off = (size_t)cur * AD_NODE_STRIDE;
@@ -1350,9 +1515,22 @@ struct RevTape {
     __device__ __noinline__ void reverse_sweep(T* const* grad_inputs, bool use_atomic, bool local_only = false) {
         if (peak_nodes && n_nodes > 0) atomicMax(peak_nodes, n_nodes);
         if (thread_n_nodes_slot) *thread_n_nodes_slot = n_nodes;
+        #ifdef AD_COMPACT_TAPE16
+        if (!nodes_lane || n_nodes == 0) return;
+#else
         if (!nodes_lane || !adj_lane || n_nodes == 0) return;
+#endif
         if (overflow && *overflow) return;
         // Seed only the final store per output address (a word stored twice is seeded once)
+#ifdef AD_FAST_STORE_TABLE
+        for (uint32_t s = 0u; s < static_cast<uint32_t>(n_stores); ++s) {
+            const uint32_t vi = store_idxs[s];
+            const T* dp = store_ptrs[s];
+            if (vi != AD_NONE && dp) {
+                seed(vi, *dp);
+            }
+        }
+#endif
         {
             uint32_t cur = last_store_node;
             while (cur != AD_NONE) {
@@ -1366,6 +1544,75 @@ struct RevTape {
                 cur = next;
             }
         }
+#ifdef AD_COMPACT_TAPE16
+        float c0 = 0.0f, c1 = 0.0f, c2 = 0.0f, c3 = 0.0f, c4 = 0.0f, c5 = 0.0f, c6 = 0.0f, c7 = 0.0f;
+        auto _step = [&](int i, const uint4& raw) {
+            const float a = __uint_as_float(raw.w) + c0;
+            c0 = c1; c1 = c2; c2 = c3; c3 = c4; c4 = c5; c5 = c6; c6 = c7; c7 = 0.0f;
+            if (a == 0.0f) return;
+            const unsigned short p0 = static_cast<unsigned short>(raw.x & 0xFFFFu);
+            const unsigned short p1 = static_cast<unsigned short>(raw.x >> 16);
+            if (p0 == AD16_LEAF) {
+                if (!local_only && grad_inputs) {
+                    T* gptr = grad_inputs[p1];
+                    if (gptr) {
+                        const uint64_t gidx = static_cast<uint64_t>(raw.y) | (static_cast<uint64_t>(raw.z) << 32);
+                        const T aval = static_cast<T>(a);
+                        if (use_atomic) ad_atomic_add(&gptr[gidx], aval);
+                        else gptr[gidx] += aval;
+                    }
+                }
+            } else if (p0 != AD16_STORE && p0 != AD16_CKPT) {
+                if (p0 != AD16_NONE) {
+                    const float v0 = a * __uint_as_float(raw.y);
+                    const int d = i - (int)p0;
+                    if (d == 1) c0 += v0;
+                    else if (d == 2) c1 += v0;
+                    else if (d == 3) c2 += v0;
+                    else if (d == 4) c3 += v0;
+                    else if (d == 5) c4 += v0;
+                    else if (d == 6) c5 += v0;
+                    else if (d == 7) c6 += v0;
+                    else if (d == 8) c7 += v0;
+                    else reinterpret_cast<float*>(nodes_lane + AD_TAPE_OFF(p0))[3] += v0;
+                }
+                if (p1 != AD16_NONE) {
+                    const float v1 = a * __uint_as_float(raw.z);
+                    const int d = i - (int)p1;
+                    if (d == 1) c0 += v1;
+                    else if (d == 2) c1 += v1;
+                    else if (d == 3) c2 += v1;
+                    else if (d == 4) c3 += v1;
+                    else if (d == 5) c4 += v1;
+                    else if (d == 6) c5 += v1;
+                    else if (d == 7) c6 += v1;
+                    else if (d == 8) c7 += v1;
+                    else reinterpret_cast<float*>(nodes_lane + AD_TAPE_OFF(p1))[3] += v1;
+                }
+            }
+        };
+        int i = (int)n_nodes - 1;
+        // Align to tile-of-8 boundary, then process full 8-node (128 B cache line!) tiles in 2x4 batches
+        for (; i >= 0 && ((i & 7) != 7); --i) {
+            _step(i, *reinterpret_cast<const uint4*>(nodes_lane + AD_TAPE_OFF(i)));
+        }
+        for (; i >= 7; i -= 8) {
+            const RevNode<T>* base = nodes_lane + AD_TAPE_OFF(i - 7);
+            const uint4 r7 = *reinterpret_cast<const uint4*>(base + 7);
+            const uint4 r6 = *reinterpret_cast<const uint4*>(base + 6);
+            const uint4 r5 = *reinterpret_cast<const uint4*>(base + 5);
+            const uint4 r4 = *reinterpret_cast<const uint4*>(base + 4);
+            _step(i, r7); _step(i - 1, r6); _step(i - 2, r5); _step(i - 3, r4);
+            const uint4 r3 = *reinterpret_cast<const uint4*>(base + 3);
+            const uint4 r2 = *reinterpret_cast<const uint4*>(base + 2);
+            const uint4 r1 = *reinterpret_cast<const uint4*>(base + 1);
+            const uint4 r0 = *reinterpret_cast<const uint4*>(base + 0);
+            _step(i - 4, r3); _step(i - 5, r2); _step(i - 6, r1); _step(i - 7, r0);
+        }
+        for (; i >= 0; --i) {
+            _step(i, *reinterpret_cast<const uint4*>(nodes_lane + AD_TAPE_OFF(i)));
+        }
+#else
         for (int i = (int)n_nodes - 1; i >= 0; --i) {
             const TapeT a = adj_lane[(size_t)i * AD_NODE_STRIDE];
             if (a == TapeT(0)) continue;
@@ -1387,6 +1634,7 @@ struct RevTape {
                 if (nd.p1 != AD_NONE && nd.op.w1 != TapeT(0)) adj_lane[(size_t)nd.p1 * AD_NODE_STRIDE] += a * nd.op.w1;
             }
         }
+#endif
     }
 };
 #endif
@@ -1475,17 +1723,36 @@ __global__ void ad_deterministic_scatter_kernel(
 
 // Helper constructors for RevVar operations
 template <typename T>
-__device__ inline RevVar<T> rev_unary(const RevVar<T>& a, T val, T da) {
+__device__ __forceinline__ RevVar<T> rev_unary(const RevVar<T>& a, T val, T da) {
     if (a.idx == AD_NONE || !a.tape || da == T(0)) return RevVar<T>(val);
+#ifdef AD_ELIDE_ID
+    if (da == T(1)) return RevVar<T>(val, a.idx, a.tape);
+#endif
     uint32_t id = a.tape->push_unary(a.idx, da);
     return RevVar<T>(val, id, a.tape);
 }
 
 template <typename T>
-__device__ inline RevVar<T> rev_binary(const RevVar<T>& a, const RevVar<T>& b, T val, T da, T db) {
+__device__ __forceinline__ RevVar<T> rev_binary(const RevVar<T>& a, const RevVar<T>& b, T val, T da, T db) {
     bool act_a = (a.idx != AD_NONE && a.tape && da != T(0));
     bool act_b = (b.idx != AD_NONE && b.tape && db != T(0));
     if (!act_a && !act_b) return RevVar<T>(val);
+#ifdef AD_ELIDE_ID
+    if (act_a && !act_b) {
+        if (da == T(1)) return RevVar<T>(val, a.idx, a.tape);
+        return RevVar<T>(val, a.tape->push_unary(a.idx, da), a.tape);
+    }
+    if (!act_a && act_b) {
+        if (db == T(1)) return RevVar<T>(val, b.idx, b.tape);
+        return RevVar<T>(val, b.tape->push_unary(b.idx, db), b.tape);
+    }
+    if (a.idx == b.idx) {
+        T ds = da + db;
+        if (ds == T(0)) return RevVar<T>(val);
+        if (ds == T(1)) return RevVar<T>(val, a.idx, a.tape);
+        return RevVar<T>(val, a.tape->push_unary(a.idx, ds), a.tape);
+    }
+#endif
     RevTape<T>* t = act_a ? a.tape : b.tape;
     uint32_t id = t->push_binary(act_a ? a.idx : AD_NONE, act_b ? b.idx : AD_NONE, act_a ? da : T(0), act_b ? db : T(0));
     return RevVar<T>(val, id, t);
@@ -1494,6 +1761,11 @@ __device__ inline RevVar<T> rev_binary(const RevVar<T>& a, const RevVar<T>& b, T
 template <typename T>
 __device__ __forceinline__ RevVar<T> RevVar<T>::operator-() const {
     return rev_unary(*this, -v, T(-1));
+}
+
+template <typename T>
+__device__ __forceinline__ RevVar<T> rev_lin2(const RevVar<T>& a, const RevVar<T>& b, T ca, T cb) {
+    return rev_binary(a, b, ca * a.v + cb * b.v, ca, cb);
 }
 
 template <typename T> __device__ __forceinline__ RevVar<T> operator+(const RevVar<T>& a, const RevVar<T>& b) {
@@ -1646,12 +1918,20 @@ __device__ __forceinline__ RevVar<T> pow(const RevVar<T>& a, const RevVar<T>& b)
     T v = p_pow(a.v, b.v);
     T da = T(0);
     if (a.idx != AD_NONE && b.v != T(0)) {
+#ifdef AD_PURE_FP32
+        da = (a.v != T(0)) ? (b.v * v / a.v) : ((b.v == T(1)) ? T(1) : T(0));
+#else
         double dad = (a.v != T(0)) ? ((double)b.v * (double)v / (double)a.v) : ((b.v == T(1)) ? 1.0 : 0.0);
         da = static_cast<T>(dad);
+#endif
     }
     T db = T(0);
     if (b.idx != AD_NONE && a.v > T(0) && v != T(0)) {
+#ifdef AD_PURE_FP32
+        db = v * p_log(a.v);
+#else
         db = static_cast<T>((double)v * p_log((double)a.v));
+#endif
     }
     return rev_binary(a, b, v, da, db);
 }
@@ -1661,8 +1941,12 @@ __device__ __forceinline__ RevVar<T> pow(const RevVar<T>& a, U b) {
     T v = p_pow(a.v, tb);
     T da = T(0);
     if (a.idx != AD_NONE && tb != T(0)) {
+#ifdef AD_PURE_FP32
+        da = (a.v != T(0)) ? (tb * v / a.v) : ((tb == T(1)) ? T(1) : T(0));
+#else
         double dad = (a.v != T(0)) ? ((double)tb * (double)v / (double)a.v) : ((tb == T(1)) ? 1.0 : 0.0);
         da = static_cast<T>(dad);
+#endif
     }
     return rev_unary(a, v, da);
 }
@@ -1803,13 +2087,13 @@ template <typename T> __device__ __forceinline__ RevVar<T> rint(const RevVar<T>&
 template <typename T> __device__ __forceinline__ RevVar<T> rintf(const RevVar<T>& x) { return rint(x); }
 template <typename T> __device__ __forceinline__ RevVar<T> nearbyint(const RevVar<T>& x) { return RevVar<T>(p_nearbyint(x.v)); }
 template <typename T> __device__ __forceinline__ RevVar<T> nearbyintf(const RevVar<T>& x) { return nearbyint(x); }
-template <typename T> __device__ __forceinline__ long lround(const RevVar<T>& x) { return ::lround((double)x.v); }
+template <typename T> __device__ __forceinline__ long lround(const RevVar<T>& x) { if constexpr (sizeof(T) == 4) return ::lroundf((float)x.v); else return ::lround((double)x.v); }
 template <typename T> __device__ __forceinline__ long lroundf(const RevVar<T>& x) { return ::lroundf((float)x.v); }
-template <typename T> __device__ __forceinline__ long long llround(const RevVar<T>& x) { return ::llround((double)x.v); }
+template <typename T> __device__ __forceinline__ long long llround(const RevVar<T>& x) { if constexpr (sizeof(T) == 4) return ::llroundf((float)x.v); else return ::llround((double)x.v); }
 template <typename T> __device__ __forceinline__ long long llroundf(const RevVar<T>& x) { return ::llroundf((float)x.v); }
-template <typename T> __device__ __forceinline__ long lrint(const RevVar<T>& x) { return ::lrint((double)x.v); }
+template <typename T> __device__ __forceinline__ long lrint(const RevVar<T>& x) { if constexpr (sizeof(T) == 4) return ::lrintf((float)x.v); else return ::lrint((double)x.v); }
 template <typename T> __device__ __forceinline__ long lrintf(const RevVar<T>& x) { return ::lrintf((float)x.v); }
-template <typename T> __device__ __forceinline__ long long llrint(const RevVar<T>& x) { return ::llrint((double)x.v); }
+template <typename T> __device__ __forceinline__ long long llrint(const RevVar<T>& x) { if constexpr (sizeof(T) == 4) return ::llrintf((float)x.v); else return ::llrint((double)x.v); }
 template <typename T> __device__ __forceinline__ long long llrintf(const RevVar<T>& x) { return ::llrintf((float)x.v); }
 
 // fmod / fmodf & remainder / remainderf
@@ -1876,12 +2160,20 @@ template <typename T> __device__ __forceinline__ RevVar<T> __powf(const RevVar<T
     T v = (sizeof(T) == 4) ? static_cast<T>(::__powf(static_cast<float>(a.v), static_cast<float>(b.v))) : p_pow(a.v, b.v);
     T da = T(0);
     if (a.idx != AD_NONE && b.v != T(0)) {
+#ifdef AD_PURE_FP32
+        da = (a.v != T(0)) ? (b.v * v / a.v) : ((b.v == T(1)) ? T(1) : T(0));
+#else
         double dad = (a.v != T(0)) ? ((double)b.v * (double)v / (double)a.v) : ((b.v == T(1)) ? 1.0 : 0.0);
         da = static_cast<T>(dad);
+#endif
     }
     T db = T(0);
     if (b.idx != AD_NONE && a.v > T(0) && v != T(0)) {
+#ifdef AD_PURE_FP32
+        db = v * p_log(a.v);
+#else
         db = static_cast<T>((double)v * p_log((double)a.v));
+#endif
     }
     return rev_binary(a, b, v, da, db);
 }
@@ -2760,13 +3052,29 @@ struct RevInPtrF32 {
 // In FP32 mode (sizeof(ad_scalar_t) == 4) the primal calls the exact passive helper
 // (0-ULP T1 match with the wheel kernel); in FP64 mode it uses native double math
 // for clean 53-bit T2 Taylor convergence, paired with the exact analytical derivative.
+#ifdef AD_PURE_FP32
+#define AD_WRAP_UNARY_MATH_TL(FN, PF32, PF64, DER_EXPR) __device__ __forceinline__ ad::Dual<ad_scalar_t> FN(const ad::Dual<ad_scalar_t>& x) { ad_scalar_t v = PF64(x.v); ad_scalar_t dx = (DER_EXPR); return ad::Dual<ad_scalar_t>(v, dx * x.d); } __device__ __forceinline__ ad::Dual<ad_scalar_t> FN(const ad::DualInOutRef<ad_scalar_t>& x) { return FN(ad::Dual<ad_scalar_t>(x)); } __device__ __forceinline__ ad::Dual<ad_scalar_t> FN(const ad::DualOutRef<ad_scalar_t>& x) { return FN(ad::Dual<ad_scalar_t>(x)); } __device__ __forceinline__ ad::Dual<ad_scalar_t> FN(const ad::SharedDual<ad_scalar_t>& x) { return FN(ad::Dual<ad_scalar_t>(x)); }
+#else
 #define AD_WRAP_UNARY_MATH_TL(FN, PF32, PF64, DER_EXPR)     __device__ __forceinline__ ad::Dual<ad_scalar_t> FN(const ad::Dual<ad_scalar_t>& x) {         ad_scalar_t v;         if constexpr (sizeof(ad_scalar_t) == 4) v = PF32(x.v);         else v = PF64(x.v);         ad_scalar_t dx = (DER_EXPR);         return ad::Dual<ad_scalar_t>(v, dx * x.d);     }     __device__ __forceinline__ ad::Dual<ad_scalar_t> FN(const ad::DualInOutRef<ad_scalar_t>& x) { return FN(ad::Dual<ad_scalar_t>(x)); }     __device__ __forceinline__ ad::Dual<ad_scalar_t> FN(const ad::DualOutRef<ad_scalar_t>& x) { return FN(ad::Dual<ad_scalar_t>(x)); }     __device__ __forceinline__ ad::Dual<ad_scalar_t> FN(const ad::SharedDual<ad_scalar_t>& x) { return FN(ad::Dual<ad_scalar_t>(x)); }     template <typename _S = ad_scalar_t, typename = typename ad::enable_if<sizeof(_S) == 4>::type> __device__ __forceinline__ ad::Dual<double> FN(const ad::Dual<double>& x) {         double v = PF64(x.v);         double dx = static_cast<double>(DER_EXPR);         return ad::Dual<double>(v, dx * x.d);     }
+#endif
 
+#ifdef AD_PURE_FP32
+#define AD_WRAP_UNARY_MATH_AD(FN, PF32, PF64, DER_EXPR) __device__ __forceinline__ ad::RevVar<ad_scalar_t> FN(const ad::RevVar<ad_scalar_t>& x) { ad_scalar_t v = PF64(x.v); ad_scalar_t dx = (DER_EXPR); return ad::rev_unary(x, v, dx); } __device__ __forceinline__ ad::RevVar<ad_scalar_t> FN(const ad::RevInOutRef<ad_scalar_t>& x) { return FN(ad::RevVar<ad_scalar_t>(x)); } __device__ __forceinline__ ad::RevVar<ad_scalar_t> FN(const ad::RevOutRef<ad_scalar_t>& x) { return FN(ad::RevVar<ad_scalar_t>(x)); } __device__ __forceinline__ ad::RevWide<ad_scalar_t> FN(const ad::RevWide<ad_scalar_t>& x) { ad::RevVar<ad_scalar_t> r = FN(ad::RevVar<ad_scalar_t>(static_cast<ad_scalar_t>(x.v), x.idx, x.tape)); return ad::RevWide<ad_scalar_t>(r.v, r.idx, r.tape); }
+#else
 #define AD_WRAP_UNARY_MATH_AD(FN, PF32, PF64, DER_EXPR)     __device__ __forceinline__ ad::RevVar<ad_scalar_t> FN(const ad::RevVar<ad_scalar_t>& x) {         ad_scalar_t v;         if constexpr (sizeof(ad_scalar_t) == 4) v = PF32(x.v);         else v = PF64(x.v);         ad_scalar_t dx = (DER_EXPR);         return ad::rev_unary(x, v, dx);     }     __device__ __forceinline__ ad::RevVar<ad_scalar_t> FN(const ad::RevInOutRef<ad_scalar_t>& x) { return FN(ad::RevVar<ad_scalar_t>(x)); }     __device__ __forceinline__ ad::RevVar<ad_scalar_t> FN(const ad::RevOutRef<ad_scalar_t>& x) { return FN(ad::RevVar<ad_scalar_t>(x)); }     __device__ __forceinline__ ad::RevVar<ad_scalar_t> FN(const ad::SharedRev<ad_scalar_t>& x) { return FN(ad::RevVar<ad_scalar_t>(x)); }     __device__ __forceinline__ ad::RevWide<ad_scalar_t> FN(const ad::RevWide<ad_scalar_t>& x) {         double v = PF64(x.v);         double dx = static_cast<double>(DER_EXPR);         return ad::rw_unary(x, v, dx);     }
+#endif
 
+#ifdef AD_PURE_FP32
+#define AD_WRAP_POW_MATH_TL(FN, PF32, PF64) __device__ __forceinline__ ad::Dual<ad_scalar_t> FN(const ad::Dual<ad_scalar_t>& a, const ad::Dual<ad_scalar_t>& b) { ad_scalar_t v = PF64(a.v, b.v); ad_scalar_t d = ad_scalar_t(0); if (a.d != ad_scalar_t(0) && b.v != ad_scalar_t(0)) { ad_scalar_t da = (a.v != ad_scalar_t(0)) ? (b.v * v / a.v) : ((b.v == ad_scalar_t(1)) ? ad_scalar_t(1) : ad_scalar_t(0)); d += da * a.d; } if (b.d != ad_scalar_t(0) && a.v > ad_scalar_t(0) && v != ad_scalar_t(0)) { d += (v * ad::p_log(a.v)) * b.d; } return ad::Dual<ad_scalar_t>(v, d); } template <typename _U, typename = typename ad::enable_if<ad::is_arith<_U>::value>::type> __device__ __forceinline__ ad::Dual<ad_scalar_t> FN(const ad::Dual<ad_scalar_t>& a, _U b) { return FN(a, ad::Dual<ad_scalar_t>(b)); } template <typename _U, typename = typename ad::enable_if<ad::is_arith<_U>::value>::type> __device__ __forceinline__ ad::Dual<ad_scalar_t> FN(_U a, const ad::Dual<ad_scalar_t>& b) { return FN(ad::Dual<ad_scalar_t>(a), b); } __device__ __forceinline__ ad::Dual<ad_scalar_t> FN(const ad::DualInOutRef<ad_scalar_t>& a, const ad::Dual<ad_scalar_t>& b) { return FN(ad::Dual<ad_scalar_t>(a), b); } __device__ __forceinline__ ad::Dual<ad_scalar_t> FN(const ad::Dual<ad_scalar_t>& a, const ad::DualInOutRef<ad_scalar_t>& b) { return FN(a, ad::Dual<ad_scalar_t>(b)); } __device__ __forceinline__ ad::Dual<ad_scalar_t> FN(const ad::DualInOutRef<ad_scalar_t>& a, const ad::DualInOutRef<ad_scalar_t>& b) { return FN(ad::Dual<ad_scalar_t>(a), ad::Dual<ad_scalar_t>(b)); } template <typename _U, typename = typename ad::enable_if<ad::is_arith<_U>::value>::type> __device__ __forceinline__ ad::Dual<ad_scalar_t> FN(const ad::DualInOutRef<ad_scalar_t>& a, _U b) { return FN(ad::Dual<ad_scalar_t>(a), ad::Dual<ad_scalar_t>(b)); } template <typename _U, typename = typename ad::enable_if<ad::is_arith<_U>::value>::type> __device__ __forceinline__ ad::Dual<ad_scalar_t> FN(_U a, const ad::DualInOutRef<ad_scalar_t>& b) { return FN(ad::Dual<ad_scalar_t>(a), ad::Dual<ad_scalar_t>(b)); }
+#else
 #define AD_WRAP_POW_MATH_TL(FN, PF32, PF64)     __device__ __forceinline__ ad::Dual<ad_scalar_t> FN(const ad::Dual<ad_scalar_t>& a, const ad::Dual<ad_scalar_t>& b) {         ad_scalar_t v;         if constexpr (sizeof(ad_scalar_t) == 4) v = PF32(a.v, b.v);         else v = PF64(a.v, b.v);         ad_scalar_t d = ad_scalar_t(0); if (a.d != ad_scalar_t(0) && b.v != ad_scalar_t(0)) { double da = (a.v != ad_scalar_t(0)) ? ((double)b.v * (double)v / (double)a.v) : ((b.v == ad_scalar_t(1)) ? 1.0 : 0.0); d += static_cast<ad_scalar_t>(da) * a.d; } if (b.d != ad_scalar_t(0) && a.v > ad_scalar_t(0) && v != ad_scalar_t(0)) { d += static_cast<ad_scalar_t>((double)v * ad::p_log((double)a.v)) * b.d; } return ad::Dual<ad_scalar_t>(v, d);     }     template <typename _U, typename = typename ad::enable_if<ad::is_arith<_U>::value>::type>     __device__ __forceinline__ ad::Dual<ad_scalar_t> FN(const ad::Dual<ad_scalar_t>& a, _U b) { return FN(a, ad::Dual<ad_scalar_t>(b)); }     template <typename _U, typename = typename ad::enable_if<ad::is_arith<_U>::value>::type>     __device__ __forceinline__ ad::Dual<ad_scalar_t> FN(_U a, const ad::Dual<ad_scalar_t>& b) { return FN(ad::Dual<ad_scalar_t>(a), b); }     __device__ __forceinline__ ad::Dual<ad_scalar_t> FN(const ad::DualInOutRef<ad_scalar_t>& a, const ad::Dual<ad_scalar_t>& b) { return FN(ad::Dual<ad_scalar_t>(a), b); }     __device__ __forceinline__ ad::Dual<ad_scalar_t> FN(const ad::Dual<ad_scalar_t>& a, const ad::DualInOutRef<ad_scalar_t>& b) { return FN(a, ad::Dual<ad_scalar_t>(b)); }     __device__ __forceinline__ ad::Dual<ad_scalar_t> FN(const ad::DualInOutRef<ad_scalar_t>& a, const ad::DualInOutRef<ad_scalar_t>& b) { return FN(ad::Dual<ad_scalar_t>(a), ad::Dual<ad_scalar_t>(b)); }     template <typename _U, typename = typename ad::enable_if<ad::is_arith<_U>::value>::type>     __device__ __forceinline__ ad::Dual<ad_scalar_t> FN(const ad::DualInOutRef<ad_scalar_t>& a, _U b) { return FN(ad::Dual<ad_scalar_t>(a), ad::Dual<ad_scalar_t>(b)); }     template <typename _U, typename = typename ad::enable_if<ad::is_arith<_U>::value>::type>     __device__ __forceinline__ ad::Dual<ad_scalar_t> FN(_U a, const ad::DualInOutRef<ad_scalar_t>& b) { return FN(ad::Dual<ad_scalar_t>(a), ad::Dual<ad_scalar_t>(b)); }     template <typename _S = ad_scalar_t, typename = typename ad::enable_if<sizeof(_S) == 4>::type> __device__ __forceinline__ ad::Dual<double> FN(const ad::Dual<double>& a, const ad::Dual<double>& b) {         double v = PF64(a.v, b.v);         double d = 0.0;         if (a.d != 0.0 && b.v != 0.0) { double da = (a.v != 0.0) ? (b.v * v / a.v) : ((b.v == 1.0) ? 1.0 : 0.0); d += da * a.d; }         if (b.d != 0.0 && a.v > 0.0 && v != 0.0) { d += (v * ad::p_log(a.v)) * b.d; }         return ad::Dual<double>(v, d);     }     template <typename _U, typename _S = ad_scalar_t, typename = typename ad::enable_if<ad::is_arith<_U>::value && sizeof(_S) == 4>::type> __device__ __forceinline__ ad::Dual<double> FN(const ad::Dual<double>& a, _U b) { return FN(a, ad::Dual<double>(static_cast<double>(b))); }     template <typename _U, typename _S = ad_scalar_t, typename = typename ad::enable_if<ad::is_arith<_U>::value && sizeof(_S) == 4>::type> __device__ __forceinline__ ad::Dual<double> FN(_U a, const ad::Dual<double>& b) { return FN(ad::Dual<double>(static_cast<double>(a)), b); }
+#endif
 
+#ifdef AD_PURE_FP32
+#define AD_WRAP_POW_MATH_AD(FN, PF32, PF64) __device__ __forceinline__ ad::RevVar<ad_scalar_t> FN(const ad::RevVar<ad_scalar_t>& a, const ad::RevVar<ad_scalar_t>& b) { ad_scalar_t v = PF64(a.v, b.v); ad_scalar_t da = (a.idx != ad::AD_NONE && b.v != ad_scalar_t(0)) ? ((a.v != ad_scalar_t(0)) ? (b.v * v / a.v) : ((b.v == ad_scalar_t(1)) ? ad_scalar_t(1) : ad_scalar_t(0))) : ad_scalar_t(0); ad_scalar_t db = (b.idx != ad::AD_NONE && a.v > ad_scalar_t(0) && v != ad_scalar_t(0)) ? (v * ad::p_log(a.v)) : ad_scalar_t(0); return ad::rev_binary(a, b, v, da, db); } template <typename _U, typename = typename ad::enable_if<ad::is_arith<_U>::value>::type> __device__ __forceinline__ ad::RevVar<ad_scalar_t> FN(const ad::RevVar<ad_scalar_t>& a, _U b) { return FN(a, ad::RevVar<ad_scalar_t>(b)); } template <typename _U, typename = typename ad::enable_if<ad::is_arith<_U>::value>::type> __device__ __forceinline__ ad::RevVar<ad_scalar_t> FN(_U a, const ad::RevVar<ad_scalar_t>& b) { return FN(ad::RevVar<ad_scalar_t>(a), b); } __device__ __forceinline__ ad::RevVar<ad_scalar_t> FN(const ad::RevInOutRef<ad_scalar_t>& a, const ad::RevVar<ad_scalar_t>& b) { return FN(ad::RevVar<ad_scalar_t>(a), b); } __device__ __forceinline__ ad::RevVar<ad_scalar_t> FN(const ad::RevVar<ad_scalar_t>& a, const ad::RevInOutRef<ad_scalar_t>& b) { return FN(a, ad::RevVar<ad_scalar_t>(b)); } __device__ __forceinline__ ad::RevVar<ad_scalar_t> FN(const ad::RevInOutRef<ad_scalar_t>& a, const ad::RevInOutRef<ad_scalar_t>& b) { return FN(ad::RevVar<ad_scalar_t>(a), ad::RevVar<ad_scalar_t>(b)); } template <typename _U, typename = typename ad::enable_if<ad::is_arith<_U>::value>::type> __device__ __forceinline__ ad::RevVar<ad_scalar_t> FN(const ad::RevInOutRef<ad_scalar_t>& a, _U b) { return FN(ad::RevVar<ad_scalar_t>(a), ad::RevVar<ad_scalar_t>(b)); } template <typename _U, typename = typename ad::enable_if<ad::is_arith<_U>::value>::type> __device__ __forceinline__ ad::RevVar<ad_scalar_t> FN(_U a, const ad::RevInOutRef<ad_scalar_t>& b) { return FN(ad::RevVar<ad_scalar_t>(a), ad::RevVar<ad_scalar_t>(b)); } __device__ __forceinline__ ad::RevWide<ad_scalar_t> FN(const ad::RevWide<ad_scalar_t>& a, const ad::RevWide<ad_scalar_t>& b) { ad::RevVar<ad_scalar_t> r = FN(ad::RevVar<ad_scalar_t>(static_cast<ad_scalar_t>(a.v), a.idx, a.tape), ad::RevVar<ad_scalar_t>(static_cast<ad_scalar_t>(b.v), b.idx, b.tape)); return ad::RevWide<ad_scalar_t>(r.v, r.idx, r.tape); } template <typename _U, typename = typename ad::enable_if<ad::is_arith<_U>::value>::type> __device__ __forceinline__ ad::RevWide<ad_scalar_t> FN(const ad::RevWide<ad_scalar_t>& a, _U b) { return FN(a, ad::RevWide<ad_scalar_t>(b)); } template <typename _U, typename = typename ad::enable_if<ad::is_arith<_U>::value>::type> __device__ __forceinline__ ad::RevWide<ad_scalar_t> FN(_U a, const ad::RevWide<ad_scalar_t>& b) { return FN(ad::RevWide<ad_scalar_t>(a), b); }
+#else
 #define AD_WRAP_POW_MATH_AD(FN, PF32, PF64)     __device__ __forceinline__ ad::RevVar<ad_scalar_t> FN(const ad::RevVar<ad_scalar_t>& a, const ad::RevVar<ad_scalar_t>& b) {         ad_scalar_t v;         if constexpr (sizeof(ad_scalar_t) == 4) v = PF32(a.v, b.v);         else v = PF64(a.v, b.v);         ad_scalar_t da = ad_scalar_t(0); if (a.idx != ad::AD_NONE && b.v != ad_scalar_t(0)) { double dad = (a.v != ad_scalar_t(0)) ? ((double)b.v * (double)v / (double)a.v) : ((b.v == ad_scalar_t(1)) ? 1.0 : 0.0); da = static_cast<ad_scalar_t>(dad); } ad_scalar_t db = ad_scalar_t(0); if (b.idx != ad::AD_NONE && a.v > ad_scalar_t(0) && v != ad_scalar_t(0)) { db = static_cast<ad_scalar_t>((double)v * ad::p_log((double)a.v)); } return ad::rev_binary(a, b, v, da, db);     }     template <typename _U, typename = typename ad::enable_if<ad::is_arith<_U>::value>::type>     __device__ __forceinline__ ad::RevVar<ad_scalar_t> FN(const ad::RevVar<ad_scalar_t>& a, _U b) { return FN(a, ad::RevVar<ad_scalar_t>(b)); }     template <typename _U, typename = typename ad::enable_if<ad::is_arith<_U>::value>::type>     __device__ __forceinline__ ad::RevVar<ad_scalar_t> FN(_U a, const ad::RevVar<ad_scalar_t>& b) { return FN(ad::RevVar<ad_scalar_t>(a), b); }     __device__ __forceinline__ ad::RevVar<ad_scalar_t> FN(const ad::RevInOutRef<ad_scalar_t>& a, const ad::RevVar<ad_scalar_t>& b) { return FN(ad::RevVar<ad_scalar_t>(a), b); }     __device__ __forceinline__ ad::RevVar<ad_scalar_t> FN(const ad::RevVar<ad_scalar_t>& a, const ad::RevInOutRef<ad_scalar_t>& b) { return FN(a, ad::RevVar<ad_scalar_t>(b)); }     __device__ __forceinline__ ad::RevVar<ad_scalar_t> FN(const ad::RevInOutRef<ad_scalar_t>& a, const ad::RevInOutRef<ad_scalar_t>& b) { return FN(ad::RevVar<ad_scalar_t>(a), ad::RevVar<ad_scalar_t>(b)); }     template <typename _U, typename = typename ad::enable_if<ad::is_arith<_U>::value>::type>     __device__ __forceinline__ ad::RevVar<ad_scalar_t> FN(const ad::RevInOutRef<ad_scalar_t>& a, _U b) { return FN(ad::RevVar<ad_scalar_t>(a), ad::RevVar<ad_scalar_t>(b)); }     template <typename _U, typename = typename ad::enable_if<ad::is_arith<_U>::value>::type>     __device__ __forceinline__ ad::RevVar<ad_scalar_t> FN(_U a, const ad::RevInOutRef<ad_scalar_t>& b) { return FN(ad::RevVar<ad_scalar_t>(a), ad::RevVar<ad_scalar_t>(b)); }     __device__ __forceinline__ ad::RevWide<ad_scalar_t> FN(const ad::RevWide<ad_scalar_t>& a, const ad::RevWide<ad_scalar_t>& b) {         double v = PF64(a.v, b.v);         double da = (a.idx != ad::AD_NONE && b.v != 0.0) ? ((a.v != 0.0) ? (b.v * v / a.v) : ((b.v == 1.0) ? 1.0 : 0.0)) : 0.0;         double db = (b.idx != ad::AD_NONE && a.v > 0.0 && v != 0.0) ? (v * ad::p_log(a.v)) : 0.0;         return ad::rw_binary(a, b, v, da, db);     }     template <typename _U, typename = typename ad::enable_if<ad::is_arith<_U>::value>::type> __device__ __forceinline__ ad::RevWide<ad_scalar_t> FN(const ad::RevWide<ad_scalar_t>& a, _U b) { return FN(a, ad::RevWide<ad_scalar_t>(b)); }     template <typename _U, typename = typename ad::enable_if<ad::is_arith<_U>::value>::type> __device__ __forceinline__ ad::RevWide<ad_scalar_t> FN(_U a, const ad::RevWide<ad_scalar_t>& b) { return FN(ad::RevWide<ad_scalar_t>(a), b); }
+#endif
 
 namespace ad {
 
@@ -2888,6 +3196,252 @@ __device__ __host__ __forceinline__ bool operator==(const Dual<float>& a, const 
 __device__ __host__ __forceinline__ bool operator!=(const Dual<double>& a, const Dual<float>& b) { return a.v != (double)b.v; }
 __device__ __host__ __forceinline__ bool operator!=(const Dual<float>& a, const Dual<double>& b) { return (double)a.v != b.v; }
 
+#ifdef AD_PURE_FP32
+template <typename T>
+struct RevWide {
+    using WideT = ad_wide_t_of<T>;
+    WideT v;
+    uint32_t idx;
+    RevTape<T>* tape;
+    __device__ __forceinline__ RevWide() : v(ad_wide_t_of<T>(0.0f)), idx(AD_NONE), tape(nullptr) {}
+    template <typename U, typename = typename enable_if<is_arith<U>::value>::type>
+    __device__ __forceinline__ RevWide(U s) : v(static_cast<ad_wide_t_of<T>>(s)), idx(AD_NONE), tape(nullptr) {}
+    __device__ __forceinline__ RevWide(ad_wide_t_of<T> val, uint32_t i, RevTape<T>* tp) : v(val), idx(i), tape(tp) {}
+    __device__ __forceinline__ RevWide(const RevVar<T>& x) : v(static_cast<ad_wide_t_of<T>>(x.v)), idx(x.idx), tape(x.tape) {}
+    __device__ __forceinline__ RevWide(const RevInOutRef<T>& x) : RevWide(RevVar<T>(x)) {}
+    __device__ __forceinline__ RevWide(const RevOutRef<T>& x) : RevWide(RevVar<T>(x)) {}
+    __device__ __forceinline__ explicit operator RevVar<T>() const { return RevVar<T>(static_cast<T>(v), idx, tape); }
+    __device__ __forceinline__ explicit operator int() const { return static_cast<int>(v); }
+    __device__ __forceinline__ explicit operator unsigned int() const { return static_cast<unsigned int>(v); }
+    __device__ __forceinline__ explicit operator long long() const { return static_cast<long long>(v); }
+    __device__ __forceinline__ explicit operator size_t() const { return static_cast<size_t>(v); }
+    __device__ __forceinline__ explicit operator bool() const { return v != ad_wide_t_of<T>(0.0f); }
+    __device__ __forceinline__ RevWide operator-() const {
+        if (idx == AD_NONE || !tape) return RevWide(-v);
+        return RevWide(-v, tape->push_unary(idx, T(-1)), tape);
+    }
+    __device__ __forceinline__ RevWide operator+() const { return *this; }
+    __device__ __forceinline__ RevWide& operator+=(const RevWide& b) { *this = (*this + b); return *this; }
+    __device__ __forceinline__ RevWide& operator-=(const RevWide& b) { *this = (*this - b); return *this; }
+    __device__ __forceinline__ RevWide& operator*=(const RevWide& b) { *this = (*this * b); return *this; }
+    __device__ __forceinline__ RevWide& operator/=(const RevWide& b) { *this = (*this / b); return *this; }
+    template <typename U, typename = typename enable_if<is_arith<U>::value>::type>
+    __device__ __forceinline__ RevWide& operator+=(U b) { *this = (*this + RevWide(b)); return *this; }
+    template <typename U, typename = typename enable_if<is_arith<U>::value>::type>
+    __device__ __forceinline__ RevWide& operator-=(U b) { *this = (*this - RevWide(b)); return *this; }
+    template <typename U, typename = typename enable_if<is_arith<U>::value>::type>
+    __device__ __forceinline__ RevWide& operator*=(U b) { *this = (*this * RevWide(b)); return *this; }
+    template <typename U, typename = typename enable_if<is_arith<U>::value>::type>
+    __device__ __forceinline__ RevWide& operator/=(U b) { *this = (*this / RevWide(b)); return *this; }
+};
+
+template <typename T>
+__device__ __forceinline__ RevWide<T> rw_unary(const RevWide<T>& a, ad_wide_t_of<T> val, ad_wide_t_of<T> da) {
+    if (a.idx == AD_NONE || !a.tape || da == ad_wide_t_of<T>(0.0f)) return RevWide<T>(val);
+    if (da == ad_wide_t_of<T>(1.0f)) return RevWide<T>(val, a.idx, a.tape);
+    return RevWide<T>(val, a.tape->push_unary(a.idx, static_cast<T>(da)), a.tape);
+}
+template <typename T>
+__device__ __forceinline__ RevWide<T> rw_binary(const RevWide<T>& a, const RevWide<T>& b, ad_wide_t_of<T> val, ad_wide_t_of<T> da, ad_wide_t_of<T> db) {
+    bool aa = (a.idx != AD_NONE && a.tape && da != ad_wide_t_of<T>(0.0f));
+    bool ab = (b.idx != AD_NONE && b.tape && db != ad_wide_t_of<T>(0.0f));
+    if (!aa && !ab) return RevWide<T>(val);
+    if (aa && !ab) {
+        if (da == ad_wide_t_of<T>(1.0f)) return RevWide<T>(val, a.idx, a.tape);
+        return RevWide<T>(val, a.tape->push_unary(a.idx, static_cast<T>(da)), a.tape);
+    }
+    if (!aa && ab) {
+        if (db == ad_wide_t_of<T>(1.0f)) return RevWide<T>(val, b.idx, b.tape);
+        return RevWide<T>(val, b.tape->push_unary(b.idx, static_cast<T>(db)), b.tape);
+    }
+    if (a.idx == b.idx) {
+        ad_wide_t_of<T> ds = da + db;
+        if (ds == ad_wide_t_of<T>(0.0f)) return RevWide<T>(val);
+        if (ds == ad_wide_t_of<T>(1.0f)) return RevWide<T>(val, a.idx, a.tape);
+        return RevWide<T>(val, a.tape->push_unary(a.idx, static_cast<T>(ds)), a.tape);
+    }
+    return RevWide<T>(val, a.tape->push_binary(a.idx, b.idx, static_cast<T>(da), static_cast<T>(db)), a.tape);
+}
+
+template <typename T> __device__ __forceinline__ RevWide<T> operator+(const RevWide<T>& a, const RevWide<T>& b) { return rw_binary(a, b, a.v + b.v, ad_wide_t_of<T>(1.0f), ad_wide_t_of<T>(1.0f)); }
+template <typename T> __device__ __forceinline__ RevWide<T> operator-(const RevWide<T>& a, const RevWide<T>& b) { return rw_binary(a, b, a.v - b.v, ad_wide_t_of<T>(1.0f), -ad_wide_t_of<T>(1.0f)); }
+template <typename T> __device__ __forceinline__ RevWide<T> operator*(const RevWide<T>& a, const RevWide<T>& b) { return rw_binary(a, b, a.v * b.v, b.v, a.v); }
+template <typename T> __device__ __forceinline__ RevWide<T> operator/(const RevWide<T>& a, const RevWide<T>& b) { ad_wide_t_of<T> inv = ad_wide_t_of<T>(1.0f) / b.v; return rw_binary(a, b, a.v / b.v, inv, -(a.v / b.v) * inv); }
+
+#define AD_RW_MIXED_OP(OP) \
+    template <typename T, typename U, typename = typename enable_if<is_arith<U>::value>::type> \
+    __device__ __forceinline__ RevWide<T> operator OP(const RevWide<T>& a, U b) { return a OP RevWide<T>(b); } \
+    template <typename T, typename U, typename = typename enable_if<is_arith<U>::value>::type> \
+    __device__ __forceinline__ RevWide<T> operator OP(U a, const RevWide<T>& b) { return RevWide<T>(a) OP b; } \
+    template <typename T> __device__ __forceinline__ RevWide<T> operator OP(const RevWide<T>& a, const RevVar<T>& b) { return a OP RevWide<T>(b); } \
+    template <typename T> __device__ __forceinline__ RevWide<T> operator OP(const RevVar<T>& a, const RevWide<T>& b) { return RevWide<T>(a) OP b; } \
+    template <typename T> __device__ __forceinline__ RevWide<T> operator OP(const RevWide<T>& a, const RevInOutRef<T>& b) { return a OP RevWide<T>(b); } \
+    template <typename T> __device__ __forceinline__ RevWide<T> operator OP(const RevInOutRef<T>& a, const RevWide<T>& b) { return RevWide<T>(a) OP b; }
+AD_RW_MIXED_OP(+)
+AD_RW_MIXED_OP(-)
+AD_RW_MIXED_OP(*)
+AD_RW_MIXED_OP(/)
+#undef AD_RW_MIXED_OP
+
+#define AD_RW_CMP(OP) \
+    template <typename T> __device__ __forceinline__ bool operator OP(const RevWide<T>& a, const RevWide<T>& b) { return a.v OP b.v; } \
+    template <typename T, typename U, typename = typename enable_if<is_arith<U>::value>::type> \
+    __device__ __forceinline__ bool operator OP(const RevWide<T>& a, U b) { return a.v OP static_cast<ad_wide_t_of<T>>(b); } \
+    template <typename T, typename U, typename = typename enable_if<is_arith<U>::value>::type> \
+    __device__ __forceinline__ bool operator OP(U a, const RevWide<T>& b) { return static_cast<ad_wide_t_of<T>>(a) OP b.v; } \
+    template <typename T> __device__ __forceinline__ bool operator OP(const RevWide<T>& a, const RevVar<T>& b) { return a.v OP static_cast<ad_wide_t_of<T>>(b.v); } \
+    template <typename T> __device__ __forceinline__ bool operator OP(const RevVar<T>& a, const RevWide<T>& b) { return static_cast<ad_wide_t_of<T>>(a.v) OP b.v; }
+AD_RW_CMP(<)
+AD_RW_CMP(<=)
+AD_RW_CMP(>)
+AD_RW_CMP(>=)
+AD_RW_CMP(==)
+AD_RW_CMP(!=)
+#undef AD_RW_CMP
+
+template <typename T> __device__ __forceinline__ RevWide<T> fabs(const RevWide<T>& x) { return rw_unary(x, p_fabs(x.v), x.v < ad_wide_t_of<T>(0.0f) ? -ad_wide_t_of<T>(1.0f) : (x.v > ad_wide_t_of<T>(0.0f) ? ad_wide_t_of<T>(1.0f) : ad_wide_t_of<T>(0.0f))); }
+template <typename T> __device__ __forceinline__ RevWide<T> abs(const RevWide<T>& x) { return fabs(x); }
+template <typename T> __device__ __forceinline__ RevWide<T> sqrt(const RevWide<T>& x) { ad_wide_t_of<T> v = p_sqrt(x.v); return rw_unary(x, v, v > ad_wide_t_of<T>(0.0f) ? ad_wide_t_of<T>(0.5f) / v : ad_wide_t_of<T>(0.0f)); }
+template <typename T> __device__ __forceinline__ RevWide<T> cbrt(const RevWide<T>& x) { ad_wide_t_of<T> v = p_cbrt(x.v); return rw_unary(x, v, v != ad_wide_t_of<T>(0.0f) ? ad_wide_t_of<T>(1.0f) / (ad_wide_t_of<T>(3.0f) * v * v) : ad_wide_t_of<T>(0.0f)); }
+template <typename T> __device__ __forceinline__ RevWide<T> exp(const RevWide<T>& x) { ad_wide_t_of<T> v = p_exp(x.v); return rw_unary(x, v, v); }
+template <typename T> __device__ __forceinline__ RevWide<T> exp2(const RevWide<T>& x) { ad_wide_t_of<T> v = p_exp2(x.v); return rw_unary(x, v, v * ad_wide_t_of<T>(0.69314718055994530942f)); }
+template <typename T> __device__ __forceinline__ RevWide<T> expm1(const RevWide<T>& x) { return rw_unary(x, p_expm1(x.v), p_exp(x.v)); }
+template <typename T> __device__ __forceinline__ RevWide<T> log(const RevWide<T>& x) { return rw_unary(x, p_log(x.v), x.v > ad_wide_t_of<T>(0.0f) ? ad_wide_t_of<T>(1.0f) / x.v : ad_wide_t_of<T>(0.0f)); }
+template <typename T> __device__ __forceinline__ RevWide<T> log10(const RevWide<T>& x) { return rw_unary(x, p_log10(x.v), x.v > ad_wide_t_of<T>(0.0f) ? ad_wide_t_of<T>(1.0f) / (x.v * ad_wide_t_of<T>(2.30258509299404568402f)) : ad_wide_t_of<T>(0.0f)); }
+template <typename T> __device__ __forceinline__ RevWide<T> log2(const RevWide<T>& x) { return rw_unary(x, p_log2(x.v), x.v > ad_wide_t_of<T>(0.0f) ? ad_wide_t_of<T>(1.0f) / (x.v * ad_wide_t_of<T>(0.69314718055994530942f)) : ad_wide_t_of<T>(0.0f)); }
+template <typename T> __device__ __forceinline__ RevWide<T> log1p(const RevWide<T>& x) { return rw_unary(x, p_log1p(x.v), (ad_wide_t_of<T>(1.0f) + x.v) > ad_wide_t_of<T>(0.0f) ? ad_wide_t_of<T>(1.0f) / (ad_wide_t_of<T>(1.0f) + x.v) : ad_wide_t_of<T>(0.0f)); }
+template <typename T> __device__ __forceinline__ RevWide<T> sin(const RevWide<T>& x) { return rw_unary(x, p_sin(x.v), p_cos(x.v)); }
+template <typename T> __device__ __forceinline__ RevWide<T> cos(const RevWide<T>& x) { return rw_unary(x, p_cos(x.v), -p_sin(x.v)); }
+template <typename T> __device__ __forceinline__ RevWide<T> tan(const RevWide<T>& x) { ad_wide_t_of<T> c = p_cos(x.v); return rw_unary(x, p_tan(x.v), ad_wide_t_of<T>(1.0f) / (c * c)); }
+template <typename T> __device__ __forceinline__ RevWide<T> asin(const RevWide<T>& x) { ad_wide_t_of<T> d = ad_wide_t_of<T>(1.0f) - x.v * x.v; return rw_unary(x, p_asin(x.v), d > ad_wide_t_of<T>(0.0f) ? ad_wide_t_of<T>(1.0f) / p_sqrt(d) : ad_wide_t_of<T>(0.0f)); }
+template <typename T> __device__ __forceinline__ RevWide<T> acos(const RevWide<T>& x) { ad_wide_t_of<T> d = ad_wide_t_of<T>(1.0f) - x.v * x.v; return rw_unary(x, p_acos(x.v), d > ad_wide_t_of<T>(0.0f) ? -ad_wide_t_of<T>(1.0f) / p_sqrt(d) : ad_wide_t_of<T>(0.0f)); }
+template <typename T> __device__ __forceinline__ RevWide<T> atan(const RevWide<T>& x) { return rw_unary(x, p_atan(x.v), ad_wide_t_of<T>(1.0f) / (ad_wide_t_of<T>(1.0f) + x.v * x.v)); }
+template <typename T> __device__ __forceinline__ RevWide<T> sinh(const RevWide<T>& x) { return rw_unary(x, p_sinh(x.v), p_cosh(x.v)); }
+template <typename T> __device__ __forceinline__ RevWide<T> cosh(const RevWide<T>& x) { return rw_unary(x, p_cosh(x.v), p_sinh(x.v)); }
+template <typename T> __device__ __forceinline__ RevWide<T> tanh(const RevWide<T>& x) { ad_wide_t_of<T> v = p_tanh(x.v); return rw_unary(x, v, ad_wide_t_of<T>(1.0f) - v * v); }
+template <typename T> __device__ __forceinline__ RevWide<T> erf(const RevWide<T>& x) { return rw_unary(x, p_erf(x.v), ad_wide_t_of<T>(1.12837916709551257390f) * p_exp(-x.v * x.v)); }
+template <typename T> __device__ __forceinline__ RevWide<T> erfc(const RevWide<T>& x) { return rw_unary(x, p_erfc(x.v), -ad_wide_t_of<T>(1.12837916709551257390f) * p_exp(-x.v * x.v)); }
+template <typename T> __device__ __forceinline__ RevWide<T> floor(const RevWide<T>& x) { return RevWide<T>(p_floor(x.v)); }
+template <typename T> __device__ __forceinline__ RevWide<T> ceil(const RevWide<T>& x) { return RevWide<T>(p_ceil(x.v)); }
+template <typename T> __device__ __forceinline__ RevWide<T> trunc(const RevWide<T>& x) { return RevWide<T>(p_trunc(x.v)); }
+template <typename T> __device__ __forceinline__ RevWide<T> round(const RevWide<T>& x) { return RevWide<T>(p_round(x.v)); }
+template <typename T> __device__ __forceinline__ RevWide<T> tgamma(const RevWide<T>& x) { ad_wide_t_of<T> v = p_tgamma(x.v); return rw_unary(x, v, v * p_digamma(x.v)); }
+template <typename T> __device__ __forceinline__ RevWide<T> lgamma(const RevWide<T>& x) { return rw_unary(x, p_lgamma(x.v), p_digamma(x.v)); }
+template <typename T> __device__ __forceinline__ RevWide<T> pow(const RevWide<T>& a, const RevWide<T>& b) {
+    ad_wide_t_of<T> v = p_pow(a.v, b.v);
+    ad_wide_t_of<T> da = (a.idx != AD_NONE && b.v != ad_wide_t_of<T>(0.0f)) ? ((a.v != ad_wide_t_of<T>(0.0f)) ? (b.v * v / a.v) : ((b.v == ad_wide_t_of<T>(1.0f)) ? ad_wide_t_of<T>(1.0f) : ad_wide_t_of<T>(0.0f))) : ad_wide_t_of<T>(0.0f);
+    ad_wide_t_of<T> db = (b.idx != AD_NONE && a.v > ad_wide_t_of<T>(0.0f) && v != ad_wide_t_of<T>(0.0f)) ? (v * p_log(a.v)) : ad_wide_t_of<T>(0.0f);
+    return rw_binary(a, b, v, da, db);
+}
+template <typename T, typename U, typename = typename enable_if<is_arith<U>::value>::type>
+__device__ __forceinline__ RevWide<T> pow(const RevWide<T>& a, U b) { return pow(a, RevWide<T>(b)); }
+template <typename T, typename U, typename = typename enable_if<is_arith<U>::value>::type>
+__device__ __forceinline__ RevWide<T> pow(U a, const RevWide<T>& b) { return pow(RevWide<T>(a), b); }
+// IEEE: a NaN operand is never picked (`(a.v <= b.v) ? a : b` gave fmin(1, NaN) = NaN where fmin gives 1);
+// the value is the forward's own call, as for RevVar.
+template <typename T> __device__ __forceinline__ RevWide<T> fmin(const RevWide<T>& a, const RevWide<T>& b) {
+    const bool take_a = !p_isnan(a.v) && (p_isnan(b.v) || !(b.v < a.v));
+    return take_a ? RevWide<T>(p_fmin(a.v, b.v), a.idx, a.tape) : RevWide<T>(p_fmin(a.v, b.v), b.idx, b.tape);
+}
+template <typename T> __device__ __forceinline__ RevWide<T> fmax(const RevWide<T>& a, const RevWide<T>& b) {
+    const bool take_a = !p_isnan(a.v) && (p_isnan(b.v) || !(b.v > a.v));
+    return take_a ? RevWide<T>(p_fmax(a.v, b.v), a.idx, a.tape) : RevWide<T>(p_fmax(a.v, b.v), b.idx, b.tape);
+}
+template <typename T, typename U, typename = typename enable_if<is_arith<U>::value>::type>
+__device__ __forceinline__ RevWide<T> fmin(const RevWide<T>& a, U b) { return fmin(a, RevWide<T>(b)); }
+template <typename T, typename U, typename = typename enable_if<is_arith<U>::value>::type>
+__device__ __forceinline__ RevWide<T> fmin(U a, const RevWide<T>& b) { return fmin(RevWide<T>(a), b); }
+template <typename T, typename U, typename = typename enable_if<is_arith<U>::value>::type>
+__device__ __forceinline__ RevWide<T> fmax(const RevWide<T>& a, U b) { return fmax(a, RevWide<T>(b)); }
+template <typename T, typename U, typename = typename enable_if<is_arith<U>::value>::type>
+__device__ __forceinline__ RevWide<T> fmax(U a, const RevWide<T>& b) { return fmax(RevWide<T>(a), b); }
+template <typename T> __device__ __forceinline__ RevWide<T> min(const RevWide<T>& a, const RevWide<T>& b) { return fmin(a, b); }
+template <typename T> __device__ __forceinline__ RevWide<T> max(const RevWide<T>& a, const RevWide<T>& b) { return fmax(a, b); }
+template <typename T> __device__ __forceinline__ RevWide<T> fma(const RevWide<T>& a, const RevWide<T>& b, const RevWide<T>& c) { return a * b + c; }
+template <typename T> __device__ __forceinline__ RevWide<T> atan2(const RevWide<T>& y, const RevWide<T>& x) {
+    ad_wide_t_of<T> r2 = x.v * x.v + y.v * y.v;
+    return rw_binary(y, x, p_atan2(y.v, x.v), r2 > ad_wide_t_of<T>(0.0f) ? x.v / r2 : ad_wide_t_of<T>(0.0f), r2 > ad_wide_t_of<T>(0.0f) ? -y.v / r2 : ad_wide_t_of<T>(0.0f));
+}
+template <typename T> __device__ __forceinline__ RevWide<T> __dadd_rn(const RevWide<T>& a, const RevWide<T>& b) { return a + b; }
+template <typename T> __device__ __forceinline__ RevWide<T> __dsub_rn(const RevWide<T>& a, const RevWide<T>& b) { return a - b; }
+template <typename T> __device__ __forceinline__ RevWide<T> __dmul_rn(const RevWide<T>& a, const RevWide<T>& b) { return a * b; }
+template <typename T> __device__ __forceinline__ RevWide<T> __ddiv_rn(const RevWide<T>& a, const RevWide<T>& b) { return a / b; }
+template <typename T> __device__ __forceinline__ RevWide<T> __dsqrt_rn(const RevWide<T>& a) { return sqrt(a); }
+template <typename T> __device__ __forceinline__ RevVar<T> __double2float_rn(const RevWide<T>& x) { return RevVar<T>(static_cast<T>(x.v), x.idx, x.tape); }
+template <typename T> __device__ __forceinline__ RevVar<T> __double2float_rz(const RevWide<T>& x) { return RevVar<T>(static_cast<T>((float)(x.v)), x.idx, x.tape); }
+template <typename T> __device__ __forceinline__ RevVar<T> __double2float_ru(const RevWide<T>& x) { return RevVar<T>(static_cast<T>((float)(x.v)), x.idx, x.tape); }
+template <typename T> __device__ __forceinline__ RevVar<T> __double2float_rd(const RevWide<T>& x) { return RevVar<T>(static_cast<T>((float)(x.v)), x.idx, x.tape); }
+template <typename T> __device__ __forceinline__ RevWide<T> __float2double_rn(const RevVar<T>& x) { return RevWide<T>(x); }
+template <typename T> __device__ __forceinline__ RevWide<T> __float2double_rn(const RevWide<T>& x) { return x; }
+template <typename T> __device__ __forceinline__ RevWide<T> rint(const RevWide<T>& x) { return RevWide<T>(p_rint(x.v)); }
+template <typename T> __device__ __forceinline__ RevWide<T> nearbyint(const RevWide<T>& x) { return RevWide<T>(p_nearbyint(x.v)); }
+template <typename T> __device__ __forceinline__ long long llround(const RevWide<T>& x) { return ::llroundf((float)x.v); }
+template <typename T> __device__ __forceinline__ long lround(const RevWide<T>& x) { return ::lround(x.v); }
+template <typename T> __device__ __forceinline__ RevWide<T> ldexp(const RevWide<T>& x, int n) { ad_wide_t_of<T> sc = p_ldexp(ad_wide_t_of<T>(1.0f), n); return rw_unary(x, p_ldexp(x.v, n), sc); }
+template <typename T> __device__ __forceinline__ RevWide<T> scalbn(const RevWide<T>& x, int n) { return ldexp(x, n); }
+template <typename T> __device__ __forceinline__ RevWide<T> frexp(const RevWide<T>& x, int* e) { int ev = 0; ad_wide_t_of<T> m = p_frexp(x.v, &ev); if (e) *e = ev; return rw_unary(x, m, p_ldexp(ad_wide_t_of<T>(1.0f), -ev)); }
+template <typename T> __device__ __forceinline__ RevWide<T> fmod(const RevWide<T>& a, const RevWide<T>& b) { ad_wide_t_of<T> q = p_trunc(a.v / b.v); return rw_binary(a, b, p_fmod(a.v, b.v), ad_wide_t_of<T>(1.0f), -q); }
+template <typename T, typename U, typename = typename enable_if<is_arith<U>::value>::type> __device__ __forceinline__ RevWide<T> fmod(const RevWide<T>& a, U b) { return fmod(a, RevWide<T>(b)); }
+template <typename T, typename U, typename = typename enable_if<is_arith<U>::value>::type> __device__ __forceinline__ RevWide<T> fmod(U a, const RevWide<T>& b) { return fmod(RevWide<T>(a), b); }
+template <typename T> __device__ __forceinline__ RevWide<T> remainder(const RevWide<T>& a, const RevWide<T>& b) { ad_wide_t_of<T> q = p_rint(a.v / b.v); return rw_binary(a, b, p_remainder(a.v, b.v), ad_wide_t_of<T>(1.0f), -q); }
+template <typename T, typename U, typename = typename enable_if<is_arith<U>::value>::type> __device__ __forceinline__ RevWide<T> remainder(const RevWide<T>& a, U b) { return remainder(a, RevWide<T>(b)); }
+template <typename T, typename U, typename = typename enable_if<is_arith<U>::value>::type> __device__ __forceinline__ RevWide<T> remainder(U a, const RevWide<T>& b) { return remainder(RevWide<T>(a), b); }
+template <typename T> __device__ __forceinline__ int __double2int_rn(const RevWide<T>& x) { return ::__float2int_rn((float)x.v); }
+template <typename T> __device__ __forceinline__ int __double2int_rz(const RevWide<T>& x) { return ::__float2int_rz((float)x.v); }
+template <typename T> __device__ __forceinline__ long long __double2ll_rn(const RevWide<T>& x) { return ::__float2ll_rn((float)x.v); }
+
+
+
+template <typename T> __device__ __forceinline__ long long __double_as_longlong(const RevWide<T>& x) { return ::__double_as_longlong(x.v); }
+
+template <typename T> __device__ __forceinline__ RevWide<T> ad_widen(const RevVar<T>& x) { return RevWide<T>(x); }
+template <typename T> __device__ __forceinline__ RevWide<T> ad_widen(const RevWide<T>& x) { return x; }
+template <typename T> __device__ __forceinline__ RevWide<T> ad_widen(const RevInOutRef<T>& x) { return RevWide<T>(x); }
+template <typename T> __device__ __forceinline__ RevWide<T> ad_widen(const RevOutRef<T>& x) { return RevWide<T>(x); }
+template <typename T> __device__ __forceinline__ RevVar<T> ad_narrow_ad(const RevWide<T>& x) { return RevVar<T>(x); }
+template <typename T> __device__ __forceinline__ RevVar<T> ad_narrow_ad(const RevVar<T>& x) { return x; }
+template <typename T, typename U, typename = typename enable_if<is_arith<U>::value>::type>
+__device__ __forceinline__ RevVar<T> ad_narrow_ad(U s) { return RevVar<T>(static_cast<T>(s)); }
+
+} // namespace ad
+
+namespace ad {
+
+// Wave 2: __fmaf_rn / __fma_rn for RevWide<T> and mixed ref/wide/scalar operands
+template <typename T> __device__ __forceinline__ RevWide<T> __fmaf_rn(const RevWide<T>& a, const RevWide<T>& b, const RevWide<T>& c) { return a * b + c; }
+template <typename T> __device__ __forceinline__ RevWide<T> __fma_rn(const RevWide<T>& a, const RevWide<T>& b, const RevWide<T>& c) { return a * b + c; }
+
+template <typename A, typename B, typename C,
+          typename = typename enable_if<!(is_arith<A>::value && is_arith<B>::value && is_arith<C>::value)>::type>
+__device__ __host__ __forceinline__ auto __fmaf_rn(const A& a, const B& b, const C& c) -> decltype(a * b + c) {
+    return a * b + c;
+}
+template <typename A, typename B, typename C,
+          typename = typename enable_if<!(is_arith<A>::value && is_arith<B>::value && is_arith<C>::value)>::type>
+__device__ __host__ __forceinline__ auto __fma_rn(const A& a, const B& b, const C& c) -> decltype(a * b + c) {
+    return a * b + c;
+}
+
+// Wave 2: RevWide<T> predicates & hypot
+template <typename T> __device__ __forceinline__ bool isfinite(const RevWide<T>& x) { return ::isfinite(x.v); }
+template <typename T> __device__ __forceinline__ bool isnan(const RevWide<T>& x)    { return p_isnan(x.v); }
+template <typename T> __device__ __forceinline__ bool isinf(const RevWide<T>& x)    { return p_isinf(x.v); }
+template <typename T> __device__ __forceinline__ bool signbit(const RevWide<T>& x)  { return p_signbit(x.v) != 0; }
+
+template <typename T>
+__device__ __forceinline__ RevWide<T> hypot(const RevWide<T>& a, const RevWide<T>& b) {
+    ad_wide_t_of<T> v = p_hypot(a.v, b.v);
+    return rw_binary(a, b, v, v > ad_wide_t_of<T>(0.0f) ? a.v / v : ad_wide_t_of<T>(0.0f), v > ad_wide_t_of<T>(0.0f) ? b.v / v : ad_wide_t_of<T>(0.0f));
+}
+template <typename T> __device__ __forceinline__ RevWide<T> hypotf(const RevWide<T>& a, const RevWide<T>& b) { return hypot(a, b); }
+template <typename T, typename U, typename = typename enable_if<is_arith<U>::value>::type>
+__device__ __forceinline__ RevWide<T> hypot(const RevWide<T>& a, U b) { return hypot(a, RevWide<T>(b)); }
+template <typename T, typename U, typename = typename enable_if<is_arith<U>::value>::type>
+__device__ __forceinline__ RevWide<T> hypot(U a, const RevWide<T>& b) { return hypot(RevWide<T>(a), b); }
+template <typename T> __device__ __forceinline__ RevWide<T> hypot(const RevWide<T>& a, const RevVar<T>& b) { return hypot(a, RevWide<T>(b)); }
+template <typename T> __device__ __forceinline__ RevWide<T> hypot(const RevVar<T>& a, const RevWide<T>& b) { return hypot(RevWide<T>(a), b); }
+
+#else
 template <typename T>
 struct RevWide {
     double v;
@@ -3118,6 +3672,7 @@ __device__ __forceinline__ RevWide<T> hypot(U a, const RevWide<T>& b) { return h
 template <typename T> __device__ __forceinline__ RevWide<T> hypot(const RevWide<T>& a, const RevVar<T>& b) { return hypot(a, RevWide<T>(b)); }
 template <typename T> __device__ __forceinline__ RevWide<T> hypot(const RevVar<T>& a, const RevWide<T>& b) { return hypot(RevWide<T>(a), b); }
 
+#endif
 // Wave 2: Mixed-operand __dadd_rn / __dsub_rn / __dmul_rn / __ddiv_rn for Dual<double> & RevWide<T>
 #define AD_WIDE_DRN_MIXED(FN, OP) \
     __device__ __host__ __forceinline__ Dual<double> FN(const Dual<double>& a, const Dual<float>& b) { return a OP ad_widen(b); } \
@@ -3184,6 +3739,25 @@ template <typename T> __device__ __forceinline__ RevVar<T> __drcp_rn(const RevVa
 template <typename T> __device__ __forceinline__ RevWide<T> __frcp_rn(const RevWide<T>& a) { return RevWide<T>(1.0) / a; }
 template <typename T> __device__ __forceinline__ RevWide<T> __drcp_rn(const RevWide<T>& a) { return RevWide<T>(1.0) / a; }
 
+#ifdef AD_PURE_FP32
+template <typename T> __device__ __forceinline__ ad_wide_t_of<T> ad_val(const RevWide<T>& x) { return x.v; }
+template <typename T> __device__ __forceinline__ RevWide<T> rsqrt(const RevWide<T>& a) {
+    using W = ad_wide_t_of<T>;
+    W v = p_rsqrt(a.v);
+    return rw_unary(a, v, (a.v > W(0)) ? (W(-0.5f) * v / a.v) : W(0));
+}
+template <typename T> __device__ __forceinline__ RevWide<T> copysign(const RevWide<T>& a, const RevWide<T>& b) {
+    using W = ad_wide_t_of<T>;
+    W s = (b.v < W(0)) ? W(-1) : W(1);
+    W av = p_fabs(a.v);
+    W da = (a.v < W(0)) ? -s : s;
+    return rw_unary(a, p_copysign(a.v, b.v), (av > W(0)) ? da : W(0));
+}
+template <typename T, typename U, typename = typename enable_if<is_arith<U>::value>::type>
+__device__ __forceinline__ RevWide<T> copysign(U a, const RevWide<T>& b) { return RevWide<T>(p_copysign(static_cast<ad_wide_t_of<T>>(a), b.v)); }
+template <typename T, typename U, typename = typename enable_if<is_arith<U>::value>::type>
+__device__ __forceinline__ RevWide<T> copysign(const RevWide<T>& a, U b) { return copysign(a, RevWide<T>(b)); }
+#else
 template <typename T> __device__ __forceinline__ double ad_val(const RevWide<T>& x) { return x.v; }
 template <typename T> __device__ __forceinline__ RevWide<T> rsqrt(const RevWide<T>& a) {
     double v = ::rsqrt(a.v);
@@ -3199,6 +3773,7 @@ template <typename T, typename U, typename = typename enable_if<is_arith<U>::val
 __device__ __forceinline__ RevWide<T> copysign(U a, const RevWide<T>& b) { return RevWide<T>(::copysign((double)a, b.v)); }
 template <typename T, typename U, typename = typename enable_if<is_arith<U>::value>::type>
 __device__ __forceinline__ RevWide<T> copysign(const RevWide<T>& a, U b) { return copysign(a, RevWide<T>(b)); }
+#endif
 
 // Generic ad_narrow<T> (works uniformly in TL and AD)
 template <typename T> __device__ __host__ __forceinline__ Dual<T> ad_narrow(const Dual<double>& x) { return Dual<T>(static_cast<T>(x.v), static_cast<T>(x.d)); }
@@ -3240,7 +3815,11 @@ template <typename T> __device__ __forceinline__ const T* ad_raw_const_ptr(const
 template <typename T> __device__ __forceinline__ const T* ad_raw_const_ptr(const RevInOutPtr<T>& p) { return p.vin; }
 template <typename T> __device__ __forceinline__ const T* ad_raw_const_ptr(const T* p) { return p; }
 
+#ifdef AD_PURE_FP32
+template <typename T> __device__ __forceinline__ ad_wide_t_of<T> ad_passive_val(const RevWide<T>& x) { return x.v; }
+#else
 template <typename T> __device__ __forceinline__ double ad_passive_val(const RevWide<T>& x) { return x.v; }
+#endif
 template <typename T> __device__ __forceinline__ T ad_passive_val(const Dual<T>& x) { return x.v; }
 template <typename T> __device__ __forceinline__ T ad_passive_val(const RevVar<T>& x) { return x.v; }
 template <typename T> __device__ __forceinline__ T ad_passive_val(const DualInOutRef<T>& x) { return Dual<T>(x).v; }

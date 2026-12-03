@@ -5,8 +5,38 @@
 
 namespace drag_ad_ckpt {
 
+
+template <typename T>
+__device__ __forceinline__ T sin_small(T x) {
+#ifdef AD_PURE_FP32
+    if constexpr (sizeof(T) == 4) return ::__sinf(x);
+#endif
+    return ::sin(x);
+}
+
+template <typename T>
+__device__ __forceinline__ T rsqrt_fast(T x) {
+#ifdef AD_PURE_FP32
+    if constexpr (sizeof(T) == 4) return 1.0f / ::sqrtf(x);
+#endif
+    return T(1) / ::sqrt(x);
+}
+
+template <typename T>
+__device__ __forceinline__ T exp_fast(T x) {
+#ifdef AD_PURE_FP32
+    if constexpr (sizeof(T) == 4) return ::expf(x);
+#endif
+    return ::exp(x);
+}
+
+template <typename T>
+__device__ __forceinline__ T div_fast(T a, T b) {
+    return a / b;
+}
+
 static constexpr uint32_t AD_CKPT_TAG = 0xFFFFFFFCu;
-static_assert(sizeof(ad::RevVar<double>) == 24, "RevVar<double> expected to be 24 bytes");
+static_assert(sizeof(ad::RevVar<double>) == 24 && sizeof(ad::RevVar<float>) == 16, "RevVar layout");
 
 template <typename T>
 __device__ __noinline__ ad::RevVar<T> ckpt_var(ad::RevTape<T>& tape, T val) {
@@ -22,6 +52,16 @@ __device__ __noinline__ ad::RevVar<T> ckpt_var(ad::RevTape<T>& tape, T val) {
     tape.adj_arr[pos] = typename ad::RevTape<T>::TapeT(0);
     return ad::RevVar<T>(val, id, &tape);
 #else
+#ifdef AD_COMPACT_TAPE16
+    if (!tape.nodes_lane || tape.n_nodes >= tape.max_nodes || tape.n_nodes >= ad::AD16_MAX_NODE) {
+        if (tape.overflow) atomicExch(tape.overflow, 1);
+        return ad::RevVar<T>(val, ad::AD_NONE, &tape);
+    }
+    const uint32_t id = tape.n_nodes++;
+    const uint32_t p01 = static_cast<uint32_t>(ad::AD16_CKPT) | (static_cast<uint32_t>(ad::AD16_NONE) << 16);
+    tape.store_compact(id, p01, 0u, 0u);
+    return ad::RevVar<T>(val, id, &tape);
+#else
     if (!tape.nodes_lane || tape.n_nodes >= tape.max_nodes) {
         if (tape.overflow) atomicExch(tape.overflow, 1);
         return ad::RevVar<T>(val, ad::AD_NONE, &tape);
@@ -34,6 +74,7 @@ __device__ __noinline__ ad::RevVar<T> ckpt_var(ad::RevTape<T>& tape, T val) {
     tape.store_node(id, nd);
     return ad::RevVar<T>(val, id, &tape);
 #endif
+#endif
 }
 
 template <typename T>
@@ -42,7 +83,11 @@ __device__ __forceinline__ T read_adj(const ad::RevTape<T>& tape, uint32_t idx) 
 #ifdef AD_TAPE_SOA
     return static_cast<T>(tape.adj_arr[(size_t)idx * tape.stride + tape.tid]);
 #else
+#ifdef AD_COMPACT_TAPE16
+    return static_cast<T>(reinterpret_cast<const float*>(tape.nodes_lane + AD_TAPE_OFF(idx))[3]);
+#else
     return static_cast<T>(tape.adj_lane[(size_t)idx * AD_NODE_STRIDE]);
+#endif
 #endif
 }
 
@@ -96,6 +141,90 @@ __device__ __noinline__ void sweep_to(
         }
     }
 #else
+#ifdef AD_COMPACT_TAPE16
+    if (!tape.nodes_lane) return;
+    float c0 = 0.0f, c1 = 0.0f, c2 = 0.0f, c3 = 0.0f, c4 = 0.0f, c5 = 0.0f, c6 = 0.0f, c7 = 0.0f;
+    auto _step = [&](int i, const uint4& raw) {
+        const float c_in = c0;
+        const float a = __uint_as_float(raw.w) + c_in;
+        c0 = c1; c1 = c2; c2 = c3; c3 = c4; c4 = c5; c5 = c6; c6 = c7; c7 = 0.0f;
+        if (a == 0.0f) return;
+        const unsigned short p0 = static_cast<unsigned short>(raw.x & 0xFFFFu);
+        const unsigned short p1 = static_cast<unsigned short>(raw.x >> 16);
+        if (p0 == ad::AD16_CKPT) {
+            if (c_in != 0.0f) reinterpret_cast<float*>(tape.nodes_lane + AD_TAPE_OFF(i))[3] = a;
+            return;
+        }
+        if (p0 == ad::AD16_STORE) return;
+        if (p0 == ad::AD16_LEAF) {
+            if (grad_inputs) {
+                T* gptr = grad_inputs[p1];
+                if (gptr) {
+                    const uint64_t gidx = static_cast<uint64_t>(raw.y) | (static_cast<uint64_t>(raw.z) << 32);
+                    const T aval = static_cast<T>(a);
+                    if (use_atomic) ad::ad_atomic_add(&gptr[gidx], aval);
+                    else gptr[gidx] += aval;
+                }
+            }
+        } else {
+            if (p0 != ad::AD16_NONE) {
+                const float v0 = a * __uint_as_float(raw.y);
+                const int d = i - (int)p0;
+                if (d == 1) c0 += v0;
+                else if (d == 2) c1 += v0;
+                else if (d == 3) c2 += v0;
+                else if (d == 4) c3 += v0;
+                else if (d == 5) c4 += v0;
+                else if (d == 6) c5 += v0;
+                else if (d == 7) c6 += v0;
+                else if (d == 8) c7 += v0;
+                else reinterpret_cast<float*>(tape.nodes_lane + AD_TAPE_OFF(p0))[3] += v0;
+            }
+            if (p1 != ad::AD16_NONE) {
+                const float v1 = a * __uint_as_float(raw.z);
+                const int d = i - (int)p1;
+                if (d == 1) c0 += v1;
+                else if (d == 2) c1 += v1;
+                else if (d == 3) c2 += v1;
+                else if (d == 4) c3 += v1;
+                else if (d == 5) c4 += v1;
+                else if (d == 6) c5 += v1;
+                else if (d == 7) c6 += v1;
+                else if (d == 8) c7 += v1;
+                else reinterpret_cast<float*>(tape.nodes_lane + AD_TAPE_OFF(p1))[3] += v1;
+            }
+        }
+    };
+    int i = (int)tape.n_nodes - 1;
+    const int imark = (int)mark;
+    for (; i >= imark && ((i & 7) != 7); --i) {
+        _step(i, *reinterpret_cast<const uint4*>(tape.nodes_lane + AD_TAPE_OFF(i)));
+    }
+    for (; i >= imark + 7; i -= 8) {
+        const ad::RevNode<T>* base = tape.nodes_lane + AD_TAPE_OFF(i - 7);
+        const uint4 r7 = *reinterpret_cast<const uint4*>(base + 7);
+        const uint4 r6 = *reinterpret_cast<const uint4*>(base + 6);
+        const uint4 r5 = *reinterpret_cast<const uint4*>(base + 5);
+        const uint4 r4 = *reinterpret_cast<const uint4*>(base + 4);
+        _step(i, r7); _step(i - 1, r6); _step(i - 2, r5); _step(i - 3, r4);
+        const uint4 r3 = *reinterpret_cast<const uint4*>(base + 3);
+        const uint4 r2 = *reinterpret_cast<const uint4*>(base + 2);
+        const uint4 r1 = *reinterpret_cast<const uint4*>(base + 1);
+        const uint4 r0 = *reinterpret_cast<const uint4*>(base + 0);
+        _step(i - 4, r3); _step(i - 5, r2); _step(i - 6, r1); _step(i - 7, r0);
+    }
+    for (; i >= imark; --i) {
+        _step(i, *reinterpret_cast<const uint4*>(tape.nodes_lane + AD_TAPE_OFF(i)));
+    }
+    if (mark >= 1u && c0 != 0.0f) reinterpret_cast<float*>(tape.nodes_lane + AD_TAPE_OFF(mark - 1u))[3] += c0;
+    if (mark >= 2u && c1 != 0.0f) reinterpret_cast<float*>(tape.nodes_lane + AD_TAPE_OFF(mark - 2u))[3] += c1;
+    if (mark >= 3u && c2 != 0.0f) reinterpret_cast<float*>(tape.nodes_lane + AD_TAPE_OFF(mark - 3u))[3] += c2;
+    if (mark >= 4u && c3 != 0.0f) reinterpret_cast<float*>(tape.nodes_lane + AD_TAPE_OFF(mark - 4u))[3] += c3;
+    if (mark >= 5u && c4 != 0.0f) reinterpret_cast<float*>(tape.nodes_lane + AD_TAPE_OFF(mark - 5u))[3] += c4;
+    if (mark >= 6u && c5 != 0.0f) reinterpret_cast<float*>(tape.nodes_lane + AD_TAPE_OFF(mark - 6u))[3] += c5;
+    if (mark >= 7u && c6 != 0.0f) reinterpret_cast<float*>(tape.nodes_lane + AD_TAPE_OFF(mark - 7u))[3] += c6;
+    if (mark >= 8u && c7 != 0.0f) reinterpret_cast<float*>(tape.nodes_lane + AD_TAPE_OFF(mark - 8u))[3] += c7;
+#else
     if (!tape.nodes_lane || !tape.adj_lane) return;
     using TapeT = typename ad::RevTape<T>::TapeT;
     for (int i = (int)tape.n_nodes - 1; i >= (int)mark; --i) {
@@ -120,6 +249,7 @@ __device__ __noinline__ void sweep_to(
                 tape.adj_lane[(size_t)nd.p1 * AD_NODE_STRIDE] += a * nd.op.w1;
         }
     }
+#endif
 #endif
 }
 

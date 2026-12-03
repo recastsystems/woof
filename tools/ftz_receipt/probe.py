@@ -485,8 +485,8 @@ def build_routes(inventory: dict, capture: NvrtcCapture) -> dict:
                           enclosing="load_module_unflushed")
     capture.label = "R6"
     original = gpuwm_kernels._unit_text
-    def probe_unit(name, kernel_dir=gpuwm_kernels._KDIR):
-        return source.removeprefix(gpuwm_kernels._preamble()) if name == "wsm5" else original(name, kernel_dir)
+    def probe_unit(name, kernel_dir=gpuwm_kernels._KDIR, **kw):
+        return source.removeprefix(gpuwm_kernels._preamble()) if name == "wsm5" else original(name, kernel_dir, **kw)
     gpuwm_kernels._unit_text = probe_unit
     try:
         gpuwm_kernels.load_module_unflushed.cache_clear()

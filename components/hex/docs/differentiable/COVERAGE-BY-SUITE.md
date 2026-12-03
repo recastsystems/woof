@@ -1,6 +1,6 @@
 # What the adjoint differentiates, holds and refuses, by physics suite
 
-> **In WOOF 1.2.0** recording a plan from a start of your own (`--init FILE`, `--init example`) is not supported: the derivative commands run on the example rows' own plans (`--row`).
+> **In WOOF 1.2.1** recording a plan from a start of your own (`--init FILE`, `--init example`) is not supported: the derivative commands run on the example rows' own plans (`--row`).
 
 One table for `woof hex tangent`, `adjoint-test`, `sensitivity` and `param-grad` in 0.7.0. It is read from the
 door table the commands themselves run on (`woof/hex/data/ad-doors.v1.json`), and each command prints its own row's

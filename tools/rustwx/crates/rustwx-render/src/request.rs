@@ -464,6 +464,35 @@ pub enum ProjectedMarkerShape {
     #[default]
     Plus,
     Cross,
+    /// Point up: how storm reports are usually marked.
+    Triangle,
+    /// Point down.
+    TriangleDown,
+    Square,
+    Diamond,
+    /// Five points.
+    Star,
+}
+
+impl ProjectedMarkerShape {
+    /// The names an overlay file may give, in the order they are listed.
+    pub const NAMES: [&'static str; 8] =
+        ["circle", "plus", "cross", "triangle", "triangle_down", "square", "diamond", "star"];
+
+    /// A shape by its overlay-file name (`triangle-down` reads as `triangle_down`).
+    pub fn from_name(name: &str) -> Option<Self> {
+        Some(match name.trim().to_ascii_lowercase().replace('-', "_").as_str() {
+            "circle" => Self::Circle,
+            "plus" => Self::Plus,
+            "cross" => Self::Cross,
+            "triangle" => Self::Triangle,
+            "triangle_down" => Self::TriangleDown,
+            "square" => Self::Square,
+            "diamond" => Self::Diamond,
+            "star" => Self::Star,
+            _ => return None,
+        })
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -475,6 +504,10 @@ pub struct ProjectedPointOverlay {
     pub width_px: u32,
     #[serde(default)]
     pub shape: ProjectedMarkerShape,
+    /// The colour inside a closed shape (circle, triangle, square, diamond,
+    /// star); `None` draws the outline only.
+    #[serde(default)]
+    pub fill: Option<Color>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
@@ -517,6 +550,14 @@ pub struct ProjectedPlaceLabelStyle {
     pub label_placement: ProjectedLabelPlacement,
     #[serde(default)]
     pub label_bold: bool,
+    /// The label's text size, in thousandths of the size `label_scale`
+    /// gives (1000 = unchanged).
+    #[serde(default = "default_label_size_permille")]
+    pub label_size_permille: u16,
+}
+
+fn default_label_size_permille() -> u16 {
+    1000
 }
 
 impl Default for ProjectedPlaceLabelStyle {
@@ -534,6 +575,7 @@ impl Default for ProjectedPlaceLabelStyle {
             label_offset_y_px: -2,
             label_placement: ProjectedLabelPlacement::AboveRight,
             label_bold: false,
+            label_size_permille: 1000,
         }
     }
 }

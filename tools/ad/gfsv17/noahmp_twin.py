@@ -160,6 +160,109 @@ def _inject_held_phase_change(path: Path) -> None:
     path.write_text(text.replace(_SUPERCOOL_ANCHOR, _SUPERCOOL_ANCHOR + _HELD_PHASE_CHANGE_BLOCK, 1), encoding="utf-8")
 
 
+
+
+def _inject_fast_fp32_support(path: Path) -> None:
+    """Mechanically inject opt-in pure-FP32 (-DAD_PURE_FP32=1) and persistent-grid (-DNMP_PERSISTENT_GRID=1)
+    guards with warp re-convergence before reverse_sweep into cuda-ad-gen's noahmp_gfs_{tl,ad}.cu.
+    Strict binary64 default is byte-for-byte unchanged when those macros are not defined."""
+    text = path.read_text(encoding="utf-8")
+    is_ad = path.name.endswith("_ad.cu")
+
+    # 0. ad_wide_t in TL uses Dual<ad_scalar_t> when AD_PURE_FP32 is defined (zero .f64 ops)
+    old_wide = "using ad_wide_t = ad::Dual<double>;"
+    new_wide = (
+        "#ifdef AD_PURE_FP32\n"
+        "using ad_wide_t = ad::Dual<ad_scalar_t>;\n"
+        "#else\n"
+        "using ad_wide_t = ad::Dual<double>;\n"
+        "#endif"
+    )
+    if old_wide in text and "#ifdef AD_PURE_FP32\nusing ad_wide_t" not in text:
+        assert text.count(old_wide) == 1
+        text = text.replace(old_wide, new_wide, 1)
+
+    # 1. NmpFpvs struct uses real_t when AD_PURE_FP32 is defined (zero .f64 table loads)
+    old_fpvs = "struct NmpFpvs { double c1xpvs, c2xpvs; double tbpvs[7501]; };"
+    new_fpvs = (
+        "#ifdef AD_PURE_FP32\n"
+        "struct NmpFpvs { real_t c1xpvs, c2xpvs; real_t tbpvs[7501]; };\n"
+        "#else\n"
+        "struct NmpFpvs { double c1xpvs, c2xpvs; double tbpvs[7501]; };\n"
+        "#endif"
+    )
+    if old_fpvs in text and "#ifdef AD_PURE_FP32\nstruct NmpFpvs" not in text:
+        assert text.count(old_fpvs) == 1
+        text = text.replace(old_fpvs, new_fpvs, 1)
+
+    # 2. nmp_nint(ad_wide_t) avoids double ::round in AD_PURE_FP32
+    old_nint = "__device__ inline int nmp_nint(ad_wide_t x) { return (int)round(x); }"
+    new_nint = (
+        "#ifdef AD_PURE_FP32\n"
+        "__device__ inline int nmp_nint(ad_wide_t x) { return (int)roundf((float)ad::ad_val(x)); }\n"
+        "#else\n"
+        "__device__ inline int nmp_nint(ad_wide_t x) { return (int)round(x); }\n"
+        "#endif"
+    )
+    if old_nint in text and "#ifdef AD_PURE_FP32\n__device__ inline int nmp_nint" not in text:
+        assert text.count(old_nint) == 1
+        text = text.replace(old_nint, new_nint, 1)
+
+    # 3. Persistent thread-pool grid loop (#ifdef NMP_PERSISTENT_GRID) with __syncwarp() before reverse_sweep
+    old_entry = (
+        "  int col = blockIdx.x * blockDim.x + threadIdx.x;\n"
+        "  if (col >= im) return;\n"
+        "  NmpState ms; ms.tb = tb; ms.fp = fp;\n"
+    )
+    if old_entry in text and "#ifdef NMP_PERSISTENT_GRID" not in text:
+        idx = text.index(old_entry)
+        call_start = idx + len(old_entry)
+        call_end = text.index("\n", call_start)
+        call_line = text[call_start:call_end]
+        assert "nmp_drv::noahmpdrv_run(" in call_line, f"unexpected call line: {call_line[:80]}"
+        if is_ad:
+            new_block = (
+                "#ifdef NMP_PERSISTENT_GRID\n"
+                "  const int _nmp_tid = blockIdx.x * blockDim.x + threadIdx.x;\n"
+                "  const int _nmp_stride = gridDim.x * blockDim.x;\n"
+                "  NmpState ms; ms.tb = tb; ms.fp = fp;\n"
+                "  for (int _nmp_base = 0; _nmp_base < im; _nmp_base += _nmp_stride) {\n"
+                "    const int col = _nmp_base + _nmp_tid;\n"
+                "    if (col < im) {\n"
+                f"    {call_line}\n"
+                "    }\n"
+                "    __syncwarp();\n"
+                "    if (col < im) {\n"
+                "      _ad_tape.reverse_sweep(_ad_grad_inputs, _ad_use_atomic == 1, _ad_use_atomic == 2);\n"
+                "      _ad_tape.reset();\n"
+                "    }\n"
+                "    __syncwarp();\n"
+                "  }\n"
+                "#else\n"
+                + old_entry + call_line + "\n"
+                "#endif"
+            )
+        else:
+            new_block = (
+                "#ifdef NMP_PERSISTENT_GRID\n"
+                "  const int _nmp_tid = blockIdx.x * blockDim.x + threadIdx.x;\n"
+                "  const int _nmp_stride = gridDim.x * blockDim.x;\n"
+                "  NmpState ms; ms.tb = tb; ms.fp = fp;\n"
+                "  for (int _nmp_base = 0; _nmp_base < im; _nmp_base += _nmp_stride) {\n"
+                "    const int col = _nmp_base + _nmp_tid;\n"
+                "    if (col < im) {\n"
+                f"    {call_line}\n"
+                "    }\n"
+                "  }\n"
+                "#else\n"
+                + old_entry + call_line + "\n"
+                "#endif"
+            )
+        text = text[:idx] + new_block + text[call_end:]
+
+    path.write_text(text, encoding="utf-8")
+
+
 def generate(out_dir: Path, generator: Path) -> None:
     src = forward_text()
     layout = json.loads(LAYOUT.read_text(encoding="utf-8"))
@@ -177,6 +280,7 @@ def generate(out_dir: Path, generator: Path) -> None:
                         "--strip-comments", "--allow-widening"], check=True, stdout=subprocess.DEVNULL)
     for _suf in ("_tl.cu", "_ad.cu"):
         _inject_held_phase_change(out_dir / f"{STEM}{_suf}")
+        _inject_fast_fp32_support(out_dir / f"{STEM}{_suf}")
     manifest = {
         "scheme": "noahmpdrv_run (GFS v17 Noah-MP, lsm 2), as woof.core.noahmp_gfs runs it",
         "forward": SOURCE_LABEL, "forward_sha256": sha,

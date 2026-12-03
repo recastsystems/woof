@@ -721,7 +721,11 @@ def inline_mode() -> str:
     """Build variant, WOOF_HEX_TEMPO_PHASE_INLINE: P / S force-inline the column routines in module P / S,
     MBn caps the tail kernel to n resident blocks per SM (registers); e.g. "PS,MB12". Empty: none."""
     import os
-    return os.environ.get("WOOF_HEX_TEMPO_PHASE_INLINE", DEFAULT_INLINE).upper().replace("NONE", "")
+    raw = os.environ.get("WOOF_HEX_TEMPO_PHASE_INLINE")
+    if raw is None:
+        from woof.hex.turbo_controls import fwd_speed_enabled as _fwd_tp
+        raw = "TM" if _fwd_tp() else DEFAULT_INLINE
+    return raw.upper().replace("NONE", "")
 
 
 def _tail_minblocks(variant: str) -> int:

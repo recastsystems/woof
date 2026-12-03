@@ -16,8 +16,8 @@ WRF and MPAS are developed at NCAR; WOOF is not affiliated with or endorsed
 by NCAR or UCAR.
 
 Each engine keeps its own version number. WOOF-ArWen is also released on its
-own as the `gpuwm` package, and WOOF-HEX-A as `gpuwm-hex`; WOOF 1.2.0
-carries gpuwm 3.0.8 and gpuwm-hex 0.7.0. In one environment install either
+own as the `gpuwm` package, and WOOF-HEX-A as `gpuwm-hex`; WOOF 1.2.1
+carries gpuwm 3.0.9 and gpuwm-hex 0.7.3. In one environment install either
 `recast-woof`, or the pair `gpuwm` and `gpuwm-hex`, never `recast-woof`
 beside either of them: they install the same top-level packages and the same
 `rw-wps` command.

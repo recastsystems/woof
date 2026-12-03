@@ -155,6 +155,8 @@ def generate(generator: Path, out: Path) -> dict:
             subprocess.run(cmd, check=True, capture_output=True, text=True)
             if stem == "ugwpv1_gsldrag":
                 ad_path = out / f"{stem}_ad.cu"
+                _tl_p = out / f"{stem}_tl.cu"
+                if _tl_p.exists(): _tl_p.write_text(_tl_p.read_text(encoding="utf-8").replace("typedef double real;", "typedef ad_scalar_t real;", 1), encoding="utf-8")
                 ad_path.write_text(optimize_drag_ad(ad_path.read_text(encoding="utf-8")), encoding="utf-8")
             manifest["entries"].append({"stem": stem, "forward": engine_spelling(f"woof/core/kernels/{fname}"),
                                         "forward_sha256": sha256(src), "defines": defines, "kernels": list(keep)})

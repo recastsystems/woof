@@ -19,16 +19,45 @@ climatology are latitude/time tables their schemes interpolate on the card, not 
 """
 from __future__ import annotations
 
+from concurrent.futures import ThreadPoolExecutor
+import hashlib
+import inspect
 import json
+import os
+import shutil
 import subprocess
 import sys
+import uuid
 from pathlib import Path
 
 SUITE = "gfs_v17"
+COMPANION_CACHE_SCHEMA = "gpuwm-hex.gfs-v17-start-cache/v2"
+COMPANION_CACHE_ENV = "WOOF_HEX_GFS_V17_CACHE"
 
 
 def is_gfs_v17(physics) -> bool:
     return bool(physics) and physics.get("suite") == SUITE
+
+
+def _gfs_v17_cache_enabled() -> bool:
+    """The start-field cache: off by default; WOOF_HEX_GFS_V17_CACHE=1, or GPUWM_FWD_SPEED=1 with that unset, turns it on."""
+    raw = os.environ.get(COMPANION_CACHE_ENV)
+    if raw is not None and raw.strip():
+        return raw.strip().lower() not in ("0", "false", "no", "off")
+    from .turbo_controls import fwd_speed_enabled
+    return bool(fwd_speed_enabled())
+
+
+def _sha256_file(path: Path) -> str:
+    try:
+        from .file_digest import sha256_file
+        return sha256_file(path)
+    except Exception:
+        h = hashlib.sha256()
+        with open(path, "rb") as fh:
+            for block in iter(lambda: fh.read(1 << 22), b""):
+                h.update(block)
+        return h.hexdigest()
 
 
 def analysis_sources(init: Path) -> dict:
@@ -89,7 +118,6 @@ def fetch_o3mr(sources, out: Path) -> Path:
 
     With ``WOOF_OFFLINE=1`` nothing is fetched: a missing ``out`` stops the start before any connection, naming the
     file it needs and where it would have come from."""
-    import os
     import urllib.request
     if out.is_file() and out.stat().st_size > 0:
         return out
@@ -110,12 +138,47 @@ def fetch_o3mr(sources, out: Path) -> Path:
             ranges.append((int(parts[1]), end))
     if not ranges:
         raise ValueError(f"{index_url} lists no O3MR on isobaric levels")
-    tmp = out.with_name(out.name + ".part")
-    with open(tmp, "wb") as fh:
-        for start, end in ranges:
-            request = urllib.request.Request(url, headers={"Range": f"bytes={start}-{end}"})
-            fh.write(urllib.request.urlopen(request, timeout=120).read())
-    tmp.replace(out)
+
+    def _fetch_one(span: tuple[int, int | str]) -> bytes:
+        start_b, end_b = span
+        request = urllib.request.Request(url, headers={"Range": f"bytes={start_b}-{end_b}"})
+        resp = urllib.request.urlopen(request, timeout=120)
+        status = getattr(resp, "status", None)
+        if status is None and hasattr(resp, "getcode"):
+            status = resp.getcode()
+        if status is not None and int(status) != 206:
+            raise ValueError(f"O3MR range bytes={start_b}-{end_b} returned HTTP {status}, expected 206 Partial Content")
+        headers = getattr(resp, "headers", None)
+        if headers is not None:
+            cr = headers.get("Content-Range") if hasattr(headers, "get") else None
+            if cr is not None:
+                prefix = f"bytes {start_b}-{end_b}/" if isinstance(end_b, int) else f"bytes {start_b}-"
+                if not str(cr).startswith(prefix):
+                    raise ValueError(f"O3MR range bytes={start_b}-{end_b} returned mismatched Content-Range {cr!r}")
+        data = resp.read()
+        if isinstance(end_b, int):
+            expected = end_b - start_b + 1
+            if len(data) != expected:
+                raise ValueError(f"O3MR range bytes={start_b}-{end_b} returned {len(data)} B, expected {expected} B")
+        elif not data:
+            raise ValueError(f"O3MR range bytes={start_b}- returned 0 B")
+        return data
+
+    if len(ranges) == 1:
+        chunks = [_fetch_one(ranges[0])]
+    else:
+        workers = min(16, len(ranges))
+        with ThreadPoolExecutor(max_workers=workers, thread_name_prefix="hex-o3mr-fetch") as pool:
+            chunks = list(pool.map(_fetch_one, ranges))
+
+    tmp = out.with_name(f"{out.name}.{os.getpid()}.{uuid.uuid4().hex[:8]}.part")
+    try:
+        with open(tmp, "wb") as fh:
+            for chunk in chunks:
+                fh.write(chunk)
+        tmp.replace(out)
+    finally:
+        tmp.unlink(missing_ok=True)
     return out
 
 
@@ -140,8 +203,6 @@ def soil_color_tiles() -> list[Path]:
     NOAA's public fix set, fetched once into the hex cache and checked by size and sha256 (``SOIL_COLOR_PINS``).
     With ``WOOF_OFFLINE=1`` nothing is fetched; a missing or wrong tile stops the start, naming the file, its URL
     and the folder it looked in."""
-    import hashlib
-    import os
     import urllib.request
     root = Path(os.environ.get("WOOF_HEX_CACHE_ROOT") or Path.home() / ".cache" / "woof hex")
     folder = root / "gfs-fix" / "orog" / "20240917" / "C768" / "sfc"
@@ -157,8 +218,7 @@ def soil_color_tiles() -> list[Path]:
                 h.update(block)
         return None if h.hexdigest() == digest else f"sha256 {h.hexdigest()}, expected {digest}"
 
-    tiles = []
-    for tile in range(1, 7):
+    def _ensure_tile(tile: int) -> Path:
         name = f"C768.mx025.soil_color.tile{tile}.nc"
         path = folder / name
         url = f"{FIX_BUCKET}/{name}"
@@ -167,23 +227,27 @@ def soil_color_tiles() -> list[Path]:
             if offline:
                 raise FileNotFoundError(f"gfs_v17 start: soil-colour tile {name} is not in {folder} and WOOF_OFFLINE=1 "
                                         f"forbids fetching it from {url}")
-            tmp = path.with_name(name + ".part")
-            with urllib.request.urlopen(url, timeout=120) as response, open(tmp, "wb") as fh:
-                fh.write(response.read())
-            bad = _check(tmp, size, digest)
-            if bad:
+            tmp = path.with_name(f"{name}.{os.getpid()}.{uuid.uuid4().hex[:8]}.part")
+            try:
+                with urllib.request.urlopen(url, timeout=120) as response, open(tmp, "wb") as fh:
+                    fh.write(response.read())
+                bad = _check(tmp, size, digest)
+                if bad:
+                    tmp.unlink(missing_ok=True)
+                    raise ValueError(f"gfs_v17 start: soil-colour tile {name} fetched from {url} is wrong ({bad}); "
+                                     f"nothing was written to {folder}")
+                tmp.replace(path)
+            finally:
                 tmp.unlink(missing_ok=True)
-                raise ValueError(f"gfs_v17 start: soil-colour tile {name} fetched from {url} is wrong ({bad}); "
-                                 f"nothing was written to {folder}")
-            tmp.replace(path)
         else:
             bad = _check(path, size, digest)
             if bad:
                 raise ValueError(f"gfs_v17 start: soil-colour tile {path} is wrong ({bad}); delete it to fetch it "
                                  f"again from {url}")
-        tiles.append(path)
-    return tiles
+        return path
 
+    with ThreadPoolExecutor(max_workers=6, thread_name_prefix="hex-soil-tile") as pool:
+        return list(pool.map(_ensure_tile, range(1, 7)))
 
 
 def _parse_cycle_ymd_h(date_str: str) -> tuple[int, int, int, int]:
@@ -241,6 +305,132 @@ def engine_met_intermediate() -> Path:
     return Path(found)
 
 
+def _companion_cache_dir() -> Path:
+    root = Path(os.environ.get("WOOF_HEX_CACHE_ROOT") or Path.home() / ".cache" / "woof hex")
+    return root / "gfs-v17-start-cache"
+
+
+def _companion_cache_key(*, init: Path, sfcanl: Path, o3_grib: Path, date: str, table: Path,
+                         orography: list[Path], tiles: list[Path], met_intermediate: Path,
+                         precision: str = "double") -> str:
+    """Exact content-bound cache key for a complete verified gfs_v17 companion."""
+    import woof.gfs_v17_start as eng_start
+    material = {
+        "schema": COMPANION_CACHE_SCHEMA,
+        "date": str(date),
+        "precision": str(precision),
+        "indexed_remap": os.environ.get("WOOF_GFS_V17_START_INDEXED", "1").strip().lower(),
+        "numerics": os.environ.get("WOOF_HEX_NUMERICS", ""),
+        "init_sha256": _sha256_file(init),
+        "sfcanl_sha256": _sha256_file(sfcanl),
+        "o3_grib_sha256": _sha256_file(o3_grib),
+        "table_sha256": _sha256_file(table),
+        "orography_sha256": [_sha256_file(p) for p in orography],
+        "tiles_sha256": [_sha256_file(p) for p in tiles],
+        "decoder_sha256": _sha256_file(met_intermediate),
+        "engine_module_sha256": _sha256_file(Path(eng_start.__file__).resolve()),
+        "kernel_sha256": _sha256_file(Path(eng_start.KERNELS).resolve()),
+    }
+    return hashlib.sha256(json.dumps(material, sort_keys=True).encode("utf-8")).hexdigest()
+
+
+def _try_restore_companion(cache_key: str, start: Path, receipt_path: Path) -> bool:
+    """Restore an immutable digest-named companion into ``start``, hashing the ACTUAL copied bytes."""
+    entry_dir = _companion_cache_dir() / cache_key
+    cached_manifest = entry_dir / "manifest.json"
+    if not cached_manifest.is_file():
+        return False
+    tmp_nc = start.with_name(f"{start.name}.{os.getpid()}.{uuid.uuid4().hex[:8]}.part")
+    tmp_rec = receipt_path.with_name(f"{receipt_path.name}.{os.getpid()}.{uuid.uuid4().hex[:8]}.part")
+    try:
+        manifest = json.loads(cached_manifest.read_text(encoding="utf-8"))
+        if manifest.get("schema") != COMPANION_CACHE_SCHEMA or manifest.get("cache_key") != cache_key:
+            return False
+        expected_sha = manifest.get("companion_sha256")
+        payload_name = manifest.get("payload_file")
+        if not expected_sha or not payload_name or "/" in str(payload_name) or "\\" in str(payload_name):
+            return False
+        cached_nc = entry_dir / str(payload_name)
+        if not cached_nc.is_file():
+            return False
+        # Copy first, then hash the actual copied private file (prevents TOCTOU replacement!)
+        shutil.copyfile(cached_nc, tmp_nc)
+        if _sha256_file(tmp_nc) != expected_sha:
+            return False
+        receipt = dict(manifest["receipt"])
+        receipt["producer_out"] = receipt.get("out")
+        receipt["out"] = str(start)
+        receipt["cache_hit"] = True
+        receipt["cache_key"] = cache_key
+        tmp_rec.write_text(json.dumps(receipt, indent=1) + "\n", encoding="utf-8")
+        tmp_nc.replace(start)
+        tmp_rec.replace(receipt_path)
+        return True
+    except Exception:
+        start.unlink(missing_ok=True)
+        return False
+    finally:
+        tmp_nc.unlink(missing_ok=True)
+        tmp_rec.unlink(missing_ok=True)
+
+
+def _store_companion(cache_key: str, start: Path, receipt: dict) -> None:
+    """Atomically publish an immutable digest-named companion payload and one manifest pointer."""
+    try:
+        entry_dir = _companion_cache_dir() / cache_key
+        entry_dir.mkdir(parents=True, exist_ok=True)
+        token = f"{os.getpid()}.{uuid.uuid4().hex[:8]}"
+        tmp_nc = entry_dir / f".payload.{token}.nc"
+        tmp_mf = entry_dir / f".manifest.{token}.json"
+        try:
+            shutil.copyfile(start, tmp_nc)
+            comp_sha = _sha256_file(tmp_nc)
+            payload_name = f"payload-{comp_sha}.nc"
+            payload_path = entry_dir / payload_name
+            if not payload_path.is_file():
+                tmp_nc.replace(payload_path)
+            else:
+                tmp_nc.unlink(missing_ok=True)
+            manifest = {
+                "schema": COMPANION_CACHE_SCHEMA,
+                "cache_key": cache_key,
+                "companion_sha256": comp_sha,
+                "payload_file": payload_name,
+                "receipt": receipt,
+            }
+            tmp_mf.write_text(json.dumps(manifest, indent=1) + "\n", encoding="utf-8")
+            tmp_mf.replace(entry_dir / "manifest.json")
+        finally:
+            tmp_nc.unlink(missing_ok=True)
+            tmp_mf.unlink(missing_ok=True)
+    except OSError:
+        pass
+
+
+def _inject_o3mr_if_absent(start: Path, target: Path) -> None:
+    from netCDF4 import Dataset
+    with Dataset(start) as src, Dataset(target, "a") as dst:
+        if "o3mr" not in dst.variables:
+            o3 = src.variables["o3mr"]
+            var = dst.createVariable("o3mr", o3.dtype, o3.dimensions)
+            var.setncatts({k: o3.getncattr(k) for k in o3.ncattrs() if k != "_FillValue"})
+            var[...] = o3[...]
+
+
+def _call_ordinary(ordinary, working: Path, destination: Path, physics, start_time, *, source_init: Path):
+    """Invoke ordinary physics init in-place on ``working`` when supported (single copy), else fallback."""
+    try:
+        params = inspect.signature(ordinary).parameters
+    except (TypeError, ValueError):
+        params = {}
+    kwargs = {}
+    if "in_place" in params:
+        kwargs["in_place"] = True
+    if "source_init" in params:
+        kwargs["source_init"] = source_init
+    return ordinary(working, destination, physics, start_time, **kwargs)
+
+
 def prepare_gfs_v17_init(init, destination, physics, start_time, *, engine_python=None, ordinary=None, mesh=None):
     init, destination = Path(init), Path(destination)
     if destination.exists():
@@ -256,52 +446,81 @@ def prepare_gfs_v17_init(init, destination, physics, start_time, *, engine_pytho
     o3_grib = fetch_o3mr(sources, sources["pgrb"].with_name(sources["pgrb"].name + ".o3mr.grib2"))
     receipt_path = destination.with_name(destination.name + ".gfs_v17_start.json")
     start = companion_path(destination)
+    if "grid" not in sources:
+        raise ValueError("the gfs_v17 start needs the mesh's orographic statistics; the init receipt names no --grid")
+    oro_paths = orography_files(sources["grid"], mesh)
+    tile_paths = soil_color_tiles()
     argv = [engine_python or sys.executable, "-m", "woof.gfs_v17_start", "--init", str(init), "--out", str(start),
             "--sfcanl", str(sources["sfcanl"]), "--pgrb", str(o3_grib),
             "--met-intermediate", str(met_intermediate), "--date", date, "--noahmp-table", str(table),
             "--receipt", str(receipt_path)]
-    if "grid" not in sources:
-        raise ValueError("the gfs_v17 start needs the mesh's orographic statistics; the init receipt names no --grid")
-    for path in orography_files(sources["grid"], mesh):
+    for path in oro_paths:
         argv.extend(("--orography", str(path)))
-    for path in soil_color_tiles():
+    for path in tile_paths:
         argv.extend(("--soil-color-tile", str(path)))
     fix_paths = stage_gfs_v17_fix_files(date)
-    completed = subprocess.run(argv, capture_output=True, text=True)
-    log = destination.with_name(destination.name + ".gfs_v17_start.log")
-    log.write_text(completed.stdout + "\n--- stderr ---\n" + completed.stderr)
-    if completed.returncode:
-        start.unlink(missing_ok=True)
-        lines = [line for line in completed.stderr.strip().splitlines() if line.strip()]
-        cause = next((line for line in reversed(lines) if not line.startswith(" ") and ":" in line
-                      and "exception was" not in line), lines[-1] if lines else "(no message)")
-        raise ValueError(f"the gfs_v17 start failed: {cause} (whole log: {log})")
-    # THE BREAKAGE THIS PREVENTS (1 Dec 2026): the forecast init was the raw init copied, so the
-    # suite's species row had no tke_edmf or o3mr plane and every gfs_v17 forecast was refused at its start.  The
-    # forecast init is the ordinary physics init (the row's planes, as every suite gets them) made from the init with
-    # the analysis ozone of the start fields put on it; the companion file holds every other GFS field.
-    import shutil
+
+    cache_key = None
+    cache_hit = False
+    if _gfs_v17_cache_enabled() and (engine_python is None or Path(engine_python).resolve() == Path(sys.executable).resolve()):
+        try:
+            cache_key = _companion_cache_key(
+                init=init, sfcanl=sources["sfcanl"], o3_grib=o3_grib, date=date, table=table,
+                orography=oro_paths, tiles=tile_paths, met_intermediate=met_intermediate, precision="double",
+            )
+            cache_hit = _try_restore_companion(cache_key, start, receipt_path)
+        except Exception:
+            cache_key = None
+            cache_hit = False
+
+    if not cache_hit:
+        completed = subprocess.run(argv, capture_output=True, text=True)
+        log = destination.with_name(destination.name + ".gfs_v17_start.log")
+        log.write_text(completed.stdout + "\n--- stderr ---\n" + completed.stderr)
+        if completed.returncode:
+            start.unlink(missing_ok=True)
+            lines = [line for line in completed.stderr.strip().splitlines() if line.strip()]
+            cause = next((line for line in reversed(lines) if not line.startswith(" ") and ":" in line
+                          and "exception was" not in line), lines[-1] if lines else "(no message)")
+            raise ValueError(f"the gfs_v17 start failed: {cause} (whole log: {log})")
+        if cache_key is not None and start.is_file() and receipt_path.is_file():
+            try:
+                _store_companion(cache_key, start, json.loads(receipt_path.read_text(encoding="utf-8")))
+            except Exception:
+                pass
+
+    # Single-copy private working init: copy original init ONCE into a private working file,
+    # inject analysis o3mr if absent, augment in place via ordinary(..., in_place=True, source_init=init),
+    # and promote the result atomically to destination (fixing both double whole-init copying and
+    # the no-op branch where ordinary returned the temporary working path before it was unlinked).
     ordinary_receipt = None
     if ordinary is None:
-        shutil.copyfile(init, destination)
-    else:
-        staged = destination.with_name(destination.name + ".o3mr-staged.nc")
-        staged.unlink(missing_ok=True)
-        shutil.copyfile(init, staged)
+        tmp_dst = destination.with_name(f"{destination.name}.{os.getpid()}.{uuid.uuid4().hex[:8]}.part")
         try:
-            from netCDF4 import Dataset
-            with Dataset(start) as src, Dataset(staged, "a") as dst:
-                if "o3mr" not in dst.variables:
-                    o3 = src.variables["o3mr"]
-                    var = dst.createVariable("o3mr", o3.dtype, o3.dimensions)
-                    var.setncatts({k: o3.getncattr(k) for k in o3.ncattrs() if k != "_FillValue"})
-                    var[...] = o3[...]
-            _, ordinary_receipt = ordinary(staged, destination, physics, start_time)
+            shutil.copyfile(init, tmp_dst)
+            tmp_dst.replace(destination)
         finally:
-            staged.unlink(missing_ok=True)
+            tmp_dst.unlink(missing_ok=True)
+    else:
+        working = destination.with_name(f"{destination.name}.{os.getpid()}.{uuid.uuid4().hex[:8]}.o3mr-staged.nc")
+        working.unlink(missing_ok=True)
+        try:
+            shutil.copyfile(init, working)
+            _inject_o3mr_if_absent(start, working)
+            result_path, ordinary_receipt = _call_ordinary(
+                ordinary, working, destination, physics, start_time, source_init=init
+            )
+            if not destination.exists():
+                result_p = Path(result_path)
+                if result_p.exists() and result_p != init:
+                    result_p.replace(destination)
+                elif working.exists():
+                    working.replace(destination)
+        finally:
+            working.unlink(missing_ok=True)
     receipt = json.loads(receipt_path.read_text())
     receipt.update(source_init=str(init), suite=SUITE, argv=argv, start_fields=str(start),
-                   radiation_fix_files=[str(p) for p in fix_paths])
+                   radiation_fix_files=[str(p) for p in fix_paths], companion_cache_hit=cache_hit)
     if ordinary_receipt is not None:
         receipt['ordinary_physics_init'] = ordinary_receipt
     destination.with_name(destination.name + ".provenance.json").write_text(json.dumps(receipt, indent=2) + "\n")

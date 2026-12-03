@@ -38,7 +38,7 @@ import sys
 import threading
 import time
 from types import MappingProxyType
-from typing import Any
+from typing import Any, Sequence
 
 OUT_OF_BAND_BYTES = 1 << 20
 _ALIGN = 64
@@ -546,6 +546,18 @@ def child_visible_devices(device: int) -> str:
     return entries[int(device)]
 
 
+def child_visible_devices_with_peers(device: int, peer_devices: Sequence[int] = ()) -> str:
+    """CUDA_VISIBLE_DEVICES placing ``device`` first (child ordinal 0) followed by distinct authorized peers."""
+    tokens = [child_visible_devices(int(device))]
+    seen = {tokens[0]}
+    for peer_dev in peer_devices:
+        tok = child_visible_devices(int(peer_dev))
+        if tok not in seen:
+            seen.add(tok)
+            tokens.append(tok)
+    return ",".join(tokens)
+
+
 class RankProcesses:
     """Start ranks 1..N-1 as child processes, give each its links, and stop everyone when one fails.
 
@@ -574,6 +586,7 @@ class RankProcesses:
         self.finished = False
         self._lock = threading.Lock()
         self._on_failure = []
+        self._on_pre_kill = []
         self._watchers = []
         #: Seconds rank 0 has after a child's failure to reach :meth:`rank0_responded`; None never ends the process.
         self.rank0_grace: float | None = RANK0_FAILURE_GRACE_SECONDS
@@ -587,9 +600,15 @@ class RankProcesses:
         self.halo_flags: dict[int, int] = {}                # rank 0's flag fds, by peer
         #: A SharedObjects memfd every child inherits (set before start()), or None.
         self.shared_fd: int | None = None
+        #: Optional per-rank extra parent card ordinals exposed after the rank's own card for opt-in PIX P2P.
+        self.peer_visibility: dict[int, list[int]] = {}
 
     def on_failure(self, callback) -> None:
         self._on_failure.append(callback)
+
+    def on_pre_kill(self, callback) -> None:
+        """Register a callback run before killing surviving children (used by opt-in P2P IPC quiesce)."""
+        self._on_pre_kill.append(callback)
 
     def rank0_responded(self) -> None:
         """Rank 0's own thread reached an abort point or left its rank work: a child's failure need not end it."""
@@ -677,8 +696,11 @@ class RankProcesses:
             for rank in self.ranks:
                 environment = dict(os.environ)
                 from woof.gpu_smi import is_amd
-                visibility = "HIP_VISIBLE_DEVICES" if is_amd() else "CUDA_VISIBLE_DEVICES"
-                environment[visibility] = child_visible_devices(self.devices[rank])
+                amd = is_amd()
+                visibility = "HIP_VISIBLE_DEVICES" if amd else "CUDA_VISIBLE_DEVICES"
+                extra_peers = () if amd else tuple(self.peer_visibility.get(rank) or ())
+                environment[visibility] = (child_visible_devices_with_peers(self.devices[rank], extra_peers)
+                                           if extra_peers else child_visible_devices(self.devices[rank]))
                 environment["WOOF_HEX_RANK_PROCESS"] = str(rank)
                 if store is not None:
                     environment[KERNEL_STORE_ENVIRONMENT] = store
@@ -723,6 +745,19 @@ class RankProcesses:
         # consume a round, which let a live peer's card write its next round number over the released flag; rank 0's
         # card then waited on a round nobody would write, and a module load (which synchronizes the context) hung
         # rank 0 until it was killed by hand.  A reaped process's card work is gone, so the release holds.
+        pre_kill_ok = True
+        for callback in self._on_pre_kill:
+            try:
+                if callback(self.failure) is False:
+                    pre_kill_ok = False
+            except Exception:
+                pre_kill_ok = False
+        if not pre_kill_ok:
+            # Rank 0 could not drain/close live P2P IPC imports: terminate rank 0 FIRST
+            # (PR_SET_PDEATHSIG then terminates children) rather than killing exporters
+            # while rank 0's CUDA context still holds live imports!
+            self._exit_now()
+            return
         self._stop_others(rank)
         for callback in self._on_failure:
             try:

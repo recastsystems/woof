@@ -1422,6 +1422,9 @@ fn draw_projected_points(
         let width = point.width_px.max(1);
         match point.shape {
             ProjectedMarkerShape::Circle => {
+                if let Some(fill) = point.fill {
+                    draw::draw_circle_fill_aa(img, x, y, radius, fill);
+                }
                 draw::draw_circle_stroke_aa(img, x, y, radius, point.color, width);
             }
             ProjectedMarkerShape::Plus => {
@@ -1429,6 +1432,10 @@ fn draw_projected_points(
             }
             ProjectedMarkerShape::Cross => {
                 draw::draw_cross_marker_aa(img, x, y, radius, point.color, width);
+            }
+            shape => {
+                let corners = draw::marker_corners(shape, x, y, radius);
+                draw::draw_polygon_marker_aa(img, &corners, point.color, width, point.fill);
             }
         }
     }
@@ -1684,21 +1691,28 @@ fn draw_projected_place_labels(
         };
 
         let bold = place_label.style.label_bold;
+        // A user's label size multiplies the priority's own size factor
+        // (1000 permille leaves it untouched).
+        let text_size_factor = if place_label.style.label_size_permille == 1000 {
+            adjustments.text_size_factor
+        } else {
+            adjustments.text_size_factor * f32::from(place_label.style.label_size_permille) / 1000.0
+        };
         let scale = place_label.style.label_scale.max(1);
         let fitted_label = ellipsize_text_to_width_with_factor(
             label,
             available_width.max(1),
             scale,
-            adjustments.text_size_factor,
+            text_size_factor,
             bold,
         );
         let label_width = measure_text_width_with_factor(
             &fitted_label,
             scale,
-            adjustments.text_size_factor,
+            text_size_factor,
             bold,
         );
-        let label_height = label_line_height_with_factor(scale, adjustments.text_size_factor, bold);
+        let label_height = label_line_height_with_factor(scale, text_size_factor, bold);
         if label_width == 0 || label_height == 0 || label_height > available_height {
             continue;
         }
@@ -1737,7 +1751,7 @@ fn draw_projected_place_labels(
                 adjustments.halo_width_factor,
             ),
             scale,
-            adjustments.text_size_factor,
+            text_size_factor,
             bold,
         );
     }
@@ -2342,7 +2356,7 @@ fn overlay_frame_padding_px(opts: &RenderOpts, layout: &Layout) -> u32 {
                 measure_text_width_with_factor(
                     text,
                     style.label_scale.max(1),
-                    1.0,
+                    f32::from(style.label_size_permille) / 1000.0,
                     style.label_bold,
                 )
             })
@@ -3392,53 +3406,89 @@ fn build_contour_buckets(
     pixel_points: Option<&[Option<(f32, f32)>]>,
     cell_step: usize,
 ) -> Vec<Vec<u32>> {
-    let mut buckets: Vec<Vec<u32>> = vec![Vec::new(); overlay.levels.len()];
-    if overlay.levels.is_empty() {
+    let n_levels = overlay.levels.len();
+    let mut buckets: Vec<Vec<u32>> = vec![Vec::new(); n_levels];
+    if n_levels == 0 {
         return buckets;
     }
     let cell_step = cell_step.max(1);
+    let rows: Vec<usize> = (0..overlay.ny.saturating_sub(cell_step))
+        .step_by(cell_step)
+        .collect();
+    if rows.is_empty() {
+        return buckets;
+    }
+    let nx_end = overlay.nx.saturating_sub(cell_step);
+    let band_rows = (rows.len() / (rayon::current_num_threads() * 2).max(1)).clamp(8, 64);
+    let scan_band = |row_slice: &[usize]| -> Vec<Vec<u32>> {
+        let mut local: Vec<Vec<u32>> = vec![Vec::new(); n_levels];
+        for &j in row_slice {
+            let row_base = j * overlay.nx;
+            for i in (0..nx_end).step_by(cell_step) {
+                let base = row_base + i;
+                if let Some(points) = pixel_points {
+                    if !matches!(
+                        (
+                            points[base],
+                            points[base + cell_step],
+                            points[base + cell_step * overlay.nx + cell_step],
+                            points[base + cell_step * overlay.nx]
+                        ),
+                        (Some(_), Some(_), Some(_), Some(_))
+                    ) {
+                        continue;
+                    }
+                }
 
-    for j in (0..overlay.ny.saturating_sub(cell_step)).step_by(cell_step) {
-        let row_base = j * overlay.nx;
-        for i in (0..overlay.nx.saturating_sub(cell_step)).step_by(cell_step) {
-            let base = row_base + i;
-            if let Some(points) = pixel_points {
-                if !matches!(
-                    (
-                        points[base],
-                        points[base + cell_step],
-                        points[base + cell_step * overlay.nx + cell_step],
-                        points[base + cell_step * overlay.nx]
-                    ),
-                    (Some(_), Some(_), Some(_), Some(_))
-                ) {
+                let Some((min_v, max_v)) = finite_minmax_4(
+                    overlay.data[base],
+                    overlay.data[base + cell_step],
+                    overlay.data[base + cell_step * overlay.nx + cell_step],
+                    overlay.data[base + cell_step * overlay.nx],
+                ) else {
+                    continue;
+                };
+
+                let lo = lower_bound(&overlay.levels, min_v);
+                let hi = upper_bound(&overlay.levels, max_v);
+                if lo >= hi {
                     continue;
                 }
-            }
 
-            let Some((min_v, max_v)) = finite_minmax_4(
-                overlay.data[base],
-                overlay.data[base + cell_step],
-                overlay.data[base + cell_step * overlay.nx + cell_step],
-                overlay.data[base + cell_step * overlay.nx],
-            ) else {
-                continue;
-            };
-
-            let lo = lower_bound(&overlay.levels, min_v);
-            let hi = upper_bound(&overlay.levels, max_v);
-            if lo >= hi {
-                continue;
-            }
-
-            let cell_id = base as u32;
-            for bucket in &mut buckets[lo..hi] {
-                bucket.push(cell_id);
+                let cell_id = base as u32;
+                for bucket in &mut local[lo..hi] {
+                    bucket.push(cell_id);
+                }
             }
         }
+        local
+    };
+    if rayon::current_num_threads() <= 1 || rows.len() <= band_rows || nx_end < 64 {
+        return scan_band(&rows);
     }
-
-    buckets
+    use rayon::prelude::*;
+    let mut partials: Vec<Vec<Vec<u32>>> = rows.par_chunks(band_rows).map(scan_band).collect();
+    if partials.is_empty() {
+        return buckets;
+    }
+    // Reuse band 0's Vecs directly and merge one level at a time, freeing each
+    // band's level buffer immediately so peak live capacity never holds two
+    // complete copies of every level simultaneously.
+    let mut partials_iter = partials.into_iter();
+    let mut merged = partials_iter.next().unwrap();
+    let mut rest: Vec<Vec<Vec<u32>>> = partials_iter.collect();
+    for level in 0..n_levels {
+        let extra: usize = rest.iter().map(|p| p[level].len()).sum();
+        if extra == 0 {
+            continue;
+        }
+        merged[level].reserve_exact(extra);
+        for p in &mut rest {
+            let chunk = std::mem::take(&mut p[level]);
+            merged[level].extend_from_slice(&chunk);
+        }
+    }
+    merged
 }
 
 fn draw_contours_bucketed(
@@ -4403,6 +4453,7 @@ fn draw_barbs(
     overlay: &BarbOverlay,
     pixel_points: Option<&[Option<(f32, f32)>]>,
     clip_mask: Option<&RgbaImage>,
+    footprint_mask: Option<&RgbaImage>,
 ) {
     if overlay.nx == 0 || overlay.ny == 0 {
         return;
@@ -4478,6 +4529,13 @@ fn draw_barbs(
                     Some(vector) => vector, None => continue,
                 }
             } else { (overlay.u[idx] as f64, overlay.v[idx] as f64) };
+            // The whole glyph, not only its anchor, inside the drawn domain: the anchor test above
+            // let a shaft and its feathers cross the edge of the masked or projected domain.
+            if [clip_mask, footprint_mask].into_iter().flatten().any(|mask| {
+                !barb_glyph_inside_mask(mask, local_x, local_y, u, v, overlay.length_px, overlay.direction_arrows)
+            }) {
+                continue;
+            }
             draw_wind_barb_with_halo(img, overlay, x, y, u, v);
         }
     }
@@ -4594,6 +4652,65 @@ fn draw_wind_barb_with_halo(
         overlay.length_px,
         overlay.width,
     );
+}
+
+/// Whether a barb (or direction arrow) anchored at map-local (x, y) lies wholly inside `mask`.
+/// Samples the outline of the region `draw::draw_wind_barb` can paint: the shaft from the anchor to
+/// the tail, the feathers and pennants on the counterclockwise side out to 0.40 of the shaft and up
+/// to a quarter shaft past the tail.  A calm point is its 2 px dot; an arrow is its centred shaft.
+fn barb_glyph_inside_mask(
+    mask: &RgbaImage,
+    x: f64,
+    y: f64,
+    u: f64,
+    v: f64,
+    length_px: f64,
+    direction_arrows: bool,
+) -> bool {
+    let speed = u.hypot(v);
+    if !speed.is_finite() {
+        return false;
+    }
+    if !mask_contains_local_pixel(mask, x, y) {
+        return false;
+    }
+    let length = length_px.max(0.0);
+    if direction_arrows {
+        if speed <= 0.0 {
+            return true;
+        }
+        let (dx, dy) = (u / speed, -v / speed);
+        let half = length * 0.5;
+        let head = length * 0.28;
+        return [
+            (x + dx * half, y + dy * half),
+            (x - dx * half, y - dy * half),
+            (x + dx * half - head * dx + head * 0.5 * dy, y + dy * half - head * dy - head * 0.5 * dx),
+            (x + dx * half - head * dx - head * 0.5 * dy, y + dy * half - head * dy + head * 0.5 * dx),
+        ]
+        .iter()
+        .all(|&(px, py)| mask_contains_local_pixel(mask, px, py));
+    }
+    if speed < 2.5 {
+        return [(-2.0, 0.0), (2.0, 0.0), (0.0, -2.0), (0.0, 2.0)]
+            .iter()
+            .all(|&(ox, oy)| mask_contains_local_pixel(mask, x + ox, y + oy));
+    }
+    // draw::draw_wind_barb's frame: tail direction t and the feathered side p
+    let (tx, ty) = (-u / speed, v / speed);
+    let (px_, py_) = (-ty, tx);
+    let reach = length * 1.25;
+    let height = length * 0.40;
+    let mut corners = Vec::with_capacity(12);
+    for &(along, side) in &[(0.0, 0.0), (reach, 0.0), (reach, height), (0.0, height)] {
+        corners.push((x + tx * along + px_ * side, y + ty * along + py_ * side));
+    }
+    // the outline's edge midpoints too, so a curved limb between two corners is not missed
+    for k in 0..4 {
+        let (a, b) = (corners[k], corners[(k + 1) % 4]);
+        corners.push(((a.0 + b.0) * 0.5, (a.1 + b.1) * 0.5));
+    }
+    corners.iter().all(|&(cx, cy)| mask_contains_local_pixel(mask, cx, cy))
 }
 
 fn barb_glyph_fits_map_rect(
@@ -4965,8 +5082,25 @@ fn draw_variable_layers(
     let contour_line_ms = contour_start.elapsed().as_millis();
 
     let barb_start = Instant::now();
+    // The projected grid's own footprint: every barb glyph lies wholly inside it.  A frame with no
+    // domain frame (a whole-globe Robinson view) has no other edge, and an anchor on the outermost
+    // row (the poles' flat edges, the limbs) drew its shaft and feathers past the globe's edge.
+    let barb_footprint_mask = if opts.barbs.is_empty() {
+        None
+    } else {
+        match (opts.projected_grid.as_ref(), projected_pixels) {
+            (Some(grid), Some(pixel_points)) => Some(rasterize::rasterize_projected_coverage_mask(
+                grid.ny,
+                grid.nx,
+                pixel_points,
+                layout.map_w,
+                layout.map_h,
+            )),
+            _ => None,
+        }
+    };
     for barb in &opts.barbs {
-        draw_barbs(img, layout, barb, projected_pixels, draw_clip_mask);
+        draw_barbs(img, layout, barb, projected_pixels, draw_clip_mask, barb_footprint_mask.as_ref());
     }
     let barb_ms = streamline_ms.saturating_add(barb_start.elapsed().as_millis());
 

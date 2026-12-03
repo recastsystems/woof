@@ -23,6 +23,7 @@ template <typename A, typename B, bool AAD = gfsad_is_ad<A>::value> struct gfsad
 template <typename A, typename B> struct gfsad_common<A, B, false> { using type = B; };
 
 __device__ __forceinline__ double gfsad_v(double x) { return x; }
+__device__ __forceinline__ float gfsad_v(float x) { return x; }
 template <typename T> __device__ __forceinline__ T gfsad_v(const Dual<T>& x) { return x.v; }
 template <typename T> __device__ __forceinline__ T gfsad_v(const RevVar<T>& x) { return x.v; }
 
@@ -49,6 +50,51 @@ template <typename T> __device__ __forceinline__ RevVar<T> gfsad_mk2(const RevVa
 }
 
 #ifndef GFSAD_NO_SM
+#ifdef AD_PURE_FP32
+#define GFSAD_BIN(NAME, VAL, WX, WY)                                                                   \
+template <typename A, typename B,                                                                     \
+          typename = typename enable_if<gfsad_is_ad<A>::value || gfsad_is_ad<B>::value>::type>        \
+__device__ __forceinline__ typename gfsad_common<A, B>::type NAME(const A& a, const B& b) {           \
+    using R = typename gfsad_common<A, B>::type;                                                      \
+    const R ra(a), rb(b);                                                                             \
+    const float x = (float)gfsad_v(ra), y = (float)gfsad_v(rb);                                       \
+    const float v = (float)(VAL);                                                                     \
+    return gfsad_mk2(ra, rb, v, (float)(WX), (float)(WY));                                            \
+}
+GFSAD_BIN(sm_add, (x + y), 1.0f, 1.0f)
+GFSAD_BIN(sm_sub, (x - y), 1.0f, -1.0f)
+GFSAD_BIN(sm_mul, (x * y), y, x)
+GFSAD_BIN(sm_div, (x / y), (y != 0.0f ? 1.0f / y : 0.0f), (y != 0.0f ? -(v / y) : 0.0f))
+GFSAD_BIN(sm_pow, ::powf(x, y), (y == 0.0f ? 0.0f : y * ::powf(x, y - 1.0f)), (x > 0.0f ? v * ::logf(x) : 0.0f))
+#undef GFSAD_BIN
+
+#define GFSAD_UN(NAME, VAL, W)                                                                         \
+template <typename A, typename = typename enable_if<gfsad_is_ad<A>::value>::type>                     \
+__device__ __forceinline__ A NAME(const A& a) {                                                       \
+    const float x = (float)gfsad_v(a);                                                                \
+    const float v = (float)(VAL);                                                                     \
+    return gfsad_mk1(a, v, (float)(W));                                                               \
+}
+GFSAD_UN(sm_sqrt, ::sqrtf(x), (v > 0.0f ? 0.5f / v : 0.0f))
+GFSAD_UN(sm_exp, ::expf(x), v)
+GFSAD_UN(sm_log, ::logf(x), (x > 0.0f ? 1.0f / x : 0.0f))
+GFSAD_UN(sm_abs, ::fabsf(x), (x < 0.0f ? -1.0f : 1.0f))
+#undef GFSAD_UN
+
+using ::sm_add; using ::sm_sub; using ::sm_mul; using ::sm_div; using ::sm_pow;
+using ::sm_sqrt; using ::sm_exp; using ::sm_log; using ::sm_abs;
+
+template <typename A>
+__device__ __forceinline__ A gfsad_fpvs(const A& t, const double* table) {
+    const A xj = ::sm_min(::sm_max(sm_add(-8999.0f, sm_mul(50.0f, t)), A(1.0f)), A(7501.0f));
+    int jx = (int)gfsad_v(xj);
+    if (jx < 1) jx = 1;
+    if (jx > 7500) jx = 7500;
+    const float t0 = (float)table[jx - 1];
+    const float t1 = (float)table[jx];
+    return sm_add(t0, sm_mul(sm_sub(xj, (float)jx), (t1 - t0)));
+}
+#else
 #define GFSAD_BIN(NAME, VAL, WX, WY)                                                                   \
 template <typename A, typename B,                                                                     \
           typename = typename enable_if<gfsad_is_ad<A>::value || gfsad_is_ad<B>::value>::type>        \
@@ -92,6 +138,7 @@ __device__ __forceinline__ A gfsad_fpvs(const A& t, const double* table) {
     const int jx = (int)::sm_min(xj, A(7500.));
     return sm_add(table[jx - 1], sm_mul(sm_sub(xj, (double)jx), ::sm_sub(table[jx], table[jx - 1])));
 }
+#endif
 #endif  // GFSAD_NO_SM
 
 }  // namespace ad

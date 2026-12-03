@@ -560,6 +560,7 @@ fn open_split_sources(
     history_path: &Path,
     name: &str,
     mesh: &MeshCoordinates,
+    open_mesh_file: Option<&netcrust::File>,
     n_cells: usize,
     n_levels: usize,
     hash_diag: bool,
@@ -575,7 +576,14 @@ fn open_split_sources(
             mesh.n_cells()
         )));
     }
-    let mesh_file = netcrust::File::open(&mesh.source_path)?;
+    let opened_mesh_file;
+    let mesh_file: &netcrust::File = match open_mesh_file {
+        Some(f) => f,
+        None => {
+            opened_mesh_file = netcrust::File::open(&mesh.source_path)?;
+            &opened_mesh_file
+        }
+    };
     let mut agreed = Vec::new();
     for field in MESH_IDENTITY_FIELDS {
         if file.variable(field).is_none() || mesh_file.variable(field).is_none() {
@@ -724,6 +732,29 @@ pub fn read_history_on_mesh_with_field_set(
     mesh: Option<&MeshCoordinates>,
     field_set: &str,
 ) -> MpasResult<MpasFrame> {
+    read_history_on_open_mesh_with_field_set(
+        history_path,
+        init,
+        valid_time,
+        history_sha256,
+        mesh,
+        None,
+        field_set,
+    )
+}
+
+/// Like [`read_history_on_mesh_with_field_set`], reusing an already-opened
+/// `netcrust::File` handle for split-stream static-field validation so the
+/// mesh pathname is never reopened across a potential symlink/rename swap.
+pub fn read_history_on_open_mesh_with_field_set(
+    history_path: &Path,
+    init: Option<&InitFields>,
+    valid_time: Option<Timestamp>,
+    history_sha256: Option<&str>,
+    mesh: Option<&MeshCoordinates>,
+    open_mesh_file: Option<&netcrust::File>,
+    field_set: &str,
+) -> MpasResult<MpasFrame> {
     if !field_set_is_known(field_set) {
         return Err(MpasError::Refusal(format!(
             "unknown history field set '{field_set}'; its requested fields cannot be determined"
@@ -734,7 +765,17 @@ pub fn read_history_on_mesh_with_field_set(
     // refused before anything read is used.
     let (digest, body) = rayon::join(
         || crate::sha256_file(history_path),
-        || read_history_body(history_path, init, valid_time, mesh, field_set, &HistoryRead::default()),
+        || {
+            read_history_body_with_open_mesh(
+                history_path,
+                init,
+                valid_time,
+                mesh,
+                open_mesh_file,
+                field_set,
+                &HistoryRead::default(),
+            )
+        },
     );
     let digest = digest?;
     if let Some(want) = history_sha256 {
@@ -829,6 +870,26 @@ fn read_history_body(
     field_set: &str,
     read_options: &HistoryRead<'_>,
 ) -> MpasResult<MpasFrame> {
+    read_history_body_with_open_mesh(
+        history_path,
+        init,
+        valid_time,
+        mesh,
+        None,
+        field_set,
+        read_options,
+    )
+}
+
+fn read_history_body_with_open_mesh(
+    history_path: &Path,
+    init: Option<&InitFields>,
+    valid_time: Option<Timestamp>,
+    mesh: Option<&MeshCoordinates>,
+    open_mesh_file: Option<&netcrust::File>,
+    field_set: &str,
+    read_options: &HistoryRead<'_>,
+) -> MpasResult<MpasFrame> {
     // A WRF name with no FIELD_MAP row is kept: only the set's own rows decide.
     let requested = |wrf_name: &str| {
         read_options.wants(wrf_name)
@@ -880,7 +941,7 @@ fn read_history_body(
         }
         (Some(name), Some(mesh)) => {
             let (sources, opened) = open_split_sources(
-                &file, history_path, name, mesh, n_cells, n_levels, true, "rw_mpas_convert",
+                &file, history_path, name, mesh, open_mesh_file, n_cells, n_levels, true, "rw_mpas_convert",
             )?;
             split = Some(sources);
             diag = opened;
@@ -1574,6 +1635,30 @@ fn record_planes(
 }
 
 
+/// Return the length (>= 1) of the strictly consecutive, in-bounds cell run
+/// starting at `cells[idx]`, bounded by `max_run_cells`. Uses `u64` arithmetic
+/// so duplicate `u32::MAX` IDs never wrap or saturate into a false run.
+fn next_contiguous_cell_run(
+    cells: &[u32],
+    idx: usize,
+    n_cells: usize,
+    max_run_cells: usize,
+) -> usize {
+    let start_cell = u64::from(cells[idx]);
+    let limit = max_run_cells.max(1);
+    let mut run_len = 1usize;
+    while run_len < limit && idx + run_len < cells.len() {
+        let Some(expected_next) = start_cell.checked_add(run_len as u64) else {
+            break;
+        };
+        if expected_next >= n_cells as u64 || u64::from(cells[idx + run_len]) != expected_next {
+            break;
+        }
+        run_len += 1;
+    }
+    run_len
+}
+
 /// One cell-indexed variable at the listed cells only, as `(values, levels)`
 /// with `values` laid out `(cells.len(), levels)` row-major -- the layout
 /// [`read_cell_field`] gives the whole mesh, so a gather written for one reads
@@ -1608,32 +1693,58 @@ fn read_cells_f64(
             rest.first()
         )));
     }
-    let levels: usize = rest[1..].iter().product();
-    let mut out = Vec::with_capacity(cells.len() * levels);
+    let levels: usize = rest[1..].iter().try_fold(1usize, |acc, &d| acc.checked_mul(d)).ok_or_else(|| {
+        MpasError::Refusal(format!("{name}: trailing dimension product overflows usize"))
+    })?;
     for &cell in cells {
         if cell as usize >= n_cells {
             return Err(MpasError::Refusal(format!(
                 "{name}: cell {cell} is outside the {n_cells}-cell mesh"
             )));
         }
+    }
+    let total_elems = cells.len().checked_mul(levels).ok_or_else(|| {
+        MpasError::Refusal(format!("{name}: requested subset size overflows usize"))
+    })?;
+    const MAX_COALESCED_RUN_BYTES: usize = 8 * 1024 * 1024;
+    let bytes_per_cell = levels.max(1).saturating_mul(std::mem::size_of::<f64>());
+    let max_run_cells = (MAX_COALESCED_RUN_BYTES / bytes_per_cell.max(1)).max(1);
+    let mut out = Vec::with_capacity(total_elems);
+    let mut idx = 0usize;
+    while idx < cells.len() {
+        let start_cell = cells[idx];
+        let run_len = next_contiguous_cell_run(cells, idx, n_cells, max_run_cells);
+        let end_cell = u64::from(start_cell) + run_len as u64;
         let mut selections = Vec::with_capacity(rest.len() + 1);
         if has_time {
             selections.push(NcSliceInfoElem::Index(0));
         }
-        selections.push(NcSliceInfoElem::Index(u64::from(cell)));
+        if run_len == 1 {
+            selections.push(NcSliceInfoElem::Index(u64::from(start_cell)));
+        } else {
+            selections.push(NcSliceInfoElem::Slice {
+                start: u64::from(start_cell),
+                end: end_cell,
+                step: 1,
+            });
+        }
         for &n in &rest[1..] {
             selections.push(NcSliceInfoElem::Slice { start: 0, end: n as u64, step: 1 });
         }
         let values = file
             .read_array_f64_slice(name, &NcSliceInfo { selections })?
             .into_values();
-        if values.len() != levels {
+        let expected = run_len.checked_mul(levels).ok_or_else(|| {
+            MpasError::Refusal(format!("{name}: coalesced run size overflows usize"))
+        })?;
+        if values.len() != expected {
             return Err(MpasError::Refusal(format!(
-                "{name} cell {cell} read back {} value(s), not its {levels} level(s)",
+                "{name} cell {start_cell}..{end_cell} read back {} value(s), not its {expected} value(s)",
                 values.len()
             )));
         }
         out.extend_from_slice(&values);
+        idx += run_len;
     }
     Ok(Some((out, levels)))
 }
@@ -1797,7 +1908,7 @@ pub fn read_history_cells_on_mesh(
         }
         (Some(name), Some(mesh)) => {
             let (mut sources, diag) = open_split_sources(
-                &file, history_path, name, mesh, mesh_cells, n_levels, false, "rw_hex_points",
+                &file, history_path, name, mesh, None, mesh_cells, n_levels, false, "rw_hex_points",
             )?;
             let mut gathered = (Vec::with_capacity(cells.len()), Vec::with_capacity(cells.len()));
             for &cell in cells {
@@ -2147,5 +2258,15 @@ mod tests {
         assert_eq!(next_day.seconds_since(&origin), 43_200);
         let next_month = Timestamp::parse("2026-09-01_12:00:00").unwrap();
         assert_eq!(next_month.seconds_since(&origin), 22 * 86_400);
+    }
+
+    #[test]
+    fn contiguous_cell_run_does_not_coalesce_duplicate_u32_max_and_respects_cap() {
+        let n_cells = (u32::MAX as usize).saturating_add(2);
+        assert_eq!(next_contiguous_cell_run(&[u32::MAX, u32::MAX], 0, n_cells, 1024), 1);
+        assert_eq!(next_contiguous_cell_run(&[10, 11, 12, 13, 20], 0, 100, 1024), 4);
+        assert_eq!(next_contiguous_cell_run(&[10, 11, 12, 13, 20], 0, 100, 2), 2);
+        assert_eq!(next_contiguous_cell_run(&[5, 5, 6], 0, 100, 1024), 1);
+        assert_eq!(next_contiguous_cell_run(&[5, 5, 6], 1, 100, 1024), 2);
     }
 }

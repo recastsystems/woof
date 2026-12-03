@@ -1044,28 +1044,35 @@ class StrictPhysicsKernelCache(KernelCache):
         # CuPy RawModule appends --ftz=true (p5's measured FTZ defect).
         # Reuse f4's strict-cache pattern locally until its module lands.
         module_key = validate_module_key(module_key)
-        if module_key == 'hexcore.cuda_physics_prep_v841':
+        from ...turbo_controls import fwd_speed_enabled as _fwd_strict_cache
+        _fast_phys = bool(_fwd_strict_cache())
+        if module_key == 'hexcore.cuda_physics_prep_v841' and not _fast_phys:
             # The shared carriers (wind reconstruction, interface pressure) call sinf/cosf/logf/expf. The fork
             # build takes them from GNU libm, as v8.4.2 does (mpas_vector_reconstruction.F:303-323;
             # mpas_atmphys_interface.F:504-519), so they bind to the same GNU single-precision words the
             # v8.4.2 carrier cache uses. With CUDA's own sinf/cosf, uReconstructZonal/Meridional differed from
             # native in the last places at 732 of 2562 x1.2562 cells from the first step.
             source = bind_common_carrier_math(source)
-        extra = (*options, '--fmad=false', '--ftz=false', '--prec-div=true', '--prec-sqrt=true')
-        requested = _hex_numerics.options((*self.base_options, *extra))
+        if _fast_phys:
+            extra = (*options, '--fmad=true', '--ftz=true', '--prec-div=false', '--prec-sqrt=false')
+            requested = (*self.base_options, *extra)
+            manifest_key = validate_module_key(f'{module_key}.fwd_speed')
+        else:
+            extra = (*options, '--fmad=false', '--ftz=false', '--prec-div=true', '--prec-sqrt=true')
+            requested = _hex_numerics.options((*self.base_options, *extra))
+            manifest_key = module_key
         compiled_key = self._module_key(source, extra)
         key = f'{compiled_key}:{name}'
         manifest = self._compile_manifest
-        manifest.declare_module(module_key, source=source, requested_options=requested,
+        manifest.declare_module(manifest_key, source=source, requested_options=requested,
                                 module_cache_key=compiled_key)
         kernel = self._kernels.get(key)
         if kernel is None:
             module = self._modules.get(compiled_key)
             if module is None:
-                from ...turbo_controls import fwd_speed_enabled as _fwd_speed_cache
                 image = None
                 _cache_file = None
-                if _fwd_speed_cache():
+                if _fast_phys:
                     import os as _os
                     from pathlib import Path as _Path
                     _cdir = _Path(_os.environ.get('XDG_CACHE_HOME', str(_Path.home() / '.cache'))) / 'woof hex' / 'strict-phys-cache'
@@ -1075,25 +1082,35 @@ class StrictPhysicsKernelCache(KernelCache):
                             image = _cache_file.read_bytes()
                         except OSError:
                             image = None
+                if image is not None:
+                    module = function.Module()
+                    try:
+                        module.load(image)
+                    except Exception:
+                        image = None
+                        try:
+                            _cache_file.unlink(missing_ok=True)
+                        except OSError:
+                            pass
                 if image is None:
                     with NvrtcCompileCapture() as capture:
                         image, _ = compiler.compile_using_nvrtc(source, options=requested, cache_in_memory=True)
-                    manifest.record_effective_compile(module_key, capture.evidence(
+                    manifest.record_effective_compile(manifest_key, capture.evidence(
                         hashlib.sha256(source.encode()).hexdigest()))
                     if _cache_file is not None:
                         try:
                             _cache_file.parent.mkdir(parents=True, exist_ok=True)
-                            _tmp = _cache_file.with_suffix('.tmp')
+                            _tmp = _cache_file.with_suffix(f'.tmp.{_os.getpid()}')
                             _tmp.write_bytes(image)
                             _tmp.replace(_cache_file)
                         except OSError:
                             pass
-                module = function.Module()
-                module.load(image)
+                    module = function.Module()
+                    module.load(image)
                 self._modules[compiled_key] = module
             kernel = module.get_function(name)
             self._kernels[key] = kernel
-        manifest.record_kernel(module_key, name)
+        manifest.record_kernel(manifest_key, name)
         return self._observe(key, kernel, name, module_key)
 
 
@@ -2920,6 +2937,8 @@ class ResidentDriverTendencies:
             require_resident_array(name, array, dtype=np.float32, shape=mass.shape)
         self.table_arrays = table_arrays
         table = cp.asarray(np.array([array.data.ptr for array in table_arrays], dtype=np.uint64))
+        self._table_ptrs = tuple(int(array.data.ptr) for array in table_arrays)
+        self.table = table
         self.result = CudaMpasStageSourcesV842(cp.empty_like(mass), cp.empty_like(mass_edge),
                                              cp.empty_like(mass), p.field('tend', 'scalars_tend'))
         out = self.result
@@ -2967,8 +2986,56 @@ class ResidentDriverTendencies:
         plan.build()
         p.commit()
 
-    def run(self, call):
+    def _binding_signature(self):
+        def _ptrs(seq):
+            return tuple(int(a.data.ptr) for a in seq if hasattr(a, 'data') and hasattr(a.data, 'ptr'))
+        plan_dev = getattr(self.plan, '_device', None)
+        plan_ptr = int(plan_dev.data.ptr) if (plan_dev is not None and hasattr(plan_dev, 'data')) else id(self.plan)
+        plan_keep = _ptrs(getattr(self.plan, '_keep', ()))
+        return (
+            plan_ptr,
+            plan_keep,
+            _ptrs(getattr(self, 'table_arrays', ())),
+            tuple(_ptrs(args) for args in getattr(self, 'projections', ())),
+            _ptrs(getattr(self, 'cell_args', ())),
+            _ptrs(getattr(self, 'edge_args', ())),
+        )
+
+    def _sync_table_if_rebound(self):
+        arrays = getattr(self, 'table_arrays', None)
+        prev_ptrs = getattr(self, '_table_ptrs', None)
+        if not arrays or prev_ptrs is None:
+            return False
+        cp = getattr(getattr(self, 'glue', None), 'cp', None)
+        if cp is None or not hasattr(cp, 'asarray'):
+            return False
+        cur_ptrs = tuple(int(a.data.ptr) for a in arrays if hasattr(a, 'data') and hasattr(a.data, 'ptr'))
+        if len(cur_ptrs) != len(arrays) or cur_ptrs == prev_ptrs:
+            return False
+        import numpy as np
+        table = cp.asarray(np.array(cur_ptrs, dtype=np.uint64))
+        old_table = getattr(self, 'table', None)
+        self.table = table
+        self._table_ptrs = cur_ptrs
+        cell_args = getattr(self, 'cell_args', None)
+        if cell_args is not None:
+            if old_table is not None:
+                self.cell_args = tuple(table if a is old_table else a for a in cell_args)
+            elif len(cell_args) > 14:
+                self.cell_args = cell_args[:14] + (table,) + cell_args[15:]
+        return True
+
+    def _run_core_eager(self):
+        self._sync_table_if_rebound()
         from ...cuda_physics_v841 import _launch, _mpas_v842_launch
+        g = self.glue
+        self.plan()
+        for args in self.projections:
+            _launch(g.cache, 'project_edges_v841_f32', g.assembler.geometry.n_edges, args)
+        _mpas_v842_launch(g.cache, 'mpas_rk_cells_v842_f32', self.counts[0], self.cell_args)
+        _mpas_v842_launch(g.cache, 'mpas_rk_edges_v842_f32', self.counts[1], self.edge_args)
+
+    def run(self, call):
         if (call.pools['rk_step'], call.pools['dynamics_substep']) != (1, 1):
             raise RuntimeError('resident RRFS sources must be assembled before the first RK stage')
         g = self.glue
@@ -2978,11 +3045,53 @@ class ResidentDriverTendencies:
             self.external_plan()
             self.external.add(self.external_targets, dt=getattr(call, 'dt', None),
                               time_seconds=getattr(call, 'time_seconds', None))
-        self.plan()
-        for args in self.projections:
-            _launch(g.cache, 'project_edges_v841_f32', g.assembler.geometry.n_edges, args)
-        _mpas_v842_launch(g.cache, 'mpas_rk_cells_v842_f32', self.counts[0], self.cell_args)
-        _mpas_v842_launch(g.cache, 'mpas_rk_edges_v842_f32', self.counts[1], self.edge_args)
+            self._run_core_eager()
+            return self.result
+        from ...turbo_controls import fwd_speed_enabled as _fwd_tend_g
+        if not _fwd_tend_g():
+            self._run_core_eager()
+            return self.result
+        self._sync_table_if_rebound()
+        sig = self._binding_signature()
+        if getattr(self, '_tend_graph_sig', None) != sig:
+            self._tend_graph = None
+            self._tend_graph_sig = None
+            if getattr(self, '_tend_capture_failed_sig', None) != sig:
+                self._tend_capture_failed_sig = None
+        if getattr(self, '_tend_capture_failed_sig', None) == sig:
+            self._run_core_eager()
+            return self.result
+        graph = getattr(self, '_tend_graph', None)
+        if graph is not None:
+            graph.launch(stream=g.cp.cuda.get_current_stream())
+            return self.result
+        if getattr(self, '_tend_warmed_sig', None) != sig:
+            self._run_core_eager()
+            self._tend_warmed_sig = sig
+            return self.result
+        cp = g.cp
+        try:
+            cap = cp.cuda.Stream(non_blocking=True)
+            with cap:
+                cap.begin_capture()
+                try:
+                    self._run_core_eager()
+                except BaseException:
+                    try:
+                        cap.end_capture()
+                    except BaseException:
+                        pass
+                    raise
+                graph = cap.end_capture()
+            self._tend_graph = graph
+            self._tend_graph_sig = sig
+            self._tend_cap_stream = cap
+            graph.launch(stream=cp.cuda.get_current_stream())
+        except Exception:
+            self._tend_graph = None
+            self._tend_graph_sig = None
+            self._tend_capture_failed_sig = sig
+            self._run_core_eager()
         return self.result
 
 
@@ -3009,6 +3118,95 @@ def resident_transport_copy_source():
         unsigned int* dst; const unsigned int* src;
         long long count, n1, n2, n3, d0, d1, d2, d3, s0, s1, s2, s3;
         switch (blockIdx.y) {''' + '\n'.join(cases) + r''' default: return; }
+        for (long long e=(long long)blockIdx.x*blockDim.x+threadIdx.x; e<count;
+             e+=(long long)gridDim.x*blockDim.x) {
+            long long r=e;
+            const long long i3=r%n3; r/=n3;
+            const long long i2=r%n2; r/=n2;
+            const long long i1=r%n1; r/=n1;
+            dst[r*d0+i1*d1+i2*d2+i3*d3] = src[r*s0+i1*s1+i2*s2+i3*s3];
+        }
+    }'''
+
+
+def resident_transport_copy_fast_source():
+    """Fast vectorized uint4 + 2D-row + 32-bit index post-transport copy (0-ULP identical, GPUWM_FWD_SPEED=1)."""
+    arguments, cases = [], []
+    for op in range(12):
+        arguments += [f'unsigned int* dst_arg{op}', f'const unsigned int* src_arg{op}']
+        arguments += [f'long long {name}{op}' for name in
+                      ('count', 'n1_', 'n2_', 'n3_', 'd0_', 'd1_', 'd2_', 'd3_',
+                       's0_', 's1_', 's2_', 's3_')]
+        cases.append(f'case {op}: dst=dst_arg{op}; src=src_arg{op}; count=count{op}; ' +
+            ' '.join(f'{name}={name}_{op};' for name in
+                     ('n1', 'n2', 'n3', 'd0', 'd1', 'd2', 'd3', 's0', 's1', 's2', 's3')) + ' break;')
+    return r'''extern "C" __global__ void rrfs_post_transport_copy_fast(''' + ', '.join(arguments) + r''') {
+        unsigned int* dst; const unsigned int* src;
+        long long count, n1, n2, n3, d0, d1, d2, d3, s0, s1, s2, s3;
+        switch (blockIdx.y) {''' + '\n'.join(cases) + r''' default: return; }
+        // Case 1: 1D contiguous (including flattened multi-D contiguous arrays) -> 128-bit uint4!
+        if (d3 == 1 && s3 == 1 && (n3 == count || (n2 * n3 == count && d2 == n3 && s2 == n3)
+                || (n1 * n2 * n3 == count && d2 == n3 && s2 == n3 && d1 == n2 * n3 && s1 == n2 * n3))) {
+            if (((((unsigned long long)dst) | ((unsigned long long)src)) & 15ULL) == 0ULL && count >= 4) {
+                const long long n4 = count >> 2;
+                uint4* dst4 = (uint4*)dst;
+                const uint4* src4 = (const uint4*)src;
+                for (long long e = (long long)blockIdx.x * blockDim.x + threadIdx.x; e < n4;
+                     e += (long long)gridDim.x * blockDim.x) {
+                    dst4[e] = src4[e];
+                }
+                const long long tail = n4 << 2;
+                const long long tid = (long long)blockIdx.x * blockDim.x + threadIdx.x;
+                if (tail + tid < count) dst[tail + tid] = src[tail + tid];
+                return;
+            }
+            for (long long e = (long long)blockIdx.x * blockDim.x + threadIdx.x; e < count;
+                 e += (long long)gridDim.x * blockDim.x) {
+                dst[e] = src[e];
+            }
+            return;
+        }
+        // Case 2: 2D strided-row (e.g. regional (nlev, nCellsSolve) from (nlev, nCellsSolve+1)): 1 uint32 div!
+        if (n1 == 1 && n2 * n3 == count && d3 == 1 && s3 == 1 && count <= 2147483647LL && n3 <= 2147483647LL) {
+            const unsigned int ucount = (unsigned int)count;
+            const unsigned int un3 = (unsigned int)n3;
+            for (unsigned int e = blockIdx.x * blockDim.x + threadIdx.x; e < ucount;
+                 e += gridDim.x * blockDim.x) {
+                const unsigned int i2 = e / un3;
+                const unsigned int i3 = e - i2 * un3;
+                dst[(long long)i2 * d2 + i3] = src[(long long)i2 * s2 + i3];
+            }
+            return;
+        }
+        // Case 3: 3D strided-row (e.g. regional scalars (ntracers, nlev, nCellsSolve) from (..., nCellsSolve+1)):
+        // collapse (s, k) into a single outer row when d1 == n2*d2 and s1 == n2*s2 -> 1 uint32 div!
+        if (n1 * n2 * n3 == count && d3 == 1 && s3 == 1 && d1 == n2 * d2 && s1 == n2 * s2
+            && count <= 2147483647LL && n3 <= 2147483647LL) {
+            const unsigned int ucount = (unsigned int)count;
+            const unsigned int un3 = (unsigned int)n3;
+            for (unsigned int e = blockIdx.x * blockDim.x + threadIdx.x; e < ucount;
+                 e += gridDim.x * blockDim.x) {
+                const unsigned int row = e / un3;
+                const unsigned int i3 = e - row * un3;
+                dst[(long long)row * d2 + i3] = src[(long long)row * s2 + i3];
+            }
+            return;
+        }
+        // Case 4: General 32-bit index fallback when count fits in uint32 (avoids 3x int64 divs).
+        if (count <= 2147483647LL) {
+            const unsigned int ucount = (unsigned int)count;
+            const unsigned int un1 = (unsigned int)n1, un2 = (unsigned int)n2, un3 = (unsigned int)n3;
+            for (unsigned int e = blockIdx.x * blockDim.x + threadIdx.x; e < ucount;
+                 e += gridDim.x * blockDim.x) {
+                unsigned int r = e;
+                const unsigned int i3 = r % un3; r /= un3;
+                const unsigned int i2 = r % un2; r /= un2;
+                const unsigned int i1 = r % un1; r /= un1;
+                dst[(long long)r*d0+(long long)i1*d1+(long long)i2*d2+(long long)i3*d3] =
+                    src[(long long)r*s0+(long long)i1*s1+(long long)i2*s2+(long long)i3*s3];
+            }
+            return;
+        }
         for (long long e=(long long)blockIdx.x*blockDim.x+threadIdx.x; e<count;
              e+=(long long)gridDim.x*blockDim.x) {
             long long r=e;
@@ -3086,8 +3284,11 @@ def resident_prepare_transport(coupling, atmosphere):
     finally:
         p.level = old
     # Layout metadata persists independently of source pointer rotation.
-    key = tuple((dst.shape, dst.strides, src.strides, dst.dtype, src.dtype)
-                for dst, src in copies)
+    from ...turbo_controls import fwd_speed_enabled as _fwd_tr_copy
+    _fast_tr_copy = bool(_fwd_tr_copy())
+    base_key = tuple((dst.shape, dst.strides, src.strides, dst.dtype, src.dtype)
+                     for dst, src in copies)
+    key = ('fast', base_key) if _fast_tr_copy else base_key
     held_copy = getattr(coupling, '_rrfs_transport_copy', None)
     if held_copy is None or held_copy[0] != key:
         metadata = []
@@ -3106,8 +3307,12 @@ def resident_prepare_transport(coupling, atmosphere):
             metadata.append(tuple(np.int64(v) for v in
                 (dst.size, *sizes[1:], *(ds[k] for k in order), *(ss[k] for k in order))))
             largest = max(largest, dst.size)
-        copy_kernel = coupling.physics_cache.raw_kernel('rrfs_post_transport_copy',
-            resident_transport_copy_source(), module_key='hexcore.mpasphys.rrfs.transport_copy')
+        if _fast_tr_copy:
+            copy_kernel = coupling.physics_cache.raw_kernel('rrfs_post_transport_copy_fast',
+                resident_transport_copy_fast_source(), module_key='hexcore.mpasphys.rrfs.transport_copy_fast')
+        else:
+            copy_kernel = coupling.physics_cache.raw_kernel('rrfs_post_transport_copy',
+                resident_transport_copy_source(), module_key='hexcore.mpasphys.rrfs.transport_copy')
         grid = (max(1, min(1024, (largest+255)//256)), 12)
         held_copy = coupling._rrfs_transport_copy = (key, metadata, copy_kernel, grid)
     _, metadata, copy_kernel, grid = held_copy

@@ -206,6 +206,7 @@ def test_every_tag_emitted_is_declared(tmp_path):
     log.track_fix(domain=2, model_seconds=1.0, lat=35.0, lon=-97.0)
     log.nest_retired(domain=2, model_seconds=1.0, episode=1)
     log.nest_rearmed(domain=2, model_seconds=1.0, episode=2)
+    log.step_timing(text="Step timing", receipt={}, final=True)
     log.close(status="SUCCESS")
     seen = {r["event"] for r in read_step_log(tmp_path / STEP_LOG_FILENAME)}
     assert seen <= set(STEP_LOG_EVENTS)

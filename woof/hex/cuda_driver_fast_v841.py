@@ -1,6 +1,6 @@
 """Opt-in fast MPAS-A v8.4.1 dycore step methods (bound only when fast_dycore_enabled()).
 
-Leaves ``woof.hex.cuda_driver`` byte-unchanged when ``WOOF_FWD_SPEED`` is off.
+Leaves ``woof.hex.cuda_driver`` byte-unchanged when ``GPUWM_FWD_SPEED`` is off.
 """
 from __future__ import annotations
 
@@ -54,7 +54,111 @@ from .cuda_driver import (
     short_lifetimes_enabled,
 )
 
+def _fast_halo_exchanger_admitted(exchanger: Any | None) -> bool:
+    """Admit only None or ordinary partition HaloExchanger / SameHostHaloExchanger."""
+    if exchanger is None:
+        return True
+    from .partition_executor_v841 import HaloExchanger
+    from .partition_samehost_v841 import SameHostHaloExchanger
+
+    return type(exchanger) in (SameHostHaloExchanger, HaloExchanger)
+
+
+def _fast_transport_preflight_ok(
+    driver: Any,
+    *,
+    scalar_schedule: Any,
+    outer_scalars: Any,
+    scalar_source: Any | None,
+) -> bool:
+    """Preflight all multi-card & single-card fast transport invariants before Round D1."""
+    if (
+        driver.regional_v841 is not None
+        or not driver.config.config_monotonic
+        or driver.config.config_positive_definite
+        or int(driver.config.config_time_integration_order) not in (2, 3)
+        or len(scalar_schedule.stages) != 3
+        or outer_scalars.ndim != 3
+        or int(outer_scalars.shape[0]) < 2
+        or outer_scalars.dtype != np.float32
+        or not bool(outer_scalars.flags.c_contiguous)
+    ):
+        return False
+    if scalar_source is not None:
+        if (
+            tuple(scalar_source.shape) != tuple(outer_scalars.shape)
+            or scalar_source.dtype != np.float32
+            or not bool(scalar_source.flags.c_contiguous)
+            or type(scalar_source) is not type(outer_scalars)
+            or getattr(scalar_source, "device", None) != getattr(outer_scalars, "device", None)
+        ):
+            return False
+    hx = driver.halo_exchanger_v841
+    if hx is None:
+        return True
+    if not _fast_halo_exchanger_admitted(hx):
+        return False
+    if getattr(hx, "begin_species_pass", None) is not None:
+        return False
+    declared = getattr(hx, "fct_scale_parts", None)
+    if not isinstance(declared, int) or isinstance(declared, bool) or declared < 1:
+        return False
+    from .cuda_transport_v841 import limiter_species_per_pass
+    from .cuda_transport_fast_v841 import _PACK_CHUNK_MAX
+
+    ntracers = int(outer_scalars.shape[0])
+    try:
+        per_pass = limiter_species_per_pass(ntracers, hx)
+    except ValueError:
+        return False
+    if per_pass < 1 or per_pass > _PACK_CHUNK_MAX:
+        return False
+    parts = len(range(0, ntracers, per_pass))
+    return parts == declared
+
+
 def _advance_dynamics_subcycle_v841(
+    self,
+    state: DevicePrognosticState,
+    *,
+    time_level_one: DeviceSavedDiagnostics,
+    initial_diagnostics: Any = None,
+    schedule: RKSchedule,
+    outer_dt: float,
+    validation_flag: Any,
+    physics_tendencies: Any | None = None,
+    moist_coefficients: _CudaV841MoistDynamicsCoefficients | None = None,
+    physics_stage_callback: Any | None = None,
+    acoustic_output_callback: Any | None = None,
+    dynamics_substep: int = 1,
+    final_diagnostics: bool = True,
+) -> _CudaDynamicsSubcycleResult:
+    from .cuda_dycore_fast_v841 import invalidate_mass_divergence_cache
+    prev_mdiv_scope = getattr(self.horizontal, "_fast_mdiv_scope_active", False)
+    self.horizontal._fast_mdiv_scope_active = True
+    try:
+        return _advance_dynamics_subcycle_v841_body(
+            self,
+            state,
+            time_level_one=time_level_one,
+            initial_diagnostics=initial_diagnostics,
+            schedule=schedule,
+            outer_dt=outer_dt,
+            validation_flag=validation_flag,
+            physics_tendencies=physics_tendencies,
+            moist_coefficients=moist_coefficients,
+            physics_stage_callback=physics_stage_callback,
+            acoustic_output_callback=acoustic_output_callback,
+            dynamics_substep=dynamics_substep,
+            final_diagnostics=final_diagnostics,
+        )
+    finally:
+        self.horizontal._fast_mdiv_scope_active = prev_mdiv_scope
+        if not prev_mdiv_scope:
+            invalidate_mass_divergence_cache(self.horizontal)
+
+
+def _advance_dynamics_subcycle_v841_body(
     self,
     state: DevicePrognosticState,
     *,
@@ -179,16 +283,40 @@ def _advance_dynamics_subcycle_v841(
     cp = self.cp
     final_modified_theta_dynamics_rate = None
 
-    coefficients = self._vertical_coefficients(
-        saved_state,
-        schedule.stages[0].acoustic_timestep,
-        saved_diag.theta_m,
-        saved_diag.rho_theta_perturbation,
-        exner=saved_diag.exner,
-        validation_flag=column_flag,
-        cqw=None if moist_coefficients is None else moist_coefficients.cqw,
-        qtot=None if moist_coefficients is None else moist_coefficients.qtot,
-    )
+    from .turbo_controls import fwd_speed_enabled as _fwd_coeffs
+    if _fwd_coeffs() and self.v841_context is not None:
+        from .cuda_acoustic_fast_v841 import compute_vertical_implicit_coefficients_fast_v841
+        coefficients = compute_vertical_implicit_coefficients_fast_v841(
+            dts=schedule.stages[0].acoustic_timestep,
+            context=self.v841_context,
+            zz=self.atmosphere.vertical.zz,
+            cqw=cp.ones_like(saved_state.rho) if moist_coefficients is None else moist_coefficients.cqw,
+            exner=saved_diag.exner,
+            theta=saved_diag.theta_m,
+            rho_base=self.atmosphere.reference.rho_base,
+            rho_theta_base=self.atmosphere.reference.rho_theta_base,
+            exner_base=self.atmosphere.reference.exner_base,
+            rho_theta_perturbation=saved_diag.rho_theta_perturbation,
+            qtot=cp.zeros_like(saved_state.rho) if moist_coefficients is None else moist_coefficients.qtot,
+            rdzw=self.atmosphere.vertical.rdzw,
+            fzm=self.atmosphere.vertical.fzm,
+            fzp=self.atmosphere.vertical.fzp,
+            rdzu=self.atmosphere.vertical.rdzu,
+            n_cells_solve=(None if self.regional_v841 is None else int(self.regional_v841.n_cells_solve)),
+            validation_flag=column_flag,
+            kernel_cache=self.cache,
+        )
+    else:
+        coefficients = self._vertical_coefficients(
+            saved_state,
+            schedule.stages[0].acoustic_timestep,
+            saved_diag.theta_m,
+            saved_diag.rho_theta_perturbation,
+            exner=saved_diag.exner,
+            validation_flag=column_flag,
+            cqw=None if moist_coefficients is None else moist_coefficients.cqw,
+            qtot=None if moist_coefficients is None else moist_coefficients.qtot,
+        )
     if moist_coefficients is None:
         cqu = cp.ones_like(saved_state.rho_u)
         dpdz = self._scale(saved_diag.density_perturbation, -9.80616)
@@ -216,30 +344,42 @@ def _advance_dynamics_subcycle_v841(
         self.atmosphere.vertical.zz,
         self.atmosphere.vertical.zxu,
     )
-    tend_rho_dynamics = self.horizontal.density_tendency(
-        saved_state.rho_u,
-        saved_state.rho_w,
-        self.atmosphere.vertical.rdzw,
-    )
-    tend_rho_saved = (
-        tend_rho_dynamics
-        if physics_tendencies is None
-        else self.horizontal.density_tendency(
+    from .turbo_controls import fast_dycore_enabled as _fast_dycore_init
+    if _fast_dycore_init():
+        from .cuda_dycore_fast_v841 import launch_density_tendency_pair_fast
+        tend_rho_dynamics, tend_rho_saved = launch_density_tendency_pair_fast(
+            self.horizontal,
             saved_state.rho_u,
             saved_state.rho_w,
             self.atmosphere.vertical.rdzw,
-            physics_tendency=physics_tendencies.rho,
+            physics_tendency=(None if physics_tendencies is None else physics_tendencies.rho),
+            separate_saved=(self.regional_v841 is not None),
         )
-    )
-    if self.regional_v841 is not None:
-        # atm_compute_dyn_tend_work F:6455-6466 writes tend_rho only at
-        # rk_step==1, so the pool carries stage 1's values AND every
-        # regional adjustment applied to them into stages 2 and 3, where
-        # the regional stages adjust the already-adjusted array again.
-        # The CUDA subcycle already forms tend_rho once per subcycle, so
-        # the native quirk is inherited; the private image only keeps the
-        # in-place regional mutation out of tend_rho_dynamics.
-        tend_rho_saved = cp.array(tend_rho_saved, copy=True)
+    else:
+        tend_rho_dynamics = self.horizontal.density_tendency(
+            saved_state.rho_u,
+            saved_state.rho_w,
+            self.atmosphere.vertical.rdzw,
+        )
+        tend_rho_saved = (
+            tend_rho_dynamics
+            if physics_tendencies is None
+            else self.horizontal.density_tendency(
+                saved_state.rho_u,
+                saved_state.rho_w,
+                self.atmosphere.vertical.rdzw,
+                physics_tendency=physics_tendencies.rho,
+            )
+        )
+        if self.regional_v841 is not None:
+            # atm_compute_dyn_tend_work F:6455-6466 writes tend_rho only at
+            # rk_step==1, so the pool carries stage 1's values AND every
+            # regional adjustment applied to them into stages 2 and 3, where
+            # the regional stages adjust the already-adjusted array again.
+            # The CUDA subcycle already forms tend_rho once per subcycle, so
+            # the native quirk is inherited; the private image only keeps the
+            # in-place regional mutation out of tend_rho_dynamics.
+            tend_rho_saved = cp.array(tend_rho_saved, copy=True)
     if moist_coefficients is None:
         saved_euler_rw = cp.empty_like(saved_state.rho_w)
         self._launch(
@@ -318,18 +458,41 @@ def _advance_dynamics_subcycle_v841(
     final_flux_w = None
     final_stage = schedule.stages[-1]
 
-    from .turbo_controls import fast_dycore_enabled as _fast_dycore_ac, fwd_speed_enabled as _fwd_speed_ac
+    from .turbo_controls import (
+        fast_dycore_enabled as _fast_dycore_ac,
+        fwd_speed_enabled as _fwd_speed_ac,
+        should_validate as _should_validate_ac,
+    )
+    _can_fast_recover_method = (
+        getattr(self._recover_candidate, "__func__", None)
+        is CudaDryDycoreDriver._recover_candidate
+    )
     _regional_ok = (self.regional_v841 is None) or _fwd_speed_ac()
+    _regional_ac_ok = (
+        self.regional_v841 is not None
+        and _fwd_speed_ac()
+        and self.halo_exchanger_v841 is None
+    )
+    _global_ac_ok = (
+        self.regional_v841 is None
+        and _fast_halo_exchanger_admitted(self.halo_exchanger_v841)
+        and short_lifetimes
+    )
     _use_fast_acoustic = (
         _fast_dycore_ac()
-        and _regional_ok
-        and self.halo_exchanger_v841 is None
-        and not getattr(self, 'lts_acoustic_tapped', False)
+        and self.v841_context is not None
+        and (_global_ac_ok or _regional_ac_ok)
+        and not getattr(self, "lts_acoustic_tapped", False)
+        and not _acoustic_v841_module.ru_kernel_is_tapped(
+            self.cache, (("nlev", self.nlev), ("nedges", self.nedges), ("ncells", self.ncells))
+        )
         and self.nlev <= 127
-        and (acoustic_output_callback is None or (self.regional_v841 is not None and _fwd_speed_ac()))
-        and (damping_reference_in_state or (self.regional_v841 is not None and _fwd_speed_ac()))
+        and advance_acoustic_step_cuda_v841
+        is _acoustic_v841_module.advance_acoustic_step_cuda_v841
+        and _can_fast_recover_method
     )
     _fast_ac_pack = None
+    _pending_final_damp = None
     if _use_fast_acoustic:
         from .cuda_acoustic_fast_v841 import build_subcycle_edge_pack_v841
         _fast_ac_pack = build_subcycle_edge_pack_v841(
@@ -380,7 +543,6 @@ def _advance_dynamics_subcycle_v841(
         eddy_levels = int(getattr(self.config, "config_rayleigh_damp_eddy_levels", 0) or 0)
         _fuse_ru_add = (
             _use_fast_slow
-            and not self.config.config_rayleigh_damp_u
             and eddy_levels <= 0
             and self.held_suarez_momentum is None
         )
@@ -436,7 +598,6 @@ def _advance_dynamics_subcycle_v841(
         diabatic_theta = getattr(physics_tendencies, "diabatic_theta", None)
         _fuse_theta_add = (
             _use_fast_slow
-            and diabatic_theta is None
             and not (physics_tendencies is not None and stage.stage == 3)
         )
         if _use_fast_slow:
@@ -450,6 +611,7 @@ def _advance_dynamics_subcycle_v841(
                 phys_theta=None if physics_tendencies is None else physics_tendencies.rho_theta,
                 saved_euler_rw=saved_euler_rw,
                 fuse_theta_add=_fuse_theta_add,
+                diabatic_theta=diabatic_theta if _fuse_theta_add else None,
             )
         else:
             tend_rt = self._theta_tendency(
@@ -475,20 +637,29 @@ def _advance_dynamics_subcycle_v841(
                     column_flag,
                 ),
             )
-        if diabatic_theta is not None:
-            self._launch_physics_driver(
-                "add_lagged_diabatic_theta_v842_f32", self.ncells,
-                (np.int32(self.nlev), np.int32(self.ncells),
-                 current_state.rho, diabatic_theta, tend_rt),
-            )
         if not _fuse_theta_add:
-            if saved_euler_theta is not None:
-                if physics_tendencies is not None:
-                    self._add_pair(tend_rt, saved_euler_theta, physics_tendencies.rho_theta)
-                else:
-                    self._add(tend_rt, saved_euler_theta)
-            elif physics_tendencies is not None:
-                self._add(tend_rt, physics_tendencies.rho_theta)
+            if diabatic_theta is not None and _use_fast_slow:
+                from .cuda_dycore_fast_v841 import launch_add_diabatic_and_pair_fast
+                launch_add_diabatic_and_pair_fast(
+                    self, current_state.rho, diabatic_theta,
+                    saved_euler_theta,
+                    None if physics_tendencies is None else physics_tendencies.rho_theta,
+                    tend_rt,
+                )
+            else:
+                if diabatic_theta is not None:
+                    self._launch_physics_driver(
+                        "add_lagged_diabatic_theta_v842_f32", self.ncells,
+                        (np.int32(self.nlev), np.int32(self.ncells),
+                         current_state.rho, diabatic_theta, tend_rt),
+                    )
+                if saved_euler_theta is not None:
+                    if physics_tendencies is not None:
+                        self._add_pair(tend_rt, saved_euler_theta, physics_tendencies.rho_theta)
+                    else:
+                        self._add(tend_rt, saved_euler_theta)
+                elif physics_tendencies is not None:
+                    self._add(tend_rt, physics_tendencies.rho_theta)
         if not _use_fast_slow:
             tend_rw = self._w_tendency(
                 current_state, current_diag.vertical_velocity
@@ -542,6 +713,7 @@ def _advance_dynamics_subcycle_v841(
             _dcoeff = float(np.float32(_dbase * (np.float32(1.0) / np.float32(float(stage.acoustic_timestep)))))
             _defer_fd = (
                 self.v841_context is not None
+                and self.nlev >= 3
                 and _regional_ok
                 and getattr(self._recover_candidate, '__func__', None)
                 is CudaDryDycoreDriver._recover_candidate
@@ -558,6 +730,8 @@ def _advance_dynamics_subcycle_v841(
                 rdzw=self.atmosphere.vertical.rdzw,
                 spec_zone_mask_cell=(None if self.regional_v841 is None else self.regional_v841.spec_zone_mask_cell),
                 n_cells_solve=(None if self.regional_v841 is None else int(self.regional_v841.n_cells_solve)),
+                halo_exchange=self.halo_exchanger_v841,
+                vertical=self.atmosphere.vertical,
                 kernel_cache=self.cache,
             )
             interior_work = None; rtheta_pp_old = None
@@ -759,12 +933,14 @@ def _advance_dynamics_subcycle_v841(
         _use_fast_recover = (
             _fast_dycore_ac()
             and self.v841_context is not None
+            and self.nlev >= 3
             and _regional_ok
             and getattr(self._recover_candidate, '__func__', None)
             is CudaDryDycoreDriver._recover_candidate
         )
         if _use_fast_recover:
             from .cuda_dycore_fast_v841 import recover_candidate_fast
+            _rec_extents = self._rank_owned_extents_v841()
             current_state, current_diag, flux_u, flux_w = recover_candidate_fast(
                 self,
                 saved_state,
@@ -779,8 +955,14 @@ def _advance_dynamics_subcycle_v841(
                 consume_acoustic=_can_consume_ac,
                 pending_final_damp=_pending_final_damp if _use_fast_acoustic else None,
                 write_ru_p_back=(stage.stage == 3 and acoustic_output_callback is not None),
+                owned_cells=None if _rec_extents is None else _rec_extents[0],
+                owned_edges=None if _rec_extents is None else _rec_extents[1],
+                check_valid=_should_validate_ac(),
+                copy_unchanged_diag=(self.halo_exchanger_v841 is not None),
             )
+            _pending_final_damp = None
         else:
+            _pending_final_damp = None
             current_state, current_diag, flux_u, flux_w = self._recover_candidate(
                 saved_state,
                 saved_diag,
@@ -1149,6 +1331,11 @@ def _step_device_v841(
         del result
     if split_flux_u_sum is None or split_flux_w_sum is None:
         raise RuntimeError("v8.4.1 dynamics subcycle loop did not execute")
+    _eddy_h_edge = (
+        diagnostics.h_edge
+        if (getattr(self.config, "config_scalar_eddy_mix", False) and diagnostics is not None)
+        else None
+    )
     if shares_start_levels:
         # mem/state-levels: the dynamics-only arrays die with the last
         # subcycle instead of riding through transport, the ordinary
@@ -1184,64 +1371,96 @@ def _step_device_v841(
         and current.scalars.shape[0] > 0
     ):
         if getattr(self.config, "config_scalar_eddy_mix", False):
-            self._scalar_eddy_rho_edge = diagnostics.h_edge
+            self._scalar_eddy_rho_edge = _eddy_h_edge
+        _eddy_h_edge = None
         scalar_source = self._scalar_eddy_source(outer_saved.scalars,
             None if physics_tendencies is None else physics_tendencies.scalars)
-        from .turbo_controls import fast_dycore_enabled as _fast_dycore_enabled
-        from .turbo_controls import fwd_speed_enabled as _fwd_speed_tr
+        from .turbo_controls import (
+            fast_dycore_enabled as _fast_dycore_enabled,
+            fwd_speed_enabled as _fwd_speed_tr,
+            should_validate as _should_validate_tr,
+        )
+        _regional_tr_carriers_ok = (
+            outer_saved.scalars.ndim == 3
+            and outer_saved.scalars.shape[0] >= 2
+            and outer_saved.scalars.dtype == np.float32
+            and bool(outer_saved.scalars.flags.c_contiguous)
+            and (
+                scalar_source is None
+                or (
+                    tuple(scalar_source.shape) == tuple(outer_saved.scalars.shape)
+                    and scalar_source.dtype == np.float32
+                    and bool(scalar_source.flags.c_contiguous)
+                    and type(scalar_source) is type(outer_saved.scalars)
+                    and getattr(scalar_source, "device", None) == getattr(outer_saved.scalars, "device", None)
+                )
+            )
+        )
         if (
             _fast_dycore_enabled()
+            and self.regional_v841 is not None
+            and _fwd_speed_tr()
             and self.halo_exchanger_v841 is None
-            and (self.regional_v841 is None or _fwd_speed_tr())
             and self.config.config_monotonic
             and not self.config.config_positive_definite
             and len(scalar_schedule.stages) == 3
-            and outer_saved.scalars.ndim == 3
-            and outer_saved.scalars.shape[0] >= 2
+            and _regional_tr_carriers_ok
         ):
-            if self.regional_v841 is None:
-                from .cuda_transport_fast_v841 import advance_scalars_rk3_fast_v841
-                scalar_stage = advance_scalars_rk3_fast_v841(
-                    self.atmosphere.mesh,
-                    self.v841_context,
-                    outer_saved.scalars,
-                    outer_saved.rho,
-                    current.rho,
-                    split_flux_u,
-                    split_flux_w,
-                    scalar_schedule.stages,
-                    coefficients=self.coefficients,
-                    fzm=self.atmosphere.vertical.fzm,
-                    fzp=self.atmosphere.vertical.fzp,
-                    rdzw=self.atmosphere.vertical.rdzw,
-                    config_time_integration_order=self.config.config_time_integration_order,
-                    config_coef_3rd_order=self.config.config_coef_3rd_order,
-                    scalar_tendency=scalar_source,
-                    validation_flag=column_flag,
-                    kernel_cache=self.cache,
-                )
-            else:
-                from .cuda_transport_fast_v841 import advance_scalars_rk3_regional_fast_v841
-                scalar_stage = advance_scalars_rk3_regional_fast_v841(
-                    self.regional_v841,
-                    self.atmosphere.mesh,
-                    self.v841_context,
-                    outer_saved.scalars,
-                    outer_saved.rho,
-                    current.rho,
-                    split_flux_u,
-                    split_flux_w,
-                    scalar_schedule.stages,
-                    coefficients=self.coefficients,
-                    fzm=self.atmosphere.vertical.fzm,
-                    fzp=self.atmosphere.vertical.fzp,
-                    rdzw=self.atmosphere.vertical.rdzw,
-                    config_time_integration_order=self.config.config_time_integration_order,
-                    config_coef_3rd_order=self.config.config_coef_3rd_order,
-                    scalar_tendency=scalar_source,
-                    validation_flag=column_flag,
-                    kernel_cache=self.cache,
-                )
+            from .cuda_transport_fast_v841 import advance_scalars_rk3_regional_fast_v841
+            scalar_stage = advance_scalars_rk3_regional_fast_v841(
+                self.regional_v841,
+                self.atmosphere.mesh,
+                self.v841_context,
+                outer_saved.scalars,
+                outer_saved.rho,
+                current.rho,
+                split_flux_u,
+                split_flux_w,
+                scalar_schedule.stages,
+                coefficients=self.coefficients,
+                fzm=self.atmosphere.vertical.fzm,
+                fzp=self.atmosphere.vertical.fzp,
+                rdzw=self.atmosphere.vertical.rdzw,
+                config_time_integration_order=self.config.config_time_integration_order,
+                config_coef_3rd_order=self.config.config_coef_3rd_order,
+                scalar_tendency=scalar_source,
+                validation_flag=column_flag,
+                kernel_cache=self.cache,
+            )
+        elif (
+            _fast_dycore_enabled()
+            and _fast_transport_preflight_ok(
+                self,
+                scalar_schedule=scalar_schedule,
+                outer_scalars=outer_saved.scalars,
+                scalar_source=scalar_source,
+            )
+        ):
+            from .cuda_transport_fast_v841 import advance_scalars_rk3_fast_v841
+            _tr_extents = self._rank_owned_extents_v841()
+            scalar_stage = advance_scalars_rk3_fast_v841(
+                self.atmosphere.mesh,
+                self.v841_context,
+                outer_saved.scalars,
+                outer_saved.rho,
+                current.rho,
+                split_flux_u,
+                split_flux_w,
+                scalar_schedule.stages,
+                coefficients=self.coefficients,
+                fzm=self.atmosphere.vertical.fzm,
+                fzp=self.atmosphere.vertical.fzp,
+                rdzw=self.atmosphere.vertical.rdzw,
+                config_time_integration_order=self.config.config_time_integration_order,
+                config_coef_3rd_order=self.config.config_coef_3rd_order,
+                scalar_tendency=scalar_source,
+                validation_flag=validation_flag,
+                column_flag=column_flag,
+                owned_cells=None if _tr_extents is None else _tr_extents[0],
+                check_finite=_should_validate_tr(),
+                halo_exchange=self.halo_exchanger_v841,
+                kernel_cache=self.cache,
+            )
         else:
             scalar_stage = cp.array(outer_saved.scalars, copy=True)
             for stage in scalar_schedule.stages:

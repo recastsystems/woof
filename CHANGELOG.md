@@ -1,5 +1,31 @@
 # Changelog
 
+## 1.2.1 (2026-12-03)
+
+WOOF 1.2.1 takes gpuwm 3.0.9 and gpuwm-hex 0.7.3; their own release notes list
+what changes with them.
+
+Changed:
+
+- The experimental fast mode (`GPUWM_FWD_SPEED=1`) under `woof hex` no longer
+  refuses a run for its shape (gpuwm-hex 0.7.3).
+
+Fixed:
+
+- `woof hex doctor` on a fresh install, before `woof fetch-geog --datasets
+  mesh` has run, reports the geography as not fetched yet with that command
+  and exits 0. A geography folder left half-extracted is still a required gap.
+- Wind barbs stay inside the drawn domain on maps drawn by WOOF's own renderer
+  (`woof` / WOOF-ArWen maps and `woof render`): a barb is drawn only when all
+  of it lies inside the map's data, so no barb crosses the edge of a
+  whole-globe map.
+
+Known issues:
+
+- Maps drawn by `woof hex` still show one row of wind barbs above the edge of
+  a whole-globe map at upper levels; the fix is in the renderer the hex
+  helpers are built from and arrives with the next helper build.
+
 ## 1.2.0 (2026-12-02)
 
 WOOF 1.2.0 takes gpuwm 3.0.8 and gpuwm-hex 0.7.0. Forecasts change.

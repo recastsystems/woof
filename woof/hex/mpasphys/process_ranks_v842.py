@@ -52,15 +52,24 @@ class ProcessRankExecution(SameHostRankExecution):
 
     def receipt(self):
         receipt = super().receipt()
-        receipt.update(transport=self.transport_label,
-                       parallelism=_rank_parallelism(self.devices, 'processes'), pid=os.getpid(),
-                       host=socket.gethostname(), nccl_hostid=os.environ.get('NCCL_HOSTID'))
         transport = self.shared_transport
+        label = self.transport_label
         if transport is not None:
             try:
-                receipt['transport_receipt'] = transport.receipt()
+                tr_receipt = transport.receipt()
+                receipt['transport_receipt'] = tr_receipt
+                p2p_info = tr_receipt.get('p2p_ipc')
+                if isinstance(p2p_info, dict) and p2p_info.get('enabled'):
+                    st = tr_receipt.get('stats') or {}
+                    if int(st.get('peer_bytes') or 0) > 0:
+                        label = ('same-host GPU-Direct P2P IPC (PIX) + shared host memory between rank processes'
+                                 if int(st.get('staged_bytes') or 0) > 0 else
+                                 'same-host GPU-Direct P2P IPC (PIX) between rank processes')
             except Exception as error:   # receipts never fail a finished forecast
                 receipt['transport_receipt'] = dict(error=str(error))
+        receipt.update(transport=label,
+                       parallelism=_rank_parallelism(self.devices, 'processes'), pid=os.getpid(),
+                       host=socket.gethostname(), nccl_hostid=os.environ.get('NCCL_HOSTID'))
         return receipt
 
     def close(self):
@@ -133,8 +142,10 @@ def _run_rank_on_card(rank, request, local_layout, local_payload, execution, com
             execution.transport_label = ('NCCL point-to-point between rank processes'
                                          + (f' on {request["hosts"]} hosts' if request.get('hosts', 1) > 1 else ''))
         else:
+            p2p_cfg = (request.get('p2p_rank_configs') or {}).get(rank)
             transport = ProcessHaloTransport(execution.tables, devices_here, rank, halo_links, xp=cp,
-                                             timeout=request['timeout'], field_halo_indices=request['field_indices'])
+                                             timeout=request['timeout'], field_halo_indices=request['field_indices'],
+                                             **({} if p2p_cfg is None else {'p2p_config': p2p_cfg}))
     execution.shared_transport = transport
     if holder is not None:
         holder.update(transport=transport, execution=execution)
@@ -154,13 +165,27 @@ def _run_rank_on_card(rank, request, local_layout, local_payload, execution, com
         return execution
     except BaseException as error:
         reason = f'rank {rank}: {type(error).__name__}: {error}'
-        if holder is not None:
+        quiesce = getattr(execution.shared_transport, 'quiesce_p2p_before_kill', None)
+        quiesced = True
+        if quiesce is not None:
+            try:
+                quiesced = bool(quiesce(reason))
+            except Exception:
+                quiesced = False
+        if holder is not None and quiesced:
             holder['group'].abort(reason)
         for item in (comm, output_comm, execution.shared_transport):
             try:
                 item.abort(reason)
             except Exception:
                 pass
+        if quiesced:
+            close_fn = getattr(execution.shared_transport, 'close', None)
+            if close_fn is not None:
+                try:
+                    close_fn()
+                except Exception:
+                    pass
         raise
 
 
@@ -225,18 +250,30 @@ def run_process_ranks(*, arguments, config, layout, streams, start, stop, dt, st
     from collections import Counter
     on_card = Counter(int(devices[rank]) for rank in local_ranks)
     card_ranks = {int(rank): on_card[int(devices[rank])] for rank in local_ranks}
+    p2p_rank_configs = None
+    if halo == 'process' and session is None and not bool(cp.cuda.runtime.is_hip):
+        from ..turbo_controls import p2p_halo_enabled
+        if p2p_halo_enabled():
+            from ..partition_p2p_ipc_v841 import build_p2p_launch_plan
+            p2p_plan = build_p2p_launch_plan(devices, neighbours)
+            group.peer_visibility = p2p_plan['peer_visibility']
+            p2p_rank_configs = p2p_plan['rank_configs']
+            receipt['p2p_halo_plan'] = p2p_plan['summary']
     shared = dict(arguments=arguments, config=config, partitions=partitions, field_indices=indices,
                   streams=streams, start=start, stop=stop, dt=dt, steps=steps, out=out, devices=list(devices),
                   numerics=numerics.mode(), moving=moving_state, global_layout=layout,
                   analysis_receipt=analysis_receipt, timeout=timeout, halo=halo, nccl_uid=nccl_uid, hosts=hosts,
                   card_ranks=card_ranks, card_share_dir=str(Path(job) / 'card-share'),
-                  multihost_connect=session.connect_spec() if joined else None)
+                  multihost_connect=session.connect_spec() if joined else None,
+                  p2p_rank_configs=p2p_rank_configs)
     began = time.perf_counter()
     group.start()
     receipt.update(rank_processes=[dict(rank=rank, pid=process.pid) for rank, process in group.processes.items()],
                    rank_process_parent_pid=os.getpid(),
                    transport=('NCCL point-to-point between rank processes' if halo == 'nccl' else
-                              'same-host shared host memory between rank processes (GPU-side flags)'))
+                              ('same-host process transport (opt-in PIX P2P IPC enabled)'
+                               if p2p_rank_configs is not None else
+                               'same-host shared host memory between rank processes (GPU-side flags)')))
     remote_links = []
     if joined:
         from ..multihost import rank_links
@@ -281,6 +318,18 @@ def run_process_ranks(*, arguments, config, layout, streams, start, stop, dt, st
         if session is not None and not joined:
             session.kill()
 
+    def pre_kill_p2p(reason):
+        tr = rank0.get('transport')
+        quiesce = getattr(tr, 'quiesce_p2p_before_kill', None)
+        if quiesce is None:
+            return True
+        try:
+            return bool(quiesce(reason))
+        except Exception:
+            return False
+
+    if hasattr(group, 'on_pre_kill'):
+        group.on_pre_kill(pre_kill_p2p)
     group.on_failure(stop_all)
     execution = None
     failure = None

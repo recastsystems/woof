@@ -125,6 +125,20 @@ RAWMODULE_CONSTRUCTORS_OUTSIDE_THE_MANIFEST = {
         "the gfs_v17 derivative twins' own compile site (experimental, opt-in): tangent-linear and adjoint kernels generated from or pinned to the forward source they differentiate, run only by `woof adjoint-test --suite gfs_v17` and the column gates; no forecast imports it and it computes no forecast field"),
     "woof/ad/gfs_v17/radiation/step.py": (
         "the gfs_v17 radiation step twin's own compile site (experimental, opt-in): the forward's gfs_radiation_inputs.cu with its real type set to a dual number, one substitution in the forward's own text, for the tangent of the surface albedo and emissivity, the aerosol interpolation and the aerosol optics; run only by `woof adjoint-test --suite gfs_v17` and the column gates; no forecast imports it and it computes no forecast field"),
+    "woof/ad/gfs_v17/analytical/rrtmgp_ad_fast.py": (
+        "the gfs_v17 RRTMGP fast derivative twin's own compile sites (experimental, opt-in): the SHA-pinned forward gfs_rrtmgp.cu compiled with pure-FP32 and df32 real types for the forward, tangent-linear and adjoint modules; run only by `woof adjoint-test --suite gfs_v17` and the column gates; no forecast imports it and it computes no forecast field"),
+    "woof/ad/gfs_v17/analytical/samf_ad_fast.py": (
+        "the gfs_v17 SAMF fast derivative twin's loader (experimental, opt-in): RawModule(path=) opens the cubin nvcc built from the generated samf chain and cnvc90 twin headers, so there is no source or option tuple at the call; run only by `woof adjoint-test --suite gfs_v17` and the column gates; no forecast imports it and it computes no forecast field"),
+    "woof/ad/gfs_v17/analytical/tempo325_ad_fast.py": (
+        "the gfs_v17 TEMPO 3.2.5 fast derivative twin's own compile site (experimental, opt-in): pure-FP32 tangent-linear and adjoint generated from the SHA-pinned tempo325 headers; run only by `woof adjoint-test --suite gfs_v17` and the column gates; no forecast imports it and it computes no forecast field"),
+    "woof/ad/gfsv17/noahmp_fast.py": (
+        "the gfs_v17 Noah-MP fast derivative twin's own compile site (experimental, opt-in): the generator-emitted, forward-pinned Noah-MP tangent-linear and adjoint units built pure-FP32; run only by `woof adjoint-test --suite gfs_v17` and the column gates; no forecast imports it and it computes no forecast field"),
+    "woof/ad/gfsv17_drag_photochem/drag_fast.py": (
+        "the gfs_v17 drag fast derivative twin's own compile site (experimental, opt-in): the generator-emitted ugwpv1_gsldrag tangent-linear and adjoint units built pure-FP32; run only by `woof adjoint-test --suite gfs_v17` and the column gates; no forecast imports it and it computes no forecast field"),
+    "woof/ad/gfsv17_drag_photochem/photochem.py": (
+        "the gfs_v17 photochemistry derivative twin's fast compile site (experimental, opt-in): the generated gfs_photochem_fast_f32.cu tangent-linear and adjoint unit; run only by `woof adjoint-test --suite gfs_v17` and the column gates; no forecast imports it and it computes no forecast field"),
+    "woof/gfs_v17_start.py": (
+        "the opt-in GFS v17 start's two cached loaders (experimental): each records its module at the compile and records the cached module again on a cache hit, so the process manifest still lists it after reset_kernel_manifest; audit_source pairs one record with one compile per function and cannot read the second, cache-hit record, so the site is named here with its recording intact rather than restructured at the release freeze"),
     "woof/ad/gfsv17/surface.py": (
         "the gfs_v17 derivative twins' own compile site (experimental, opt-in): tangent-linear and adjoint kernels generated from or pinned to the forward source they differentiate, run only by `woof adjoint-test --suite gfs_v17` and the column gates; no forecast imports it and it computes no forecast field"),
     "woof/ad/samf_twin.py": (

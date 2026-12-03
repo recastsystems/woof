@@ -213,6 +213,59 @@ pub fn draw_cross_marker_aa(
     draw_line_aa_width(img, cx - r, cy + r, cx + r, cy - r, color, width);
 }
 
+/// The corners of a closed marker of `radius` about `(cx, cy)` (pixel
+/// coordinates, y down): a triangle points up, a diamond stands on a corner,
+/// a square sits flat, a star has five points.  Empty for a shape that is
+/// not a polygon (circle, plus, cross).
+pub fn marker_corners(
+    shape: crate::request::ProjectedMarkerShape,
+    cx: f64,
+    cy: f64,
+    radius: f64,
+) -> Vec<(f64, f64)> {
+    use crate::request::ProjectedMarkerShape as Shape;
+    let ring = |count: usize, first_deg: f64, inner: Option<f64>| -> Vec<(f64, f64)> {
+        let steps = if inner.is_some() { count * 2 } else { count };
+        (0..steps)
+            .map(|index| {
+                let angle = (first_deg + 360.0 * index as f64 / steps as f64).to_radians();
+                let r = match inner {
+                    Some(inner) if index % 2 == 1 => radius * inner,
+                    _ => radius,
+                };
+                (cx + r * angle.cos(), cy + r * angle.sin())
+            })
+            .collect()
+    };
+    match shape {
+        Shape::Triangle => ring(3, -90.0, None),
+        Shape::TriangleDown => ring(3, 90.0, None),
+        Shape::Square => ring(4, 45.0, None),
+        Shape::Diamond => ring(4, -90.0, None),
+        Shape::Star => ring(5, -90.0, Some(0.45)),
+        Shape::Circle | Shape::Plus | Shape::Cross => Vec::new(),
+    }
+}
+
+/// A closed marker: filled first when `fill` is given, then outlined.
+pub fn draw_polygon_marker_aa(
+    img: &mut RgbaImage,
+    corners: &[(f64, f64)],
+    color: Rgba,
+    width: u32,
+    fill: Option<Rgba>,
+) {
+    if corners.len() < 3 || corners.iter().any(|(x, y)| !x.is_finite() || !y.is_finite()) {
+        return;
+    }
+    if let Some(fill) = fill {
+        fill_polygon(img, &[corners.to_vec()], fill, None);
+    }
+    let mut closed = corners.to_vec();
+    closed.push(corners[0]);
+    draw_polyline_aa(img, &closed, color, width);
+}
+
 pub fn draw_polyline_aa(img: &mut RgbaImage, points: &[(f64, f64)], color: Rgba, width: u32) {
     if points.len() < 2 {
         return;

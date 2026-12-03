@@ -1016,6 +1016,7 @@ fn place_label_style(
             label_offset_y_px: -4,
             label_placement: ProjectedLabelPlacement::AboveRight,
             label_bold: true,
+            label_size_permille: 1000,
         },
         (PlaceLabelDomainKind::CityCrop, false) => city_crop_place_style(catalog_tier),
         (PlaceLabelDomainKind::Conus, _) => {
@@ -1042,6 +1043,7 @@ fn city_crop_place_style(catalog_tier: PlaceCatalogTier) -> ProjectedPlaceLabelS
             label_offset_y_px: -3,
             label_placement: ProjectedLabelPlacement::AboveRight,
             label_bold: false,
+            label_size_permille: 1000,
         },
         PlaceCatalogTier::Aux => ProjectedPlaceLabelStyle {
             marker_radius_px: 2,
@@ -1056,6 +1058,7 @@ fn city_crop_place_style(catalog_tier: PlaceCatalogTier) -> ProjectedPlaceLabelS
             label_offset_y_px: -2,
             label_placement: ProjectedLabelPlacement::AboveRight,
             label_bold: false,
+            label_size_permille: 1000,
         },
         PlaceCatalogTier::Micro => ProjectedPlaceLabelStyle {
             marker_radius_px: 1,
@@ -1070,6 +1073,7 @@ fn city_crop_place_style(catalog_tier: PlaceCatalogTier) -> ProjectedPlaceLabelS
             label_offset_y_px: -1,
             label_placement: ProjectedLabelPlacement::AboveRight,
             label_bold: false,
+            label_size_permille: 1000,
         },
     }
 }
@@ -1092,6 +1096,7 @@ fn broad_domain_place_style(
             label_offset_y_px: -2,
             label_placement: ProjectedLabelPlacement::AboveRight,
             label_bold: false,
+            label_size_permille: 1000,
         },
         (PlaceLabelDomainKind::Conus, PlaceCatalogTier::Aux) => ProjectedPlaceLabelStyle {
             marker_radius_px: 1,
@@ -1106,6 +1111,7 @@ fn broad_domain_place_style(
             label_offset_y_px: -1,
             label_placement: ProjectedLabelPlacement::AboveRight,
             label_bold: false,
+            label_size_permille: 1000,
         },
         (PlaceLabelDomainKind::Conus, PlaceCatalogTier::Micro) => ProjectedPlaceLabelStyle {
             marker_radius_px: 0,
@@ -1120,6 +1126,7 @@ fn broad_domain_place_style(
             label_offset_y_px: 0,
             label_placement: ProjectedLabelPlacement::AboveRight,
             label_bold: false,
+            label_size_permille: 1000,
         },
         (PlaceLabelDomainKind::Region, PlaceCatalogTier::Major) => ProjectedPlaceLabelStyle {
             marker_radius_px: 3,
@@ -1134,6 +1141,7 @@ fn broad_domain_place_style(
             label_offset_y_px: -2,
             label_placement: ProjectedLabelPlacement::AboveRight,
             label_bold: false,
+            label_size_permille: 1000,
         },
         (PlaceLabelDomainKind::Region, PlaceCatalogTier::Aux) => ProjectedPlaceLabelStyle {
             marker_radius_px: 2,
@@ -1148,6 +1156,7 @@ fn broad_domain_place_style(
             label_offset_y_px: -1,
             label_placement: ProjectedLabelPlacement::AboveRight,
             label_bold: false,
+            label_size_permille: 1000,
         },
         (PlaceLabelDomainKind::Region, PlaceCatalogTier::Micro) => ProjectedPlaceLabelStyle {
             marker_radius_px: 1,
@@ -1162,6 +1171,7 @@ fn broad_domain_place_style(
             label_offset_y_px: 0,
             label_placement: ProjectedLabelPlacement::AboveRight,
             label_bold: false,
+            label_size_permille: 1000,
         },
         (PlaceLabelDomainKind::CityCrop, _) => unreachable!(),
     }

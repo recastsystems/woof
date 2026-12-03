@@ -1,4 +1,5 @@
 from __future__ import annotations
+from contextvars import ContextVar
 from functools import lru_cache
 from woof.core.device_cache import cuda_cache
 from pathlib import Path
@@ -598,7 +599,41 @@ def _sfs_smag_geometry_source(text: str) -> str:
     return "typedef size_t SmagIndex;\n" + text[start:end] + text[shear:shear_end]
 
 
-def _extra_header_text(name: str, kernel_dir: Path = _KDIR) -> str:
+_CAPTURED_FAST_LIBM: ContextVar[bool | None] = ContextVar(
+    "gpuwm_kernels_captured_fast_libm", default=None
+)
+
+
+def _is_fast_libm_eligible(name: str) -> bool:
+    from woof.core import regional_speed
+    return (
+        name in regional_speed.ALL_KERNEL_FAST_LIBM_MODULES
+        or name.startswith("noahmp_")
+    )
+
+
+def _resolve_fast_libm(name: str, fast_libm: bool | None = None) -> bool:
+    """Resolve fast_libm deterministically once; validate strict refusal before exact short-circuits."""
+    if fast_libm is not None:
+        return bool(fast_libm) and _is_fast_libm_eligible(name)
+    captured = _CAPTURED_FAST_LIBM.get()
+    if captured is not None:
+        return captured and _is_fast_libm_eligible(name)
+    from woof.core import regional_speed
+    # Always validate requested regional switches (no-op & zero numerics.mode()
+    # touch when unset/0; raises ValueError if requested under strict/WRF_EXACT).
+    if not regional_speed.fast_libm_enabled():
+        return False
+    return _is_fast_libm_eligible(name)
+
+
+def _manifest_module_key(base_key: str, name: str, fast_libm: bool | None = None) -> str:
+    if _resolve_fast_libm(name, fast_libm):
+        return f"{base_key}:fwd_speed_libm"
+    return base_key
+
+
+def _extra_header_text(name: str, kernel_dir: Path = _KDIR, *, fast_libm: bool | None = None) -> str:
     """Return the allow-listed headers for ``name``, or ``''`` for any other.
 
     The empty-string return for an unlisted module is the whole point: it
@@ -640,6 +675,7 @@ def _extra_header_text(name: str, kernel_dir: Path = _KDIR) -> str:
         # The checked synthetic fixtures use 2.39; the real-input proof
         # uses 2.43. Keep their measured LOG10 bindings distinct.
         parts.append(f"#define GPUWM_GFDLETA_GLIBC243 {int(referee_glibc() >= (2, 43))}\n")
+    use_fast_libm = _resolve_fast_libm(name, fast_libm)
     for header in headers:
         path = Path(kernel_dir) / header
         if header.startswith("../../data/"):
@@ -647,6 +683,9 @@ def _extra_header_text(name: str, kernel_dir: Path = _KDIR) -> str:
             parts.append(read_table_header(path))
         else:
             header_text = path.read_text(encoding=_ENCODING)
+            if use_fast_libm and header == "noahmp_leaves.cu":
+                from woof.core import regional_speed
+                header_text = regional_speed.rewrite_noahmp_fast_libm(header_text)
             if name == "sfs_output" and header == "smag2d.cu":
                 # Reuse the production geometry verbatim without compiling
                 # every diffusion entry point for a diagnostic-only module.
@@ -674,6 +713,11 @@ def _extra_header_text(name: str, kernel_dir: Path = _KDIR) -> str:
             # solver's separately rounded operators. Removing those
             # roundings destabilizes the real 49-level clear-sky IR solve.
             parts.append(_flg_fast_math_aliases(rounded_operators=True))
+        if use_fast_libm:
+            from woof.core import regional_speed
+            fast_defs = regional_speed.fast_libm_defines_for_header(name, header)
+            if fast_defs:
+                parts.append(fast_defs)
     text = "".join(parts)
     if name == "flg_column":
         # Keep the complete column call tree from being inlined into each
@@ -774,15 +818,16 @@ _DEFAULT_SOURCE_MODULES = frozenset({
     "nssl2_fused_gs", "nssl2_driver_support", "nssl2_diagnostics"})
 
 
-def _unit_text(name: str, kernel_dir: Path = _KDIR) -> str:
+def _unit_text(name: str, kernel_dir: Path = _KDIR, *, fast_libm: bool | None = None) -> str:
     """Read a CUDA unit and apply only the active set's registered literals."""
     from woof.physics_params import edit_kernel_source
     from woof.wrf_exact import ENABLED
+    use_fast_libm = _resolve_fast_libm(name, fast_libm)
     if name == "mynn_pbl_v61":
         # RunConfig.mynn_fixes_v61: the frozen unit, with its registered
         # literals, plus the marked MYNN-V61 edits (woof/core/mynn_pbl_v61.py).
         from woof.core.mynn_pbl_v61 import mynn_v61_source
-        return mynn_v61_source(_unit_text("mynn_pbl", kernel_dir))
+        return mynn_v61_source(_unit_text("mynn_pbl", kernel_dir, fast_libm=use_fast_libm))
     source_name = ("mynn_pbl" if name == "mynn_dmp_sibling"
                    else "satmedmf" if name in ("satmedmf_gfsv17", "satmedmf_gfsv17_tempo") else name)
     unit_path = Path(kernel_dir) / f"{source_name}.cu"
@@ -798,6 +843,12 @@ def _unit_text(name: str, kernel_dir: Path = _KDIR) -> str:
             unit_path = default_path
     source = edit_kernel_source(
         name, unit_path.read_text(encoding=_ENCODING))
+    if use_fast_libm and source_name == "mynn_pbl":
+        from woof.core import regional_speed
+        source = regional_speed.rewrite_mynn_pbl_fast_libm(source)
+    elif use_fast_libm and source_name == "acoustic":
+        from woof.core import regional_speed
+        source = regional_speed.rewrite_acoustic_fast_libm(source)
     if name == "slab":
         from woof.numerics import is_strict
         source = f"#define GPUWM_SLAB_STRICT {int(is_strict())}\n" + source
@@ -840,7 +891,7 @@ def _unit_text(name: str, kernel_dir: Path = _KDIR) -> str:
     return source
 
 
-def module_source(name: str, *, kernel_dir: Path = _KDIR) -> str:
+def module_source(name: str, *, kernel_dir: Path = _KDIR, fast_libm: bool | None = None) -> str:
     """The exact source string :func:`load_module` hands to nvrtc.
 
     ``kernel_dir`` composes the same unit from another tree's kernel files:
@@ -870,8 +921,10 @@ def module_source(name: str, *, kernel_dir: Path = _KDIR) -> str:
         from woof.numerics import is_strict
         if not is_strict():
             prefix += "#define GPUWM_MSKF_FAST 1\n"
-    return (prefix + _preamble(kernel_dir) + _extra_header_text(name, kernel_dir)
-            + _unit_text(name, kernel_dir))
+    use_fast_libm = _resolve_fast_libm(name, fast_libm)
+    return (prefix + _preamble(kernel_dir)
+            + _extra_header_text(name, kernel_dir, fast_libm=use_fast_libm)
+            + _unit_text(name, kernel_dir, fast_libm=use_fast_libm))
 
 
 #: Units graded word for word against a WRF column oracle, which needs NVRTC
@@ -1219,12 +1272,13 @@ def compile_noftz_module(name: str, src: str, key: str):
     from woof import wrf_exact
     if wrf_exact.ENABLED:
         options = wrf_exact.effective_options(options)
-    with observe_module_compile(key):
+    effective_key = _manifest_module_key(key, name)
+    with observe_module_compile(effective_key):
         image, _ = compiler.compile_using_nvrtc(src, options, None, name + ".cu")
         module = cp.cuda.function.Module()
         module.load(image.encode() if isinstance(image, str) else image)
     note_compiled(name, module)
-    record_module(key, source=src, options=options, module=None)
+    record_module(effective_key, source=src, options=options, module=None)
     return _DriverModule(module)
 
 
@@ -1278,7 +1332,8 @@ def _load_module_without_fmad(name: str, src: str, options: tuple[str, ...]):
         raise ValueError(f"no kernel compile site takes options {options!r}")
     mod = cp.RawModule(code=src, options=("-std=c++17", "--fmad=false"),
                        name_expressions=None)
-    _compile_observed(mod, f"{MODULE_KEY_ROOT}:{name}")
+    effective_key = _manifest_module_key(f"{MODULE_KEY_ROOT}:{name}", name)
+    _compile_observed(mod, effective_key)
     # The physics-parameter guard must see these units compile too:
     # mynn_pbl and mynn_dmp_sibling carry registered literals
     # (woof/physics_params_registry_v1.json), and a set declared after they
@@ -1287,7 +1342,7 @@ def _load_module_without_fmad(name: str, src: str, options: tuple[str, ...]):
     from woof.physics_params import note_compiled
     note_compiled(name, mod)
     from woof.certify.kernel_manifest import record_module
-    record_module(f"{MODULE_KEY_ROOT}:{name}", source=src,
+    record_module(effective_key, source=src,
                   options=("-std=c++17", "--fmad=false"), module=mod)
     return mod
 
@@ -1421,7 +1476,9 @@ def load_module(name: str):
         if (name in NOAHMP_TRANSLATION_UNITS
                 and len(NOAHMP_TRANSLATION_UNITS[name]) == 1
                 and name != "noahmp_vegeflux"):
-            return compile_runtime_unit(name, module_key=f"{MODULE_KEY_ROOT}:{name}")
+            return compile_runtime_unit(
+                name, module_key=f"{MODULE_KEY_ROOT}:{name}",
+                fast_libm=_resolve_fast_libm(name))
     if name == "ishmael":
         return compile_ishmael_no_ftz(name, module_source(name), module_options(name))
     if name == "fast_sbm":
@@ -1481,11 +1538,12 @@ def load_module(name: str):
     # The loader's literal tuple: tools/ftz_receipt reads it from this
     # call (route R1) and probes NVRTC's float behaviour under it.
     mod = cp.RawModule(code=src, options=("-std=c++17",), name_expressions=None)
-    _compile_observed(mod, f"{MODULE_KEY_ROOT}:{name}")
+    effective_key = _manifest_module_key(f"{MODULE_KEY_ROOT}:{name}", name)
+    _compile_observed(mod, effective_key)
     from woof.physics_params import note_compiled
     note_compiled(name, mod)
     from woof.certify.kernel_manifest import record_module
-    record_module(f"{MODULE_KEY_ROOT}:{name}",
+    record_module(effective_key,
                   source=src, options=("-std=c++17",), module=mod)
     return mod
 
@@ -1533,7 +1591,8 @@ def load_module_int_defines(
     note_compiled(name, mod)
     from woof.certify.kernel_manifest import record_module
     tier = ",".join(f"{key}={value}" for key, value in normalized)
-    record_module(f"{MODULE_KEY_ROOT}:{name}[{tier}]",
+    effective_key = _manifest_module_key(f"{MODULE_KEY_ROOT}:{name}[{tier}]", name)
+    record_module(effective_key,
                   source=src, options=options, module=mod)
     return mod
 
@@ -1556,7 +1615,8 @@ def _load_module_int_defines_without_fmad(name: str, src: str, normalized):
     note_compiled(name, mod)
     from woof.certify.kernel_manifest import record_module
     tier = ",".join(f"{key}={value}" for key, value in normalized)
-    record_module(f"{MODULE_KEY_ROOT}:{name}[{tier}]",
+    effective_key = _manifest_module_key(f"{MODULE_KEY_ROOT}:{name}[{tier}]", name)
+    record_module(effective_key,
                   source=src, options=("-std=c++17", "--fmad=false"),
                   module=mod)
     return mod
@@ -1604,7 +1664,9 @@ def load_module_unflushed(name: str, defines: tuple[tuple[str, int], ...] = ()):
     source = (module_source_int_defines(name, normalized) if normalized
               else module_source(name))
     tier = ",".join(f"{key}={value}" for key, value in normalized)
-    key = f"{MODULE_KEY_ROOT}:{name}" + (f"[{tier}]" if tier else "")
+    key = _manifest_module_key(
+        f"{MODULE_KEY_ROOT}:{name}" + (f"[{tier}]" if tier else ""), name
+    )
     options = module_options(name) if name.startswith("flg") else UNFLUSHED_OPTIONS
     with observe_module_compile(key):
         image, _mapping = nvrtc_ptx_cache.compile_using_nvrtc(
@@ -1663,7 +1725,8 @@ _HEADERS_NEED_INT_DEFINES = frozenset({'goddard', 'cu_osas', 'km5_geometry', 'fl
 
 def module_source_int_defines(
         name: str, defines: tuple[tuple[str, int], ...],
-        *, prefix: str | None = None, kernel_dir: Path = _KDIR) -> str:
+        *, prefix: str | None = None, kernel_dir: Path = _KDIR,
+        fast_libm: bool | None = None) -> str:
     """The exact source :func:`load_module_int_defines` hands to nvrtc.
 
     The allow-listed header, when present, goes immediately after the
@@ -1687,15 +1750,19 @@ def module_source_int_defines(
             # direct NVRTC cache bypass every lookup.
             return (_preamble(kernel_dir) + prefix + "\n"
                     + fast_source(_unit_text(name, kernel_dir)))
+    use_fast_libm = _resolve_fast_libm(name, fast_libm)
     if name in ("thompson_column", "rcon", "udm"):
         # This tier sizes the generated header's arrays as well as the unit.
-        return (_preamble(kernel_dir) + prefix + "\n" + _extra_header_text(name,kernel_dir)
-                + _unit_text(name,kernel_dir))
+        return (_preamble(kernel_dir) + prefix + "\n"
+                + _extra_header_text(name, kernel_dir, fast_libm=use_fast_libm)
+                + _unit_text(name, kernel_dir, fast_libm=use_fast_libm))
     if name in _HEADERS_NEED_INT_DEFINES:
         return (_preamble(kernel_dir) + prefix + "\n"
-                + _extra_header_text(name, kernel_dir) + _unit_text(name, kernel_dir))
-    source = (_preamble(kernel_dir) + _extra_header_text(name, kernel_dir)
-              + prefix + "\n" + _unit_text(name, kernel_dir))
+                + _extra_header_text(name, kernel_dir, fast_libm=use_fast_libm)
+                + _unit_text(name, kernel_dir, fast_libm=use_fast_libm))
+    source = (_preamble(kernel_dir)
+              + _extra_header_text(name, kernel_dir, fast_libm=use_fast_libm)
+              + prefix + "\n" + _unit_text(name, kernel_dir, fast_libm=use_fast_libm))
     from woof.core.kernel_shape import specialize_source
     return specialize_source(name, source, tuple(defines))
 
@@ -1789,11 +1856,12 @@ def load_module_no_ftz(name: str, *, no_fmad: bool = False):
         options += ("--fmad=false",)
     if ENABLED:
         options = effective_options(options)
-    with observe_module_compile(f"{MODULE_KEY_ROOT}:{name}"):
+    effective_key = _manifest_module_key(f"{MODULE_KEY_ROOT}:{name}", name)
+    with observe_module_compile(effective_key):
         binary, _ = compiler.compile_using_nvrtc(source, options, None, name + ".cu")
         module = cp.cuda.function.Module()
         module.load(binary.encode() if isinstance(binary, str) else binary)
-    record_module(f"{MODULE_KEY_ROOT}:{name}", source=source,
+    record_module(effective_key, source=source,
                   options=options, module=None)
     return module
 
@@ -1806,27 +1874,68 @@ compile_module_preserving_subnormals = compile_ishmael_no_ftz
 # the module loaders hand out modules whose function handles report each launch,
 # so callers that fetch handles themselves are seen as get_kernel's are.  With
 # the slot empty each loader returns its cached module itself.
-def _observing_loader(cached):
+def _mode_split_cache(cached, *, observe: bool = False):
+    """Split a ``@cuda_cache`` factory into ordinary vs ``fast_libm`` caches.
+
+    Preserves ``cuda_cache_parameters``, ``__wrapped__`` (with the exact public
+    signature), ``cache_clear``, and combined ``cache_info``, while binding
+    ``_CAPTURED_FAST_LIBM`` so mid-compile env flips cannot contaminate a cache
+    entry (TOCTOU-proof).
+    """
     import functools
+    from collections import namedtuple
 
-    @functools.wraps(cached)
-    def loader(name, *args, **kwargs):
-        module = cached(name, *args, **kwargs)
-        from woof.core import launch_observer
-        if launch_observer.OBSERVER is None:
-            return module
-        return launch_observer.observed_module(module, f"{MODULE_KEY_ROOT}:{name}")
+    _CacheInfo = namedtuple("CacheInfo", ("hits", "misses", "maxsize", "currsize"))
+    raw_factory = getattr(cached, "__wrapped__", cached)
+    params = getattr(cached, "cuda_cache_parameters", {"maxsize": None, "stream": False, "ready": False})
 
-    loader.cache_clear = cached.cache_clear
-    loader.cache_info = getattr(cached, "cache_info", None)
-    loader.__wrapped_loader__ = cached
-    # functools.wraps pointed __wrapped__ at the cached loader; keep it on the
-    # uncached factory it named before, which callers use to bypass the cache
-    loader.__wrapped__ = getattr(cached, "__wrapped__", cached)
-    return loader
+    @cuda_cache(**params)
+    def _fast_cached(*args, **kwargs):
+        token = _CAPTURED_FAST_LIBM.set(True)
+        try:
+            return raw_factory(*args, **kwargs)
+        finally:
+            _CAPTURED_FAST_LIBM.reset(token)
+
+    @functools.wraps(raw_factory)
+    def wrapper(name, *args, **kwargs):
+        use_fast = _resolve_fast_libm(name)
+        if use_fast:
+            result = _fast_cached(name, *args, **kwargs)
+        else:
+            token = _CAPTURED_FAST_LIBM.set(False)
+            try:
+                result = cached(name, *args, **kwargs)
+            finally:
+                _CAPTURED_FAST_LIBM.reset(token)
+        if observe:
+            from woof.core import launch_observer
+            if launch_observer.OBSERVER is not None:
+                obs_key = _manifest_module_key(f"{MODULE_KEY_ROOT}:{name}", name, fast_libm=use_fast)
+                return launch_observer.observed_module(result, obs_key)
+        return result
+
+    def _clear():
+        cached.cache_clear()
+        _fast_cached.cache_clear()
+
+    def _info():
+        a = cached.cache_info()
+        b = _fast_cached.cache_info()
+        return _CacheInfo(a.hits + b.hits, a.misses + b.misses, a.maxsize, a.currsize + b.currsize)
+
+    wrapper.cache_clear = _clear
+    wrapper.cache_info = _info
+    wrapper.cuda_cache_parameters = dict(params)
+    wrapper.__wrapped_loader__ = cached
+    wrapper.__wrapped__ = raw_factory
+    return wrapper
 
 
-load_module = _observing_loader(load_module)
-load_module_int_defines = _observing_loader(load_module_int_defines)
-load_module_unflushed = _observing_loader(load_module_unflushed)
-load_module_no_ftz = _observing_loader(load_module_no_ftz)
+load_module = _mode_split_cache(load_module, observe=True)
+load_module_int_defines = _mode_split_cache(load_module_int_defines, observe=True)
+load_module_unflushed = _mode_split_cache(load_module_unflushed, observe=True)
+load_module_no_ftz = _mode_split_cache(load_module_no_ftz, observe=True)
+get_kernel = _mode_split_cache(get_kernel, observe=False)
+get_kernel_int_defines = _mode_split_cache(get_kernel_int_defines, observe=False)
+get_kernel_unflushed = _mode_split_cache(get_kernel_unflushed, observe=False)

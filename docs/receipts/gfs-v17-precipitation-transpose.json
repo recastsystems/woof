@@ -1,0 +1,61 @@
+{
+  "source": "focus-units.jsonl",
+  "source_sha256": "ecd657a4ddffdc85f541efa3f5b79dc9d1ba10f806eae223a8fc90db7bfe6b8c",
+  "engine": "af58fd3b2e",
+  "hex": "1f3fb8c00054f71d3b401c1f14a48f56661b2139",
+  "mesh": "x1.40962",
+  "cells": 40962,
+  "levels": 55,
+  "step_seconds": 720,
+  "rule": "after_microphysics",
+  "route": "physics-f64",
+  "card_model": null,
+  "steps": [
+    {
+      "step": 1,
+      "pairs": {
+        "independent": {
+          "lhs": -61.005601828113235,
+          "rhs": -61.00560182811571,
+          "gap": 2.4726887204451486e-12,
+          "floor": 1.354596475613772e-14
+        },
+        "squares": {
+          "lhs": 4096.0,
+          "rhs": 4096.0,
+          "gap": 0.0,
+          "floor": 9.094947017729282e-13
+        },
+        "unweighted": {
+          "lhs": 4157989875.9894595,
+          "rhs": 4157989875.989459,
+          "gap": 4.76837158203125e-07,
+          "floor": 9.232592192963595e-07
+        }
+      }
+    },
+    {
+      "step": 2,
+      "pairs": {
+        "independent": {
+          "lhs": -60.671486546435496,
+          "rhs": -60.671486546435325,
+          "gap": 1.7053025658242404e-13,
+          "floor": 1.3471776260417622e-14
+        },
+        "squares": {
+          "lhs": 4608.0,
+          "rhs": 4608.0,
+          "gap": 0.0,
+          "floor": 1.0231815394945443e-12
+        },
+        "unweighted": {
+          "lhs": 3465724600.429866,
+          "rhs": 3465724600.4298654,
+          "gap": 4.76837158203125e-07,
+          "floor": 7.695454496814116e-07
+        }
+      }
+    }
+  ]
+}

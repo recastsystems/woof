@@ -2,6 +2,7 @@
 import copy
 import hashlib
 import json
+import os
 from pathlib import Path
 
 import pytest
@@ -209,3 +210,96 @@ def test_mint_refuses_an_empty_or_partial_step_window_before_launch(tmp_path, mo
     monkeypatch.setattr(mint.subprocess, 'run', lambda *a, **kw: pytest.fail('launched a mint'))
     with pytest.raises(MpasPortError, match='partial step would integrate past the admitted boundary window'):
         mint.mint(key, {}, value, SimpleNamespace(note=lambda line: None))
+
+
+FAST_SWITCHES = {'GPUWM_FWD_SPEED': '1', 'WOOF_HEX_FAST_DYCORE': '1', 'WOOF_HEX_FAST_IO': '1',
+                 'GPUWM_HEX_WARM_PARENT_INCLUDES': '1', 'WOOF_HEX_P2P_HALO': '1',
+                 'WOOF_HEX_GFS_V17_CACHE': '1', 'WOOF_GFS_V17_FP32_POOL': '1',
+                 'WOOF_HEX_FAST_REGIONAL_HORIZ': '1'}
+
+
+def test_fast_mode_regional_run_keeps_switches_out_of_strict_proofs_only(tmp_path, monkeypatch):
+    """GPUWM_FWD_SPEED=1 woof hex regional stopped at its contract stage (0.7.1 card check).
+
+    The class mint runs in strict numerics and inherited the user's switch; fast mode refuses strict, so mint run 1
+    exited 1. The mint runs and the contract deck must start without the fast switches; the forecast keeps them.
+    """
+    from types import SimpleNamespace as NS
+    from woof.hex import cli
+    from woof.hex import regional_door as door
+    from woof.hex.cuda_backend import regional_admission as admission
+
+    for name, value in FAST_SWITCHES.items():
+        monkeypatch.setenv(name, value)
+    monkeypatch.setenv('WOOF_HEX_UNRELATED_SETTING', 'kept')
+    (tmp_path / 'evidence').mkdir()
+    key, pair, _ = evidence(tmp_path / 'evidence')
+    contract = tmp_path / 'contract'
+    generated = dict(cull=dict(grid='grid.nc', static='static.nc', lbc_dir='lbc', row='new-cull'),
+                     vertical=dict(n_vert_levels=55), parent=dict(dt_seconds=5, row='parent'))
+    value = dict(paths=dict(contract=str(contract), init=str(tmp_path / 'missing-init.nc')),
+                 start_time=pair[0]['start_time'], stop_time=pair[0]['stop_time'], fine_dx_m=1234.567)
+    monkeypatch.setattr(door, '_generated', lambda value: generated)
+    monkeypatch.setattr(door, 'regional_class_key', lambda *a, **kw: key)
+    monkeypatch.setattr(admission, 'admitted_class_for_key', lambda key: None)
+    launched = {}
+
+    def run(command, **kwargs):
+        module = command[command.index('-m') + 1]
+        out = Path(command[command.index('--out') + 1])
+        if module == 'woof.hex.drivers.run_cuda_regional_mint':
+            number = len([name for name in launched if name.startswith('mint')]) + 1
+            launched[f'mint{number}'] = kwargs.get('env')
+            out.write_text(json.dumps(pair[number - 1]))
+        elif module == 'woof.hex.drivers.run_cuda_regional_contract':
+            launched['deck'] = kwargs.get('env')
+            out.write_text('{}')
+        else:
+            launched['forecast'] = kwargs.get('env')
+        return NS(returncode=0)
+
+    monkeypatch.setattr(mint.subprocess, 'run', run)
+    result = door._stage_contract(None, value, NS(note=lambda line: None))
+    assert result['class_id'] == mint.class_id(key)
+    assert set(launched) == {'mint1', 'mint2', 'deck'}
+    for name in ('mint1', 'mint2', 'deck'):
+        env = launched[name]
+        assert env is not None, f'{name} inherited the whole environment, fast switches included'
+        assert not set(FAST_SWITCHES) & set(env), name
+        assert env['WOOF_HEX_UNRELATED_SETTING'] == 'kept'
+        assert env.get('PATH') == os.environ.get('PATH')
+    # The forecast stage's process keeps the user's switches.
+    assert cli.run_stage(['forecast', '--out', str(tmp_path / 'forecast')]) == 0
+    assert all(launched['forecast'][name] == value for name, value in FAST_SWITCHES.items())
+
+
+def test_cycle_contract_deck_runs_without_fast_switches(tmp_path, monkeypatch):
+    from datetime import datetime
+    from types import SimpleNamespace as NS
+    from woof.hex.cycle import chain
+
+    for name, value in FAST_SWITCHES.items():
+        monkeypatch.setenv(name, value)
+    seen = {}
+
+    def run(command, **kwargs):
+        seen['env'] = kwargs.get('env')
+        Path(command[command.index('--out') + 1]).write_text('{}')
+        return NS(returncode=0)
+
+    monkeypatch.setattr(chain.subprocess, 'run', run)
+    chain.run_contract_deck(NS(python='python', class_id='runtime-x'), tmp_path / 'grid.nc', tmp_path / 'init.nc',
+                            tmp_path, tmp_path / 'contract.json', 'cull', tmp_path / 'contract.log',
+                            datetime(2026, 10, 27, 18))
+    assert seen['env'] is not None and not set(FAST_SWITCHES) & set(seen['env'])
+    assert 'PYTHONPATH' in seen['env']
+
+
+def test_strict_refusal_still_stops_fast_mode_in_a_strict_forecast(monkeypatch):
+    from woof.hex import numerics, turbo_controls
+
+    monkeypatch.setenv('GPUWM_FWD_SPEED', '1')
+    monkeypatch.setattr(numerics, 'is_strict', lambda: True)
+    with pytest.raises(ValueError, match='refused under strict numerics'):
+        turbo_controls.fwd_speed_enabled()
+    assert 'GPUWM_FWD_SPEED' not in turbo_controls.strict_proof_environment()

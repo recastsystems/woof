@@ -65,6 +65,7 @@ pub struct ProjectedPointOverlay {
     pub radius_px: u32,
     pub width_px: u32,
     pub shape: ProjectedMarkerShape,
+    pub fill: Option<Rgba>,
 }
 
 /// A filled polygon in projected map coordinates. The first ring is the outer
@@ -91,6 +92,7 @@ pub struct ProjectedPlaceLabelStyle {
     pub label_offset_y_px: i32,
     pub label_placement: ProjectedLabelPlacement,
     pub label_bold: bool,
+    pub label_size_permille: u16,
 }
 
 #[derive(Clone, Debug)]

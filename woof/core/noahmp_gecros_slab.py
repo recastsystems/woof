@@ -12,18 +12,19 @@ STATE=tuple(f"gecros{k:02d}xy" for k in range(1,61))
 LABEL="native WRF 4.7.1 fails here; this fixes it, not bitwise to WRF"
 
 @lru_cache(None)
-def _module_on(device,profile,melt_reset_esat=False):
+def _module_on(device,profile,melt_reset_esat=False,fast_libm=False):
     from woof.core.noahmp_kernel_sources import compile_runtime_unit,runtime_unit,MELT_RESET_ESAT_DEFINE
     from woof.core.noahmp_vegeflux_gpu import _constant_tables,_copy_constant
     # Correct-mode SN1 (woof/correct_mode.py) rides the same define.
-    options=(tuple(runtime_unit("noahmp_gecros",atan_profile=profile).options)+(MELT_RESET_ESAT_DEFINE,)) if melt_reset_esat else None
-    m=compile_runtime_unit("noahmp_gecros",module_key="woof.core.noahmp_gecros:"+profile+(":melt-reset-esat" if melt_reset_esat else ""),atan_profile=profile,options=options)
+    options=(tuple(runtime_unit("noahmp_gecros",atan_profile=profile,fast_libm=fast_libm).options)+(MELT_RESET_ESAT_DEFINE,)) if melt_reset_esat else None
+    m=compile_runtime_unit("noahmp_gecros",module_key="woof.core.noahmp_gecros:"+profile+(":melt-reset-esat" if melt_reset_esat else ""),atan_profile=profile,options=options,fast_libm=fast_libm)
     for name,value in _constant_tables().items():_copy_constant(m,name,value)
     return m
 
 def module(profile="glibc_2_39",melt_reset_esat=False):
     import cupy as cp
-    return _module_on(cp.cuda.runtime.getDevice(),profile,bool(melt_reset_esat))
+    from woof.core import regional_speed
+    return _module_on(cp.cuda.runtime.getDevice(),profile,bool(melt_reset_esat),regional_speed.fast_libm_enabled())
 
 def initialize(fields,params,latitude):
     import cupy as cp

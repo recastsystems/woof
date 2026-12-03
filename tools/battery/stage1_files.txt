@@ -3403,7 +3403,7 @@ tests/test_gfs_v17_rank_state.py
 # chained refusal and over an installed layout.
 tests/test_import_sweep.py
 
-# 3.0.8: WOOF_FWD_SPEED (opt-in, experimental): the switches off by default, the strict refusal of the switch and
+# 3.0.8: GPUWM_FWD_SPEED (opt-in, experimental): the switches off by default, the strict refusal of the switch and
 # every sub-switch, and the shapes it refuses by name, on the host.
 tests/test_fwd_speed_guards.py
 
@@ -3414,5 +3414,18 @@ tests/test_docs_name_card_class.py
 
 # 3.0.8: same-host ranks installing one physics table at once (a load check that straddles another rank's replace).
 tests/test_table_load_race.py
+
+# 3.0.9: the libm guard (its file had been on no stage-1 list, so R5 never ran it), and the forward-speed v2 CPU tests.
+tests/test_noahmp_radiation.py
+tests/test_fast_binary32_hygiene.py
+tests/test_gfs_v17_coldstart_speed.py
+tests/test_gfs_v17_pbl_conv_gwd_fast.py
+tests/test_gfsv17_fast_physics_v2.py
+tests/test_regional_fwd_speed.py
+tests/test_rrtmgp_fwd_v2.py
+
+# 3.0.9: the record-and-replay adjoint and its long-window stabilisation (CPU tests).
+tests/test_ad_gfs_v17_record_replay.py
+tests/test_ad_gfs_v17_stabilize_cpu.py
 tests/test_hex_mpas_route_imports.py
 tests/test_wheel_packed_data.py

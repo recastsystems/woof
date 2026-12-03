@@ -22,8 +22,8 @@ def compare(root,mutate=False):
     from woof.core import kernels
     if mutate:
         original=kernels._unit_text
-        def changed(name,kernel_dir=kernels._KDIR):
-            source=original(name,kernel_dir)
+        def changed(name,kernel_dir=kernels._KDIR,**kw):
+            source=original(name,kernel_dir,**kw)
             if name=="oml":
                 assert "float ust2=0.5f*ust[i];" in source
                 source=source.replace("float ust2=0.5f*ust[i];","float ust2=__int_as_float(0x3f000001)*ust[i];")

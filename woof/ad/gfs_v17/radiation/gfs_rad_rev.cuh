@@ -28,7 +28,7 @@ struct Ctx {
   int* cnt;                                        // [stride] (< 0 disables recording)
   int cap;
   int stride;
-  unsigned long long* outs; int* nout; int ocap;   // [ocap][stride] (ocap==0: stores are not recorded)
+  unsigned long long* outs; int* nout; int ocap;   // [ocap][stride] (ocap==0 for fused rev)
   int* overflow;
   int* maxcnt;                                     // [1] high-water mark of cnt
 };
@@ -172,7 +172,7 @@ __device__ __forceinline__ AV round(const AV& x) { return AV(::round(x.v), -1); 
 __device__ __forceinline__ AV floor(const AV& x) { return AV(::floor(x.v), -1); }
 __device__ __forceinline__ AV ceil(const AV& x) { return AV(::ceil(x.v), -1); }
 
-// ---- in-kernel helpers: a one-thread tape swept inside a test kernel (tests/_gfsv17_sw_beam_reference.py) ----
+// ---- in-kernel helpers for checkpointed local reverse sweeps ----
 __device__ __forceinline__ AV leaf(double v, int slot) { return AV(v, -(2LL + slot)); }
 
 __device__ __forceinline__ void seed_local(int t, const AV& x, double s, double* loc_adj) {
@@ -203,7 +203,7 @@ __device__ __noinline__ void sweep_local(int t, double* loc_adj, int& local_maxc
 
 }  // namespace gad
 
-// ---- the reverse sweep of every taped kernel (prep, the solvers, their sums, post, dcyc2t3) ----
+// ---- reverse sweep for legacy global-store kernels (prep, post, dcyc2t3) ----
 struct GadRange { unsigned long long lo, hi; long long gid0; };
 
 extern "C" __global__ void gad_capture(long long nthr, long long* onode) {
@@ -253,47 +253,6 @@ extern "C" __global__ void gad_sweep(long long nthr, double* A) {
   }
   gad_ctx.cnt[t] = 0;
   if (gad_ctx.nout) gad_ctx.nout[t] = 0;
-}
-
-// ---- the reverse sweep of a launch whose threads share the tracked elements they read: one block a column and one
-// thread a g-point (gfs_rad_lw, gfs_rad_sw), so every g-point of a column reads that column's layer state. Each thread
-// adds its leaves' adjoints into its own lane, A2[gid * lanes + t % lanes] (lanes = the block size, so no two threads
-// of a launch share a word), with no atomics; gad_fold_lanes then sums the lanes in lane order. The sweep gives the
-// same bits on every run. A leaf at or beyond nlane (not a shared input) stops the launch (overflow 3).
-extern "C" __global__ void gad_sweep_lanes(long long nthr, double* A2, long long nlane, int lanes) {
-  const long long t = (long long)blockIdx.x * blockDim.x + threadIdx.x;
-  if (t >= nthr) return;
-  const int cnt = gad_ctx.cnt[t];
-  if (cnt > 0 && gad_ctx.maxcnt) atomicMax(gad_ctx.maxcnt, cnt);
-  const long long stride = gad_ctx.stride;
-  const long long lane = t % lanes;
-  for (int n = cnt - 1; n >= 0; --n) {
-    const long long s = (long long)n * stride + t;
-    const double a = gad_ctx.adj[s];
-    if (a == 0.0) continue;
-    gad_ctx.adj[s] = 0.0;
-    const int pa = gad_ctx.pa[s], pb = gad_ctx.pb[s];
-    if (pa >= 0) gad_ctx.adj[(long long)pa * stride + t] += a * gad_ctx.da[s];
-    else if (pa <= -2) {
-      const long long g = -(long long)(pa + 2);
-      if (g < nlane) A2[g * lanes + lane] += a * gad_ctx.da[s]; else *gad_ctx.overflow = 3;
-    }
-    if (pb >= 0) gad_ctx.adj[(long long)pb * stride + t] += a * gad_ctx.db[s];
-    else if (pb <= -2) {
-      const long long g = -(long long)(pb + 2);
-      if (g < nlane) A2[g * lanes + lane] += a * gad_ctx.db[s]; else *gad_ctx.overflow = 3;
-    }
-  }
-  gad_ctx.cnt[t] = 0;
-  if (gad_ctx.nout) gad_ctx.nout[t] = 0;
-}
-
-extern "C" __global__ void gad_fold_lanes(long long n, const double* A2, int lanes, double* A) {
-  const long long j = (long long)blockIdx.x * blockDim.x + threadIdx.x;
-  if (j >= n) return;
-  double s = 0.0;
-  for (int l = 0; l < lanes; ++l) s += A2[j * lanes + l];
-  A[j] += s;
 }
 
 extern "C" __global__ void gad_tag(long long n, long long gid0, long long* idx_words) {

@@ -106,7 +106,9 @@ OPTION_UNITS = {"hr4": ("satmedmf", "satmedmf_column"),
                 "gfs_v17_tempo_heldk": ("satmedmf_gfsv17_tempo", "satmedmf_gfsv17_tempo_heldk_column"),
                 # named approximation (generate.py): diffusivities + EDMF mass-flux coeffs + TVD weight held
                 "gfs_v17_tempo_held_massflux": ("satmedmf_gfsv17_tempo", "satmedmf_gfsv17_tempo_held_massflux_column"),
-                "held_massflux": ("satmedmf_gfsv17_tempo", "satmedmf_gfsv17_tempo_held_massflux_column")}
+                "held_massflux": ("satmedmf_gfsv17_tempo", "satmedmf_gfsv17_tempo_held_massflux_column"),
+                # zero-Wengert-tape generator-emitted pure-FP32 S2S adjoint + FP32 TL
+                "gfs_v17_tempo_f32": ("satmedmf_gfsv17_tempo", "satmedmf_gfsv17_tempo_f32_column")}
 
 
 def _option_units(options):
@@ -342,3 +344,212 @@ def column_layout(km: int, ntrac: int) -> tuple[list[tuple[str, int, int]], list
     for name, width in (("hpbl", 1), ("dkt", km), ("dku", km), ("dusfc", 1), ("dvsfc", 1), ("dtsfc", 1), ("dqsfc", 1)):
         outputs.append((name, at, width)); at += width
     return inputs, outputs
+
+
+# ---------------------------------------------------------------------------- pure-FP32 zero-Wengert S2S (gfs_v17_tempo_f32)
+import threading as _threading
+
+_S2S_LOCK = _threading.Lock()
+_S2S_MOD_CACHE: dict[tuple[int, str], object] = {}
+_S2S_SCRATCH: dict[tuple, object] = {}
+
+
+def _s2s_f32_fn(kind: str):
+    """Compile and cache generator-emitted pure-FP32 TL or S2S AD kernel (0 .f64 PTX ops), keyed per device."""
+    import cupy as cp
+    dev_id = int(cp.cuda.Device().id)
+    mkey = (dev_id, kind)
+    with _S2S_LOCK:
+        fn = _S2S_MOD_CACHE.get(mkey)
+    if fn is not None:
+        return fn
+    from woof.core import satmedmf as _sm
+    kdir = Path(_sm.__file__).resolve().parent / "kernels"
+    ldir = Path(__file__).resolve().parent
+    tdir = ldir / "templates"
+    unit = "satmedmf_gfsv17_tempo_f32_column_" + kind
+    bad = engine_mismatch(units=(unit,))
+    if bad:
+        raise LivetapeRefusal(f"{unit}: engine sources moved: {bad}")
+    src = (ldir / "kernels" / f"{unit}.cu").read_text(encoding="utf-8")
+    opts = ("-std=c++17", f"-I{kdir}", f"-I{tdir}")
+    if kind == "ad":
+        opts = opts + ("--maxrregcount=128",)
+        sym = "satmedmf_gfsv17_tempo_s2s_f32_column_ad"
+    else:
+        sym = "satmedmf_gfsv17_tempo_f32_column_tl"
+    fn = cp.RawModule(code=src, options=opts, backend="nvrtc").get_function(sym)
+    with _S2S_LOCK:
+        _S2S_MOD_CACHE[mkey] = fn
+    return fn
+
+
+def _f32_fortran(a):
+    import cupy as cp
+    arr = cp.asarray(a, dtype=cp.float32)
+    return cp.asfortranarray(arr) if arr.ndim > 1 and not arr.flags.f_contiguous else arr
+
+
+def _s2s_f32_table(table):
+    """Stage IEEE-754 float64 LUT as contiguous uint64 words (8 B/entry for ``ieee64_to_df32(table[jx])``).
+
+    Thread-safe and non-evicting mid-flight so concurrent streams never observe freed LUT memory
+    (between steps, ``_trim_physics_vram()`` clears ``_S2S_SCRATCH`` only at stream-quiescent boundaries).
+    """
+    import cupy as cp
+    dev_id = int(cp.cuda.Device().id)
+    key = (dev_id, "tab_u64", id(table))
+    stream = cp.cuda.get_current_stream()
+    with _S2S_LOCK:
+        entry = _S2S_SCRATCH.get(key)
+        if entry is not None and entry[0] is table:
+            _, t, ev = entry
+            if ev is not None:
+                stream.wait_event(ev)
+            return t
+    t = cp.ascontiguousarray(cp.asarray(table, dtype=cp.float64)).ravel().view(cp.uint64)
+    ev = cp.cuda.Event()
+    ev.record(stream)
+    with _S2S_LOCK:
+        # Retain strong reference to `table` while cached so Python cannot reuse `id(table)` for a different array!
+        _S2S_SCRATCH[key] = (table, t, ev)
+    return t
+
+
+def _s2s_ad_buffers(tile_pad: int, ws_cap: int, fcap: int, icap: int, bcap_words: int):
+    import cupy as cp
+    dev_id = int(cp.cuda.Device().id)
+    stream_ptr = int(cp.cuda.get_current_stream().ptr)
+    tid = _threading.get_ident() if stream_ptr <= 2 else 0
+    skey = (dev_id, "ad_bufs", stream_ptr, tid)
+    need = (tile_pad, ws_cap, fcap, icap, bcap_words)
+    with _S2S_LOCK:
+        cached = _S2S_SCRATCH.get(skey)
+    if cached is not None:
+        c_tp, c_ws, c_f, c_i, c_b = cached[0]
+        if c_tp >= tile_pad and c_ws >= ws_cap and c_f >= fcap and c_i >= icap and c_b >= bcap_words:
+            ws, aws, fstk, istk, bstk, ov, stats = cached[1]
+            return (
+                ws[:tile_pad * ws_cap],
+                aws[:tile_pad * ws_cap],
+                fstk[:tile_pad * fcap],
+                istk[:tile_pad * icap],
+                bstk[:tile_pad * bcap_words],
+                ov,
+                stats,
+            )
+    bufs = (
+        cp.empty((tile_pad * ws_cap,), dtype=cp.uint64),
+        cp.empty((tile_pad * ws_cap,), dtype=cp.uint64),
+        cp.empty((tile_pad * fcap,), dtype=cp.uint64),
+        cp.empty((tile_pad * icap,), dtype=cp.int32),
+        cp.empty((tile_pad * bcap_words,), dtype=cp.uint32),
+        cp.zeros((1,), dtype=cp.int32),
+        cp.zeros((8,), dtype=cp.int32),
+    )
+    with _S2S_LOCK:
+        # Never clear cached LUT tables ("tab_u64") mid-flight; only drop stale per-stream ad_bufs if huge.
+        ad_keys = [k for k in _S2S_SCRATCH if isinstance(k, tuple) and len(k) >= 2 and k[1] == "ad_bufs"]
+        if len(ad_keys) >= 16:
+            for k in ad_keys:
+                if k != skey:
+                    _S2S_SCRATCH.pop(k, None)
+                    break
+        _S2S_SCRATCH[skey] = (need, bufs)
+    return bufs
+
+
+def column_tangent_f32(packed, d_packed, km, ntrac, dt, table, tile=32768, options="gfs_v17_tempo_f32", highwater=None):
+    """(out_f64, dout_f64, kpbl) from generator-emitted pure-FP32 Dekker df32 tangent-linear kernel (0 .f64 PTX ops)."""
+    if options != "gfs_v17_tempo_f32":
+        raise LivetapeRefusal(
+            f"column_tangent_f32 only supports options='gfs_v17_tempo_f32', got {options!r} "
+            "(refusing to silently fall back to the unregularized F32 kernel)"
+        )
+    import cupy as cp
+    packed = cp.asfortranarray(cp.asarray(packed, dtype=cp.float64))
+    d_packed = cp.asfortranarray(cp.asarray(d_packed, dtype=cp.float64)) if d_packed is not None else cp.zeros_like(packed, order="F")
+    nc = packed.shape[0]
+    fn = _s2s_f32_fn("tl")
+    out_stride = (5 + ntrac) * km + 5
+    out = cp.empty((nc, out_stride), dtype=cp.float64, order="F")
+    dout = cp.empty((nc, out_stride), dtype=cp.float64, order="F")
+    kpbl = cp.empty((nc,), dtype=cp.int32)
+    tab = _s2s_f32_table(table)
+    ws_cap = max(12288, (96 + 4 * ntrac) * km + 2048)
+    slab_bytes = ws_cap * 16
+    tile_eff = min(int(tile), nc)
+    tile_pad = ((tile_eff + 31) // 32) * 32
+    scratch = cp.empty((tile_pad * slab_bytes,), dtype=cp.uint8)
+    hw_ptr = highwater if highwater is not None else np.uint64(0)
+    dt_bits = np.uint64(np.float64(dt).view(np.uint64))
+    blk = 128
+    for c0 in range(0, nc, tile_eff):
+        tnc = min(tile_eff, nc - c0)
+        fn(((tnc + blk - 1) // blk,), (blk,), (
+            np.int32(nc), np.int32(c0), np.int32(tnc), np.int32(km), np.int32(ntrac), dt_bits,
+            packed.view(cp.uint64), d_packed.view(cp.uint64), out.view(cp.uint64), dout.view(cp.uint64),
+            kpbl, scratch, np.int32(ws_cap), np.uint64(slab_bytes), tab, hw_ptr))
+    return out, dout, kpbl
+
+
+def column_adjoint_s2s_f32(packed, gy_out, km, ntrac, dt, table, tile=None, options="gfs_v17_tempo_f32"):
+    """(g_packed_f64, stats) from generator-emitted zero-Wengert pure-FP32 Dekker df32 S2S adjoint kernel (0 .f64 PTX ops)."""
+    if options != "gfs_v17_tempo_f32":
+        raise LivetapeRefusal(
+            f"column_adjoint_s2s_f32 only supports options='gfs_v17_tempo_f32', got {options!r} "
+            "(refusing to silently fall back to the unregularized F32 kernel)"
+        )
+    import cupy as cp
+    packed = cp.asfortranarray(cp.asarray(packed, dtype=cp.float64))
+    gy_out = cp.asfortranarray(cp.asarray(gy_out, dtype=cp.float64))
+    nc = packed.shape[0]
+    fn = _s2s_f32_fn("ad")
+    tab = _s2s_f32_table(table)
+
+    ws_cap = max(9216, (84 + 4 * ntrac) * km + 1024)
+    fcap = 11264
+    icap = 768
+    bcap_words = 160
+
+    if tile is None:
+        free_b, _ = cp.cuda.runtime.memGetInfo()
+        per_col_b = (2 * ws_cap + fcap) * 8 + (icap + bcap_words) * 4
+        max_tile = max(4096, int(max(free_b - 4 * (1024**3), 2 * (1024**3)) * 0.65 // per_col_b))
+        tile_eff = min(nc, max_tile)
+    else:
+        tile_eff = min(nc, int(tile))
+
+    dt_bits = np.uint64(np.float64(dt).view(np.uint64))
+    blk = 128
+    while True:
+        tile_pad = ((tile_eff + 31) // 32) * 32
+        ws, aws, fstk, istk, bstk, ov, stats = _s2s_ad_buffers(tile_pad, ws_cap, fcap, icap, bcap_words)
+        ov.fill(0)
+        stats.fill(0)
+        g = cp.zeros(packed.shape, dtype=cp.float64, order="F")
+        for c0 in range(0, nc, tile_eff):
+            tnc = min(tile_eff, nc - c0)
+            fn(((tnc + blk - 1) // blk,), (blk,), (
+                np.int32(nc), np.int32(c0), np.int32(tnc), np.int32(km), np.int32(ntrac), dt_bits,
+                packed.view(cp.uint64), g.view(cp.uint64), gy_out.view(cp.uint64), ws, aws, np.int32(ws_cap), tab,
+                fstk, np.int32(fcap), istk, np.int32(icap), bstk, np.int32(bcap_words),
+                ov, stats))
+        if int(ov.get()[0]) == 0:
+            st = stats.get()
+            return g, {
+                "mode": "s2s_f32",
+                "ws_highwater": int(st[0]),
+                "aws_highwater": int(st[1]),
+                "fpeak": int(st[2]),
+                "ipeak": int(st[3]),
+                "bpeak": int(st[4]),
+                "tile": int(tile_eff),
+                "wengert_nodes": 0,
+            }
+        if fcap >= 65536:
+            raise LivetapeRefusal(f"satmedmf_column s2s_f32 adjoint overflowed (fcap={fcap}, icap={icap}, bcap_words={bcap_words})")
+        fcap *= 2
+        icap *= 2
+        bcap_words *= 2
+        tile_eff = max(4096, tile_eff // 2)

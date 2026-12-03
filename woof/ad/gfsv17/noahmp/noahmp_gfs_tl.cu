@@ -18,7 +18,11 @@ using ad_in_ptr = ad::DualInPtr<ad_scalar_t>;
 using ad_out_ptr = ad::DualOutPtr<ad_scalar_t>;
 using ad_inout_ptr = ad::DualInOutPtr<ad_scalar_t>;
 using ad_mut_ptr = ad::DualMutPtr<ad_scalar_t>;
+#ifdef AD_PURE_FP32
+using ad_wide_t = ad::Dual<ad_scalar_t>;
+#else
 using ad_wide_t = ad::Dual<double>;
+#endif
 
  
  
@@ -33,7 +37,11 @@ typedef double real_t;
 #define RL(x) ((real_t)(x))
 template <typename T> __device__ inline T nmp_min(T a, T b) { return (b < a || a != a) ? b : a; }
 template <typename T> __device__ inline T nmp_max(T a, T b) { return (b > a || a != a) ? b : a; }
+#ifdef AD_PURE_FP32
+__device__ inline int nmp_nint(ad_wide_t x) { return (int)roundf((float)ad::ad_val(x)); }
+#else
 __device__ inline int nmp_nint(ad_wide_t x) { return (int)round(x); }
+#endif
 __device__ inline int nmp_nint(float x) { return (int)roundf(x); }
 __device__ inline int nmp_ipow(int b, int n) { int r = 1; for (int k = 0; k < n; ++k) r *= b; return r; }
 template <typename T> __device__ inline T nmp_powi(T x, int n) {
@@ -508,7 +516,11 @@ struct NmpTables {
   real_t psih_stab[1001];
   real_t psih_unstab[1001];
 };
+#ifdef AD_PURE_FP32
+struct NmpFpvs { real_t c1xpvs, c2xpvs; real_t tbpvs[7501]; };
+#else
 struct NmpFpvs { double c1xpvs, c2xpvs; double tbpvs[7501]; };
+#endif
 struct NmpState { const NmpTables* tb; const NmpFpvs* fp; };
 __device__ inline ad_t nmp_fpvs(NmpState& ms, ad_t t) {
   const NmpFpvs* f = ms.fp;
@@ -10497,9 +10509,21 @@ void noahmpdrv_run_flat_tl(
     ad_inout_ptr spec_humid_sfc_veg_ccpp{_ad_vin_spec_humid_sfc_veg_ccpp, _ad_din_spec_humid_sfc_veg_ccpp, _ad_vout_spec_humid_sfc_veg_ccpp, _ad_dout_spec_humid_sfc_veg_ccpp};
     ad_inout_ptr spec_humid_sfc_bare_ccpp{_ad_vin_spec_humid_sfc_bare_ccpp, _ad_din_spec_humid_sfc_bare_ccpp, _ad_vout_spec_humid_sfc_bare_ccpp, _ad_dout_spec_humid_sfc_bare_ccpp};
 
+#ifdef NMP_PERSISTENT_GRID
+  const int _nmp_tid = blockIdx.x * blockDim.x + threadIdx.x;
+  const int _nmp_stride = gridDim.x * blockDim.x;
+  NmpState ms; ms.tb = tb; ms.fp = fp;
+  for (int _nmp_base = 0; _nmp_base < im; _nmp_base += _nmp_stride) {
+    const int col = _nmp_base + _nmp_tid;
+    if (col < im) {
+      nmp_drv::noahmpdrv_run(ms, im, km, lsnowl, itime, ps, u1, v1, t1, q1, soiltyp, soilcol, vegtype, sigmaf, dlwflx, dswsfc, snet, delt, tg3, cm, ch, prsl1, prslk1, prslki, prsik1, zf, pblh, dry, wind, slopetyp, shdmin, shdmax, snoalb, sfalb, flag_iter, con_g, xlatin, xcoszin, iyrlen, julian, garea, rainn_mp, rainc_mp, snow_mp, graupel_mp, ice_mp, rhonewsn1, con_hvap, con_cp, con_jcal, rhoh2o, con_eps, con_epsm1, con_fvirt, con_rd, con_hfus, thsfc_loc, cpllnd, cpllnd2atm, weasd, snwdph, tskin, tprcp, srflag, smc, stc, slc, canopy, trans, tsurf, zorl, rb1, fm1, fh1, ustar1, stress1, fm101, fh21, rmol1, flhc1, flqc1, do_mynnsfclay, snowxy, tvxy, tgxy, canicexy, canliqxy, eahxy, tahxy, cmxy, chxy, fwetxy, sneqvoxy, alboldxy, qsnowxy, wslakexy, zwtxy, waxy, wtxy, tsnoxy, zsnsoxy, snicexy, snliqxy, lfmassxy, rtmassxy, stmassxy, woodxy, stblcpxy, fastcpxy, xlaixy, xsaixy, taussxy, smoiseq, smcwtdxy, deeprechxy, rechxy, albdvis, albdnir, albivis, albinir, emiss, sncovr1, qsurf, gflux, drain, evap, hflx, ep, runoff, cmm, chh, evbs, evcw, sbsno, pah, ecan, etran, edir, snowc, stm, snohf, smcwlt2, smcref2, wet1, t2mmp, q2mp, zvfun, ztmax, rca, *errflg, canopy_heat_storage_ccpp, rainfall_ccpp, sw_absorbed_total_ccpp, sw_reflected_total_ccpp, lw_absorbed_total_ccpp, temperature_bare_grd_ccpp, temperature_veg_grd_ccpp, temperature_veg_2m_ccpp, temperature_bare_2m_ccpp, spec_humidity_veg_2m_ccpp, spec_humidity_bare_2m_ccpp, sw_absorbed_veg_ccpp, sw_absorbed_ground_ccpp, snowmelt_out_ccpp, snowmelt_shallow_ccpp, albedo_direct_snow_ccpp, albedo_diffuse_snow_ccpp, ch_vegetated_ccpp, ch_bare_ground_ccpp, sensible_heat_grd_veg_ccpp, sensible_heat_leaf_ccpp, sensible_heat_grd_bar_ccpp, latent_heat_grd_veg_ccpp, latent_heat_grd_bare_ccpp, ground_heat_veg_ccpp, ground_heat_bare_ccpp, lw_absorbed_grd_veg_ccpp, lw_absorbed_leaf_ccpp, lw_absorbed_grd_bare_ccpp, latent_heat_trans_ccpp, latent_heat_leaf_ccpp, ch_leaf_ccpp, ch_below_canopy_ccpp, ch_vegetated_2m_ccpp, ch_bare_ground_2m_ccpp, precip_adv_heat_veg_ccpp, precip_adv_heat_grd_v_ccpp, precip_adv_heat_grd_b_ccpp, spec_humid_sfc_veg_ccpp, spec_humid_sfc_bare_ccpp, col + 1);
+    }
+  }
+#else
   int col = blockIdx.x * blockDim.x + threadIdx.x;
   if (col >= im) return;
   NmpState ms; ms.tb = tb; ms.fp = fp;
   nmp_drv::noahmpdrv_run(ms, im, km, lsnowl, itime, ps, u1, v1, t1, q1, soiltyp, soilcol, vegtype, sigmaf, dlwflx, dswsfc, snet, delt, tg3, cm, ch, prsl1, prslk1, prslki, prsik1, zf, pblh, dry, wind, slopetyp, shdmin, shdmax, snoalb, sfalb, flag_iter, con_g, xlatin, xcoszin, iyrlen, julian, garea, rainn_mp, rainc_mp, snow_mp, graupel_mp, ice_mp, rhonewsn1, con_hvap, con_cp, con_jcal, rhoh2o, con_eps, con_epsm1, con_fvirt, con_rd, con_hfus, thsfc_loc, cpllnd, cpllnd2atm, weasd, snwdph, tskin, tprcp, srflag, smc, stc, slc, canopy, trans, tsurf, zorl, rb1, fm1, fh1, ustar1, stress1, fm101, fh21, rmol1, flhc1, flqc1, do_mynnsfclay, snowxy, tvxy, tgxy, canicexy, canliqxy, eahxy, tahxy, cmxy, chxy, fwetxy, sneqvoxy, alboldxy, qsnowxy, wslakexy, zwtxy, waxy, wtxy, tsnoxy, zsnsoxy, snicexy, snliqxy, lfmassxy, rtmassxy, stmassxy, woodxy, stblcpxy, fastcpxy, xlaixy, xsaixy, taussxy, smoiseq, smcwtdxy, deeprechxy, rechxy, albdvis, albdnir, albivis, albinir, emiss, sncovr1, qsurf, gflux, drain, evap, hflx, ep, runoff, cmm, chh, evbs, evcw, sbsno, pah, ecan, etran, edir, snowc, stm, snohf, smcwlt2, smcref2, wet1, t2mmp, q2mp, zvfun, ztmax, rca, *errflg, canopy_heat_storage_ccpp, rainfall_ccpp, sw_absorbed_total_ccpp, sw_reflected_total_ccpp, lw_absorbed_total_ccpp, temperature_bare_grd_ccpp, temperature_veg_grd_ccpp, temperature_veg_2m_ccpp, temperature_bare_2m_ccpp, spec_humidity_veg_2m_ccpp, spec_humidity_bare_2m_ccpp, sw_absorbed_veg_ccpp, sw_absorbed_ground_ccpp, snowmelt_out_ccpp, snowmelt_shallow_ccpp, albedo_direct_snow_ccpp, albedo_diffuse_snow_ccpp, ch_vegetated_ccpp, ch_bare_ground_ccpp, sensible_heat_grd_veg_ccpp, sensible_heat_leaf_ccpp, sensible_heat_grd_bar_ccpp, latent_heat_grd_veg_ccpp, latent_heat_grd_bare_ccpp, ground_heat_veg_ccpp, ground_heat_bare_ccpp, lw_absorbed_grd_veg_ccpp, lw_absorbed_leaf_ccpp, lw_absorbed_grd_bare_ccpp, latent_heat_trans_ccpp, latent_heat_leaf_ccpp, ch_leaf_ccpp, ch_below_canopy_ccpp, ch_vegetated_2m_ccpp, ch_bare_ground_2m_ccpp, precip_adv_heat_veg_ccpp, precip_adv_heat_grd_v_ccpp, precip_adv_heat_grd_b_ccpp, spec_humid_sfc_veg_ccpp, spec_humid_sfc_bare_ccpp, col + 1);
+#endif
 
 }

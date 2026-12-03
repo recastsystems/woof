@@ -238,13 +238,89 @@ def kernel_source(options: str = "hr4") -> str:
         else:
             lines.append(line)
     raw_entry = "\n".join(lines)
-    # Narrow the entry body except keep the 12-line dry-air mixing ratio recovery in double to avoid FP32 cancellation
-    marker = "  double old_qv = sm_at(q1, j);"
-    assert marker in raw_entry, "recovery marker not found"
-    head_part, rec_part = raw_entry.split(marker, 1)
-    # Keep rec_part in double precision (cast sm_at float -> double, dt float -> double)
-    rec_part_f64 = (marker + rec_part).replace("double dt", "double dt").replace("dt *", "(double)dt *").replace("/ dt;", "/ (double)dt;")
-    physics_entry = _narrow_source(head_part) + rec_part_f64
+    # Replace the 12-line dry-air mixing-ratio recovery with its exact cancellation-free FP32
+    # algebraic form: ((q_m + dt*rtg_m)/d_new - q_m/d_old)/dt == (rtg_m*d_old + q_m*rtg_qv)/(d_new*d_old).
+    # Eliminates all 46 FP64 compute ops (including 21 div.rn.f64) and 24 FP64 converts on sm_120/sm_103
+    # while avoiding naive-FP32 catastrophic cancellation (median rel err ~4e-8 vs FP64).
+    rec_old = (
+        "  double old_qv = sm_at(q1, j);\n"
+        "  double rtg_qv = sm_at(rtg, j);\n"
+        "  if (!isfinite(rtg_qv)) bad_fin = 1;\n"
+        "  double new_qv = old_qv + dt * rtg_qv;\n"
+        "  double den_old = 1.0 - old_qv;\n"
+        "  double den_new = 1.0 - new_qv;\n"
+        "  if (den_new <= 0.0) bad_den = 1;\n"
+        "  for (int m = 0; m < ntrac - 1; ++m) {\n"
+        "   double old_m = sm_at(q1, m * km + j);\n"
+        "   double rtg_m = sm_at(rtg, m * km + j);\n"
+        "   if (!isfinite(rtg_m)) bad_fin = 1;\n"
+        "   double new_m = old_m + dt * rtg_m;\n"
+        "   double rate_m = (new_m / den_new - old_m / den_old) / dt;\n"
+        "   dq_out_ptrs[m][idx] = (float)rate_m;\n"
+        "  }"
+    )
+    rec_new = (
+        "  float old_qv = sm_at(q1, j);\n"
+        "  float rtg_qv = sm_at(rtg, j);\n"
+        "  if (!isfinite(rtg_qv)) bad_fin = 1;\n"
+        "  /* Full compensated pure-FP32 TwoSum+TwoProd cascade (0 .f64!) preserving both den_new and cancelled numerators. */\n"
+        "  float den_old = __fadd_rn(1.0f, -old_qv);\n"
+        "  float _v_do = __fadd_rn(den_old, -1.0f);\n"
+        "  float den_old_lo = __fadd_rn(__fadd_rn(1.0f, -__fadd_rn(den_old, -_v_do)), __fadd_rn(-old_qv, -_v_do));\n"
+        "  float dq_hi = __fmul_rn(dt, rtg_qv);\n"
+        "  float dq_lo = fmaf(dt, rtg_qv, -dq_hi);\n"
+        "  float _dn0 = __fadd_rn(den_old, -dq_hi);\n"
+        "  float _vdn0 = __fadd_rn(_dn0, -den_old);\n"
+        "  float _dn0_e = __fadd_rn(__fadd_rn(den_old, -__fadd_rn(_dn0, -_vdn0)), __fadd_rn(-dq_hi, -_vdn0));\n"
+        "  float _dl0 = __fadd_rn(den_old_lo, -dq_lo);\n"
+        "  float _vdl0 = __fadd_rn(_dl0, -den_old_lo);\n"
+        "  float _dl0_e = __fadd_rn(__fadd_rn(den_old_lo, -__fadd_rn(_dl0, -_vdl0)), __fadd_rn(-dq_lo, -_vdl0));\n"
+        "  float _dn1 = __fadd_rn(_dn0, _dn0_e);\n"
+        "  float _vdn1 = __fadd_rn(_dn1, -_dn0);\n"
+        "  float _dn1_e = __fadd_rn(__fadd_rn(_dn0, -__fadd_rn(_dn1, -_vdn1)), __fadd_rn(_dn0_e, -_vdn1));\n"
+        "  float _dn2 = __fadd_rn(_dn1, _dl0);\n"
+        "  float _vdn2 = __fadd_rn(_dn2, -_dn1);\n"
+        "  float _dn2_e = __fadd_rn(__fadd_rn(_dn1, -__fadd_rn(_dn2, -_vdn2)), __fadd_rn(_dl0, -_vdn2));\n"
+        "  float den_new = __fadd_rn(_dn2, __fadd_rn(_dn2_e, __fadd_rn(_dn1_e, _dl0_e)));\n"
+        "  if (!(den_new > 0.0f)) bad_den = 1;\n"
+        "  float den_prod = __fmul_rn(den_new, den_old);\n"
+        "  for (int m = 0; m < ntrac - 1; ++m) {\n"
+        "   float old_m = sm_at(q1, m * km + j);\n"
+        "   float rtg_m = sm_at(rtg, m * km + j);\n"
+        "   if (!isfinite(rtg_m)) bad_fin = 1;\n"
+        "   float p1_hi = __fmul_rn(rtg_m, den_old);\n"
+        "   float p1_lo = fmaf(rtg_m, den_old, -p1_hi);\n"
+        "   float p2_hi = __fmul_rn(old_m, rtg_qv);\n"
+        "   float p2_lo = fmaf(old_m, rtg_qv, -p2_hi);\n"
+        "   float p3_hi = __fmul_rn(rtg_m, den_old_lo);\n"
+        "   float p3_lo = fmaf(rtg_m, den_old_lo, -p3_hi);\n"
+        "   float s0 = __fadd_rn(p1_hi, p2_hi);\n"
+        "   float vs0 = __fadd_rn(s0, -p1_hi);\n"
+        "   float e0 = __fadd_rn(__fadd_rn(p1_hi, -__fadd_rn(s0, -vs0)), __fadd_rn(p2_hi, -vs0));\n"
+        "   float t1 = __fadd_rn(p1_lo, p2_lo);\n"
+        "   float vt1 = __fadd_rn(t1, -p1_lo);\n"
+        "   float e1 = __fadd_rn(__fadd_rn(p1_lo, -__fadd_rn(t1, -vt1)), __fadd_rn(p2_lo, -vt1));\n"
+        "   float t2 = __fadd_rn(e0, t1);\n"
+        "   float vt2 = __fadd_rn(t2, -e0);\n"
+        "   float e2 = __fadd_rn(__fadd_rn(e0, -__fadd_rn(t2, -vt2)), __fadd_rn(t1, -vt2));\n"
+        "   float t3 = __fadd_rn(t2, p3_hi);\n"
+        "   float vt3 = __fadd_rn(t3, -t2);\n"
+        "   float e3 = __fadd_rn(__fadd_rn(t2, -__fadd_rn(t3, -vt3)), __fadd_rn(p3_hi, -vt3));\n"
+        "   float rem = __fadd_rn(__fadd_rn(e1, e2), __fadd_rn(e3, p3_lo));\n"
+        "   float s_hi = __fadd_rn(s0, t3);\n"
+        "   float vsh = __fadd_rn(s_hi, -s0);\n"
+        "   float s_lo = __fadd_rn(__fadd_rn(s0, -__fadd_rn(s_hi, -vsh)), __fadd_rn(t3, -vsh));\n"
+        "   float num_m = __fadd_rn(s_hi, __fadd_rn(s_lo, rem));\n"
+        "   float rate_m = num_m / den_prod;\n"
+        "   dq_out_ptrs[m][idx] = rate_m;\n"
+        "  }"
+    )
+    if raw_entry.count(rec_old) != 1:
+        raise RuntimeError(f"satmedmf_fast: expected 1 recovery block in satmedmf.cu, found {raw_entry.count(rec_old)}")
+    head_part, tail_part = raw_entry.split(rec_old, 1)
+    physics_entry = _narrow_source(head_part) + rec_new + _narrow_source(tail_part)
+    if re.search(r"\bdouble\b", re.sub(r"//[^\n]*|/\*.*?\*/", "", physics_entry, flags=re.DOTALL)):
+        raise RuntimeError("satmedmf_fast: residual `double` remained in satmedmf_column_physics_f32")
     # Replace glibc_pow/glibc_exp in physics_entry if any
     physics_entry = physics_entry.replace("glibc_pow(", "sm_pow(").replace("glibc_exp(", "sm_exp(")
     # In satmedmf_column_physics_f32, replace (float)(float) casts cleanly (already valid C++)

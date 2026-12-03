@@ -5538,6 +5538,8 @@ def main(argv: Sequence[str] | None = None) -> int:
     _gfs_v17_start = Path(str(paths["init"]) + ".gfs_v17.nc")
     if _gfs_v17_start.exists():
         from woof.core import gfs_v17_host as _gfs_v17_host
+        from woof.hex import turbo_controls as _tc_lift
+        _tc_lift.lift_engine_fwd_speed_shape_list()
         _gfs_v17_host.register_start_file(_gfs_v17_start)
     # The learned correction (woof.hex.ad.learned_correction) is installed on the external-tendency slot only when
     # WOOF_HEX_LEARNED_CORRECTION names a checkpoint. Unset (the default): nothing is imported or installed.

@@ -100,7 +100,7 @@ def test_a_follower_that_does_not_end_is_named(tmp_path):
                                  "--follow"])
     try:
         time.sleep(0.3)
-        with pytest.raises(global_door.GlobalDoorError, match=f"store follower \(pid {follower.pid}\) is still"):
+        with pytest.raises(global_door.GlobalDoorError, match=rf"store follower \(pid {follower.pid}\) is still"):
             global_door._wait_for_followers(forecast, _Status(), timeout=1.0, poll=0.2)
         assert forecast.exists()
     finally:

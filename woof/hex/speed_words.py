@@ -14,7 +14,7 @@ compared) was made before the word was turned on; a word whose proof is not iden
                                    exchanges a step instead of one per species (cuda_transport_v841, mpi_v842);
                                    unset, 7, narrowed before the run where 7 does not fit the cards
                                    (choose_limiter_width)
-  GPUWM_HEX_HALO_PARALLEL_RECV=1   process halo transport: each peer's receive copy on its own stream, joined before
+  WOOF_HEX_HALO_PARALLEL_RECV=1   process halo transport: each peer's receive copy on its own stream, joined before
                                    the unpack (no head-of-line wait behind a late peer); round digests cached
   WOOF_HEX_HALO_TABLE_CACHE=1     descriptor tables: least-recently-used eviction (8192) in place of clearing the
                                    whole 256-entry table cache, idle halo bindings kept 8 steps (was 2), and the
@@ -43,7 +43,7 @@ from typing import Any
 import numpy as np
 
 LIMITER_BATCH = "GPUWM_HEX_LIMITER_BATCH"
-HALO_PARALLEL_RECV = "GPUWM_HEX_HALO_PARALLEL_RECV"
+HALO_PARALLEL_RECV = "WOOF_HEX_HALO_PARALLEL_RECV"
 HALO_TABLE_CACHE = "WOOF_HEX_HALO_TABLE_CACHE"
 PUBLISH_LEAN = "WOOF_HEX_PUBLISH_LEAN"
 PUBLISH_FAST = "GPUWM_HEX_PUBLISH_FAST"

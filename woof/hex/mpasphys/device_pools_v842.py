@@ -215,7 +215,10 @@ class NativeDevicePoolViews(Mapping):
         to rebind after a release (named follow-up).
         """
         import os
-        mode = os.environ.get('WOOF_HEX_RELEASE_PREPARED', 'always')
+        mode = os.environ.get('WOOF_HEX_RELEASE_PREPARED')
+        if mode is None:
+            from woof.hex.turbo_controls import fwd_speed_enabled as _fwd_rel
+            mode = 'auto' if _fwd_rel() else 'always'
         if mode == 'always':
             return True
         if mode == 'never':

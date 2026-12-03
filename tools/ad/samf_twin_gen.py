@@ -538,6 +538,23 @@ def generate():
            + "\n} // namespace samf_deep_twin\n\nnamespace samf_shal_twin {\n" + to_r(body_s)
            + "\n} // namespace samf_shal_twin\n" + POST + wrap)
     cnvc_src = generate_cnvc90(pins)
+    # Also generate pure-FP32 zero-Wengert-tape source-to-source reverse twins from the exact same forward AST
+    import importlib.util
+    _rc_spec = importlib.util.spec_from_file_location("samf_rev_codegen", Path(__file__).with_name("samf_rev_codegen.py"))
+    _rc = importlib.util.module_from_spec(_rc_spec)
+    sys.modules['samf_rev_codegen'] = _rc
+    _rc_spec.loader.exec_module(_rc)
+    _pin_lines = [f"// forward pin {k}: {FWD[k].relative_to(ROOT).as_posix()} sha256 {v}" for k, v in pins.items()]
+    f32_chain_src = _rc.generate_chain_f32_rev(
+        FWD["deep"].read_text(),
+        FWD["shal"].read_text(),
+        {"double_scalars": dd, "int_scalars": di},
+        {"double_scalars": sd_, "int_scalars": si_},
+        ACTIVE,
+        INTS,
+        _pin_lines,
+    )
+    f32_cnvc_src = _rc.generate_cnvc90_f32_rev(FWD["post"].read_text(), _pin_lines)
     meta = {
         "what": "TL/AD twin of woof.core.samf_ccpp.SamfGfsV17.chain and .cnvc90 (GFS v17 convection)",
         "generator": "tools/ad/samf_twin_gen.py",
@@ -552,27 +569,37 @@ def generate():
         "shal_locals": ss["locals"],
         "twin_sha256": hashlib.sha256(src.encode()).hexdigest(),
         "cnvc90_twin_sha256": hashlib.sha256(cnvc_src.encode()).hexdigest(),
+        "chain_f32_rev_sha256": hashlib.sha256(f32_chain_src.encode()).hexdigest(),
+        "cnvc90_f32_rev_sha256": hashlib.sha256(f32_cnvc_src.encode()).hexdigest(),
     }
-    return src, cnvc_src, json.dumps(meta, indent=1, sort_keys=True) + "\n"
+    return src, cnvc_src, f32_chain_src, f32_cnvc_src, json.dumps(meta, indent=1, sort_keys=True) + "\n"
 
 
 def main(argv):
-    src, cnvc_src, meta = generate()
+    src, cnvc_src, f32_chain_src, f32_cnvc_src, meta = generate()
     cuh = OUT / "samf_chain_twin.cuh"
     cnvc = OUT / "samf_cnvc90_twin.cuh"
+    f32_cuh = OUT / "samf_chain_f32_rev.cuh"
+    f32_cnvc = OUT / "samf_cnvc90_f32_rev.cuh"
     man = OUT / "MANIFEST.json"
     if "--check" in argv:
-        ok = (cuh.exists() and cnvc.exists() and man.exists()
-              and cuh.read_text() == src and cnvc.read_text() == cnvc_src and man.read_text() == meta)
+        ok = (cuh.exists() and cnvc.exists() and f32_cuh.exists() and f32_cnvc.exists() and man.exists()
+              and cuh.read_text() == src and cnvc.read_text() == cnvc_src
+              and f32_cuh.read_text() == f32_chain_src and f32_cnvc.read_text() == f32_cnvc_src
+              and man.read_text() == meta)
         print("samf twin: in step with the forward" if ok else
               "samf twin: OUT OF STEP with the forward kernels (rerun tools/ad/samf_twin_gen.py and re-prove)")
         return 0 if ok else 1
     OUT.mkdir(parents=True, exist_ok=True)
     cuh.write_text(src)
     cnvc.write_text(cnvc_src)
+    f32_cuh.write_text(f32_chain_src)
+    f32_cnvc.write_text(f32_cnvc_src)
     man.write_text(meta)
     print(f"wrote {cuh.relative_to(ROOT)} ({len(src.splitlines())} lines), "
-          f"{cnvc.relative_to(ROOT)} ({len(cnvc_src.splitlines())} lines), and {man.relative_to(ROOT)}")
+          f"{cnvc.relative_to(ROOT)} ({len(cnvc_src.splitlines())} lines), "
+          f"{f32_cuh.relative_to(ROOT)} ({len(f32_chain_src.splitlines())} lines), "
+          f"{f32_cnvc.relative_to(ROOT)} ({len(f32_cnvc_src.splitlines())} lines), and {man.relative_to(ROOT)}")
     return 0
 
 

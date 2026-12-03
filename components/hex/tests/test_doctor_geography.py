@@ -7,16 +7,34 @@ from woof.hex import doctor
 def test_geography_finding_tracks_missing_partial_and_complete_archives(tmp_path, monkeypatch):
     root = tmp_path / "geog"
     monkeypatch.setattr(rustwx_static, "geog_root_candidates", lambda: (root,))
-    missing = doctor.check_geography()[0]
-    assert missing.status == doctor.MISSING and missing.required
-    assert missing.remedy == "woof fetch-geog --datasets mesh"
+    # a fresh install: no archive yet is the first-run state, named with its one command, and it does not block
+    fresh = doctor.check_geography()
+    assert fresh[0].status == doctor.INFO and not fresh[0].required and not doctor.blocking_gaps(fresh)
+    assert fresh[0].remedy == "woof fetch-geog --datasets mesh"
+    assert "not fetched yet" in fresh[0].detail
     root.mkdir()
-    assert doctor.check_geography()[0].status == doctor.MISSING
+    assert doctor.check_geography()[0].status == doctor.INFO
+    # a dataset directory without its WPS index (an interrupted extraction) is a required gap
+    (root / rustwx_static.REQUIRED_GEOG_DATASETS[0]).mkdir()
+    partial = doctor.check_geography()[0]
+    assert partial.status == doctor.MISSING and partial.required
+    assert partial.remedy == "woof fetch-geog --datasets mesh"
     for name in rustwx_static.REQUIRED_GEOG_DATASETS:
         directory = root / name
-        directory.mkdir()
+        directory.mkdir(exist_ok=True)
         (directory / "index").touch()
     assert doctor.check_geography()[0].status == doctor.VERIFIED
+
+
+def test_a_fresh_install_doctor_exits_zero_and_names_the_geography_fetch(tmp_path, monkeypatch, capsys):
+    """WOOF 1.2.0's first run from PyPI: `woof hex doctor` exited 1 ('1 required item(s) missing: WPS_GEOG') on a
+    fresh install, before `woof fetch-geog --datasets mesh` had run.  The geography alone no longer sets the exit."""
+    monkeypatch.setattr(rustwx_static, "geog_root_candidates", lambda: (tmp_path / "geog",))
+    findings = doctor.check_geography()
+    report = doctor.render(findings, explain=False)
+    assert "woof fetch-geog --datasets mesh" in report and "not fetched yet" in report
+    assert doctor.blocking_gaps(findings) == []
+    assert "required item(s) missing" not in doctor.summarise(findings)
 
 
 def test_the_fork_static_geography_is_reported_beside_the_mesh_static(tmp_path, monkeypatch):

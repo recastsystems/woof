@@ -37,7 +37,37 @@ ARCHITECTURES = ("sm_89", "sm_90", "sm_100", "sm_120")
 _BRIDGE_LOCK = threading.RLock()
 _SITE_TOKEN = "@SITE@"
 _PACKS: dict = {}
+_PACK_DIGESTS: dict = {}
+_PACK_DIGEST_LOCK = threading.Lock()
+_PACK_RACY_SECONDS = 2.0
 _WARNED: set = set()
+
+
+def _version_tuple(path: Path, st):
+    return (str(path), st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns, st.st_ctime_ns)
+
+
+def _version_match(path: Path, st) -> bool:
+    try:
+        return _version_tuple(path, path.stat()) == _version_tuple(path, st)
+    except OSError:
+        return False
+
+
+def _pack_digest(path: Path, stat) -> str:
+    """SHA-256 of a kernel pack file, memoized per process with same-tick/in-flight race guards."""
+    key = _version_tuple(path, stat)
+    with _PACK_DIGEST_LOCK:
+        known = _PACK_DIGESTS.get(key)
+    if known is not None:
+        return known
+    with path.open("rb") as stream:
+        digest = hashlib.file_digest(stream, "sha256").hexdigest()
+    changed = max(stat.st_mtime_ns, stat.st_ctime_ns)
+    if time.time_ns() - changed >= _PACK_RACY_SECONDS * 1e9 and _version_match(path, stat):
+        with _PACK_DIGEST_LOCK:
+            _PACK_DIGESTS[key] = digest
+    return digest
 
 
 #: Compiler-bound unit families shipped beside the general pack as
@@ -379,18 +409,23 @@ class Pack:
                        "remain available; missing requests compile through NVRTC")
             return
         try:
-            stat = path.stat()
-            # Some container filesystems give consecutive same-size writes
-            # identical timestamps. Bind the memo to bytes as well, so an
-            # edited pack cannot bypass its entry integrity checks.
-            with path.open("rb") as stream:
-                pack_digest = hashlib.file_digest(stream, "sha256").hexdigest()
-            memo = (str(path), stat.st_size, stat.st_mtime_ns, pack_digest,
-                    json.dumps(measured, sort_keys=True))
-            rows = _PACKS.get(memo)
-            if rows is None:
-                rows = read(path, measured)
-                _PACKS[memo] = rows
+            # Verify pack version stays unchanged across digest + parse (retry once if replaced mid-read)
+            rows = None
+            for _attempt in range(2):
+                stat_before = path.stat()
+                pack_digest = _pack_digest(path, stat_before)
+                memo = (str(path), stat_before.st_size, stat_before.st_mtime_ns, pack_digest,
+                        json.dumps(measured, sort_keys=True))
+                cached_rows = _PACKS.get(memo)
+                if cached_rows is not None and _version_match(path, stat_before):
+                    rows = cached_rows
+                    break
+                parsed_rows = read(path, measured)
+                if _version_match(path, stat_before) and _pack_digest(path, stat_before) == pack_digest:
+                    _PACKS[memo] = parsed_rows
+                    rows = parsed_rows
+                    break
+                rows = parsed_rows
             self.rows = rows
             if extension is not None:
                 self.rows = [*rows, *extension.rows]

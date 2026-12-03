@@ -10,7 +10,26 @@ derivatives at the base trajectory while keeping T, qv, and smooth cloud saturat
 """
 from __future__ import annotations
 
+import threading
 import numpy as np
+
+_TEMPO_DEV_LOCKS: dict[int, threading.RLock] = {}
+_TEMPO_LOCKS_GUARD = threading.Lock()
+
+
+def device_lock(dev_id: int) -> threading.RLock:
+    """Per-device reentrant lock serializing CuPy RawModule global `g_ad` writes across ALL TEMPO callers."""
+    with _TEMPO_LOCKS_GUARD:
+        lk = _TEMPO_DEV_LOCKS.get(dev_id)
+        if lk is None:
+            lk = threading.RLock()
+            _TEMPO_DEV_LOCKS[dev_id] = lk
+        return lk
+
+
+def _sync_stream(cp) -> None:
+    if hasattr(cp, "cuda") and hasattr(cp.cuda, "get_current_stream"):
+        cp.cuda.get_current_stream().synchronize()
 
 IN_FIELDS = ("t", "p", "w", "dz", "qv", "qc", "qr", "qi", "qs", "qg", "ni", "nr")
 OUT_FIELDS = ("t", "qv", "qc", "qr", "qi", "qs", "qg", "ni", "nr")
@@ -241,6 +260,19 @@ class TempoGfsTwin:
                log_branches: bool = False, prune: bool = True, _radii_land=None):
         """Record one tile of columns.  fields: name -> (nz, ncol_total) float64 cupy arrays."""
         import cupy as cp
+        dev_id = int(cp.cuda.Device().id) if hasattr(cp, "cuda") else 0
+        with device_lock(dev_id):
+            try:
+                return self._record_locked(
+                    fields, ctx, cols, xpert=xpert, replay=replay, keep=keep,
+                    log_branches=log_branches, prune=prune, _radii_land=_radii_land,
+                )
+            finally:
+                _sync_stream(cp)
+
+    def _record_locked(self, fields: dict, ctx: np.ndarray, cols, *, xpert=None, replay=None, keep=True,
+                       log_branches: bool = False, prune: bool = True, _radii_land=None):
+        import cupy as cp
         nz = fields["t"].shape[0]
         ncol_total = fields["t"].shape[1]
         cols = cp.asarray(cols, dtype=cp.int32)
@@ -428,49 +460,69 @@ class TempoGfsTwin:
         import cupy as cp
         if compensated and not scratch:
             return self.tl_dd(rec, xdot)
-        self._bind(rec)
-        n = rec["n"]
-        tv = cp.empty(max(rec["total_av"], 1), dtype=cp.float64) if scratch else self._ensure_av(rec["total_av"])
-        ydot = cp.empty((rec["nout"], n), dtype=cp.float64)
-        self._kern_tl(((n + AD_SWEEP_BLOCK - 1) // AD_SWEEP_BLOCK,), (AD_SWEEP_BLOCK,), (
-            np.int32(n), np.int32(rec["nin"]), np.int32(rec["nout"]), cp.ascontiguousarray(xdot), tv,
-            rec["oidx"], ydot))
-        return (ydot, tv) if scratch else ydot
+        dev_id = int(cp.cuda.Device().id) if hasattr(cp, "cuda") else 0
+        with device_lock(dev_id):
+            try:
+                self._bind(rec)
+                n = rec["n"]
+                tv = cp.empty(max(rec["total_av"], 1), dtype=cp.float64) if scratch else self._ensure_av(rec["total_av"])
+                ydot = cp.empty((rec["nout"], n), dtype=cp.float64)
+                self._kern_tl(((n + AD_SWEEP_BLOCK - 1) // AD_SWEEP_BLOCK,), (AD_SWEEP_BLOCK,), (
+                    np.int32(n), np.int32(rec["nin"]), np.int32(rec["nout"]), cp.ascontiguousarray(xdot), tv,
+                    rec["oidx"], ydot))
+                return (ydot, tv) if scratch else ydot
+            finally:
+                _sync_stream(cp)
 
     def adj(self, rec, ybar, scratch=False, compensated=True):
         """The adjoint of one recorded call; compensated sums by default, as :meth:`tl`."""
         import cupy as cp
         if compensated and not scratch:
             return self.adj_dd(rec, ybar)
-        self._bind(rec)
-        n = rec["n"]
-        av = cp.empty(max(rec["total_av"], 1), dtype=cp.float64) if scratch else self._ensure_av(rec["total_av"])
-        xbar = cp.empty((rec["nin"], n), dtype=cp.float64)
-        self._kern_adj(((n + AD_SWEEP_BLOCK - 1) // AD_SWEEP_BLOCK,), (AD_SWEEP_BLOCK,), (
-            np.int32(n), np.int32(rec["nin"]), np.int32(rec["nout"]), cp.ascontiguousarray(ybar), av,
-            rec["oidx"], xbar))
-        return (xbar, av) if scratch else xbar
+        dev_id = int(cp.cuda.Device().id) if hasattr(cp, "cuda") else 0
+        with device_lock(dev_id):
+            try:
+                self._bind(rec)
+                n = rec["n"]
+                av = cp.empty(max(rec["total_av"], 1), dtype=cp.float64) if scratch else self._ensure_av(rec["total_av"])
+                xbar = cp.empty((rec["nin"], n), dtype=cp.float64)
+                self._kern_adj(((n + AD_SWEEP_BLOCK - 1) // AD_SWEEP_BLOCK,), (AD_SWEEP_BLOCK,), (
+                    np.int32(n), np.int32(rec["nin"]), np.int32(rec["nout"]), cp.ascontiguousarray(ybar), av,
+                    rec["oidx"], xbar))
+                return (xbar, av) if scratch else xbar
+            finally:
+                _sync_stream(cp)
 
     def tl_dd(self, rec, xdot):
         """Tangent with compensated (double-double) sums."""
         import cupy as cp
-        self._bind(rec)
-        n = rec["n"]
-        th, tl_ = self._ensure_dd(rec["total_av"])
-        ydot = cp.empty((rec["nout"], n), dtype=cp.float64)
-        self._kern_tl_dd(((n + AD_SWEEP_BLOCK - 1) // AD_SWEEP_BLOCK,), (AD_SWEEP_BLOCK,), (
-            np.int32(n), np.int32(rec["nin"]), np.int32(rec["nout"]), cp.ascontiguousarray(xdot), th, tl_,
-            rec["oidx"], ydot))
-        return ydot
+        dev_id = int(cp.cuda.Device().id) if hasattr(cp, "cuda") else 0
+        with device_lock(dev_id):
+            try:
+                self._bind(rec)
+                n = rec["n"]
+                th, tl_ = self._ensure_dd(rec["total_av"])
+                ydot = cp.empty((rec["nout"], n), dtype=cp.float64)
+                self._kern_tl_dd(((n + AD_SWEEP_BLOCK - 1) // AD_SWEEP_BLOCK,), (AD_SWEEP_BLOCK,), (
+                    np.int32(n), np.int32(rec["nin"]), np.int32(rec["nout"]), cp.ascontiguousarray(xdot), th, tl_,
+                    rec["oidx"], ydot))
+                return ydot
+            finally:
+                _sync_stream(cp)
 
     def adj_dd(self, rec, ybar):
         """Adjoint with compensated (double-double) sums."""
         import cupy as cp
-        self._bind(rec)
-        n = rec["n"]
-        ah, al = self._ensure_dd(rec["total_av"])
-        xbar = cp.empty((rec["nin"], n), dtype=cp.float64)
-        self._kern_adj_dd(((n + AD_SWEEP_BLOCK - 1) // AD_SWEEP_BLOCK,), (AD_SWEEP_BLOCK,), (
-            np.int32(n), np.int32(rec["nin"]), np.int32(rec["nout"]), cp.ascontiguousarray(ybar), ah, al,
-            rec["oidx"], xbar))
-        return xbar
+        dev_id = int(cp.cuda.Device().id) if hasattr(cp, "cuda") else 0
+        with device_lock(dev_id):
+            try:
+                self._bind(rec)
+                n = rec["n"]
+                ah, al = self._ensure_dd(rec["total_av"])
+                xbar = cp.empty((rec["nin"], n), dtype=cp.float64)
+                self._kern_adj_dd(((n + AD_SWEEP_BLOCK - 1) // AD_SWEEP_BLOCK,), (AD_SWEEP_BLOCK,), (
+                    np.int32(n), np.int32(rec["nin"]), np.int32(rec["nout"]), cp.ascontiguousarray(ybar), ah, al,
+                    rec["oidx"], xbar))
+                return xbar
+            finally:
+                _sync_stream(cp)

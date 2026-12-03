@@ -87,15 +87,16 @@ def _current_device() -> int:
 
 
 @lru_cache(maxsize=None)
-def _module(device: int, options: tuple[str, ...]):
+def _module(device: int, options: tuple[str, ...], fast_libm: bool = False):
     return compile_runtime_unit(
         "noahmp_energy", module_key="woof.core.noahmp_energy_gpu:energy",
-        options=options)
+        options=options, fast_libm=fast_libm)
 
 
 def energy_module(options: tuple[str, ...] = DEFAULT_OPTIONS):
     """Compile (once per option set) the composed ENERGY translation unit."""
-    return _module(_current_device(), tuple(options))
+    from woof.core import regional_speed
+    return _module(_current_device(), tuple(options), regional_speed.fast_libm_enabled())
 
 
 def evaluate_energy(x, ix):

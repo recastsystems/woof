@@ -1,6 +1,6 @@
 """Opt-in zero-H2D inline-argument garbage column scrubber for regional meshes.
 
-Activated ONLY when ``WOOF_FWD_SPEED=1`` (default OFF).
+Activated ONLY when ``GPUWM_FWD_SPEED=1`` (default OFF).
 Eliminates the per-launch H2D descriptor upload, ``cudaHostAlloc``, and
 ``cudaEvent`` churn in ``SolveRegionKernels.scrub_columns`` by passing up to
 8 ``(ptr, rows, stride, solve, bits)`` descriptors directly by value in kernel

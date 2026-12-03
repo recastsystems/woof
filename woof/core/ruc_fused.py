@@ -230,6 +230,18 @@ def _observe_driver(values, fields, params, timestep, itimestep,
              qvg_cold_start=qvg_cold_start, snow=snow)
 
 
+@lru_cache(maxsize=1)
+def _ruc_exner_powers_kernel():
+    """Fused FP32 on-device RUC 2-m Exner powers matching sfcdiags_exner_powers."""
+    return cp.ElementwiseKernel(
+        "float32 psfc, float32 rovcp",
+        "float32 scale, float32 inverse",
+        "scale = powf(__fdiv_rn(1.0e5f, psfc), rovcp);"
+        "inverse = powf(__fmul_rn(1.0e-5f, psfc), rovcp);",
+        "gpuwm_ruc_sfcdiags_exner_powers",
+    )
+
+
 def step(fields, atmosphere, *, params, precipitation, dt, itimestep,
          mosaic_lu=0, mosaic_soil=0, lakemodel=0, irrigation="wrf_461",
          soilprop="wrf_45", qvg_cold_start="wrf", diagnostic_2m="flux",
@@ -264,10 +276,21 @@ def step(fields, atmosphere, *, params, precipitation, dt, itimestep,
     w = _WORKSPACES.get(key)
     if w is None:
         w = _WORKSPACES[key] = _Workspace(shape, nzs)
-    w.start.record(stream)
-    w.side.wait_event(w.start)
-    with w.side:
-        fields["psfc"].get(out=w.psfc, stream=w.side, blocking=False)
+    from woof.core import regional_speed as _rs
+    device_exner = _rs.ruc_device_exner_enabled()
+    psfc_field = fields["psfc"]
+    if device_exner:
+        if not isinstance(psfc_field, cp.ndarray):
+            raise TypeError(f"psfc must be a CuPy array, got {type(psfc_field).__name__}")
+        if psfc_field.shape != shape:
+            raise ValueError(f"psfc shape {psfc_field.shape}; expected {shape}")
+        if psfc_field.dtype != cp.float32:
+            raise TypeError(f"psfc must have dtype float32, got {psfc_field.dtype}")
+    else:
+        w.start.record(stream)
+        w.side.wait_event(w.start)
+        with w.side:
+            psfc_field.get(out=w.psfc, stream=w.side, blocking=False)
 
     values = {argument: fields[name] for name, argument in RUC_STATE_BINDING.items()}
     values.update({argument: fields[name] for name, argument in RUC_PROFILE_BINDING.items()})
@@ -367,17 +390,26 @@ def step(fields, atmosphere, *, params, precipitation, dt, itimestep,
     for index, name in enumerate(layout.SFCTMP_OUTPUT_NAMES):
         w.ohost[index] = result[name].data.ptr
     w.optr.set(w.ohost, stream=stream)
-    # The two power expressions stay on the host with their float32
-    # boundaries, and take glibc's powf there on every host, as the
-    # reference orchestration does.
-    w.side.synchronize()
-    scale, inverse = sfcdiags_exner_powers(w.psfc)
-    w.scale[...] = scale
-    w.inverse[...] = inverse
-    w.arrays["scale"].reshape(shape).set(w.scale, stream=w.side)
-    w.arrays["inverse"].reshape(shape).set(w.inverse, stream=w.side)
-    w.power_ready.record(w.side)
-    stream.wait_event(w.power_ready)
+    if device_exner:
+        from woof.core.ruc_runtime import SFCDIAGS_ROVCP
+        _ruc_exner_powers_kernel()(
+            cp.ascontiguousarray(psfc_field).reshape(-1),
+            np.float32(SFCDIAGS_ROVCP),
+            w.arrays["scale"],
+            w.arrays["inverse"],
+        )
+    else:
+        # The two power expressions stay on the host with their float32
+        # boundaries, and take glibc's powf there on every host, as the
+        # reference orchestration does.
+        w.side.synchronize()
+        scale, inverse = sfcdiags_exner_powers(w.psfc)
+        w.scale[...] = scale
+        w.inverse[...] = inverse
+        w.arrays["scale"].reshape(shape).set(w.scale, stream=w.side)
+        w.arrays["inverse"].reshape(shape).set(w.inverse, stream=w.side)
+        w.power_ready.record(w.side)
+        stream.wait_event(w.power_ready)
     epilogue(grid, block, (w.sptr, w.optr, w.integer, w.run, w.flags, tbq,
                            tables.lemitbl, geometry, timestep, np.int32(w.n),
                            landusef, np.int32(landusef.shape[0]), np.int32(mosaic_lu),

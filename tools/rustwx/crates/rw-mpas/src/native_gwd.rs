@@ -734,22 +734,29 @@ pub fn compute(
             hi - lo + 1,
             end - pos
         ));
-        let results: MpasResult<Vec<_>> = pool.install(|| order[pos..end].par_iter().map(|&c| {
-            let (ic, jc, nx, ny) = geometry[c];
-            let mut tt = vec![0.0f32; (nx * ny) as usize]; let mut ll = vec![0i32; tt.len()];
-            for j in 1..=ny { for i in 1..=nx {
-                let (ii, jj) = wrap(i - nx / 2 + ic, j - ny / 2 + jc);
-                let topo_i = (ii - cfg.topo_shift - 1).rem_euclid(NX);
-                let row = (jj - lo) * NX;
-                let k = ((j-1)*nx+i-1) as usize;
-                tt[k] = t[(row + topo_i) as usize]; ll[k] = l[(row + ii-1) as usize];
-                if tt[k].is_nan() || ll[k] == -1 { return Err(MpasError::Refusal(format!("native GWD source tile missing at pixel ({ii},{jj}); zero-fill would create false drag fields"))); }
-            } }
-            Ok((c, match cfg.recipe {
-                GwdRecipe::V842 => reduce_box(&tt, &ll, nx, ny)?,
-                GwdRecipe::Kim2026 => reduce_box_kim(&tt, &ll, nx, ny, dcs[c].1)?,
-            }))
-        }).collect());
+        let max_box_elems = (max_box_bytes / 8) as usize;
+        let results: MpasResult<Vec<_>> = pool.install(|| order[pos..end].par_iter().map_init(
+            || (Vec::<f32>::with_capacity(max_box_elems), Vec::<i32>::with_capacity(max_box_elems)),
+            |(tt, ll), &c| {
+                let (ic, jc, nx, ny) = geometry[c];
+                tt.clear();
+                ll.clear();
+                for j in 1..=ny { for i in 1..=nx {
+                    let (ii, jj) = wrap(i - nx / 2 + ic, j - ny / 2 + jc);
+                    let topo_i = (ii - cfg.topo_shift - 1).rem_euclid(NX);
+                    let row = (jj - lo) * NX;
+                    let tv = t[(row + topo_i) as usize];
+                    let lv = l[(row + ii - 1) as usize];
+                    if tv.is_nan() || lv == -1 { return Err(MpasError::Refusal(format!("native GWD source tile missing at pixel ({ii},{jj}); zero-fill would create false drag fields"))); }
+                    tt.push(tv);
+                    ll.push(lv);
+                } }
+                Ok((c, match cfg.recipe {
+                    GwdRecipe::V842 => reduce_box(tt, ll, nx, ny)?,
+                    GwdRecipe::Kim2026 => reduce_box_kim(tt, ll, nx, ny, dcs[c].1)?,
+                }))
+            },
+        ).collect());
         for (c, s) in results? {
             stats[c] = s;
         }

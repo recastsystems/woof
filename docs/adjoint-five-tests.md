@@ -79,15 +79,15 @@ docs/ad.md and docs/adjoint.md give the scope of each row: the card, the case, t
 
 - **A pass covers the card architecture it ran on.** The same generated derivative file has been right on
   one architecture and wrong on another: before a generator fix, a kernel that reads an in-out word back
-  after storing it gave wrong values on a 24 GB card of compute capability 8.9 and right ones on a card of compute capability 12.0. Every offered
-  kernel names the architectures it was proven on, `woof adjoint-test --kernels` prints your card's
-  architecture, and a kernel not proven there is refused by name unless you pass `--allow-unproven-arch`
-  (a pass is then your card's own proof).
+  after storing it gave wrong values on a 24 GB card of compute capability 8.9 and right ones on a card of compute capability 12.0. Each offered
+  kernel lists its checked architectures. `woof adjoint-test --kernels` prints the installed card's
+  architecture and names any kernel without a matching proof. The `--allow-unproven-arch` flag
+  runs that kernel's checks on the installed card.
 - **Which T5 directions land in "fail" or "not judgeable" can change with the card.** Single-precision
   forecasts flip switches at perturbations as small as 1e-4 of the test direction, and which side a column
   lands on depends on rounding. On the regional built-in case, white noise on every field is "not judgeable"
   on a 32 GB card of compute capability 12.0 and "fail" on a 24 GB card of compute capability 8.9, and the smooth dynamics direction is the other way round.
-  T1, T3 and T4 do not move with the card.
+  T1, T3 and T4 passed on both cards in those runs.
 - **T3 with random weights can show cancellation, not error.** Where the two sides are sums of a million
   terms of both signs, their relative difference is inflated by the cancellation.
 - **A dot test with both sides zero proves nothing.** The commands require both sides non-zero and report a
@@ -104,6 +104,4 @@ For those who work from source. Card tests need a CUDA card and are skipped with
 | CPU | `tests/test_ad_regional_suite.py`, `test_ad_regional_msf.py`, `test_ad_regional_wrfinput_door.py`, `test_ad_reach.py`, `test_ad_generated_pins.py` |
 | Card | `tests/test_ad_regional_gpu.py`, `test_ad_regional_msf_gpu.py`, `test_ad_regional_realdomain_gpu.py`, `test_ad_regional_wrfinput_gpu.py` (set `WOOF_AD_WRFINPUT` to a real start folder), `test_ad_store_semantics_gpu.py`, `test_ad_restrict_gpu.py` |
 
-Regenerate and compare, where derivative kernels are generated: `python tools/ad/regen.py --check` and
-`python tools/ad/regional/regen.py --check`. Each fails on any byte that differs from the committed kernels
-(the second does not reproduce the regional Noah, surface-layer and YSU files today: docs/adjoint.md).
+The commands `python tools/ad/regen.py --check` and `python tools/ad/regional/regen.py --check` compare fresh generator output with the committed files. The regional check covers Noah, the surface layer, YSU, Thompson and the large-eddy kernels. [Regional kernel families and generators](adjoint.md#what-is-differentiated-and-how)

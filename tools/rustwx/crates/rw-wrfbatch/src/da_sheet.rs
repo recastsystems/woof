@@ -2105,6 +2105,7 @@ fn omb_sheet(options: &Options, scratch: &Path) -> Result<Drawn, String> {
                     radius_px: options.dot_radius + 1,
                     width_px: 1,
                     shape: "cross".to_string(),
+                    ..Default::default()
                 })
                 .collect(),
             ..MapOverlays::default()

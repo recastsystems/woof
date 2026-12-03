@@ -333,3 +333,5 @@ tests/test_ad_mixing_switches.py
 tests/test_ad_mixing_w_pair.py
 tests/test_ad_passive_pointer_width.py
 tests/test_ad_external_tendency_rule.py
+# faster gfs_v17 adjoint (record and replay): imports CuPy through woof.hex.ad.compiled.tape
+tests/test_ad_gfs_v17_record_replay.py

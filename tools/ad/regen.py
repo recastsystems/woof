@@ -35,6 +35,8 @@ CRATE = ROOT / "tools" / "ad" / "cuda-ad-gen"
 GENERATED = ROOT / "woof" / "ad" / "kernels" / "generated"
 MANIFEST = GENERATED / "MANIFEST.json"
 REACH = ROOT / "woof" / "ad" / "kernels" / "reach"
+RAD_SOLVERS_FWD = ROOT / "woof" / "core" / "kernels" / "gfs_rrtmgp.cu"
+RAD_SOLVERS_GEN = ROOT / "woof" / "ad" / "gfs_v17" / "radiation" / "gfs_rad_rev_solvers_gen.cuh"
 REACH_TABLE = REACH / "REACH.json"
 REACH_NOTICE = ("carries the notice of its forward source, the gpuwm module named above "
                 "(that file's own header; gpuwm's NOTICE and licenses/)")
@@ -81,6 +83,18 @@ def forward_text(module: str) -> str:
     return module_source(module)
 
 
+def generate_rad_solvers(generator: Path, out_path: Path) -> None:
+    text = RAD_SOLVERS_FWD.read_bytes()
+    cmd = [
+        str(generator), "--compiled-rev-rrtmgp",
+        "--input", str(RAD_SOLVERS_FWD),
+        "--source-label", "woof/core/kernels/gfs_rrtmgp.cu",
+        "--source-sha256", hashlib.sha256(text).hexdigest(),
+        "--out", str(out_path),
+    ]
+    subprocess.run(cmd, check=True, stdout=subprocess.DEVNULL)
+
+
 def generate(generator: Path, out_dir: Path, which=None) -> list[str]:
     written = []
     with tempfile.TemporaryDirectory(prefix="gpuwm-ad-regen-") as tmp:
@@ -124,8 +138,15 @@ def main(argv=None) -> int:
                     bad.append(f"{folder.name}/{name}")
             stale += sorted(f"{folder.name}/{p.name}" for p in folder.glob("*") if p.name != keep
                             and p.name not in names)
+        rad_out = Path(tmp) / "out" / RAD_SOLVERS_GEN.name if args.check else RAD_SOLVERS_GEN
+        rad_out.parent.mkdir(parents=True, exist_ok=True)
+        generate_rad_solvers(generator, rad_out)
+        total += 1
         if not args.check:
+            print(f"regen: wrote {RAD_SOLVERS_GEN.relative_to(ROOT)}")
             return 0
+        if not RAD_SOLVERS_GEN.exists() or RAD_SOLVERS_GEN.read_bytes() != rad_out.read_bytes():
+            bad.append(str(RAD_SOLVERS_GEN.relative_to(ROOT)))
         names = [None] * total
         if bad or stale:
             for name in bad:

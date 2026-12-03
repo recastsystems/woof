@@ -512,7 +512,7 @@ fn published_georeference_survives_the_crop_on_a_regional_lambert_panel() {
             color,
             radius_px: 4,
             width_px: 3,
-            shape: ProjectedMarkerShape::Plus,
+            shape: ProjectedMarkerShape::Plus, fill: None,
         });
     }
 
@@ -688,7 +688,7 @@ fn a_recentred_grid_that_overhangs_the_image_still_publishes_a_clipped_georefere
             color,
             radius_px: 4,
             width_px: 3,
-            shape: ProjectedMarkerShape::Plus,
+            shape: ProjectedMarkerShape::Plus, fill: None,
         });
     }
     let path = std::env::temp_dir().join(format!(
@@ -850,7 +850,7 @@ fn geographic_viewport_keeps_context_outside_sparse_weather() {
         &lat, &lon, &options, &[(40., -90.)]).unwrap()[0];
     request.projected_points.push(ProjectedPointOverlay {
         x: position.0, y: position.1, color: Color::rgba(255, 0, 255, 255),
-        radius_px: 5, width_px: 3, shape: ProjectedMarkerShape::Plus,
+        radius_px: 5, width_px: 3, shape: ProjectedMarkerShape::Plus, fill: None,
     });
     request.domain_frame = Some(DomainFrame::map_viewport_default());
     let image = render_image(&request).unwrap();

@@ -364,34 +364,43 @@ impl Default for ConvertOptions {
 /// wind products read the unstaggered `U10`/`V10` and are untouched.
 fn restagger_x(values: &[f32], levels: usize, ny: usize, nx: usize) -> Vec<f32> {
     let mut out = vec![0.0f32; levels * ny * (nx + 1)];
-    for level in 0..levels {
-        for row in 0..ny {
-            let src = &values[(level * ny + row) * nx..(level * ny + row + 1) * nx];
-            let dst = &mut out[(level * ny + row) * (nx + 1)..(level * ny + row + 1) * (nx + 1)];
+    if nx == 0 || ny == 0 || levels == 0 {
+        return out;
+    }
+    out.par_chunks_mut(nx + 1)
+        .enumerate()
+        .for_each(|(row_idx, dst)| {
+            let src = &values[row_idx * nx..(row_idx + 1) * nx];
             dst[0] = src[0];
             for i in 1..nx {
                 dst[i] = (src[i - 1] + src[i]) * 0.5;
             }
             dst[nx] = src[nx - 1];
-        }
-    }
+        });
     out
 }
 
 /// Cell-centre values to y-staggered faces, WRF `V` layout.
 fn restagger_y(values: &[f32], levels: usize, ny: usize, nx: usize) -> Vec<f32> {
     let mut out = vec![0.0f32; levels * (ny + 1) * nx];
-    for level in 0..levels {
-        let src = &values[level * ny * nx..(level + 1) * ny * nx];
-        let dst = &mut out[level * (ny + 1) * nx..(level + 1) * (ny + 1) * nx];
-        dst[..nx].copy_from_slice(&src[..nx]);
-        for row in 1..ny {
-            for i in 0..nx {
-                dst[row * nx + i] = (src[(row - 1) * nx + i] + src[row * nx + i]) * 0.5;
-            }
-        }
-        dst[ny * nx..].copy_from_slice(&src[(ny - 1) * nx..ny * nx]);
+    if nx == 0 || ny == 0 || levels == 0 {
+        return out;
     }
+    out.par_chunks_mut((ny + 1) * nx)
+        .enumerate()
+        .for_each(|(level, dst)| {
+            let src = &values[level * ny * nx..(level + 1) * ny * nx];
+            dst[..nx].copy_from_slice(&src[..nx]);
+            for row in 1..ny {
+                let prev = &src[(row - 1) * nx..row * nx];
+                let curr = &src[row * nx..(row + 1) * nx];
+                let out_row = &mut dst[row * nx..(row + 1) * nx];
+                for i in 0..nx {
+                    out_row[i] = (prev[i] + curr[i]) * 0.5;
+                }
+            }
+            dst[ny * nx..].copy_from_slice(&src[(ny - 1) * nx..ny * nx]);
+        });
     out
 }
 
@@ -1246,21 +1255,39 @@ fn convert_frame_inner(
                 continue;
             }
             let mapping = &FIELD_MAP[planned.mapping.expect("every planned entry maps")];
-            if radar_winds {
-                let mass_name = match mapping.wrf_name {
+            let mass_radar_name = if radar_winds {
+                match mapping.wrf_name {
                     "U" => Some(RADAR_U_EARTH),
                     "V" => Some(RADAR_V_EARTH),
                     _ => None,
-                };
-                if let Some(name) = mass_name {
-                    slabs.push((name, values.clone()));
-                    written.push(name.to_string());
                 }
-            }
+            } else {
+                None
+            };
             let staggered = match mapping.rank {
-                Rank::U3d => restagger_x(&values, levels, ny, nx),
-                Rank::V3d => restagger_y(&values, levels, ny, nx),
-                _ => values,
+                Rank::U3d => {
+                    let s = restagger_x(&values, levels, ny, nx);
+                    if let Some(name) = mass_radar_name {
+                        slabs.push((name, values));
+                        written.push(name.to_string());
+                    }
+                    s
+                }
+                Rank::V3d => {
+                    let s = restagger_y(&values, levels, ny, nx);
+                    if let Some(name) = mass_radar_name {
+                        slabs.push((name, values));
+                        written.push(name.to_string());
+                    }
+                    s
+                }
+                _ => {
+                    if let Some(name) = mass_radar_name {
+                        slabs.push((name, values.clone()));
+                        written.push(name.to_string());
+                    }
+                    values
+                }
             };
             // The seam is measured on the values that were WRITTEN, against
             // the base's values for the same points -- not on a proxy and

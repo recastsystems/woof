@@ -49,7 +49,8 @@ impl ContourEngine {
                     continue;
                 };
 
-                for geometry in self.contour_segments_for_cell(&sample, level) {
+                let (cell_segs, count) = self.contour_segments_for_cell(&sample, level);
+                for geometry in cell_segs.into_iter().take(count).flatten() {
                     segments.push(ContourSegment { cell, geometry });
                 }
             }
@@ -105,10 +106,14 @@ impl ContourEngine {
         }
     }
 
-    fn contour_segments_for_cell(&self, sample: &CellSample, level: f64) -> Vec<LineSegment> {
+    fn contour_segments_for_cell(
+        &self,
+        sample: &CellSample,
+        level: f64,
+    ) -> ([Option<LineSegment>; 2], usize) {
         let mask = sample.mask(level);
         if mask == 0 || mask == 15 {
-            return Vec::new();
+            return ([None, None], 0);
         }
 
         let center_is_high = match self.saddle_resolver {
@@ -165,7 +170,8 @@ impl ContourEngine {
             _ => 0,
         };
 
-        let mut segments = Vec::with_capacity(pair_count);
+        let mut segments = [None, None];
+        let mut count = 0usize;
         for &(start_edge, end_edge) in &pairs[..pair_count] {
             let (Some(start), Some(end)) = (intersections[start_edge], intersections[end_edge])
             else {
@@ -174,11 +180,12 @@ impl ContourEngine {
 
             let segment = LineSegment::new(start, end);
             if segment.length_squared() > GEOMETRY_EPSILON * GEOMETRY_EPSILON {
-                segments.push(segment);
+                segments[count] = Some(segment);
+                count += 1;
             }
         }
 
-        segments
+        (segments, count)
     }
 
     fn band_fragments_for_cell(&self, sample: &CellSample, bin: LevelBin) -> Vec<Vec<Point2>> {

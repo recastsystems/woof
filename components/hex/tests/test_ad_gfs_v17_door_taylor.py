@@ -189,12 +189,55 @@ def test_adjoint_test_never_prints_pass_on_a_first_order_remainder(toy_door, cap
     assert r.receipts[-1]["check"]["offered"] is False
 
 
+class CoupledToy(Toy):
+    """Smooth 5-field coupled toy where theta_m at window end depends nonlinearly on rho_theta, rho, rho_u, rho_w,
+    and vapour (scalars[0]), so every exported sensitivity field is nonzero, smooth, and resolved above f32 noise."""
+
+    def forward(self, x):
+        out = super().forward(x)
+        u_c = x["rho_u"][:, :NC]
+        w_c = x["rho_w"][:NZ, :]
+        qv = x["scalars"][0]
+        # Smooth linear + quadratic coupling into rho_theta from u, w, and qv (resolved above tiny-grid f32 noise floor).
+        couple = 40.0 * u_c + 0.1 * u_c * u_c + 400.0 * w_c + 1.0 * w_c * w_c + 8000.0 * qv + 500.0 * qv * qv
+        rt = out["rho_theta"] + couple
+        if self.f32:
+            rt = _f32(rt)
+        out["rho_theta"] = rt
+        return out
+
+    def tangent(self, x, d):
+        tl = super().tangent(x, d)
+        u_c, du_c = x["rho_u"][:, :NC], d["rho_u"][:, :NC]
+        w_c, dw_c = x["rho_w"][:NZ, :], d["rho_w"][:NZ, :]
+        qv, dqv = x["scalars"][0], d["scalars"][0]
+        tl["rho_theta"] = (tl["rho_theta"]
+                           + (40.0 + 0.2 * u_c) * du_c
+                           + (400.0 + 2.0 * w_c) * dw_c
+                           + (8000.0 + 1000.0 * qv) * dqv)
+        return tl
+
+    def adjoint(self, x, w):
+        ad = super().adjoint(x, w)
+        wrt = w["rho_theta"]
+        u_c = x["rho_u"][:, :NC]
+        w_c = x["rho_w"][:NZ, :]
+        qv = x["scalars"][0]
+        ad["rho_u"] = ad["rho_u"].copy()
+        ad["rho_u"][:, :NC] += (40.0 + 0.2 * u_c) * wrt
+        ad["rho_w"] = ad["rho_w"].copy()
+        ad["rho_w"][:NZ, :] += (400.0 + 2.0 * w_c) * wrt
+        ad["scalars"] = ad["scalars"].copy()
+        ad["scalars"][0] += (8000.0 + 1000.0 * qv) * wrt
+        return ad
+
+
 def test_a_right_derivative_on_a_binary32_state_agrees_and_is_offered(toy_door, capsys, tmp_path):
     """The 120 km window's own case: the state is binary32, so the remainder of a RIGHT derivative meets the noise
     floor within about a decade and no two-decade second-order range exists above it. That read NOT JUDGEABLE and
     the gradient was withheld exactly like a wrong one. It is offered as AGREES TO FIRST ORDER with its measured
     ratios; --proof keeps the old outcome."""
-    r = toy_door("sensitivity", f32=True)
+    r = FakeRun(CoupledToy(f32=True), "sensitivity", tmp_path)
     code = g._sensitivity(r, _args())
     out = capsys.readouterr().out
     check = r.receipts[-1]["check"]
@@ -203,10 +246,12 @@ def test_a_right_derivative_on_a_binary32_state_agrees_and_is_offered(toy_door, 
     assert "noise floor" in check["taylor"]["reason"] and "--proof" in out
     assert (tmp_path / "sensitivity.nc").is_file() and not (tmp_path / "sensitivity.NOT-JUDGEABLE.nc").exists()
     assert check["pass"] is False and check["offered"] is True and r.receipts[-1]["exit"] == 0
+    assert sorted(r.receipts[-1]["outputs"]["offered"]) == [
+        "dJ_dqv", "dJ_drho", "dJ_drho_u", "dJ_drho_w", "dJ_dtheta_m"]
     agree = check["taylor"]["agreement"]
     assert agree["worst"] <= 1e-2 and agree["sizes"] >= 3 and agree["steady_fraction"] is False
     (tmp_path / "sensitivity.nc").unlink()
-    r = toy_door("sensitivity", f32=True)
+    r = FakeRun(CoupledToy(f32=True), "sensitivity", tmp_path)
     code = g._sensitivity(r, _args(proof=True))
     out = capsys.readouterr().out
     assert code == 4 and "gfs_v17 check NOT JUDGEABLE" in out and "not offered" in out and "AGREES" not in out
@@ -217,10 +262,10 @@ def test_a_right_derivative_on_a_binary32_state_agrees_and_is_offered(toy_door, 
 def test_a_binary32_state_does_not_excuse_a_derivative_outside_the_bar(toy_door, capsys, tmp_path):
     """On the same binary32 toy a gradient 3 % off is a FAIL and is withheld, with or without --proof."""
     for proof in (False, True):
-        r = toy_door("sensitivity", f32=True, steady=0.03)
+        r = FakeRun(CoupledToy(f32=True, steady=0.03), "sensitivity", tmp_path)
         code = g._sensitivity(r, _args(proof=proof))
         out = capsys.readouterr().out
-        assert code in (3, 4) and "AGREES" not in out and "gfs_v17 check PASS" not in out
+        assert code in (3, 4) and "gfs_v17 check AGREES" not in out and "gfs_v17 check PASS" not in out
         assert not (tmp_path / "sensitivity.nc").exists() and r.receipts[-1]["check"]["offered"] is False
         for f in tmp_path.glob("sensitivity.*.nc"):
             f.unlink()
@@ -241,8 +286,17 @@ def test_a_forward_that_is_not_smooth_is_not_judgeable_and_not_offered(toy_door,
 
 
 def test_a_right_sensitivity_passes_and_keeps_its_name(toy_door, capsys, tmp_path):
-    r = toy_door("sensitivity")
+    """Default checks secondary fields at two resolved sizes (overall AGREES TO FIRST ORDER, all 5 fields offered);
+    --check-all and --proof run full ladders on all 5 fields and earn PASS."""
+    r = FakeRun(CoupledToy(), "sensitivity", tmp_path)
     assert g._sensitivity(r, _args()) == 0
+    assert "gfs_v17 check AGREES TO FIRST ORDER" in capsys.readouterr().out
+    assert (tmp_path / "sensitivity.nc").is_file()
+    assert sorted(r.receipts[-1]["outputs"]["offered"]) == [
+        "dJ_dqv", "dJ_drho", "dJ_drho_u", "dJ_drho_w", "dJ_dtheta_m"]
+    (tmp_path / "sensitivity.nc").unlink()
+    r = FakeRun(CoupledToy(), "sensitivity", tmp_path)
+    assert g._sensitivity(r, _args(check_all=True)) == 0
     assert "gfs_v17 check PASS" in capsys.readouterr().out
     assert (tmp_path / "sensitivity.nc").is_file()
 
@@ -290,7 +344,7 @@ def test_one_field_of_the_adjoint_off_by_one_part_in_a_million_fails_its_squares
     assert 1.0 < abs(single["every end field"]["roundings"]) < 4.0 and single["every end field"]["pass"]
     assert abs(single["every end field"]["one_field_fault_read_from"] - 5 * 4 * 2.0 ** -23) < 1e-12
     capsys.readouterr()
-    # the right adjoint: every field's pair at rounding, no third tangent run, one adjoint a field
+    # the right adjoint: every field and species pair at rounding, no third whole-state tangent run
     r = toy_door("adjoint-test")
     tangents, adjoints = [], []
     run_tangent, run_adjoint = r.tangent, r.adjoint
@@ -299,7 +353,10 @@ def test_one_field_of_the_adjoint_off_by_one_part_in_a_million_fails_its_squares
     assert g._adjoint_test(r, _args(dot_directions=1)) == 0
     one = r.receipts[-1]["check"]["whole_state_transpose"]["directions"][0]
     assert all(abs(q["roundings"]) < 0.01 for q in one["squares"].values()) and one["tangent_linearity"] is None
-    assert len(tangents) == 3 and len(adjoints) == 3 + 5     # bump, zero direction, random; and a pair a field
+    assert all(q["pass"] and abs(q["roundings"]) < 0.01 for q in one["end_species"].values())
+    assert all(q["pass"] and abs(q["roundings"]) < 0.01 for q in one["start_species"].values())
+    # bump + zero + whole-state + 1 start-species TL; bump + zero + random + 4 non-scalar + 1 end-species AD
+    assert len(tangents) == 3 + len(one["start_species"]) and len(adjoints) == 3 + 4 + len(one["end_species"])
     r = toy_door("adjoint-test")
     assert g._adjoint_test(r, _args(dot_directions=1, proof=True)) == 0          # the exact path: a pair a field
     assert sorted(r.receipts[-1]["check"]["whole_state_transpose"]["directions"][0]["squares"]) == [
@@ -469,9 +526,11 @@ def test_dot_redraw_is_a_diagnostic_beside_the_doors_own_rule_never_an_override(
     r.tangent = lambda d: (tangents.append(1), run_tangent(d))[1]
     r.adjoint = lambda w: (adjoints.append(1), run_adjoint(w))[1]
     assert g._adjoint_test(r, _args(dot_directions=8, dot_redraw=True)) == 0
-    rd = r.receipts[-1]["check"]["whole_state_transpose"]["redraw"]
+    ws = r.receipts[-1]["check"]["whole_state_transpose"]
+    rd = ws["redraw"]
+    n_sp = len(ws["directions"][0]["start_species"])
     assert rd["pass"] and rd["each_limit"] == 4.0 and max(abs(m) for m in rd["means"]) < 0.5
-    assert len(tangents) == 2 + 2 * 8 and len(adjoints) == 2 + (2 + 5) * 8
+    assert len(tangents) == 2 + (2 + n_sp) * 8 and len(adjoints) == 2 + (2 + 4 + n_sp) * 8
     # a rounded tangent: the resized tangent serves both the second reading and the linearity residual
     r = toy_door("adjoint-test")
     r.tangent = RoundedTangent(r, 3e-6)
@@ -479,7 +538,7 @@ def test_dot_redraw_is_a_diagnostic_beside_the_doors_own_rule_never_an_override(
     rounded = r.tangent
     r.tangent = lambda d: (tangents.append(1), rounded(d))[1]
     assert g._adjoint_test(r, _args(dot_directions=8, dot_redraw=True)) == 0
-    assert len(tangents) == 2 + 2 * 8
+    assert len(tangents) == 2 + (2 + n_sp) * 8
     # without the word nothing is read twice and the receipt says so
     r = toy_door("adjoint-test")
     assert g._adjoint_test(r, _args(dot_directions=2)) == 0
@@ -676,12 +735,19 @@ def test_a_ladder_inside_the_bar_only_near_the_noise_floor_is_not_judgeable_and_
     res2 = G.TaylorResult("fail", sizes[:10], [1e-4] * 10, cen[:10], flip, [None] * 9, grad, floor,
                           reason="no Taylor range, no first-order agreement, and the forward is smooth somewhere")
     assert V.agrees_only_near_floor(res2, 1e-2) is None and V.verdict_of(res2, 1e-2)[0] == V.FAIL
-    # one size inside the bar near the floor is not enough
+    # one size inside the bar near the floor is not enough for that case; the three finest sizes (1.0001, 1.0151,
+    # 0.9822) still sit inside the house's 2 % band with nothing finer against them, so the ladder cannot settle it
+    # (agrees_in_band_unsettled); with the finest reading 4 per cent off, nothing is inside the band to settle: FAIL
     one = list(ratios)
     one[8] = 1.0151
     res3 = G.TaylorResult("fail", sizes[:10], [1e-4] * 10, cen[:10], one, [None] * 9, grad, floor,
                           reason="no Taylor range, no first-order agreement, and the forward is smooth somewhere")
-    assert V.verdict_of(res3, 1e-2)[0] == V.FAIL
+    assert V.agrees_only_near_floor(res3, 1e-2) is None
+    assert V.verdict_of(res3, 1e-2)[0] == V.NOT_JUDGEABLE and V.agrees_in_band_unsettled(res3, 1e-2)["sizes"] == 3
+    one[9] = 0.96
+    res4 = G.TaylorResult("fail", sizes[:10], [1e-4] * 10, cen[:10], one, [None] * 9, grad, floor,
+                          reason="no Taylor range, no first-order agreement, and the forward is smooth somewhere")
+    assert V.agrees_in_band_unsettled(res4, 1e-2) is None and V.verdict_of(res4, 1e-2)[0] == V.FAIL
     # the receipt names the case
     doc = V.centred_ladder(lambda h: j0 + (up[sizes.index(abs(h))] if h > 0 else down[sizes.index(abs(h))]), j0,
                            grad, sizes, floor, 1e-2,
@@ -965,8 +1031,11 @@ def test_every_field_a_door_writes_is_checked_itself_or_left_out(toy_door, monke
     written = {}
 
     def save(path, fields, attrs, coords=None):
-        written[Path(path).name] = sorted(fields)
-        Path(path).write_bytes(b"nc")
+        import re
+        p = Path(path)
+        name = re.sub(r"\.[^.]+\.tmp(?=\.nc$)", "", p.name.lstrip("."))
+        written[name] = sorted(fields)
+        p.write_bytes(b"nc")
     monkeypatch.setattr(D, "write_mesh_fields", save)
     for proof in (True, False):
         r = FakeRun(_BadFields(), "tangent", tmp_path)
@@ -990,11 +1059,12 @@ def test_every_field_a_door_writes_is_checked_itself_or_left_out(toy_door, monke
     for p in tmp_path.glob("*.nc"):
         p.unlink()
     for proof in (True, False):
+        # Default sensitivity now checks secondary fields too: a 3 % wrong dJ_drho FAILS with or without --check-all.
         r = FakeRun(_BadFields(), "sensitivity", tmp_path)
         code = g._sensitivity(r, _args(proof=proof))
-        assert code == 0 and written["sensitivity.nc"] == ["dJ_dtheta_m"]
-        assert "dJ_drho" in written["sensitivity.UNCHECKED.nc"]
-        assert r.receipts[-1]["check"]["fields"]["dJ_drho"]["checked"] is False
+        check = r.receipts[-1]["check"]
+        assert code == 3 and check["fields"]["dJ_drho"]["verdict"] == "FAIL" and check["offered"] is False
+        assert not (tmp_path / "sensitivity.nc").exists()
         written.clear()
         for p in tmp_path.glob("*.nc"):
             p.unlink()
@@ -1006,11 +1076,21 @@ def test_every_field_a_door_writes_is_checked_itself_or_left_out(toy_door, monke
         written.clear()
         for p in tmp_path.glob("*.nc"):
             p.unlink()
+    # Clean CoupledToy: --proof implies --check-all and offers all 5 fields on PASS.
+    r = FakeRun(CoupledToy(), "sensitivity", tmp_path)
+    assert g._sensitivity(r, _args(proof=True)) == 0
+    assert r.receipts[-1]["check"]["verdict"] == "PASS"
+    assert written["sensitivity.nc"] == ["dJ_dqv", "dJ_drho", "dJ_drho_u", "dJ_drho_w", "dJ_dtheta_m"]
+    written.clear()
+    for p in tmp_path.glob("*.nc"):
+        p.unlink()
+    # Uncoupled Toy: zero-gradient fields are NOT JUDGEABLE (never silently dropped) and exit nonzero.
     r = FakeRun(Toy(), "sensitivity", tmp_path)
-    assert g._sensitivity(r, _args(proof=True, check_all=True)) == 0
+    assert g._sensitivity(r, _args(proof=True, check_all=True)) == 4
     assert r.receipts[-1]["check"]["fields"]["dJ_drho"]["verdict"] == "PASS"
-    assert written["sensitivity.nc"] == ["dJ_drho", "dJ_dtheta_m"]
-    assert "zero" in r.receipts[-1]["check"]["fields"]["dJ_dqv"]["reason"]   # theta_m does not reach the toy's vapour
+    assert r.receipts[-1]["check"]["fields"]["dJ_dqv"]["verdict"] == "NOT JUDGEABLE"
+    assert "zero" in r.receipts[-1]["check"]["fields"]["dJ_dqv"]["reason"]
+    assert not (tmp_path / "sensitivity.nc").exists()
     capsys.readouterr()
 
 
@@ -1059,3 +1139,92 @@ def test_a_binary64_comparison_forward_must_match_the_window_base_first(toy_door
     r = _ShadowRun(tmp_path, off=0.0, tl_only=0.0)
     assert g._tangent(r, _args(proof=True)) == 0 and r.f64_parity["roundings"] == 0.0
     capsys.readouterr()
+
+
+#: The 120 km two-step tangent (x1.40962, 55 levels, GFS 2024-05-21 00Z), each ladder from its run's own receipt: J0,
+#: the derivative, the noise floor, and the forwards J(x0 + h d), J(x0 - h d) at h = 10**(-k/2), k = 0..9. "main" is
+#: the door's theta measure; the rest are the fields the door writes. 0.7.0: hex f616f9296; 0.7.1: hex fe3900efb.
+TANGENT_070 = {
+    'main': {'j0': 390.4146857502482, 'D': 0.04845263778993797, 'floor': 3.0736670987372623e-06,
+        'up': [390.4635044288987, 390.43003848787015, 390.4195303906341, 390.4162161449457, 390.415168452188, 390.4148370800555, 390.4147324851087, 390.4146992549151, 390.4146902242655, 390.4146856296444],
+        'down': [390.3665328250483, 390.3993925031513, 390.4098328907601, 390.4131456923166, 390.41419986104466, 390.4145313781855, 390.41463603450666, 390.41466938295383, 390.4146797916928, 390.4146830940918]},
+    'qv_tl': {'j0': 724.6928160471082, 'D': 0.9999999999999999, 'floor': 1.735665136948228e-05,
+        'up': [724.6182179146347, 724.7374421080503, 724.6282372172677, 724.7057479393588, 724.7019266096081, 724.6947339202213, 724.6938814857173, 724.6931326850693, 724.6928996245683, 724.69283633751],
+        'down': [724.9684407066777, 724.8601599221731, 724.8830569882645, 724.7053052049513, 724.7117110866815, 724.6896774569539, 724.6918848631487, 724.6925649362126, 724.69275701163, 724.6928422055764]},
+    'rho_tl': {'j0': -716.4062513255888, 'D': 1.0, 'floor': 8.04870796855539e-06,
+        'up': [-715.4123201331413, -716.0911082339231, -716.306483359637, -716.3747427133003, -716.3962840057617, -716.403107147372, -716.4052523438588, -716.4059369149827, -716.4061513301282, -716.406223537393],
+        'down': [-717.4044455929209, -716.7214901527491, -716.5056533316117, -716.4377975582045, -716.4161890231769, -716.4094170453984, -716.407253965036, -716.4065700023398, -716.4063537320544, -716.4062826941124]},
+    'rho_u_tl': {'j0': 12.13648298344757, 'D': 1.0, 'floor': 2.590458052509348e-07,
+        'up': [13.133996562810221, 12.451854583900888, 12.236096499735922, 12.168054580610104, 12.14647817027387, 12.139647030900536, 12.137482514028084, 12.13679856942181, 12.13658280024165, 12.136519312302976],
+        'down': [11.1543093251829, 11.823215708909942, 12.037261808589218, 12.10510468567255, 12.12658489967532, 12.133320594103896, 12.135482432932507, 12.136166326278587, 12.136381711512566, 12.136445629478992]},
+    'rho_w_tl': {'j0': -0.49109240994075454, 'D': 1.0, 'floor': 5.391273916188766e-08,
+        'up': [0.4056771217143531, -0.200691265516048, -0.39759820960781017, -0.460093905035062, -0.4809588087730412, -0.4878186211190512, -0.49009712198828315, -0.4907707630161022, -0.4909910951655998, -0.4910807441611775],
+        'down': [-1.390518374554683, -0.7700459962973799, -0.5706328521600572, -0.5168190132198877, -0.49814807476885953, -0.4942559498718467, -0.4920947500462126, -0.4914128217825893, -0.49118522084607263, -0.49111924748214025]},
+    'theta_m_tl': {'j0': 81.34480631021736, 'D': 1.0, 'floor': 9.59439153046889e-06,
+        'up': [82.34297977710717, 81.66086341648969, 81.4448361255201, 81.3764281351036, 81.35480223048536, 81.34797456964095, 81.34580681188943, 81.34512219046778, 81.34490458398176, 81.34483571273151],
+        'down': [80.34291589948815, 81.02835600104306, 81.24478728226849, 81.31324105811657, 81.33480238604496, 81.34164304112934, 81.34380689253909, 81.34449022508191, 81.3447081763062, 81.34477870507513]},
+}
+TANGENT_071 = {
+    'main': {'j0': 390.414650834219, 'D': 0.04845258436691263, 'floor': 3.0736667771823268e-06,
+        'up': [390.4634708509395, 390.43000501781404, 390.41949682451803, 390.4161824416641, 390.4151349218527, 390.41480334416224, 390.4146987982595, 390.4146667595527, 390.41465550631665, 390.4146521867639],
+        'down': [390.3664993110621, 390.39935883682324, 390.40979929828785, 390.41311219640687, 390.4141662310757, 390.41449782588063, 390.4146023256626, 390.41463592284464, 390.4146462914555, 390.41464977023844]},
+    'qv_tl': {'j0': 724.7396542889751, 'D': 0.9999999999999999, 'floor': 1.7356627722620033e-05,
+        'up': [724.6650384950914, 724.7843422759184, 724.6750717638733, 724.7525775271223, 724.7487483255019, 724.7415795412354, 724.740703196161, 724.739925410904, 724.7397372939212, 724.7396571929719],
+        'down': [725.0151123972867, 724.9068845971988, 724.9298359179415, 724.7520583149494, 724.75853625683, 724.7364977946954, 724.738697597248, 724.73938548782, 724.7395795131506, 724.7396580270246]},
+    'rho_tl': {'j0': -716.4043545454961, 'D': 1.0, 'floor': 8.048706149565987e-06,
+        'up': [-715.4104210656658, -716.0892110944817, -716.3045851526927, -716.3728444709409, -716.3943859037953, -716.4012075576541, -716.4033532276856, -716.4040357252716, -716.4042545366656, -716.4043243159927],
+        'down': [-717.4025481148688, -716.7195922252632, -716.503754767009, -716.4358992793696, -716.4142907123744, -716.4075179601837, -716.4053552149214, -716.4046708102691, -716.4044549127707, -716.4043839425854]},
+    'rho_u_tl': {'j0': 12.1364314895205, 'D': 1.0, 'floor': 2.5904537892529333e-07,
+        'up': [13.133941483432988, 12.451801813310746, 12.236044860762975, 12.168002724031368, 12.146426329088689, 12.139596037352847, 12.137431149889068, 12.136746986452897, 12.136531023038511, 12.136468112520275],
+        'down': [11.154260203193655, 11.82316508657409, 12.03721086158165, 12.10505350569887, 12.12653319565064, 12.133269662795975, 12.135431206787349, 12.136114445394938, 12.13633054934469, 12.136394733674559]},
+    'rho_w_tl': {'j0': -0.490906900884189, 'D': 1.0, 'floor': 5.391261126419522e-08,
+        'up': [0.40586948893984454, -0.20049220948029167, -0.39740940464934466, -0.4599013698454742, -0.4807642870898816, -0.4876218102316725, -0.4899049420881164, -0.49057300141950183, -0.4908073797457948, -0.4908846632788457],
+        'down': [-1.3903223200964974, -0.7698466565990703, -0.570430832588339, -0.5166237887537478, -0.4979526504100122, -0.4940617922212644, -0.4918992948628289, -0.4912142044652416, -0.4909937491828572, -0.49092402664252793]},
+    'theta_m_tl': {'j0': 81.34480249912498, 'D': 0.9999999999999998, 'floor': 9.594389601139278e-06,
+        'up': [82.34297545403483, 81.6608576796073, 81.44483037494153, 81.37642295056688, 81.35479699741693, 81.34797057718814, 81.34580238238124, 81.34511766915068, 81.34489983680189, 81.34483076131129],
+        'down': [80.34291027655568, 81.02836216480053, 81.24478188654115, 81.31323644062685, 81.33479732647828, 81.34163871968167, 81.34380210183707, 81.34448508841002, 81.34470307863859, 81.34477355034278]},
+}
+
+
+def _judge(ladder: dict, scale: float = 1.0):
+    """One of the receipts' ladders judged again by the door's verdict, against its derivative times ``scale``."""
+    from woof.hex.ad import gfs_v17_verdict as V
+    sizes = [10.0 ** (-k / 2) for k in range(10)]
+    table = {**dict(zip(sizes, ladder["up"])), **{-h: v for h, v in zip(sizes, ladder["down"])}}
+    return V.centred_ladder(lambda h: table[h], ladder["j0"], scale * ladder["D"], sizes, ladder["floor"], 1e-2)
+
+
+def test_a_field_inside_the_house_band_that_nothing_resolved_contradicts_is_not_judgeable_and_a_wrong_one_fails():
+    """THE BREAKAGE THIS PREVENTS: the 120 km tangent's rho_w_tl is the same derivative on 0.7.0 and 0.7.1 (rows equal
+    to 0.1 % or better from h 1 to 3.2e-4). Its three sizes h 3.2e-3 to 3.2e-4 read inside the house's 2 % band on
+    both, varying 1.90 % on 0.7.0 (a house first-order range: NOT JUDGEABLE) and 2.11 % on 0.7.1 (no range: the
+    house's 'smooth somewhere', which the door said was FAIL). One field's FAIL fails the door, so the documented
+    command exited 3 and withheld theta_m_tl and rho_tl, which agree to first order on both. Now: the 0.7.1 field
+    is NOT JUDGEABLE, the 0.7.0 field reads as before, the door AGREES TO FIRST ORDER on both and exits 0 offering
+    theta_m_tl and rho_tl, and the same forwards against a derivative off by 3 % or more still FAIL."""
+    from woof.hex.ad import gfs_v17_verdict as V
+    sizes = [10.0 ** (-k / 2) for k in range(10)]
+    new = _judge(TANGENT_071["rho_w_tl"])
+    assert new["outcome"] == "fail" and new["window"] is None
+    assert new["verdict"] == V.NOT_JUDGEABLE, new["reason"]
+    band = new["in_band"]
+    assert (band["sizes"], band["h_largest"], band["h_smallest"]) == (3, sizes[5], sizes[7])
+    assert 0.02 < band["spread"] < 0.022 and sorted(band["silent"]) == [sizes[9], sizes[8]]
+    assert "1.018251" in new["reason"] and "not offered" in new["reason"]
+    old = _judge(TANGENT_070["rho_w_tl"])
+    assert old["outcome"] == "first-order" and old["verdict"] == V.NOT_JUDGEABLE, old["reason"]
+    assert "first-order agreement only" in old["reason"]
+    for run in (TANGENT_070, TANGENT_071):
+        checks = {f: {"verdict": _judge(lad)["verdict"]} for f, lad in run.items() if f != "main"}
+        assert {f: c["verdict"] for f, c in checks.items()} == {
+            "qv_tl": V.NOT_JUDGEABLE, "rho_tl": V.AGREES, "rho_u_tl": V.NOT_JUDGEABLE, "rho_w_tl": V.NOT_JUDGEABLE,
+            "theta_m_tl": V.AGREES}
+        fields_verdict, offered, _ = V.multipliers_overall(checks)
+        verdict = V.overall({"taylor": _judge(run["main"])["verdict"], "fields": fields_verdict})
+        assert verdict == V.AGREES and V.EXIT[verdict] == 0 and sorted(offered) == ["rho_tl", "theta_m_tl"]
+    # the same forwards against a derivative 3 % too large or too small, or 12 % small (its reading at the large
+    # sizes): every resolved size is outside the band, so nothing is inside it to leave unsettled: FAIL
+    for run in (TANGENT_070, TANGENT_071):
+        for scale in (1.03, 1.0 / 1.03, 0.97, 1.0 / 1.12):
+            doc = _judge(run["rho_w_tl"], scale)
+            assert doc["verdict"] == V.FAIL, (scale, doc["reason"])

@@ -105,6 +105,7 @@ class _CapturedRequest(BaseException):
 
 
 _lock = threading.Lock()
+_pool_lock = threading.Lock()
 _flight: dict[str, concurrent.futures.Future] = {}
 #: Raw NVRTC units (woof.hex.cuda_backend.aot.raw_image) never reach the funnel; their pool compiles wait here.
 RAW_ROUTE = "raw-nvrtc"
@@ -525,19 +526,30 @@ def install(plan_dir: str | Path | None = None, tag_text: str | None = None) -> 
         # a pool thread never waits on a job queued behind it.
         in_pool = POOL_PREFIX in threading.current_thread().name
         owner = None
-        with _lock:
-            if not in_pool:
-                row = _requested.setdefault(key, {"arguments": arguments, "seconds": None})
-                if entry is not None:
-                    row.setdefault("cache_entries", {})[target] = entry[1]
-                    row["route"] = entry[0]
-            pending = _flight.get(key)
-            if pending is None or pending.cancel():
-                if pending is not None:
-                    _count("taken_back")
-                owner = concurrent.futures.Future()
-                owner.set_running_or_notify_cancel()
-                _flight[key] = owner
+        while True:
+            with _lock:
+                if not in_pool:
+                    row = _requested.setdefault(key, {"arguments": arguments, "seconds": None})
+                    if entry is not None:
+                        row.setdefault("cache_entries", {})[target] = entry[1]
+                        row["route"] = entry[0]
+                pending = _flight.get(key)
+                if pending is None:
+                    owner = concurrent.futures.Future()
+                    owner.set_running_or_notify_cancel()
+                    _flight[key] = owner
+                    break
+            # Perform cancellation OUTSIDE _lock so done-callbacks acquiring _lock cannot self-deadlock.
+            if pending.cancel():
+                with _lock:
+                    if _flight.get(key) is pending:
+                        _count("taken_back")
+                        owner = concurrent.futures.Future()
+                        owner.set_running_or_notify_cancel()
+                        _flight[key] = owner
+                        break
+                continue
+            break
         if owner is None:
             try:
                 result = pending.result()
@@ -1094,18 +1106,26 @@ def start(device_id: int | None = None) -> dict[str, Any] | None:
             record["last_done"] = time.monotonic()
         return result
 
-    pool = concurrent.futures.ThreadPoolExecutor(workers, thread_name_prefix=POOL_PREFIX)
-    _state["pool"] = pool
     identity = _process_compiler_identity(arch) if rows else None
-    if identity is not None and all(row["arguments"].get("method") is None for row in rows):
+    proc_batch = [row for row in rows if row.get("route") == RAW_ROUTE or row["arguments"].get("method") is None]
+    thread_batch = [row for row in rows if row.get("route") != RAW_ROUTE and row["arguments"].get("method") is not None]
+    if identity is not None and proc_batch and thread_batch and workers > 1:
+        thread_workers = max(1, min(len(thread_batch), workers // 4 or 1))
+        proc_workers = max(1, workers - thread_workers)
+    else:
+        proc_workers = workers
+        thread_workers = workers
+    pool = concurrent.futures.ThreadPoolExecutor(thread_workers, thread_name_prefix=POOL_PREFIX)
+    _state["pool"] = pool
+    if identity is not None and proc_batch:
         from .kernel_compile_worker import compile_request
         from .cuda_backend.aot import effective_options
-        cpu_pool = compiler_pool(workers)
-        _state["compiler_pool"] = cpu_pool
-        record.update(compiler_executor="process", pool_processes=[])
-        record.pop("pool_peak_active", None)
+        cpu_pool = shared_compiler_pool(proc_workers)
+        record.update(compiler_executor="process" if not thread_batch else "mixed", pool_processes=[])
+        if not thread_batch:
+            record.pop("pool_peak_active", None)
         from . import kernel_warm
-        for row in rows:
+        for row in proc_batch:
             if row.get("route") == RAW_ROUTE:
                 from .kernel_compile_worker import compile_raw_request
                 target = arch if row["arguments"]["arch"] == "device" else row["arguments"]["arch"]
@@ -1129,11 +1149,15 @@ def start(device_id: int | None = None) -> dict[str, Any] | None:
                 future = _ProcessCompileFuture(pending, record)
                 _flight[row["sha256"]] = future
             pending.add_done_callback(future.completed)
-        return record
-    record["compiler_executor"] = "thread"
+        if not thread_batch:
+            ready.set()
+            return record
+    else:
+        record["compiler_executor"] = "thread"
+        thread_batch = rows
     try:
         with _lock:
-            for row in rows:
+            for row in thread_batch:
                 if row.get("route") == RAW_ROUTE:
                     if row["sha256"] not in _raw_flight:
                         _raw_flight[row["sha256"]] = pool.submit(compile_raw_row, row["arguments"])
@@ -1300,13 +1324,29 @@ def submit(job, *args: Any) -> concurrent.futures.Future | None:
     return pool.submit(run)
 
 
-def close() -> None:
+def shared_compiler_pool(workers: int | None = None) -> concurrent.futures.ProcessPoolExecutor:
+    """Return this process's live NVRTC compiler process pool, creating it once under the host budget.
+
+    Uses dedicated ``_pool_lock`` (separate from ``_lock``) so callers holding or racing on ``_flight``
+    can never self-deadlock during pool lifecycle transitions.
+    """
+    with _pool_lock:
+        existing = _state.get("compiler_pool")
+        if existing is not None and not getattr(existing, "_shutdown_thread", False) and not getattr(existing, "_broken", False):
+            return existing
+        pool = compiler_pool(_workers() if workers is None else int(workers))
+        _state["compiler_pool"] = pool
+        return pool
+
+
+def close(*, keep_compiler_pool: bool = False) -> None:
     """No more jobs: queued compiler and warm-up work finishes, then workers exit."""
 
-    pool = _state.pop("pool", None)
+    with _pool_lock:
+        pool = _state.pop("pool", None)
+        cpu_pool = None if keep_compiler_pool else _state.pop("compiler_pool", None)
     if pool is not None:
         pool.shutdown(wait=False)
-    cpu_pool = _state.pop("compiler_pool", None)
     if cpu_pool is not None:
         cpu_pool.shutdown(wait=False)
 

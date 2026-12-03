@@ -260,7 +260,7 @@ EXECUTION_SOURCE_PINS: dict[str, str | None] = {
     "src/hexcore/history_writer.py": "3ae3be6e97ad956c9f705423b24bb816dcce95c7f4c52c6627feb808f5663fbd",
     "src/hexcore/cuda_arwen_helper_scope_v2.py": "03f122b7835a92536c52218713744bd1bfc0385cf88ac102a3295fe3f9ae9c4e",
     "src/hexcore/radiation_source_sets.json": "4fdb41a8102a0c4891771ed476d2eb7cf870e89a66c1a2dd4a92b8cd42dac802",
-    "src/hexcore/data/profiles/engine-helper-sets.v1.json": "90a50fb9073f1b16c07c42fcb9a44d6f37a62d175dccf54e20b77f7bc5b83b01",
+    "src/hexcore/data/profiles/engine-helper-sets.v1.json": "0179b656795ed8eecd866e78f934493813128e87a71df961421648fde5d85247",
     # Native upper damping: Rust and CUDA match compiled source blocks.
     "src/hexcore/native/upper_damping.rs": "5483b2c1e7da45317ffe4213c5879b583070d9e28d591ec52a9c697a052e81f1",
     "src/hexcore/upper_damping_v841.py": "947f477d5f56b41d95fb5a0b92adb21d68be95b5fac19ba524181cb373710860",
@@ -949,7 +949,8 @@ EXECUTION_SOURCE_PINS: dict[str, str | None] = {
     # Every affected frozen proof re-runs against this digest (named
     # follow-up: the partition-invariance gate needs the two-node pair).
     "src/hexcore/partition_device_scheduler_v841.py": (
-        "451b24391600448317c87ea3757491282bf6ae188079cb5f652c29e966ebdbff"
+        # re-frozen 2026-12-03: no return inside finally (Python 3.14); same behaviour
+        "0715aeb5b2d9ee20b1d2d5a7231d1d41fda680bec4c36e5ec8ace55380133578"
     ),
     "src/hexcore/partition_executor_v841.py": (
         "9821e7e3b7c7238d48e40edadbc2c99afbf7e157d08b078649b51cef2c445009"

@@ -431,7 +431,7 @@ def word_gates(run, twin, pre, snap, inputs, outputs, shapes, rng, *, classes=No
                 nz = y0[o][y0[o] != 0]
                 scale = float(np.sqrt(np.mean(nz * nz))) if nz.size else 0.0
                 cl = classify_words(y0[o][idx], jp[idx], jm[idx], t[idx], tls["p"][o][idx], tls["m"][o][idx],
-                                    scale=scale).astype(str)
+                                    scale=scale).astype(object)
                 bad = np.nonzero(cl == "fail")[0]
                 if bad.size:
                     if tiny is None:

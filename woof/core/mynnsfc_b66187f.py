@@ -150,9 +150,19 @@ def validate_mynnsfc_b66187f(cfg) -> None:
             "not produce")
 
 
-def module_source() -> str:
+def module_source(*, fast_libm: bool | None = None) -> str:
     """The exact text handed to NVRTC (headers, then the unit)."""
     k = _KDIR
+    if fast_libm is None:
+        from woof.core import regional_speed
+        fast_libm = regional_speed.fast_libm_enabled()
+    if fast_libm:
+        return ("typedef float real;\n// WOOF_REGIONAL_FAST_LIBM=1\n"
+                "#define SL_LOG logf\n#define SL_EXP expf\n"
+                "#define SL_POW powf\n#define SL_ATAN atanf\n"
+                "#define SL_SQRT __fsqrt_rn\n"
+                + (k / "mynn_libm.cuh").read_text(encoding="utf-8")
+                + (k / "mynnsfc_b66187f.cu").read_text(encoding="utf-8"))
     # ATAN is glibc 2.39's atanf (mynn_glibc_atanf), the word the referee's
     # libm returns.  woof hex compiles this text with glibc_atanf, the
     # CORE-MATH atanf of glibc 2.41+ its GNU 15.2 referee links; against
@@ -174,17 +184,21 @@ OPTIONS = ("-std=c++17", "--ftz=false", "--prec-div=true", "--prec-sqrt=true",
 def module():
     """The compiled unit for the current device, psi tables filled."""
     import cupy as cp
+    from woof.core import regional_speed
+    fast_libm = regional_speed.fast_libm_enabled()
     dev = cp.cuda.runtime.getDevice()
-    mod = _MODULES.get(dev)
+    cache_key = (dev, fast_libm)
+    mod = _MODULES.get(cache_key)
     if mod is not None:
         return mod
     from woof import nvrtc_ptx_cache as compiler
     from woof.certify.kernel_manifest import record_module
     from woof.kernel_compile_notice import observe_module_compile
     from woof.numerics import effective_options
-    source = module_source()
+    source = module_source(fast_libm=fast_libm)
     options = effective_options(OPTIONS)
-    key = "woof.core.kernels:mynnsfc_b66187f"
+    key = ("woof.core.kernels:mynnsfc_b66187f:fwd_speed_libm"
+           if fast_libm else "woof.core.kernels:mynnsfc_b66187f")
     with observe_module_compile(key):
         binary, _ = compiler.compile_using_nvrtc(
             source, options, None, "mynnsfc_b66187f.cu")
@@ -195,7 +209,7 @@ def module():
     mod.get_function("mynnsfc_wrf_tables")((1,), (1,), (error,))
     if int(error.get()[0]) != 0:
         raise RuntimeError("MYNN-SFC psi_init reported an error")
-    _MODULES[dev] = mod
+    _MODULES[cache_key] = mod
     return mod
 
 

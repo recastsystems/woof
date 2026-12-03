@@ -93,10 +93,15 @@ def _get_rad_twin(nlay: int, mode: str, data_dir=None):
         # stopped with TableAssetError on every install without the old packaged folder (dcyc2t3 in the step)
         from woof.core.gfs_radiation_fix import ensure_radiation_data_dir
         dd = str(ensure_radiation_data_dir(None))
-    key = (int(nlay), mode, dd)
+    use_fast = os.environ.get("WOOF_GFS_V17_ANALYTICAL_AD", "").strip().lower() in ("1", "true", "yes", "on")
+    key = (int(nlay), mode, dd, use_fast)
     tw = _TWIN_CACHE.get(key)
     if tw is None:
-        tw = T.GfsRadiationTwin(int(nlay), mode=mode, data_dir=dd)
+        if use_fast:
+            from woof.ad.gfs_v17.analytical.rrtmgp_ad_fast import RrtmgpAnalyticalF32Twin
+            tw = RrtmgpAnalyticalF32Twin(int(nlay), mode=mode, data_dir=dd)
+        else:
+            tw = T.GfsRadiationTwin(int(nlay), mode=mode, data_dir=dd)
         _TWIN_CACHE[key] = tw
     return tw
 

@@ -224,7 +224,8 @@ def runtime_unit(name: str, *, kernel_dir: Path = KERNEL_DIR,
                  atan_profile: str = "glibc_2_39",
                  log10_profile: str = "glibc_2_39",
                  selected_options: bool = False,
-                 runoff_split: tuple[int, int] | None = None) -> RuntimeUnit:
+                 runoff_split: tuple[int, int] | None = None,
+                 fast_libm: bool = False) -> RuntimeUnit:
     """Snapshot the production composition and options, including VEGE_FLUX.
 
     All custom runtime factories and the compile-only measurement harness use
@@ -240,7 +241,8 @@ def runtime_unit(name: str, *, kernel_dir: Path = KERNEL_DIR,
     """
     if name == "noahmp_gecros":
         base = runtime_unit("noahmp_vegeflux", kernel_dir=kernel_dir,
-                            atan_profile=atan_profile, selected_options=True)
+                            atan_profile=atan_profile, selected_options=True,
+                            fast_libm=fast_libm)
         headers = ([] if atan_profile == "glibc_2_43" else ["glibc_trig_flt32.cuh"]) + [
             "noahmp_gecros.cuh", "noahmp_gecros_lifecycle.cuh", "noahmp_gecros_flux.cuh"]
         extra = tuple((h, (Path(kernel_dir)/h).read_text(encoding="ascii")) for h in headers)
@@ -321,6 +323,9 @@ def runtime_unit(name: str, *, kernel_dir: Path = KERNEL_DIR,
         options = DEFAULT_OPTIONS
     source = _assemble(texts[1:] if atan_profile == "glibc_2_43" else texts,
                        prefix)
+    if fast_libm:
+        from woof.core import regional_speed
+        source = regional_speed.rewrite_noahmp_fast_libm(source)
     return RuntimeUnit(
         name=name, source=source,
         parts=tuple((part, _sha(text)) for part, text in texts),
@@ -334,7 +339,8 @@ def compile_runtime_unit(name: str, *, module_key: str,
                          atan_profile: str = "glibc_2_39",
                          log10_profile: str = "glibc_2_39",
                          selected_options: bool = False,
-                         runoff_split: tuple[int, int] | None = None):
+                         runoff_split: tuple[int, int] | None = None,
+                         fast_libm: bool | None = None):
     """Compile and load one Noah-MP runtime unit; no launch, no constant upload.
 
     The one direct-NVRTC route for Noah-MP. Every runtime factory
@@ -349,10 +355,21 @@ def compile_runtime_unit(name: str, *, module_key: str,
     suites compile (a perturbed copy, ``-fmad=false``); they are recorded
     under the caller's own ``module_key`` and are not the production unit.
     """
+    if fast_libm is None:
+        if source is None:
+            from woof.core import regional_speed
+            use_fast = regional_speed.fast_libm_enabled()
+        else:
+            use_fast = False
+    else:
+        use_fast = bool(fast_libm) and (source is None)
     unit = runtime_unit(name, atan_profile=atan_profile, log10_profile=log10_profile,
-                        selected_options=selected_options, runoff_split=runoff_split)
+                        selected_options=selected_options, runoff_split=runoff_split,
+                        fast_libm=use_fast)
     code = unit.source if source is None else source
     opts = unit.options if options is None else tuple(options)
+    if use_fast:
+        module_key = f"{module_key}:fwd_speed_libm"
     return _compile_loaded_module(code, opts, module_key, log_stream)
 
 
@@ -373,10 +390,10 @@ def compile_generated_slab_kernel(source, name):
 
 
 @lru_cache(maxsize=None)
-def _selected_module_on(device, name):
+def _selected_module_on(device, name, fast_libm=False):
     return compile_runtime_unit(
         name, module_key=f"woof.core.noahmp.selected:{name}",
-        selected_options=True)
+        selected_options=True, fast_libm=fast_libm)
 
 
 #: Correct-mode SN1 (woof/correct_mode.py): the NVRTC define that compiles
@@ -393,24 +410,30 @@ STAGED_MELT_RESET: ContextVar = ContextVar("noahmp_staged_melt_reset", default=F
 
 
 @lru_cache(maxsize=None)
-def _melt_reset_module_on(device, name):
-    unit = runtime_unit(name, selected_options=True)
+def _melt_reset_module_on(device, name, fast_libm=False):
+    unit = runtime_unit(name, selected_options=True, fast_libm=fast_libm)
     return compile_runtime_unit(
         name, module_key=f"woof.core.noahmp.selected:{name}:melt-reset-esat",
         options=tuple(unit.options) + (MELT_RESET_ESAT_DEFINE,),
-        selected_options=True)
+        selected_options=True, fast_libm=fast_libm)
 
 
 def melt_reset_kernel(name, symbol):
     """``symbol`` from the selected image of ``name`` compiled with SN1."""
     import cupy as cp
-    return _melt_reset_module_on(cp.cuda.runtime.getDevice(), name).get_function(symbol)
+    from woof.core import regional_speed
+    return _melt_reset_module_on(
+        cp.cuda.runtime.getDevice(), name, regional_speed.fast_libm_enabled()
+    ).get_function(symbol)
 
 
 def selected_kernel(name, symbol):
     """Selected leaf image, isolated from the measured default image."""
     import cupy as cp
-    return _selected_module_on(cp.cuda.runtime.getDevice(), name).get_function(symbol)
+    from woof.core import regional_speed
+    return _selected_module_on(
+        cp.cuda.runtime.getDevice(), name, regional_speed.fast_libm_enabled()
+    ).get_function(symbol)
 
 
 

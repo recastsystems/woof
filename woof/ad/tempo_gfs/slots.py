@@ -18,6 +18,7 @@ writes: its tangent was the derivative of another function.
 """
 from __future__ import annotations
 
+import os
 import numpy as np
 
 from woof.ad.gfs_v17.interstitials import SlotTwin
@@ -93,11 +94,15 @@ class MpTempo(SlotTwin):
                 "table index of the trajectory held); max(0, x) of each call's precipitation held at its sign; "
                 "the vertical velocity reaches TEMPO only through its cloud-water fall gate (derivative exactly 0)")
 
-    def __init__(self, *, runtime=None, tile: int = 512):
+    def __init__(self, *, runtime=None, tile: int = 512, stabilize_policy=None):
+        from woof.ad.gfs_v17.stabilize import AdStabilizationPolicy
         self._rt = runtime
         self._twin = None
         self._nz = None
         self.tile = int(tile)
+        self.stabilize_policy = (
+            AdStabilizationPolicy.from_env() if stabilize_policy is None else stabilize_policy
+        )
 
     # -- the slot's own setup -----------------------------------------------------------------------
     def _get_twin(self, nz: int):
@@ -108,9 +113,27 @@ class MpTempo(SlotTwin):
                 # exactly the slot's runtime (gfs_v17_bind.mp_tempo): GFS host constants, the TEMPO tables
                 self._rt = TempoRuntime(table_dir=ensure_tempo_tables(), hailaware=False, nz_max=nz,
                                         version="v3.2.5", precision="auto", host_constants="gfs")
-            self._twin = R.TempoGfsTwin(self._rt, nz)
+            use_fast = os.environ.get("WOOF_GFS_V17_ANALYTICAL_AD", "0").strip().lower() in ("1", "true", "yes", "on")
+            if use_fast:
+                from woof.ad.gfs_v17.analytical.tempo325_ad_fast import Tempo325AnalyticalF32Twin
+                self._twin = Tempo325AnalyticalF32Twin(self._rt, nz)
+                self.tile = max(self.tile, 163842)
+            else:
+                self._twin = R.TempoGfsTwin(
+                    self._rt, nz, regularized=bool(self.stabilize_policy.tempo_held_precip)
+                )
             self._nz = nz
         return self._twin
+
+    def _stab_weights(self, tgrs, calls, final):
+        pol = getattr(self, "stabilize_policy", None)
+        if pol is None or not (pol.enabled and pol.tempo_increment_damping):
+            return None, None
+        from woof.ad.gfs_v17.stabilize import compute_phase2_weights
+        fi0 = calls[0][0]
+        sp_in = {"qv": fi0["qv"], **{k: fi0[k] for k in SPECIES}}
+        sp_out = {"qv": final["qv"], **{k: final[k] for k in SPECIES}}
+        return compute_phase2_weights(tgrs, final["t"], sp_in, sp_out, pol)
 
     @staticmethod
     def _setup(f):
@@ -234,6 +257,16 @@ class MpTempo(SlotTwin):
             else:
                 dvn = cur[k]
             out[SPECIES_TENDENCY[k]] = (dvn - dorig[k]) / S["dtp"]
+        w_mp, w_sfc = self._stab_weights(tgrs, calls, final)
+        if w_mp is not None:
+            out[Q_TEND] = out[Q_TEND] * w_mp
+            out[T_TEND] = out[T_TEND] * w_mp
+            for k in SPECIES:
+                out[SPECIES_TENDENCY[k]] = out[SPECIES_TENDENCY[k]] * w_mp
+            for p_k in dinc:
+                dinc[p_k] = dinc[p_k] * w_sfc
+            if dff is not None:
+                dff = dff * w_sfc
         d(TRACER_TEND)[...] = 0.0
         d(Q_TEND)[...] = out[Q_TEND]
         for k in SPECIES:
@@ -267,6 +300,13 @@ class MpTempo(SlotTwin):
         a_T = a(T_TEND).copy()
         a_sp = {k: a(SPECIES_TENDENCY[k]).copy() for k in SPECIES}
         a_q = a(Q_TEND).copy()
+        w_mp, w_sfc = self._stab_weights(tgrs, calls, final)
+        if w_mp is not None:
+            a_T = a_T * w_mp
+            a_q = a_q * w_mp
+            a_sp = {k: v * w_mp for k, v in a_sp.items()}
+            a_sr = a_sr * w_sfc
+            a_acc = {k: v * w_sfc for k, v in a_acc.items()}
         # the overwritten outputs carry no adjoint past the slot
         if _dv(a, SR) is not None:
             a(SR)[...] = 0.0

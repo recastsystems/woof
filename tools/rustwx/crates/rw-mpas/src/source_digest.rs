@@ -55,6 +55,95 @@ pub(super) fn digest(path: &Path) -> MpasResult<String> {
     digest_in(path, root())
 }
 
+#[cfg(unix)]
+fn stamp_open_file(file: &std::fs::File) -> Option<String> {
+    use std::os::unix::fs::MetadataExt;
+    let m = file.metadata().ok()?;
+    if !m.is_file()
+        || SystemTime::now().duration_since(m.modified().ok()?).ok()?
+            < Duration::from_millis(200)
+    {
+        return None;
+    }
+    Some(format!(
+        "fd\0{} {} {} {} {} {} {}",
+        m.dev(),
+        m.ino(),
+        m.len(),
+        m.mtime(),
+        m.mtime_nsec(),
+        m.ctime(),
+        m.ctime_nsec()
+    ))
+}
+
+#[cfg(not(unix))]
+fn stamp_open_file(_file: &std::fs::File) -> Option<String> {
+    None
+}
+
+/// SHA-256 of an already-opened file descriptor, never re-opening a pathname.
+/// Reuses the on-disk digest memo when `fstat` proves the inode is settled and
+/// unchanged; otherwise streams directly from `file` (rewinding to offset 0).
+pub(super) fn digest_open_file(file: &mut std::fs::File) -> MpasResult<String> {
+    digest_open_file_in(file, root())
+}
+
+fn hash_open_file_uncached(file: &mut std::fs::File) -> MpasResult<String> {
+    use std::io::{Read, Seek, SeekFrom};
+    file.seek(SeekFrom::Start(0))?;
+    let mut hasher = Sha256::new();
+    let mut buffer = vec![0u8; 4 * 1024 * 1024];
+    loop {
+        let read = file.read(&mut buffer)?;
+        if read == 0 {
+            break;
+        }
+        hasher.update(&buffer[..read]);
+    }
+    Ok(crate::weights::hex(&hasher.finalize()))
+}
+
+fn digest_open_file_in(file: &mut std::fs::File, cache_root: Option<PathBuf>) -> MpasResult<String> {
+    let Some(before) = stamp_open_file(file) else {
+        return hash_open_file_uncached(file);
+    };
+    let Some(root) = cache_root else {
+        return hash_open_file_uncached(file);
+    };
+    let key = crate::weights::hex(&Sha256::digest(before.as_bytes()));
+    let dir = root.join(key);
+    if std::fs::create_dir_all(&dir).is_err() {
+        return hash_open_file_uncached(file);
+    }
+    let Ok(_lock) = rw_store::RunLock::acquire(&dir, Duration::from_secs(300)) else {
+        return hash_open_file_uncached(file);
+    };
+    let memo = dir.join("sha256.json");
+    if let Ok(bytes) = std::fs::read(&memo) {
+        if let Ok((revision, digest)) = serde_json::from_slice::<(String, String)>(&bytes) {
+            if revision == before
+                && digest.len() == 64
+                && digest.bytes().all(|b| b.is_ascii_hexdigit())
+                && stamp_open_file(file).as_ref() == Some(&before)
+            {
+                return Ok(digest);
+            }
+        }
+    }
+    let digest = hash_open_file_uncached(file)?;
+    if stamp_open_file(file).as_ref() == Some(&before) {
+        if let Ok(bytes) = serde_json::to_vec(&(&before, &digest)) {
+            let temporary = dir.join(format!("{}.tmp", std::process::id()));
+            if std::fs::write(&temporary, bytes).is_ok() {
+                let _ = std::fs::rename(&temporary, memo);
+            }
+            let _ = std::fs::remove_file(temporary);
+        }
+    }
+    Ok(digest)
+}
+
 fn digest_in(path: &Path, cache_root: Option<PathBuf>) -> MpasResult<String> {
     let Some(before) = stamp(path) else {
         return crate::sha256_file_uncached(path);
@@ -126,5 +215,32 @@ mod tests {
         assert_ne!(first, second);
         assert_eq!(second, crate::sha256_file_uncached(&path).unwrap());
         std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn open_file_digest_ignores_pathname_replacement() {
+        let dir = std::env::temp_dir().join(format!("mpas-fd-digest-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path_a = dir.join("mesh_a");
+        let path_b = dir.join("mesh_b");
+        let link = dir.join("mesh_active");
+        let cache = dir.join("cache");
+        std::fs::write(&path_a, b"mesh-revision-A").unwrap();
+        std::fs::write(&path_b, b"mesh-revision-B-different").unwrap();
+        std::os::unix::fs::symlink(&path_a, &link).unwrap();
+        std::thread::sleep(Duration::from_millis(220));
+
+        let mut pinned = std::fs::File::open(&link).unwrap();
+        let expected_a = crate::sha256_file_uncached(&path_a).unwrap();
+        // Swap symlink to B before hashing the pinned descriptor.
+        std::fs::remove_file(&link).unwrap();
+        std::os::unix::fs::symlink(&path_b, &link).unwrap();
+
+        let d1 = digest_open_file_in(&mut pinned, Some(cache.clone())).unwrap();
+        let d2 = digest_open_file_in(&mut pinned, Some(cache)).unwrap();
+        assert_eq!(d1, expected_a);
+        assert_eq!(d2, expected_a);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

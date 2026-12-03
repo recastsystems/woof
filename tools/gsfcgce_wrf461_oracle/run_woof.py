@@ -58,8 +58,8 @@ def main() -> int:
     if a.plant:
         original = K._unit_text
 
-        def planted(name, kernel_dir=K._KDIR):
-            text = original(name, kernel_dir)
+        def planted(name, kernel_dir=K._KDIR, **kw):
+            text = original(name, kernel_dir, **kw)
             if name == "gsfcgce":
                 if text.count(PLANT_OLD) != 1:
                     raise SystemExit("plant anchor not found exactly once")

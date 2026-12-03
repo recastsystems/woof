@@ -601,6 +601,11 @@ struct Mesh {
     bdy_mask_cell: Vec<i32>,
     bdy_mask_edge: Vec<i32>,
     bdy_mask_vertex: Vec<i32>,
+    /// Lazily packed FP32 cell centres shared across all global geography tiles
+    /// so `GlobalWalk` borrows them instead of repacking 31+ MB per uncached tile.
+    cells_f32_cache: std::sync::OnceLock<Vec<[f32; 3]>>,
+    /// Cached result of `bdy_mask_cell.iter().any(|&v| v != 0)` (evaluated once).
+    is_regional_cache: std::sync::OnceLock<bool>,
 }
 
 fn dim(file: &netcrust::File, name: &str) -> MpasResult<usize> {
@@ -1012,6 +1017,8 @@ impl Mesh {
             bdy_mask_cell,
             bdy_mask_edge,
             bdy_mask_vertex,
+            cells_f32_cache: std::sync::OnceLock::new(),
+            is_regional_cache: std::sync::OnceLock::new(),
         };
         mesh.validate()?;
         Ok(mesh)
@@ -1101,7 +1108,20 @@ impl Mesh {
 
     /// True when this mesh carries a regional boundary zone.
     fn is_regional(&self) -> bool {
-        self.bdy_mask_cell.iter().any(|&v| v != 0)
+        *self
+            .is_regional_cache
+            .get_or_init(|| self.bdy_mask_cell.iter().any(|&v| v != 0))
+    }
+
+    /// Borrow lazily packed FP32 cell centres (allocated once per mesh).
+    /// Built serially inside `OnceLock` so concurrent tile workers in a Rayon
+    /// pool can never deadlock via work-stealing on this initializer.
+    fn cells_f32(&self) -> &[[f32; 3]] {
+        self.cells_f32_cache.get_or_init(|| {
+            (0..self.n_cells)
+                .map(|c| [self.x_cell[c] as f32, self.y_cell[c] as f32, self.z_cell[c] as f32])
+                .collect()
+        })
     }
 
     fn operator_view(&self) -> OperatorMesh<'_> {
@@ -1459,7 +1479,7 @@ struct GlobalWalk<'a> {
     /// Per row: cos(lat), radius * sin(lat) (f32).
     cos_lat: Vec<f32>,
     rsin_lat: Vec<f32>,
-    cells: Vec<[f32; 3]>,
+    cells: &'a [[f32; 3]],
 }
 
 impl<'a> GlobalWalk<'a> {
@@ -1482,9 +1502,7 @@ impl<'a> GlobalWalk<'a> {
             cos_lat.push(lat.cos());
             rsin_lat.push(radius * lat.sin());
         }
-        let cells = (0..mesh.n_cells)
-            .map(|c| [mesh.x_cell[c] as f32, mesh.y_cell[c] as f32, mesh.z_cell[c] as f32])
-            .collect();
+        let cells = mesh.cells_f32();
         Self { mesh, tree, max_distance2, factor, nx, rcos_lon, rsin_lon, cos_lat, rsin_lat, cells }
     }
 
@@ -2607,7 +2625,9 @@ fn dataset_footprint(path: &Path, factor: usize, planes_held: usize) -> MpasResu
 
 /// The resident, per-worker and cache terms the admission gate plans against.
 fn build_footprint(mesh: &Mesh, cfg: &StaticBuildConfig) -> MpasResult<(u64, u64, u64, u64)> {
+    let cells_f32_bytes = if mesh.is_regional() { 0 } else { mesh.n_cells * 12 };
     let resident = ((mesh.n_cells * (12 + 8 + 4) * 8)
+        + cells_f32_bytes
         + (mesh.n_cells * mesh.max_edges * 4 * 4)
         + (mesh.n_edges * 2 * FIFTEEN * 4)
         + (mesh.n_edges * 32)
@@ -4117,7 +4137,9 @@ pub fn build_terrain_reporting(
     progress(&format!("GRID\t{}\t{}\t{}\t{}", mesh.n_cells, mesh.n_edges, mesh.n_vertices, mesh.sphere_radius));
     let footprint = dataset_footprint(&cfg.geog.terrain, cfg.supersample, 1)?;
     // The same conservative mesh/operator resident term used by a full static.
+    let cells_f32_bytes = if mesh.is_regional() { 0 } else { mesh.n_cells * 12 };
     let resident = ((mesh.n_cells * (12 + 8 + 4) * 8)
+        + cells_f32_bytes
         + (mesh.n_cells * mesh.max_edges * 4 * 4)
         + (mesh.n_edges * 2 * FIFTEEN * 4)
         + (mesh.n_edges * 32)
@@ -4816,6 +4838,8 @@ mod tests {
             index_to_vertex_id: (1..=n_vertices as i32).collect(),
             bdy_mask_edge: vec![0; n_edges],
             bdy_mask_vertex: vec![0; n_vertices],
+            cells_f32_cache: std::sync::OnceLock::new(),
+            is_regional_cache: std::sync::OnceLock::new(),
             scaled_from_unit_sphere: false,
             on_a_sphere: true,
             sphere_radius: r,

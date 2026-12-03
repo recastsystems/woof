@@ -1,0 +1,194 @@
+{
+  "engine": "a3ab4ac019",
+  "mesh": "x1.163842",
+  "levels": 55,
+  "columns_per_sample": 2048,
+  "dt_seconds": 360,
+  "reference": "ccpp-physics 8b1a00854f",
+  "strict_replays": [
+    {
+      "report": "report-a3ab4ac019-s1r-rad-chained-strict.json",
+      "sha256": "c86785b082cb82b35b778c4fa88de0f0953f06ca35e9d8ccb3d8facb416c1490",
+      "mode": "chained",
+      "slots_bound": 61,
+      "slots_total": 61,
+      "outside_tolerance": [
+        "dcyc2t3",
+        "mp_tempo",
+        "GFS_MP_generic_post",
+        "maximum_hourly_diagnostics",
+        "GFS_stochastics"
+      ]
+    },
+    {
+      "report": "report-a3ab4ac019-s1r-rad-isolated-strict.json",
+      "sha256": "b1c00a2949fda8e716129a7ce4259423e1395d929c25125111015c101ddfd15f",
+      "mode": "isolated",
+      "slots_bound": 61,
+      "slots_total": 61,
+      "outside_tolerance": []
+    },
+    {
+      "report": "report-a3ab4ac019-s1x-phys-chained-strict.json",
+      "sha256": "307ab4ef24c7e90ffa4d4f990d20ea80e1dc69a9484171f0eb470264af01a725",
+      "mode": "chained",
+      "slots_bound": 52,
+      "slots_total": 52,
+      "outside_tolerance": []
+    },
+    {
+      "report": "report-a3ab4ac019-s1x-phys-isolated-strict.json",
+      "sha256": "5e5bc24d5ed53c946abafcfe8c3bff8f7e17c6a835551cdbac5761aafecad35b",
+      "mode": "isolated",
+      "slots_bound": 52,
+      "slots_total": 52,
+      "outside_tolerance": []
+    },
+    {
+      "report": "report-a3ab4ac019-s2r-phys-chained-strict.json",
+      "sha256": "d1e824a70c69d630e0aea59ba0fa20bcea8158b8b6b38dabb4fcb69196b842c6",
+      "mode": "chained",
+      "slots_bound": 52,
+      "slots_total": 52,
+      "outside_tolerance": []
+    },
+    {
+      "report": "report-a3ab4ac019-s2r-phys-isolated-strict.json",
+      "sha256": "df9378b817b654fffdc3b25e8b4f3cbc65ea385d453e6c831602cad41ed4f07e",
+      "mode": "isolated",
+      "slots_bound": 52,
+      "slots_total": 52,
+      "outside_tolerance": []
+    },
+    {
+      "report": "report-a3ab4ac019-s2x-phys-chained-strict.json",
+      "sha256": "fbdcf4d73282a69e9021f8a14d672f397411ded7986c59ce63f4f8041e68367f",
+      "mode": "chained",
+      "slots_bound": 52,
+      "slots_total": 52,
+      "outside_tolerance": []
+    },
+    {
+      "report": "report-a3ab4ac019-s2x-phys-isolated-strict.json",
+      "sha256": "437628c8274ea3acc32fee079c73c38aca49022de44c8742009f6e05fcf9a79e",
+      "mode": "isolated",
+      "slots_bound": 52,
+      "slots_total": 52,
+      "outside_tolerance": []
+    },
+    {
+      "report": "report-a3ab4ac019-s3r-phys-chained-strict.json",
+      "sha256": "3e953299d6e04eb1534f59c7cbcdcdfc297aa07ffbc816d02f1ebd244686b6db",
+      "mode": "chained",
+      "slots_bound": 52,
+      "slots_total": 52,
+      "outside_tolerance": []
+    },
+    {
+      "report": "report-a3ab4ac019-s3r-phys-isolated-strict.json",
+      "sha256": "5320b1181e9577caaa056493895c602db7899d733b8ef6edc26446f59326f6ff",
+      "mode": "isolated",
+      "slots_bound": 52,
+      "slots_total": 52,
+      "outside_tolerance": []
+    }
+  ],
+  "tempo_surface_rain_m": [
+    {
+      "report": "a3ab4ac019-s1x-fcast.json",
+      "sha256": "6328961c9872253177d3d4351c5fd7df6faf2561a8cfcb3986cddf03001127c3",
+      "mean_ours": 1.78226978956792e-06,
+      "mean_fortran": 1.8964627289170884e-06,
+      "mean_ratio": 0.9397863519235232,
+      "max_abs": 0.00014790900382312286,
+      "max_rel_of_scale": 0.2880577923266178,
+      "scale": 0.0005134698930672025,
+      "columns_past_3e-2": 3,
+      "worst_col": 1033,
+      "worst_col_class": "tropics-deep",
+      "worst_col_ours": 0.0003655608892440796,
+      "worst_col_fortran": 0.0005134698930672025,
+      "worst_col_before": 0.0
+    },
+    {
+      "report": "a3ab4ac019-s1x-strict.json",
+      "sha256": "517498cee5262b80370c6e0e95679da9f4c31349bf220420ea8b916b570b2e7b",
+      "mean_ours": 1.8964627289170884e-06,
+      "mean_fortran": 1.8964627289170884e-06,
+      "mean_ratio": 1.0,
+      "max_abs": 0.0,
+      "max_rel_of_scale": 0.0,
+      "scale": 0.0005134698930672025,
+      "columns_past_3e-2": 0,
+      "worst_col": 0,
+      "worst_col_class": "land",
+      "worst_col_ours": 3.407018178460422e-09,
+      "worst_col_fortran": 3.407018178460422e-09,
+      "worst_col_before": 0.0
+    },
+    {
+      "report": "a3ab4ac019-s2r-fcast.json",
+      "sha256": "4efab0a29441a71a8c515652a958f9a2b213f128b298bf34302c95f92cc52f79",
+      "mean_ours": 2.0131914433014625e-06,
+      "mean_fortran": 2.0879783776370035e-06,
+      "mean_ratio": 0.9641821317995742,
+      "max_abs": 5.690055794246922e-05,
+      "max_rel_of_scale": 0.13073208730182767,
+      "scale": 0.00043524554007234715,
+      "columns_past_3e-2": 3,
+      "worst_col": 1328,
+      "worst_col_class": "tropics-deep",
+      "worst_col_ours": 8.74238982796669e-05,
+      "worst_col_fortran": 0.00014432445622213611,
+      "worst_col_before": 0.0
+    },
+    {
+      "report": "a3ab4ac019-s2r-strict.json",
+      "sha256": "f76681ec5136b8ffbb9e41ce602ac14f5d9e826b0aa17ff2b083fa59c42bb8c7",
+      "mean_ours": 2.0879783776370035e-06,
+      "mean_fortran": 2.0879783776370035e-06,
+      "mean_ratio": 1.0,
+      "max_abs": 0.0,
+      "max_rel_of_scale": 0.0,
+      "scale": 0.00043524554007234715,
+      "columns_past_3e-2": 0,
+      "worst_col": 0,
+      "worst_col_class": "land",
+      "worst_col_ours": 1.2191093893147938e-08,
+      "worst_col_fortran": 1.2191093893147938e-08,
+      "worst_col_before": 0.0
+    },
+    {
+      "report": "a3ab4ac019-s2x-fcast.json",
+      "sha256": "fda5864cd53c89c6917c3dae41bd991bb433926259d4c07766d18d4114a08a52",
+      "mean_ours": 2.0629206051010776e-06,
+      "mean_fortran": 2.0993159310189276e-06,
+      "mean_ratio": 0.9826632450218271,
+      "max_abs": 3.674559373185429e-05,
+      "max_rel_of_scale": 0.08421723859236531,
+      "scale": 0.0004363191473151134,
+      "columns_past_3e-2": 2,
+      "worst_col": 572,
+      "worst_col_class": "sea",
+      "worst_col_ours": 5.7046219706535336e-05,
+      "worst_col_fortran": 9.379181343838963e-05,
+      "worst_col_before": 0.0
+    },
+    {
+      "report": "a3ab4ac019-s2x-strict.json",
+      "sha256": "d6bdaae30ab1a05636e9cd1399787af0b1b4719df7584bdf66f8d7bc3ea2bfc7",
+      "mean_ours": 2.0993159310189276e-06,
+      "mean_fortran": 2.0993159310189276e-06,
+      "mean_ratio": 1.0,
+      "max_abs": 0.0,
+      "max_rel_of_scale": 0.0,
+      "scale": 0.0004363191473151134,
+      "columns_past_3e-2": 0,
+      "worst_col": 0,
+      "worst_col_class": "land",
+      "worst_col_ours": 1.1969529316560609e-08,
+      "worst_col_fortran": 1.1969529316560609e-08,
+      "worst_col_before": 0.0
+    }
+  ]
+}

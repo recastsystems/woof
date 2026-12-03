@@ -125,7 +125,10 @@ def test_the_scans_report_and_read_only_the_scanned_tree(
     # judges each production finding. Preserve them here while requiring
     # the planted defect to appear from this tree as well.
     reference_kernel = scan.kernel_file_offenders(REPO_ROOT)
-    reference_inline = scan.inline_kernel_offenders(REPO_ROOT)
+    # The scanned tree copies only the kernel folder and its inputs, so it can report only the reference
+    # findings that live in files it holds (an inline kernel elsewhere in the package is not copied).
+    reference_inline = [finding for finding in scan.inline_kernel_offenders(REPO_ROOT)
+                        if (scanned_tree / finding.split(":", 1)[0]).is_file()]
     kernels = scan.kernel_dir(scanned_tree)
     (kernels / "planted_a193.cu").write_text(
         'extern "C" __global__ void k(float* y)\n'

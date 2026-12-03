@@ -75,6 +75,12 @@
 //! physical boundaries in displayed units. It preserves the palette and leaves
 //! unnamed products unchanged. Use it for a common range across a sequence.
 //!
+//! `colormaps.ranges` maps product names to a fixed bar, `[low, high]` or
+//! `[low, high, step]`, and `colormaps.ladders` to a colour ladder, a
+//! built-in name (`nws-reflectivity`) or a ladder file relative to the theme
+//! file (format: `crate::ladder`).  Either outranks `products`/`levels` for
+//! the same name.  `rw_wrfbatch --range` and `--ladder` write these rows.
+//!
 //! `colormaps.products` keys are the field product names the renderer sees
 //! (canonical field keys for direct products, recipe slugs for derived ones);
 //! `sequential` replaces
@@ -357,6 +363,14 @@ pub struct ColormapSpec {
     /// Explicit physical colour boundaries, in the product's displayed units.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub levels: BTreeMap<String, Vec<f64>>,
+    /// A fixed bar per product: `[low, high]` or `[low, high, step]`, in the
+    /// product's displayed units (`crate::ladder`).
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub ranges: BTreeMap<String, Vec<f64>>,
+    /// A colour ladder per product: a built-in name (`nws-reflectivity`) or a
+    /// ladder file, relative to the theme file (`crate::ladder`).
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub ladders: BTreeMap<String, String>,
 }
 
 /// Contour overlays a theme sets, keyed by contoured field (`mslp`).
@@ -692,6 +706,10 @@ pub struct RenderTheme {
     pub diverging: Vec<Rgba>,
     pub products: BTreeMap<String, Vec<Rgba>>,
     pub levels: BTreeMap<String, Vec<f64>>,
+    /// `colormaps.ranges` (or `rw_wrfbatch --range`): a fixed bar per product.
+    pub ranges: BTreeMap<String, crate::ladder::ValueRange>,
+    /// `colormaps.ladders` (or `rw_wrfbatch --ladder`): a colour ladder per product.
+    pub ladders: BTreeMap<String, crate::ladder::ColorLadder>,
     /// `contours.*`: per-field contour levels, major interval and smoothing.
     pub contours: ContourSpec,
     /// The right-hand subtitle drawn in place of the derived provenance
@@ -866,6 +884,8 @@ impl RenderTheme {
                 ],
                 products: BTreeMap::new(),
                 levels: BTreeMap::new(),
+                ranges: BTreeMap::new(),
+                ladders: BTreeMap::new(),
             }),
             contours: None,
             // The hairline and the empty-cell fill from the dark surface's
@@ -1059,6 +1079,18 @@ impl RenderTheme {
                 return Err(format!("colormaps.levels.{slug}: need 2..4096 finite, strictly increasing boundaries"));
             }
         }
+        let mut ranges = BTreeMap::new();
+        for (slug, values) in &colormaps.ranges {
+            let range = crate::ladder::ValueRange::from_values(values)
+                .map_err(|err| format!("colormaps.ranges.{slug}: {err}"))?;
+            ranges.insert(slug.clone(), range);
+        }
+        let mut ladders = BTreeMap::new();
+        for (slug, spec) in &colormaps.ladders {
+            let ladder = crate::ladder::ColorLadder::resolve(spec, base)
+                .map_err(|err| format!("colormaps.ladders.{slug}: {err}"))?;
+            ladders.insert(slug.clone(), ladder);
+        }
         let contours = file.contours.clone().unwrap_or_default();
         for (field, levels) in &contours.levels {
             if levels.is_empty() || levels.len() > 4096
@@ -1174,6 +1206,8 @@ impl RenderTheme {
             diverging,
             products,
             levels: colormaps.levels.clone(),
+            ranges,
+            ladders,
             contours,
             source_label,
             model_label,
@@ -1193,6 +1227,8 @@ impl RenderTheme {
             && self.diverging.is_empty()
             && self.products.is_empty()
             && self.levels.is_empty()
+            && self.ranges.is_empty()
+            && self.ladders.is_empty()
             && self.contours == ContourSpec::default()
             && self.source_label.is_none()
             && self.model_label.is_none()
@@ -1255,6 +1291,17 @@ impl RenderTheme {
         scale: &ColorScale,
     ) -> Option<ColorScale> {
         let ProductKey::Named(name) = product;
+        // A user's range or ladder outranks the theme's own colours for the
+        // same product: it is the more specific ask.
+        let range = self.ranges.get(name);
+        let ladder = self.ladders.get(name);
+        if range.is_some() || ladder.is_some() {
+            return Some(ColorScale::Discrete(crate::ladder::apply_override(
+                &scale.resolved_discrete(),
+                range,
+                ladder,
+            )));
+        }
         let anchors = self.products.get(name);
         let levels = self.levels.get(name);
         if anchors.is_none() && levels.is_none() {
@@ -1283,7 +1330,59 @@ impl RenderTheme {
     /// `product`: its scale is drawn as listed bands, not a smooth ramp.
     pub fn product_has_banded_scale(&self, product: &ProductKey) -> bool {
         let ProductKey::Named(name) = product;
-        self.products.contains_key(name) && self.levels.contains_key(name)
+        self.ladders.contains_key(name)
+            || (self.products.contains_key(name) && self.levels.contains_key(name))
+    }
+
+    /// Set a fixed bar for `product` (`rw_wrfbatch --range`).
+    pub fn set_range(&mut self, product: &str, range: crate::ladder::ValueRange) {
+        self.ranges.insert(product.to_string(), range);
+    }
+
+    /// Set a colour ladder for `product` (`rw_wrfbatch --ladder`).
+    pub fn set_ladder(&mut self, product: &str, ladder: crate::ladder::ColorLadder) {
+        self.ladders.insert(product.to_string(), ladder);
+    }
+
+    /// Every product name a colour override (range, ladder, colours or
+    /// levels) is keyed by.
+    pub fn scale_override_names(&self) -> Vec<String> {
+        let mut names: Vec<String> = self
+            .ranges
+            .keys()
+            .chain(self.ladders.keys())
+            .chain(self.products.keys())
+            .chain(self.levels.keys())
+            .cloned()
+            .collect();
+        names.sort();
+        names.dedup();
+        names
+    }
+
+    /// Give `alias` the colour overrides `name` has, where `alias` has none
+    /// of its own.  A product's slug (`1km_reflectivity`, what a user types)
+    /// and the field name the renderer keys its scale by
+    /// (`radar_reflectivity_1km_agl`) differ for direct products; the caller
+    /// that knows the recipe table joins them here.
+    pub fn alias_scale_overrides(&mut self, name: &str, alias: &str) {
+        if name == alias {
+            return;
+        }
+        if let Some(value) = self.ranges.get(name).copied() {
+            self.ranges.entry(alias.to_string()).or_insert(value);
+        }
+        if let Some(value) = self.ladders.get(name).cloned() {
+            self.ladders.entry(alias.to_string()).or_insert(value);
+        }
+        if !self.products.contains_key(alias) && !self.levels.contains_key(alias) {
+            if let Some(value) = self.products.get(name).cloned() {
+                self.products.insert(alias.to_string(), value);
+            }
+            if let Some(value) = self.levels.get(name).cloned() {
+                self.levels.insert(alias.to_string(), value);
+            }
+        }
     }
 
     /// Install the theme's fonts into the text engine (before the first

@@ -19,88 +19,279 @@ import cupy as cp
 import numpy as np
 
 AD_DIR = pathlib.Path(__file__).resolve().parent
-_FAST_MOD: cp.RawModule | None = None
-_FAST_MOD2: cp.RawModule | None = None
-_FN1_CACHE: dict[str, Any] = {}
-_FN2_CACHE: dict[str, Any] = {}
+_FAST_MODS: dict[tuple[str, int], cp.RawModule] = {}
+_FAST_MODS2: dict[tuple[str, int], cp.RawModule] = {}
+_FAST_MODS3: dict[tuple[str, int], cp.RawModule] = {}
+_FAST_MODS4: dict[tuple[str, str], cp.RawModule] = {}
+_FN1_CACHE: dict[tuple[str, int, str], Any] = {}
+_FN2_CACHE: dict[tuple[str, int, str], Any] = {}
+_FN3_CACHE: dict[tuple[str, int, str], Any] = {}
+_FN4_CACHE: dict[tuple[str, str, str], Any] = {}
 
 
-def _get_mod() -> cp.RawModule:
-    global _FAST_MOD
-    if _FAST_MOD is None:
+def _dtype_tag(grad_dtype) -> str:
+    return "f32" if cp.dtype(grad_dtype) == cp.float32 else "f64"
+
+
+def _bucket_nlev(nlev: int) -> int:
+    if nlev <= 64:
+        return 64
+    if nlev <= 128:
+        return 128
+    return 256
+
+
+def _compile_opts(dtag: str, max_nlev: int) -> tuple[str, ...]:
+    if dtag == "f32":
+        return ("--std=c++17", "--fmad=true", f"-DMAX_FAST_NLEV={max_nlev}", "-DGRAD_T=float", "-DGRAD_F32=1")
+    return ("--std=c++17", "--fmad=false", "--prec-div=true", "--prec-sqrt=true", f"-DMAX_FAST_NLEV={max_nlev}", "-DGRAD_T=double")
+
+
+def _get_mod(grad_dtype=cp.float64, max_nlev: int = 128) -> cp.RawModule:
+    key = (_dtype_tag(grad_dtype), int(max_nlev))
+    mod = _FAST_MODS.get(key)
+    if mod is None:
         code = (AD_DIR / "mpas_v841_fast_gather_ad.cu").read_text(encoding="utf-8")
-        _FAST_MOD = cp.RawModule(
-            code=code,
-            options=("--std=c++17", "--fmad=false", "--prec-div=true", "--prec-sqrt=true"),
-            backend="nvrtc",
-        )
-    return _FAST_MOD
+        mod = cp.RawModule(code=code, options=_compile_opts(*key), backend="nvrtc")
+        _FAST_MODS[key] = mod
+    return mod
 
 
-def _get_mod2() -> cp.RawModule:
-    global _FAST_MOD2
-    if _FAST_MOD2 is None:
+def _get_mod2(grad_dtype=cp.float64, max_nlev: int = 64) -> cp.RawModule:
+    key = (_dtype_tag(grad_dtype), int(max_nlev))
+    mod = _FAST_MODS2.get(key)
+    if mod is None:
         code = (AD_DIR / "mpas_dycore_fast_gather_2_ad.cu").read_text(encoding="utf-8")
-        _FAST_MOD2 = cp.RawModule(
-            code=code,
-            options=("--std=c++17", "--fmad=false", "--prec-div=true", "--prec-sqrt=true"),
-            backend="nvrtc",
-        )
-    return _FAST_MOD2
+        mod = cp.RawModule(code=code, options=_compile_opts(*key), backend="nvrtc")
+        _FAST_MODS2[key] = mod
+    return mod
 
 
-def _fn1(name: str):
-    fn = _FN1_CACHE.get(name)
+def _fn1_for(name: str, grad_dtype=cp.float64, max_nlev: int = 128):
+    dtag = _dtype_tag(grad_dtype)
+    key = (dtag, int(max_nlev), name)
+    fn = _FN1_CACHE.get(key)
     if fn is None:
-        fn = _get_mod().get_function(name)
-        _FN1_CACHE[name] = fn
+        fn = _get_mod(grad_dtype, max_nlev).get_function(name)
+        _FN1_CACHE[key] = fn
     return fn
 
 
-def _fn2(name: str):
-    fn = _FN2_CACHE.get(name)
+def _fn2_for(name: str, grad_dtype=cp.float64, max_nlev: int = 64):
+    dtag = _dtype_tag(grad_dtype)
+    key = (dtag, int(max_nlev), name)
+    fn = _FN2_CACHE.get(key)
     if fn is None:
-        fn = _get_mod2().get_function(name)
-        _FN2_CACHE[name] = fn
+        fn = _get_mod2(grad_dtype, max_nlev).get_function(name)
+        _FN2_CACHE[key] = fn
     return fn
+
+
+def _get_mod3(grad_dtype=cp.float64, max_nlev: int = 64) -> cp.RawModule:
+    key = (_dtype_tag(grad_dtype), int(max_nlev))
+    mod = _FAST_MODS3.get(key)
+    if mod is None:
+        code = (AD_DIR / "generated" / "mpas_coupling_prep_fast_ad.cu").read_text(encoding="utf-8")
+        mod = cp.RawModule(code=code, options=_compile_opts(*key), backend="nvrtc")
+        _FAST_MODS3[key] = mod
+    return mod
+
+
+def _fn3_for(name: str, grad_dtype=cp.float64, max_nlev: int = 64):
+    dtag = _dtype_tag(grad_dtype)
+    key = (dtag, int(max_nlev), name)
+    fn = _FN3_CACHE.get(key)
+    if fn is None:
+        fn = _get_mod3(grad_dtype, max_nlev).get_function(name)
+        _FN3_CACHE[key] = fn
+    return fn
+
+
+def _compile_opts_mixing(ptag: str, gtag: str) -> tuple[str, ...]:
+    p_defs = ("-DPRIMAL_T=float", "-DPRIMAL_F32=1") if ptag == "f32" else ("-DPRIMAL_T=double",)
+    if gtag == "f32":
+        return ("--std=c++17", "--fmad=true", *p_defs, "-DGRAD_T=float", "-DGRAD_F32=1")
+    return ("--std=c++17", "--fmad=false", "--prec-div=true", "--prec-sqrt=true", *p_defs, "-DGRAD_T=double")
+
+
+def _get_mod4(grad_dtype=cp.float64, primal_precision: str = "f32") -> cp.RawModule:
+    ptag = "f64" if primal_precision == "f64" else "f32"
+    gtag = _dtype_tag(grad_dtype)
+    key = (ptag, gtag)
+    mod = _FAST_MODS4.get(key)
+    if mod is None:
+        code = (AD_DIR / "mpas_mixing_fast_gather_ad.cu").read_text(encoding="utf-8")
+        mod = cp.RawModule(code=code, options=_compile_opts_mixing(ptag, gtag), backend="nvrtc")
+        _FAST_MODS4[key] = mod
+    return mod
+
+
+def _fn4_for(name: str, grad_dtype=cp.float64, primal_precision: str = "f32"):
+    ptag = "f64" if primal_precision == "f64" else "f32"
+    gtag = _dtype_tag(grad_dtype)
+    key = (ptag, gtag, name)
+    fn = _FN4_CACHE.get(key)
+    if fn is None:
+        fn = _get_mod4(grad_dtype, primal_precision).get_function(name)
+        _FN4_CACHE[key] = fn
+    return fn
+
+
+class _ReadonlyOverlapError(RuntimeError):
+    """Raised when a gradient destination aliases persistent mesh/topology/CSR storage."""
 
 
 class _DirectGradCtx:
-    """Zero-allocation direct FP64 gradient target resolver (alias-safe)."""
+    """Zero-allocation direct gradient target resolver (byte-interval overlap-safe, exception-safe flush, FP64/FP32)."""
 
-    __slots__ = ("_gv", "_add", "_used", "_deferred")
+    __slots__ = ("_gv", "_add", "_dtype", "_reserved", "_readonly", "_deferred")
 
-    def __init__(self, grad_view_fn, add_grad_fn):
+    def __init__(self, grad_view_fn, add_grad_fn, grad_dtype=cp.float64):
         self._gv = grad_view_fn
         self._add = add_grad_fn
-        self._used: set[int] = set()
+        self._dtype = cp.dtype(grad_dtype)
+        self._reserved: list[tuple[int, int]] = []
+        self._readonly: list[tuple[int, int]] = []
         self._deferred: list[tuple[cp.ndarray, cp.ndarray]] = []
 
+    @staticmethod
+    def _byte_span(arr: cp.ndarray) -> tuple[int, int]:
+        if arr.size == 0:
+            p = int(arr.data.ptr)
+            return (p, p)
+        itemsize = int(arr.dtype.itemsize)
+        lo = 0
+        hi = 0
+        for dim, st in zip(arr.shape, arr.strides):
+            if dim > 1:
+                span = (int(dim) - 1) * int(st)
+                if span < 0:
+                    lo += span
+                else:
+                    hi += span
+        base = int(arr.data.ptr)
+        return (base + lo, base + hi + itemsize)
+
+    @staticmethod
+    def _spans_overlap(spans: list[tuple[int, int]], start: int, end: int) -> bool:
+        if start >= end:
+            return False
+        for rs, re in spans:
+            if start < re and rs < end:
+                return True
+        return False
+
+    def _overlaps(self, start: int, end: int) -> bool:
+        return self._spans_overlap(self._reserved, start, end)
+
+    def _overlaps_readonly(self, start: int, end: int) -> bool:
+        return self._spans_overlap(self._readonly, start, end)
+
+    def reserve_reads(self, *arrs) -> None:
+        """Reserve byte spans of live differentiable inputs & cotangents so no direct write aliases them."""
+        for a in arrs:
+            if isinstance(a, cp.ndarray) and a.size > 0:
+                self._reserved.append(self._byte_span(a))
+
+    def reserve_readonly(self, *arrs) -> None:
+        """Reserve persistent mesh/topology/CSR storage; any gradient destination overlapping these is rejected."""
+        for a in arrs:
+            if isinstance(a, cp.ndarray) and a.size > 0:
+                sp = self._byte_span(a)
+                self._reserved.append(sp)
+                self._readonly.append(sp)
+
+    def has_deferred(self) -> bool:
+        return bool(self._deferred)
+
+    def abort(self) -> None:
+        self._deferred.clear()
+
+    def check_dest(self, arr: cp.ndarray) -> None:
+        """Verify an identity/callback gradient destination does not overlap persistent mesh/CSR storage."""
+        if self._gv is None:
+            if self._readonly:
+                raise _ReadonlyOverlapError("cannot verify destination overlap without grad_view_fn")
+            return
+        gv = self._gv(arr, create=True)
+        if isinstance(gv, cp.ndarray) and gv.size > 0:
+            s, e = self._byte_span(gv)
+            if self._overlaps_readonly(s, e):
+                raise _ReadonlyOverlapError("identity gradient destination overlaps persistent mesh/CSR storage")
+
     def buf(self, arr: cp.ndarray) -> cp.ndarray:
+        if self._gv is None:
+            if self._readonly:
+                raise _ReadonlyOverlapError("cannot verify destination overlap without grad_view_fn")
         if self._gv is not None:
             gv = self._gv(arr, create=True)
-            if gv is not None and gv.flags.c_contiguous:
-                ptr = int(gv.data.ptr)
-                if ptr not in self._used:
-                    self._used.add(ptr)
+            if isinstance(gv, cp.ndarray) and gv.size > 0:
+                s, e = self._byte_span(gv)
+                if self._overlaps_readonly(s, e):
+                    raise _ReadonlyOverlapError("gradient destination overlaps persistent mesh/CSR storage")
+            if (
+                isinstance(gv, cp.ndarray)
+                and gv.flags.c_contiguous
+                and gv.dtype == self._dtype
+                and gv.shape == arr.shape
+                and int(gv.data.ptr) % int(self._dtype.itemsize) == 0
+                and int(gv.device.id) == int(arr.device.id)
+            ):
+                s, e = self._byte_span(gv)
+                if not self._overlaps(s, e):
+                    self._reserved.append((s, e))
                     return gv
-        tmp = cp.zeros(arr.shape, dtype=cp.float64)
+        tmp = cp.zeros(arr.shape, dtype=self._dtype)
         self._deferred.append((arr, tmp))
         return tmp
 
     def flush(self) -> None:
-        for arr, tmp in self._deferred:
+        """Commit deferred temporaries one by one, removing each only after _add succeeds."""
+        while self._deferred:
+            arr, tmp = self._deferred[0]
             self._add(arr, tmp)
+            self._deferred.pop(0)
 
 
 class MeshTransposeCache:
-    """Static CSR mesh transpose tables keyed by (ncells, nedges, ptr_id)."""
+    """Static CSR mesh transpose tables keyed by immutable owner identity, device, and layout.
+
+    Retains strong references to source connectivity/factor arrays so allocator address reuse
+    cannot alias a stale entry, validates active index bounds once at build time, and supports
+    explicit invalidation on topology replacement.
+    """
 
     def __init__(self):
         self._edge_slots: dict[tuple[int, int], tuple[cp.ndarray, cp.ndarray]] = {}
         self._eoe_csr: dict[int, tuple[cp.ndarray, cp.ndarray, cp.ndarray]] = {}
         self._adv_csr: dict[int, tuple[cp.ndarray, cp.ndarray, cp.ndarray]] = {}
-        self._transpose_csr: dict[tuple[int, ...], tuple[cp.ndarray, cp.ndarray, cp.ndarray]] = {}
+        self._transpose_csr: dict[tuple[Any, ...], tuple[cp.ndarray, cp.ndarray, cp.ndarray]] = {}
+        self._w_factors_csr: dict[tuple[Any, ...], tuple[cp.ndarray, ...]] = {}
+        self._pinned_owners: list[Any] = []
+        self._generation: int = 0
+
+    def invalidate(self) -> None:
+        self._edge_slots.clear()
+        self._eoe_csr.clear()
+        self._adv_csr.clear()
+        self._transpose_csr.clear()
+        self._w_factors_csr.clear()
+        self._pinned_owners.clear()
+        self._generation += 1
+
+    def all_cached_arrays(self) -> list[cp.ndarray]:
+        """Return all GPU CSR buffers currently retained by this cache for cross-call write-overlap protection."""
+        out: list[cp.ndarray] = []
+        for store in (self._edge_slots, self._eoe_csr, self._adv_csr, self._transpose_csr, self._w_factors_csr):
+            for tup in store.values():
+                for a in tup:
+                    if isinstance(a, cp.ndarray) and a.size > 0:
+                        out.append(a)
+        for tup in self._pinned_owners:
+            for a in tup:
+                if isinstance(a, cp.ndarray) and a.size > 0:
+                    out.append(a)
+        return out
 
     def get_transpose_csr(
         self,
@@ -112,37 +303,106 @@ class MeshTransposeCache:
         transposed: bool = False,
         deduplicate_src: bool = False,
         exclude_self: bool = False,
+        allow_negative_sentinel: bool = False,
+        active_src_ptr: cp.ndarray | None = None,
+        strict_bounds: bool = False,
     ) -> tuple[cp.ndarray, cp.ndarray, cp.ndarray]:
-        """Exact algebraic CSR transpose of any static mesh index array.
+        """Exact algebraic CSR transpose of any static int32 mesh index array.
 
-        Handles both closed-sphere global meshes and partitioned multi-rank local
-        meshes (where out-of-partition halo references may be clamped to index 0).
-        Lexicographically sorted by (dst, src, slot) for bitwise-deterministic FP64.
+        Validates contiguity, int32 dtype, 4-byte alignment, device match, active counts <= width,
+        and active index bounds [0, n_dst) (allowing negative sentinels only when
+        allow_negative_sentinel=True, e.g. edges_on_vertex).
+        When active_src_ptr (a CSR ptr of length n_src+1) is provided, only source rows s with
+        active_src_ptr[s] < active_src_ptr[s+1] are included and validated (inactive edges with
+        unused endpoints such as [-1,-1] are skipped cleanly, matching forward).
+        Lexicographically sorted by (dst, src, slot) for bitwise-deterministic accumulation.
         """
+        if not isinstance(idx_arr, cp.ndarray) or idx_arr.dtype != cp.int32 or not idx_arr.flags.c_contiguous:
+            raise ValueError("idx_arr must be a C-contiguous int32 CuPy array")
+        if int(idx_arr.data.ptr) % 4 != 0:
+            raise ValueError("idx_arr must be 4-byte aligned")
+        if counts is not None and (
+            not isinstance(counts, cp.ndarray) or counts.dtype != cp.int32
+            or not counts.flags.c_contiguous or int(counts.data.ptr) % 4 != 0
+        ):
+            raise ValueError("counts must be a 4-byte aligned C-contiguous int32 CuPy array")
+        dev_id = int(idx_arr.device.id)
+        if counts is not None and int(counts.device.id) != dev_id:
+            raise ValueError("counts and idx_arr must reside on the same CUDA device")
+        if active_src_ptr is not None and (
+            not isinstance(active_src_ptr, cp.ndarray) or active_src_ptr.dtype != cp.int32
+            or not active_src_ptr.flags.c_contiguous or int(active_src_ptr.device.id) != dev_id
+            or int(active_src_ptr.data.ptr) % 4 != 0
+            or int(active_src_ptr.size) < n_src + 1
+        ):
+            raise ValueError("active_src_ptr must be a 4-byte aligned C-contiguous int32 CuPy array of length >= n_src+1 on same device")
+        if n_dst < 0 or n_src < 0 or width < 0:
+            raise ValueError("negative mesh dimensions")
+        if int(idx_arr.size) < n_src * width:
+            raise ValueError(f"idx_arr size {idx_arr.size} < n_src*width {n_src * width}")
+        if counts is not None and int(counts.size) < n_src:
+            raise ValueError(f"counts size {counts.size} < n_src {n_src}")
+
         key = (
+            self._generation,
+            dev_id,
             int(idx_arr.data.ptr),
+            tuple(idx_arr.shape),
+            tuple(idx_arr.strides),
             int(counts.data.ptr) if counts is not None else 0,
+            tuple(counts.shape) if counts is not None else (),
+            int(active_src_ptr.data.ptr) if active_src_ptr is not None else 0,
             int(n_dst),
             int(n_src),
             int(width),
             int(transposed),
             int(deduplicate_src),
             int(exclude_self),
+            int(allow_negative_sentinel),
+            int(strict_bounds),
         )
         cached = self._transpose_csr.get(key)
         if cached is not None:
             return cached
-        raw = cp.asnumpy(idx_arr)
+
+        raw = cp.asnumpy(idx_arr).reshape(-1)[: n_src * width]
         mat = raw.reshape(width, n_src).T if transposed else raw.reshape(n_src, width)
-        cnt = cp.asnumpy(counts).reshape(n_src) if counts is not None else None
+        cnt = cp.asnumpy(counts).reshape(-1)[:n_src] if counts is not None else None
+        if cnt is not None and cnt.size > 0:
+            if int(cnt.min()) < 0 or int(cnt.max()) > width:
+                raise ValueError(f"counts out of range [0, {width}]: min={cnt.min()} max={cnt.max()}")
+
+        if active_src_ptr is not None:
+            ap = cp.asnumpy(active_src_ptr).reshape(-1)[: n_src + 1]
+            active_mask = ap[1:] > ap[:-1]
+        else:
+            active_mask = None
+
         src_list: list[np.ndarray] = []
         dst_list: list[np.ndarray] = []
         slot_list: list[np.ndarray] = []
         all_src = np.arange(n_src, dtype=np.int32)
+        if active_mask is not None:
+            all_src = all_src[active_mask]
         for s in range(width):
-            src = all_src[s < cnt] if cnt is not None else all_src
-            dst = mat[src, s].astype(np.int32)
-            ok = (dst >= 0) & (dst < n_dst)
+            if cnt is not None:
+                src = all_src[s < cnt[all_src]]
+            else:
+                src = all_src
+            if src.size == 0:
+                continue
+            dst = mat[src, s].astype(np.int32, copy=False)
+            if strict_bounds:
+                if allow_negative_sentinel:
+                    if np.any(dst >= n_dst):
+                        raise ValueError(f"active connectivity entry >= n_dst ({n_dst}): max={dst.max()}")
+                    ok = dst >= 0
+                else:
+                    if np.any((dst < 0) | (dst >= n_dst)):
+                        raise ValueError(f"active connectivity entry out of [0, {n_dst}): min={dst.min()} max={dst.max()}")
+                    ok = np.ones(dst.shape, dtype=bool)
+            else:
+                ok = (dst >= 0) & (dst < n_dst)
             if exclude_self:
                 ok = ok & (dst != src)
             if np.any(ok):
@@ -153,6 +413,8 @@ class MeshTransposeCache:
             src_all = np.concatenate(src_list)
             dst_all = np.concatenate(dst_list)
             slot_all = np.concatenate(slot_list)
+            if dst_all.size >= (1 << 31):
+                raise ValueError("CSR nnz exceeds signed 32-bit int32 offset limit")
             order = np.lexsort((slot_all, src_all, dst_all))
             dst_s = dst_all[order]
             src_s = src_all[order]
@@ -168,11 +430,130 @@ class MeshTransposeCache:
             dst_s = np.empty(0, dtype=np.int32)
             src_s = np.empty(0, dtype=np.int32)
             slot_s = np.empty(0, dtype=np.int32)
-        bcounts = np.bincount(dst_s, minlength=n_dst).astype(np.int32)
-        ptr = np.zeros(n_dst + 1, dtype=np.int32)
-        np.cumsum(bcounts, out=ptr[1:])
-        res = (cp.asarray(ptr), cp.asarray(src_s), cp.asarray(slot_s))
+        bcounts = np.bincount(dst_s, minlength=n_dst).astype(np.int64)
+        ptr64 = np.zeros(n_dst + 1, dtype=np.int64)
+        np.cumsum(bcounts, out=ptr64[1:])
+        if int(ptr64[-1]) >= (1 << 31):
+            raise ValueError("CSR prefix sum exceeds signed 32-bit int32 limit")
+        ptr = ptr64.astype(np.int32)
+        with cp.cuda.Device(dev_id):
+            res = (cp.asarray(ptr), cp.asarray(src_s), cp.asarray(slot_s))
         self._transpose_csr[key] = res
+        self._pinned_owners.append((idx_arr, counts, active_src_ptr))
+        return res
+
+    def get_w_factors_csr(
+        self,
+        factors: cp.ndarray,
+        n_edges_on_cell: cp.ndarray,
+        ncells: int,
+        nedges: int,
+        max_edges: int,
+    ) -> tuple[cp.ndarray, cp.ndarray, cp.ndarray, cp.ndarray, cp.ndarray, cp.ndarray, cp.ndarray]:
+        """Exact CSR transposes built DIRECTLY from slot-major int4 `factors[slot * ncells + cell]`.
+
+        Uses `factors.x` (edge), `factors.y` (cell0), `factors.z` (cell1) as the single source of truth,
+        eliminating any mismatch with separate `edges_on_cell` / `cells_on_edge` arrays.
+        Returns:
+          (wf_edge_ptr, wf_edge_src_cell, wf_edge_src_slot,
+           wf_cell_ptr, wf_cell_src_cell, wf_cell_src_slot, wf_cell_cslot)
+        """
+        if ncells < 0 or nedges < 0 or max_edges < 0:
+            raise ValueError("negative mesh dimensions")
+        if not isinstance(factors, cp.ndarray) or not factors.flags.c_contiguous:
+            raise ValueError("factors must be a C-contiguous CuPy array")
+        if int(factors.data.ptr) % 16 != 0:
+            raise ValueError("factors must be 16-byte aligned for int4* loads")
+        if int(factors.nbytes) < max_edges * ncells * 16:
+            raise ValueError(f"factors nbytes {factors.nbytes} < {max_edges * ncells * 16}")
+        if (
+            not isinstance(n_edges_on_cell, cp.ndarray)
+            or n_edges_on_cell.dtype != cp.int32
+            or not n_edges_on_cell.flags.c_contiguous
+            or int(n_edges_on_cell.data.ptr) % 4 != 0
+        ):
+            raise ValueError("n_edges_on_cell must be a 4-byte aligned C-contiguous int32 CuPy array")
+        if int(n_edges_on_cell.size) < ncells:
+            raise ValueError(f"n_edges_on_cell size {n_edges_on_cell.size} < ncells {ncells}")
+        dev_id = int(factors.device.id)
+        if int(n_edges_on_cell.device.id) != dev_id:
+            raise ValueError("factors and n_edges_on_cell must reside on the same CUDA device")
+
+        key = (
+            self._generation,
+            dev_id,
+            int(factors.data.ptr),
+            int(factors.nbytes),
+            int(n_edges_on_cell.data.ptr),
+            tuple(n_edges_on_cell.shape),
+            int(ncells),
+            int(nedges),
+            int(max_edges),
+        )
+        cached = self._w_factors_csr.get(key)
+        if cached is not None:
+            return cached
+
+        raw_i32 = cp.asnumpy(factors.view(cp.int32)).reshape(-1)[: max_edges * ncells * 4].reshape(max_edges, ncells, 4)
+        cnt = cp.asnumpy(n_edges_on_cell).reshape(-1)[:ncells]
+        if cnt.size > 0 and (int(cnt.min()) < 0 or int(cnt.max()) > max_edges):
+            raise ValueError(f"n_edges_on_cell out of [0, {max_edges}]")
+
+        all_c = np.arange(ncells, dtype=np.int32)
+        e_dst_list, e_sc_list, e_sl_list = [], [], []
+        c_dst_list, c_sc_list, c_sl_list, c_cs_list = [], [], [], []
+        for s in range(max_edges):
+            sc = all_c[s < cnt]
+            if sc.size == 0:
+                continue
+            ed = raw_i32[s, sc, 0]
+            c0 = raw_i32[s, sc, 1]
+            c1 = raw_i32[s, sc, 2]
+            if np.any((ed < 0) | (ed >= nedges)):
+                raise ValueError(f"factors.x edge out of [0, {nedges}): min={ed.min()} max={ed.max()}")
+            if np.any((c0 < 0) | (c0 >= ncells)) or np.any((c1 < 0) | (c1 >= ncells)):
+                raise ValueError(f"factors.y/z cell out of [0, {ncells})")
+            sl = np.full(sc.size, s, dtype=np.int32)
+            e_dst_list.append(ed)
+            e_sc_list.append(sc)
+            e_sl_list.append(sl)
+            c_dst_list.append(c0); c_sc_list.append(sc); c_sl_list.append(sl); c_cs_list.append(np.zeros(sc.size, dtype=np.int32))
+            c_dst_list.append(c1); c_sc_list.append(sc); c_sl_list.append(sl); c_cs_list.append(np.ones(sc.size, dtype=np.int32))
+
+        if e_dst_list:
+            e_dst = np.concatenate(e_dst_list); e_sc = np.concatenate(e_sc_list); e_sl = np.concatenate(e_sl_list)
+            if e_dst.size >= (1 << 31):
+                raise ValueError("w_factors edge CSR nnz exceeds int32")
+            ord_e = np.lexsort((e_sl, e_sc, e_dst))
+            e_dst, e_sc, e_sl = e_dst[ord_e], e_sc[ord_e], e_sl[ord_e]
+        else:
+            e_dst = e_sc = e_sl = np.empty(0, dtype=np.int32)
+        e_ptr = np.zeros(nedges + 1, dtype=np.int64)
+        np.cumsum(np.bincount(e_dst, minlength=nedges).astype(np.int64), out=e_ptr[1:])
+        if int(e_ptr[-1]) >= (1 << 31):
+            raise ValueError("w_factors edge CSR ptr exceeds int32")
+
+        if c_dst_list:
+            c_dst = np.concatenate(c_dst_list); c_sc = np.concatenate(c_sc_list)
+            c_sl = np.concatenate(c_sl_list); c_cs = np.concatenate(c_cs_list)
+            if c_dst.size >= (1 << 31):
+                raise ValueError("w_factors cell CSR nnz exceeds int32")
+            ord_c = np.lexsort((c_cs, c_sl, c_sc, c_dst))
+            c_dst, c_sc, c_sl, c_cs = c_dst[ord_c], c_sc[ord_c], c_sl[ord_c], c_cs[ord_c]
+        else:
+            c_dst = c_sc = c_sl = c_cs = np.empty(0, dtype=np.int32)
+        c_ptr = np.zeros(ncells + 1, dtype=np.int64)
+        np.cumsum(np.bincount(c_dst, minlength=ncells).astype(np.int64), out=c_ptr[1:])
+        if int(c_ptr[-1]) >= (1 << 31):
+            raise ValueError("w_factors cell CSR ptr exceeds int32")
+
+        with cp.cuda.Device(dev_id):
+            res = (
+                cp.asarray(e_ptr.astype(np.int32)), cp.asarray(e_sc), cp.asarray(e_sl),
+                cp.asarray(c_ptr.astype(np.int32)), cp.asarray(c_sc), cp.asarray(c_sl), cp.asarray(c_cs),
+            )
+        self._w_factors_csr[key] = res
+        self._pinned_owners.append((factors, n_edges_on_cell))
         return res
 
     def get_edge_cell_slots(
@@ -297,34 +678,138 @@ def install_mesh_cache(cache: MeshTransposeCache) -> None:
 
 def release_module_state() -> None:
     """Drop the compiled modules, their kernels and the engine's mesh tables (called when the engine closes)."""
-    global _FAST_MOD, _FAST_MOD2, _MESH_CACHE
-    _FAST_MOD = None
-    _FAST_MOD2 = None
+    global _MESH_CACHE
+    _FAST_MODS.clear()
+    _FAST_MODS2.clear()
+    _FAST_MODS3.clear()
+    _FAST_MODS4.clear()
     _FN1_CACHE.clear()
     _FN2_CACHE.clear()
+    _FN3_CACHE.clear()
+    _FN4_CACHE.clear()
     _MESH_CACHE = MeshTransposeCache()
 
 
 def _g1d(n: int, b: int = 256):
     return (((n + b - 1) // b),), (b,)
 
+def _g1d_k(nk: int, nowners: int, k_hoist: int = 14, b: int = 256):
+    return _g1d(((nk + k_hoist - 1) // k_hoist) * nowners, b)
 
-def _cot_f64(cots: dict[int, cp.ndarray], idx: int, shape: tuple[int, ...]) -> cp.ndarray:
+
+def _cot_g(cots: dict[int, cp.ndarray], idx: int, shape: tuple[int, ...], gdtype=cp.float64) -> cp.ndarray:
     a = cots.get(idx)
     if a is None:
-        return cp.zeros(shape, dtype=cp.float64)
-    if a.dtype == cp.float64 and a.flags.c_contiguous:
+        return cp.zeros(shape, dtype=gdtype)
+    if a.dtype == gdtype and a.flags.c_contiguous:
         return a
-    return cp.ascontiguousarray(a, dtype=cp.float64)
+    return cp.ascontiguousarray(a, dtype=gdtype)
 
 
-def _cot_opt(cots: dict[int, cp.ndarray], idx: int):
+def _cot_opt_g(cots: dict[int, cp.ndarray], idx: int, gdtype=cp.float64):
     a = cots.get(idx)
     if a is None:
         return np.uint64(0)
-    if a.dtype == cp.float64 and a.flags.c_contiguous:
+    if a.dtype == gdtype and a.flags.c_contiguous:
         return a
-    return cp.ascontiguousarray(a, dtype=cp.float64)
+    return cp.ascontiguousarray(a, dtype=gdtype)
+
+
+
+def _active_dev_id() -> int:
+    return int(cp.cuda.runtime.getDevice())
+
+
+def _norm_cot_any(cots: dict[int, Any], idx: int, gdtype, dev_id: int):
+    """Normalize live cotangent (device or host-restored) to aligned C-contiguous cp.ndarray on dev_id, or np.uint64(0)."""
+    a = cots.get(idx)
+    if a is None:
+        return np.uint64(0)
+    gd = cp.dtype(gdtype)
+    if isinstance(a, cp.ndarray):
+        if int(a.device.id) != dev_id:
+            raise ValueError(f"cotangent[{idx}] resides on device {a.device.id}, expected {dev_id}")
+        if int(a.data.ptr) % int(a.dtype.itemsize) != 0:
+            raise ValueError(f"cotangent[{idx}] pointer must be {a.dtype.itemsize}-byte aligned")
+        if a.dtype == gd and a.flags.c_contiguous:
+            return a
+        with cp.cuda.Device(dev_id):
+            out = cp.ascontiguousarray(a.astype(gd, copy=False))
+            if int(out.data.ptr) % int(gd.itemsize) != 0:
+                out = out.copy()
+            return out
+    with cp.cuda.Device(dev_id):
+        out = cp.ascontiguousarray(cp.asarray(a, dtype=gd))
+        if int(out.data.ptr) % int(gd.itemsize) != 0:
+            out = out.copy()
+        return out
+
+
+def _req_f32(arr, min_size: int, name: str, dev_id: int) -> cp.ndarray:
+    if not isinstance(arr, cp.ndarray) or arr.dtype != cp.float32 or not arr.flags.c_contiguous:
+        raise ValueError(f"{name} must be a C-contiguous float32 CuPy array")
+    if int(arr.device.id) != dev_id:
+        raise ValueError(f"{name} resides on device {arr.device.id}, expected {dev_id}")
+    if int(arr.data.ptr) % 4 != 0:
+        raise ValueError(f"{name} pointer must be 4-byte aligned for float* loads")
+    if int(arr.size) < int(min_size):
+        raise ValueError(f"{name} size {arr.size} < required {min_size}")
+    return arr
+
+
+def _req_out_f32(arr, min_size: int, name: str, dev_id: int):
+    if isinstance(arr, cp.ndarray):
+        return _req_f32(arr, min_size, name, dev_id)
+    if hasattr(arr, "shape") and hasattr(arr, "dtype") and hasattr(arr, "ptr"):
+        if cp.dtype(arr.dtype) != cp.float32:
+            raise ValueError(f"{name} output token dtype must be float32, got {arr.dtype}")
+        sz = int(np.prod(arr.shape)) if len(arr.shape) > 0 else 1
+        if sz < int(min_size):
+            raise ValueError(f"{name} output token size {sz} < required {min_size}")
+        return arr
+    raise ValueError(f"{name} output must be a C-contiguous float32 CuPy array or buffer token")
+
+
+def _req_i32(arr, min_size: int, name: str, dev_id: int) -> cp.ndarray:
+    if not isinstance(arr, cp.ndarray) or arr.dtype != cp.int32 or not arr.flags.c_contiguous:
+        raise ValueError(f"{name} must be a C-contiguous int32 CuPy array")
+    if int(arr.device.id) != dev_id:
+        raise ValueError(f"{name} resides on device {arr.device.id}, expected {dev_id}")
+    if int(arr.data.ptr) % 4 != 0:
+        raise ValueError(f"{name} pointer must be 4-byte aligned for int* loads")
+    if int(arr.size) < int(min_size):
+        raise ValueError(f"{name} size {arr.size} < required {min_size}")
+    return arr
+
+
+def _req_nonneg(**dims: int) -> None:
+    for k, v in dims.items():
+        if v < 0:
+            raise ValueError(f"negative dimension {k}={v}")
+
+
+def _req_cot_size(cot, min_size: int, name: str) -> None:
+    if isinstance(cot, cp.ndarray) and int(cot.size) < int(min_size):
+        raise ValueError(f"{name} cotangent size {cot.size} < required {min_size}")
+
+
+def _g1d_checked(total: int, b: int = 256):
+    if total < 0:
+        raise ValueError(f"negative launch count {total}")
+    blocks = (total + b - 1) // b
+    if blocks > 2147483647:
+        raise ValueError(f"1D launch grid {blocks} exceeds CUDA gridDim.x limit")
+    return (blocks,), (b,)
+
+
+def _all_static(kargs, idxs, static_ptrs: set[int] | None, assume_geometry_static: bool = False) -> bool:
+    if static_ptrs is None:
+        return bool(assume_geometry_static)
+    for i in idxs:
+        a = kargs[i]
+        if isinstance(a, cp.ndarray) and int(a.data.ptr) not in static_ptrs:
+            return False
+    return True
 
 
 #: kernels whose gather reverse stays off the dispatch (their per-kernel taped rule runs instead, in every mode).
@@ -341,6 +826,11 @@ def dispatch_fast_gather_bwd(
     *,
     fwd_outputs: dict[int, cp.ndarray] | None = None,
     mesh_cache: MeshTransposeCache | None = None,
+    grad_dtype=cp.float64,
+    ptr_rows: dict[int, tuple[Any, list]] | None = None,
+    primal_precision: str = "f32",
+    static_ptrs: set[int] | None = None,
+    assume_geometry_static: bool = False,
 ) -> bool:
     """Execute zero-tape zero-atomic gather reverse for supported hot v841 kernels.
 
@@ -349,8 +839,33 @@ def dispatch_fast_gather_bwd(
     if kname in GATHER_OFF:   # their taped rules run instead, in every mode
         return False
     mc = mesh_cache if mesh_cache is not None else _MESH_CACHE
-    mod = _get_mod()
-    dg = _DirectGradCtx(grad_view_fn, add_grad_fn)
+    gdtype = cp.dtype(grad_dtype)
+    # Infer bucketed max_nlev from kargs if needed (64 for <=64, 128 for <=128, 256 for <=256)
+    _max_nlev_1 = 128
+    _max_nlev_2 = 64
+    for _a in kargs[:4]:
+        if isinstance(_a, (int, np.integer)) and 64 < int(_a) <= 256:
+            _b = _bucket_nlev(int(_a))
+            if _b > _max_nlev_2:
+                _max_nlev_2 = _b
+            if _b > _max_nlev_1:
+                _max_nlev_1 = _b
+    mod = _get_mod(gdtype, _max_nlev_1)
+    def _fn1(name: str):
+        return _fn1_for(name, gdtype, _max_nlev_1)
+    def _fn2(name: str):
+        return _fn2_for(name, gdtype, _max_nlev_2)
+    def _fn3(name: str):
+        return _fn3_for(name, gdtype, _max_nlev_2)
+    def _fn4(name: str):
+        return _fn4_for(name, gdtype, primal_precision)
+    dev_id = _active_dev_id()
+    def _cot_f64(cots_d, idx, shape):
+        return _cot_g(cots_d, idx, shape, gdtype)
+    def _cot_opt(cots_d, idx):
+        return _cot_opt_g(cots_d, idx, gdtype)
+    dg = _DirectGradCtx(grad_view_fn, add_grad_fn, gdtype)
+    use_f32_scatter = (gdtype == cp.float32)
 
     if kname == "acoustic_column_post_rt_v841":
         # (nlev, ncells, dts, rdzw, rs, ts, coftz, cofrz, ewp, rw_p, rho_pp, rtheta_pp)
@@ -443,13 +958,13 @@ def dispatch_fast_gather_bwd(
         nlev, ncells, nedges, max_edges = int(kargs[6]), int(kargs[7]), int(kargs[8]), int(kargs[9])
         gy_md = _cot_f64(cots, 10, (nlev, ncells))
         eoc_ptr, eoc_src, _ = mc.get_transpose_csr(kargs[1], nedges, ncells, max_edges, counts=kargs[2])
-        g_ru = cp.zeros((nlev, nedges), dtype=cp.float64)
+        g_ru = dg.buf(kargs[0])
         grid, block = _g1d(nlev * nedges)
-        mod.get_function("fast_mass_flux_divergence_ad")(grid, block, (
+        _fn1("fast_mass_flux_divergence_ad")(grid, block, (
             np.int32(nlev), np.int32(ncells), np.int32(nedges),
             eoc_ptr, eoc_src, kargs[3], kargs[4], kargs[5], gy_md, g_ru,
         ))
-        add_grad_fn(kargs[0], g_ru)
+        dg.flush()
         return True
 
     if kname == "pv_cell_chunk_v841_f32":
@@ -457,13 +972,13 @@ def dispatch_fast_gather_bwd(
         nlev, ncells, nvertices, max_edges, vdeg = int(kargs[6]), int(kargs[7]), int(kargs[8]), int(kargs[9]), int(kargs[10])
         gy_pv = _cot_f64(cots, 11, (nlev, ncells))
         voc_ptr, voc_src, _ = mc.get_transpose_csr(kargs[1], nvertices, ncells, max_edges, counts=kargs[2])
-        g_pvv = cp.zeros((nlev, nvertices), dtype=cp.float64)
+        g_pvv = dg.buf(kargs[0])
         grid, block = _g1d(nlev * nvertices)
-        mod.get_function("fast_pv_cell_ad")(grid, block, (
+        _fn1("fast_pv_cell_ad")(grid, block, (
             np.int32(nlev), np.int32(ncells), np.int32(nvertices), np.int32(vdeg),
             voc_ptr, voc_src, kargs[3], kargs[4], kargs[5], gy_pv, g_pvv,
         ))
-        add_grad_fn(kargs[0], g_pvv)
+        dg.flush()
         return True
 
     if kname == "cell_diagnostics_chunk_v841_f32":
@@ -477,22 +992,20 @@ def dispatch_fast_gather_bwd(
         gy_ke = _cot_f64(cots, 18, (nlev, ncells))
         eoc_ptr, eoc_src, _ = mc.get_transpose_csr(kargs[3], nedges, ncells, max_edges, counts=kargs[4])
         voc_ptr, voc_src, _ = mc.get_transpose_csr(kargs[6], nvertices, ncells, max_edges, counts=kargs[4])
-        g_nv = cp.zeros((nlev, nedges), dtype=cp.float64)
-        g_kee = cp.zeros((nlev, nedges), dtype=cp.float64)
-        g_kev = cp.zeros((nlev, nvertices), dtype=cp.float64)
+        g_nv = dg.buf(kargs[0])
+        g_kee = dg.buf(kargs[1])
+        g_kev = dg.buf(kargs[2])
         ge, be = _g1d(nlev * nedges)
-        mod.get_function("fast_cell_diagnostics_edge_ad")(ge, be, (
+        _fn1("fast_cell_diagnostics_edge_ad")(ge, be, (
             np.int32(nlev), np.int32(ncells), np.int32(nedges),
             eoc_ptr, eoc_src, kargs[5], kargs[8], kargs[9], gy_div, gy_ke, g_nv, g_kee,
         ))
         gv, bv = _g1d(nlev * nvertices)
-        mod.get_function("fast_cell_diagnostics_vertex_ad")(gv, bv, (
+        _fn1("fast_cell_diagnostics_vertex_ad")(gv, bv, (
             np.int32(nlev), np.int32(ncells), np.int32(nvertices), np.int32(vdeg),
             voc_ptr, voc_src, kargs[7], kargs[10], kargs[9], gy_ke, g_kev,
         ))
-        add_grad_fn(kargs[0], g_nv)
-        add_grad_fn(kargs[1], g_kee)
-        add_grad_fn(kargs[2], g_kev)
+        dg.flush()
         return True
 
     if kname == "tangential_velocity_hoist_v841_f32":
@@ -500,13 +1013,13 @@ def dispatch_fast_gather_bwd(
         nlev, nedges, max_edges2 = int(kargs[4]), int(kargs[5]), int(kargs[6])
         gy_tv = _cot_f64(cots, 7, (nlev, nedges))
         ptr, src_e, slot = mc.get_eoe_csr(kargs[1], kargs[2], nedges, max_edges2)
-        g_nv = cp.zeros((nlev, nedges), dtype=cp.float64)
+        g_nv = dg.buf(kargs[0])
         grid, block = _g1d(nlev * nedges)
-        mod.get_function("fast_tangential_velocity_ad")(grid, block, (
+        _fn1("fast_tangential_velocity_ad")(grid, block, (
             np.int32(nlev), np.int32(nedges), np.int32(max_edges2),
             ptr, src_e, slot, kargs[3], gy_tv, g_nv,
         ))
-        add_grad_fn(kargs[0], g_nv)
+        dg.flush()
         return True
 
     if kname == "acoustic_rs_ts_chunk_v841":
@@ -517,10 +1030,29 @@ def dispatch_fast_gather_bwd(
         dts = np.float32(kargs[4])
         gy_rs = _cot_f64(cots, 22, (nlev, ncells))
         gy_ts = _cot_f64(cots, 23, (nlev, ncells))
+        if use_f32_scatter:
+            g_rup = dg.buf(kargs[16])
+            g_thm = dg.buf(kargs[11])
+            g_ct = dg.buf(kargs[14])
+            g_rwp = dg.buf(kargs[17])
+            g_rpp = dg.buf(kargs[18])
+            g_rtpp = dg.buf(kargs[19])
+            g_trho = dg.buf(kargs[20])
+            g_trt = dg.buf(kargs[21])
+            gc, bc = _g1d((nlev + 1) * ncells)
+            _fn1("fast_acoustic_rs_ts_fused_ad_scatter")(gc, bc, (
+                np.int32(nlev), np.int32(ncells), np.int32(nedges), np.int32(max_edges), dts,
+                kargs[5], kargs[6], kargs[7], kargs[8], kargs[9], kargs[10],
+                kargs[12], kargs[13], kargs[14], kargs[15], kargs[11], kargs[16], kargs[17],
+                gy_rs, gy_ts,
+                g_rup, g_thm, g_ct, g_rwp, g_rpp, g_rtpp, g_trho, g_trt,
+            ))
+            dg.flush()
+            return True
         eoc_ptr, eoc_src, eoc_slot = mc.get_transpose_csr(kargs[6], nedges, ncells, max_edges, counts=kargs[5])
         coe_ptr, coe_src, _ = mc.get_transpose_csr(kargs[7], ncells, nedges, 2)
         g_rup = dg.buf(kargs[16])
-        ge, be = _g1d(nlev * nedges)
+        ge, be = _g1d_k(nlev, nedges, 4)
         _fn1("fast_acoustic_rs_ts_edge_ad")(ge, be, (
             np.int32(nlev), np.int32(ncells), np.int32(nedges), np.int32(max_edges), dts,
             kargs[7], eoc_ptr, eoc_src, eoc_slot, kargs[8], kargs[9], kargs[10], kargs[11], gy_rs, gy_ts, g_rup,
@@ -532,7 +1064,7 @@ def dispatch_fast_gather_bwd(
         g_rtpp = dg.buf(kargs[19])
         g_trho = dg.buf(kargs[20])
         g_trt = dg.buf(kargs[21])
-        gc, bc = _g1d((nlev + 1) * ncells)
+        gc, bc = _g1d_k(nlev + 1, ncells, 4)
         _fn1("fast_acoustic_rs_ts_cell_ad")(gc, bc, (
             np.int32(nlev), np.int32(ncells), np.int32(nedges), np.int32(max_edges), dts,
             coe_ptr, coe_src, eoc_ptr, eoc_src, eoc_slot, kargs[8], kargs[9], kargs[10],
@@ -550,20 +1082,19 @@ def dispatch_fast_gather_bwd(
         nrows = (nlev + 1) if w_rows else nlev
         gy_res = _cot_f64(cots, 11, (nrows, ncells))
         eoc_ptr, eoc_src, eoc_slot = mc.get_transpose_csr(kargs[5], nedges, ncells, max_edges, counts=kargs[4])
-        g_ef = cp.zeros((nrows, nedges), dtype=cp.float64)
+        g_ef = dg.buf(kargs[9])
         ge, be = _g1d(nrows * nedges)
-        mod.get_function("fast_finish_chunk_edge_ad")(ge, be, (
+        _fn1("fast_finish_chunk_edge_ad")(ge, be, (
             np.int32(nlev), np.int32(ncells), np.int32(nedges), np.int32(max_edges), np.int32(w_rows),
             eoc_ptr, eoc_src, eoc_slot, kargs[6], kargs[7], gy_res, g_ef,
         ))
-        g_vf = cp.zeros((nlev + 1, ncells), dtype=cp.float64)
+        g_vf = dg.buf(kargs[10])
         gv, bv = _g1d((nlev + 1) * ncells)
-        mod.get_function("fast_finish_chunk_vert_ad")(gv, bv, (
+        _fn1("fast_finish_chunk_vert_ad")(gv, bv, (
             np.int32(nlev), np.int32(ncells), np.int32(w_rows),
             kargs[8], gy_res, g_vf,
         ))
-        add_grad_fn(kargs[9], g_ef)
-        add_grad_fn(kargs[10], g_vf)
+        dg.flush()
         return True
 
     if kname == "transport_standard_finish_elem_v841":
@@ -609,9 +1140,18 @@ def dispatch_fast_gather_bwd(
         ntr, nlev, ncells, nedges, width = int(kargs[0]), int(kargs[1]), int(kargs[2]), int(kargs[3]), int(kargs[4])
         coeff = np.float32(kargs[5])
         gy_ev = _cot_f64(cots, 12, (ntr, nlev, nedges))
+        if use_f32_scatter:
+            g_st = dg.buf(kargs[6])
+            ge, be = _g1d(nlev * nedges)
+            _fn1("fast_transport_edge_values_hoist_ad_scatter")(ge, be, (
+                np.int32(ntr), np.int32(nlev), np.int32(ncells), np.int32(nedges), coeff,
+                kargs[10], kargs[11], kargs[7], kargs[8], kargs[9], gy_ev, g_st,
+            ))
+            dg.flush()
+            return True
         ptr, src_e, slot = mc.get_adv_csr(kargs[11], kargs[10], ncells, nedges, width, transposed_adv=True)
         g_st = dg.buf(kargs[6])
-        grid, block = _g1d(ntr * nlev * ncells)
+        grid, block = _g1d(((ntr + 4) // 5) * ((nlev + 1) // 2) * ncells)
         _fn1("fast_transport_edge_values_hoist_ad")(grid, block, (
             np.int32(ntr), np.int32(nlev), np.int32(ncells), np.int32(nedges), coeff,
             ptr, src_e, slot, kargs[7], kargs[8], kargs[9], gy_ev, g_st,
@@ -624,15 +1164,25 @@ def dispatch_fast_gather_bwd(
         ntr, nlev, ncells, nedges, width = int(kargs[0]), int(kargs[1]), int(kargs[2]), int(kargs[3]), int(kargs[4])
         coeff = np.float32(kargs[5])
         gy_ev = _cot_f64(cots, 12, (ntr, nlev, nedges))
+        if use_f32_scatter:
+            g_st = dg.buf(kargs[6])
+            g_vel = dg.buf(kargs[7])
+            ge, be = _g1d(nlev * nedges)
+            _fn1("fast_transport_edge_values_mono_fused_ad_scatter")(ge, be, (
+                np.int32(ntr), np.int32(nlev), np.int32(ncells), np.int32(nedges), coeff,
+                kargs[10], kargs[11], kargs[6], kargs[7], kargs[8], kargs[9], gy_ev, g_st, g_vel,
+            ))
+            dg.flush()
+            return True
         ptr, src_e, slot = mc.get_adv_csr(kargs[11], kargs[10], ncells, nedges, width, transposed_adv=True)
         g_st = dg.buf(kargs[6])
-        gs, bs = _g1d(ntr * nlev * ncells)
+        gs, bs = _g1d(((ntr + 4) // 5) * ((nlev + 1) // 2) * ncells)
         _fn1("fast_transport_edge_values_mono_stage_ad")(gs, bs, (
             np.int32(ntr), np.int32(nlev), np.int32(ncells), np.int32(nedges), coeff,
             ptr, src_e, slot, kargs[7], kargs[8], kargs[9], gy_ev, g_st,
         ))
         g_vel = dg.buf(kargs[7])
-        gv, bv = _g1d(nlev * nedges)
+        gv, bv = _g1d_k(nlev, nedges, 2)
         _fn1("fast_transport_edge_values_mono_vel_ad")(gv, bv, (
             np.int32(ntr), np.int32(nlev), np.int32(ncells), np.int32(nedges), coeff,
             kargs[10], kargs[11], kargs[6], kargs[7], kargs[8], kargs[9], gy_ev, g_vel,
@@ -646,31 +1196,41 @@ def dispatch_fast_gather_bwd(
         nlev, ncells, nedges, width, rk_step = int(kargs[0]), int(kargs[1]), int(kargs[2]), int(kargs[3]), int(kargs[4])
         coeff = np.float32(kargs[5])
         gy_fl = _cot_f64(cots, 16, (nlev, nedges))
-        g_ru = cp.zeros_like(kargs[8], dtype=cp.float64)
-        g_rus = cp.zeros_like(kargs[9], dtype=cp.float64) if rk_step > 1 else cp.zeros((1,), dtype=cp.float64)
-        ge, be = _g1d(nlev * nedges)
-        mod.get_function("fast_theta_edge_flux_edge_ad")(ge, be, (
+        if use_f32_scatter:
+            g_th = dg.buf(kargs[6])
+            g_ths = dg.buf(kargs[7]) if rk_step > 1 else np.uint64(0)
+            g_ru = dg.buf(kargs[8])
+            g_rus = dg.buf(kargs[9]) if rk_step > 1 else np.uint64(0)
+            ge, be = _g1d(nlev * nedges)
+            _fn1("fast_theta_edge_flux_fused_ad_scatter")(ge, be, (
+                np.int32(nlev), np.int32(ncells), np.int32(nedges), np.int32(width), np.int32(rk_step), coeff,
+                kargs[6], kargs[7], kargs[8], kargs[9], kargs[10], kargs[11],
+                kargs[12], kargs[13], kargs[14], kargs[15], gy_fl,
+                g_th, g_ths, g_ru, g_rus,
+            ))
+            dg.flush()
+            return True
+        g_ru = dg.buf(kargs[8])
+        g_rus = dg.buf(kargs[9]) if rk_step > 1 else np.uint64(0)
+        ge, be = _g1d_k(nlev, nedges, 4)
+        _fn1("fast_theta_edge_flux_edge_ad")(ge, be, (
             np.int32(nlev), np.int32(ncells), np.int32(nedges), np.int32(width), np.int32(rk_step), coeff,
             kargs[6], kargs[7], kargs[8], kargs[10], kargs[11], kargs[12], kargs[13], kargs[14], kargs[15],
-            gy_fl, g_ru, g_rus if rk_step > 1 else np.uint64(0),
+            gy_fl, g_ru, g_rus,
         ))
         ptr, src_e, slot = mc.get_adv_csr(kargs[15], kargs[14], ncells, nedges, width, transposed_adv=False)
         coe_ptr, coe_src, _ = mc.get_transpose_csr(kargs[11], ncells, nedges, 2) if rk_step > 1 else (np.uint64(0), np.uint64(0), None)
-        g_th = cp.zeros_like(kargs[6], dtype=cp.float64)
-        g_ths = cp.zeros_like(kargs[7], dtype=cp.float64) if rk_step > 1 else cp.zeros((1,), dtype=cp.float64)
-        gc, bc = _g1d(nlev * ncells)
-        mod.get_function("fast_theta_edge_flux_cell_ad")(gc, bc, (
+        g_th = dg.buf(kargs[6])
+        g_ths = dg.buf(kargs[7]) if rk_step > 1 else np.uint64(0)
+        gc, bc = _g1d_k(nlev, ncells, 4)
+        _fn1("fast_theta_edge_flux_cell_ad")(gc, bc, (
             np.int32(nlev), np.int32(ncells), np.int32(nedges), np.int32(width), np.int32(rk_step), coeff,
             ptr, src_e, slot,
             coe_ptr, coe_src,
             kargs[8], kargs[9], kargs[10], kargs[12], kargs[13],
-            gy_fl, g_th, g_ths if rk_step > 1 else np.uint64(0),
+            gy_fl, g_th, g_ths,
         ))
-        add_grad_fn(kargs[6], g_th)
-        add_grad_fn(kargs[8], g_ru)
-        if rk_step > 1:
-            add_grad_fn(kargs[7], g_ths)
-            add_grad_fn(kargs[9], g_rus)
+        dg.flush()
         return True
 
     if kname == "w_edge_flux_hoist_f32":
@@ -678,21 +1238,31 @@ def dispatch_fast_gather_bwd(
         nlev, ncells, nedges, width = int(kargs[0]), int(kargs[1]), int(kargs[2]), int(kargs[3])
         coeff = np.float32(kargs[4])
         gy_fl = _cot_f64(cots, 13, (nlev + 1, nedges))
+        if use_f32_scatter:
+            g_w = dg.buf(kargs[5])
+            g_ru = dg.buf(kargs[6])
+            ge, be = _g1d((nlev - 1) * nedges)
+            _fn1("fast_w_edge_flux_fused_ad_scatter")(ge, be, (
+                np.int32(nlev), np.int32(ncells), np.int32(nedges), np.int32(width), coeff,
+                kargs[5], kargs[6], kargs[7], kargs[8], kargs[9], kargs[10], kargs[11], kargs[12],
+                gy_fl, g_w, g_ru,
+            ))
+            dg.flush()
+            return True
         ptr, src_e, slot = mc.get_adv_csr(kargs[12], kargs[11], ncells, nedges, width, transposed_adv=False)
-        g_w = cp.zeros_like(kargs[5], dtype=cp.float64)
-        gc, bc = _g1d((nlev - 1) * ncells)
-        mod.get_function("fast_w_edge_flux_cell_ad")(gc, bc, (
+        g_w = dg.buf(kargs[5])
+        gc, bc = _g1d_k(nlev - 1, ncells, 4)
+        _fn1("fast_w_edge_flux_cell_ad")(gc, bc, (
             np.int32(nlev), np.int32(ncells), np.int32(nedges), np.int32(width), coeff,
             ptr, src_e, slot, kargs[6], kargs[7], kargs[8], kargs[9], kargs[10], gy_fl, g_w,
         ))
-        g_ru = cp.zeros_like(kargs[6], dtype=cp.float64)
-        ge, be = _g1d(nlev * nedges)
-        mod.get_function("fast_w_edge_flux_edge_ad")(ge, be, (
+        g_ru = dg.buf(kargs[6])
+        ge, be = _g1d_k(nlev, nedges, 4)
+        _fn1("fast_w_edge_flux_edge_ad")(ge, be, (
             np.int32(nlev), np.int32(ncells), np.int32(nedges), np.int32(width), coeff,
             kargs[5], kargs[6], kargs[7], kargs[8], kargs[9], kargs[10], kargs[11], kargs[12], gy_fl, g_ru,
         ))
-        add_grad_fn(kargs[5], g_w)
-        add_grad_fn(kargs[6], g_ru)
+        dg.flush()
         return True
 
     if kname == "theta_finish_corrected_chunk_v841_f32":
@@ -702,32 +1272,28 @@ def dispatch_fast_gather_bwd(
         gy_res = _cot_f64(cots, 16, (nlev, ncells))
         eoc_ptr, eoc_src, eoc_slot = mc.get_transpose_csr(kargs[5], nedges, ncells, max_edges, counts=kargs[4])
         coe_ptr, coe_src, _ = mc.get_transpose_csr(kargs[15], ncells, nedges, 2)
-        g_ef = cp.zeros_like(kargs[9], dtype=cp.float64)
-        g_ru = cp.zeros_like(kargs[11], dtype=cp.float64)
-        g_rus = cp.zeros_like(kargs[12], dtype=cp.float64)
+        g_ef = dg.buf(kargs[9])
+        g_ru = dg.buf(kargs[11])
+        g_rus = dg.buf(kargs[12])
         ge, be = _g1d(nlev * nedges)
-        mod.get_function("fast_theta_finish_corr_edge_ad")(ge, be, (
+        _fn1("fast_theta_finish_corr_edge_ad")(ge, be, (
             np.int32(nlev), np.int32(ncells), np.int32(nedges), np.int32(max_edges),
             kargs[15], eoc_ptr, eoc_src, eoc_slot, kargs[6], kargs[7], kargs[14], kargs[13], gy_res,
             g_ef, g_ru, g_rus,
         ))
-        g_vf = cp.zeros_like(kargs[10], dtype=cp.float64)
+        g_vf = dg.buf(kargs[10])
         gv, bv = _g1d((nlev + 1) * ncells)
-        mod.get_function("fast_finish_chunk_vert_ad")(gv, bv, (
+        _fn1("fast_finish_chunk_vert_ad")(gv, bv, (
             np.int32(nlev), np.int32(ncells), np.int32(0), kargs[8], gy_res, g_vf,
         ))
-        g_ths = cp.zeros_like(kargs[13], dtype=cp.float64)
+        g_ths = dg.buf(kargs[13])
         gc, bc = _g1d(nlev * ncells)
-        mod.get_function("fast_theta_finish_corr_cell_ad")(gc, bc, (
+        _fn1("fast_theta_finish_corr_cell_ad")(gc, bc, (
             np.int32(nlev), np.int32(ncells), np.int32(nedges), np.int32(max_edges),
             coe_ptr, coe_src, eoc_ptr, eoc_src, eoc_slot, kargs[6], kargs[7], kargs[14],
             kargs[11], kargs[12], gy_res, g_ths,
         ))
-        add_grad_fn(kargs[9], g_ef)
-        add_grad_fn(kargs[10], g_vf)
-        add_grad_fn(kargs[11], g_ru)
-        add_grad_fn(kargs[12], g_rus)
-        add_grad_fn(kargs[13], g_ths)
+        dg.flush()
         return True
 
     if kname == "vector_momentum_hoist_v841_f32":
@@ -737,34 +1303,44 @@ def dispatch_fast_gather_bwd(
         nlev, ncells, nedges, max_edges2 = int(kargs[0]), int(kargs[1]), int(kargs[2]), int(kargs[3])
         has_init = int(kargs[17])
         gy_res = _cot_f64(cots, 18, (nlev, nedges))
+        if use_f32_scatter:
+            g_u = dg.buf(kargs[4])
+            g_re = dg.buf(kargs[5])
+            g_pv = dg.buf(kargs[6])
+            g_ke = dg.buf(kargs[7])
+            g_md = dg.buf(kargs[8])
+            g_init = dg.buf(kargs[16]) if (has_init and isinstance(kargs[16], cp.ndarray)) else np.uint64(0)
+            ge, be = _g1d(nlev * nedges)
+            _fn1("fast_vector_momentum_fused_ad_scatter")(ge, be, (
+                np.int32(nlev), np.int32(ncells), np.int32(nedges), np.int32(max_edges2), np.int32(has_init),
+                kargs[4], kargs[5], kargs[6], kargs[7], kargs[8],
+                kargs[9], kargs[10], kargs[11], kargs[12], kargs[13], kargs[14], kargs[15],
+                gy_res, g_u, g_re, g_pv, g_ke, g_md, g_init,
+            ))
+            dg.flush()
+            return True
         ptr, src_e, slot = mc.get_eoe_csr(kargs[10], kargs[11], nedges, max_edges2)
         coe_ptr, coe_src, coe_slot = mc.get_transpose_csr(kargs[9], ncells, nedges, 2)
-        g_u = cp.zeros_like(kargs[4], dtype=cp.float64)
-        g_re = cp.zeros_like(kargs[5], dtype=cp.float64)
-        g_pv = cp.zeros_like(kargs[6], dtype=cp.float64)
-        g_init = cp.zeros_like(kargs[16], dtype=cp.float64) if (has_init and isinstance(kargs[16], cp.ndarray)) else None
-        ge, be = _g1d(nlev * nedges)
-        mod.get_function("fast_vector_momentum_edge_ad")(ge, be, (
+        g_u = dg.buf(kargs[4])
+        g_re = dg.buf(kargs[5])
+        g_pv = dg.buf(kargs[6])
+        g_init = dg.buf(kargs[16]) if (has_init and isinstance(kargs[16], cp.ndarray)) else np.uint64(0)
+        ge, be = _g1d_k(nlev, nedges, 4)
+        _fn1("fast_vector_momentum_edge_ad")(ge, be, (
             np.int32(nlev), np.int32(ncells), np.int32(nedges), np.int32(max_edges2), np.int32(has_init),
             kargs[4], kargs[5], kargs[6], kargs[7], kargs[8],
             kargs[9], kargs[10], kargs[11], kargs[12], kargs[13], kargs[14], kargs[15],
             ptr, src_e, slot, gy_res,
-            g_u, g_re, g_pv, g_init if g_init is not None else np.uint64(0),
+            g_u, g_re, g_pv, g_init,
         ))
-        g_ke = cp.zeros_like(kargs[7], dtype=cp.float64)
-        g_md = cp.zeros_like(kargs[8], dtype=cp.float64)
-        gc, bc = _g1d(nlev * ncells)
-        mod.get_function("fast_vector_momentum_cell_ad")(gc, bc, (
+        g_ke = dg.buf(kargs[7])
+        g_md = dg.buf(kargs[8])
+        gc, bc = _g1d_k(nlev, ncells, 4)
+        _fn1("fast_vector_momentum_cell_ad")(gc, bc, (
             np.int32(nlev), np.int32(ncells), np.int32(nedges),
             coe_ptr, coe_src, coe_slot, kargs[4], kargs[5], kargs[13], gy_res, g_ke, g_md,
         ))
-        add_grad_fn(kargs[4], g_u)
-        add_grad_fn(kargs[5], g_re)
-        add_grad_fn(kargs[6], g_pv)
-        add_grad_fn(kargs[7], g_ke)
-        add_grad_fn(kargs[8], g_md)
-        if g_init is not None:
-            add_grad_fn(kargs[16], g_init)
+        dg.flush()
         return True
 
     if kname == "fct_edge_residual_elem_v841":
@@ -839,7 +1415,7 @@ def dispatch_fast_gather_bwd(
         eoc_ptr, eoc_src, eoc_slot = mc.get_transpose_csr(
             kargs[6], nedges, ncells, max_edges, counts=kargs[5], transposed=True
         )
-        g_val_buf = cp.empty((ntr, nlev, ncells), dtype=cp.float64)
+        g_val_buf = cp.empty((ntr, nlev, ncells), dtype=gdtype)
         g_mass = dg.buf(kargs[13])
         g_td = dg.buf(kargs[12])
         fwd_out = fwd_outputs[14].astype(cp.float32, copy=False) if (fwd_outputs and 14 in fwd_outputs) else np.uint64(0)
@@ -885,24 +1461,23 @@ def dispatch_fast_gather_bwd(
 
     if kname == "tendency_w_to_omega":
         # (nlev, ncells, nedges, max_edges, n_eoc, eoc, esign, u_tend, fzm, fzp, zz, zb, zb3, omega_tend)
-        m2 = _get_mod2()
+        m2 = _get_mod2(gdtype, _max_nlev_2)
         nlev, ncells, nedges, max_edges = int(kargs[0]), int(kargs[1]), int(kargs[2]), int(kargs[3])
         gy_om = _cot_f64(cots, 13, (nlev + 1, ncells))
         eoc_ptr, eoc_src, eoc_slot = mc.get_transpose_csr(kargs[5], nedges, ncells, max_edges, counts=kargs[4])
-        g_om = cp.zeros_like(kargs[13], dtype=cp.float64)
+        g_om = dg.buf(kargs[13])
         gc, bc = _g1d((nlev + 1) * ncells)
-        m2.get_function("fast_tendency_w_to_omega_cell_ad")(gc, bc, (
+        _fn2("fast_tendency_w_to_omega_cell_ad")(gc, bc, (
             np.int32(nlev), np.int32(ncells), kargs[8], kargs[9], kargs[10], gy_om, g_om,
         ))
-        g_ut = cp.zeros_like(kargs[7], dtype=cp.float64)
+        g_ut = dg.buf(kargs[7])
         ge, be = _g1d(nlev * nedges)
-        m2.get_function("fast_tendency_w_to_omega_edge_ad")(ge, be, (
+        _fn2("fast_tendency_w_to_omega_edge_ad")(ge, be, (
             np.int32(nlev), np.int32(ncells), np.int32(nedges), np.int32(max_edges),
             eoc_ptr, eoc_src, eoc_slot, kargs[6], kargs[7], kargs[8], kargs[9], kargs[10], kargs[11], kargs[12],
             gy_om, g_ut,
         ))
-        add_grad_fn(kargs[7], g_ut)
-        add_grad_fn(kargs[13], g_om)
+        dg.flush()
         return True
 
     if kname == "recover_terrain_w_f32":
@@ -913,7 +1488,7 @@ def dispatch_fast_gather_bwd(
         eoc_ptr, eoc_src, eoc_slot = mc.get_transpose_csr(kargs[6], nedges, ncells, max_edges, counts=kargs[7])
         g_rho = dg.buf(kargs[0])
         g_rw = dg.buf(kargs[2])
-        g_inv_den = cp.empty((nlev, ncells), dtype=cp.float64)
+        g_inv_den = cp.empty((nlev, ncells), dtype=gdtype)
         gc, bc = _g1d(nlev * ncells)
         _fn2("fast_recover_terrain_w_cell_ad")(gc, bc, (
             np.int32(nlev), np.int32(ncells), np.int32(nedges), np.int32(max_edges),
@@ -935,6 +1510,23 @@ def dispatch_fast_gather_bwd(
         dts, grav, rgas, cp_v = np.float32(kargs[4]), np.float32(kargs[5]), np.float32(kargs[6]), np.float32(kargs[7])
         gy_rup = _cot_f64(cots, 17, (nlev, nedges))
         gy_ravg = _cot_f64(cots, 18, (nlev, nedges))
+        if use_f32_scatter:
+            g_cqu = dg.buf(kargs[12]) if sstep != 1 else np.uint64(0)
+            g_tru = dg.buf(kargs[14])
+            g_rup = dg.buf(kargs[17]) if sstep != 1 else np.uint64(0)
+            g_ravg = dg.buf(kargs[18]) if sstep != 1 else np.uint64(0)
+            g_ex = dg.buf(kargs[11]) if sstep != 1 else np.uint64(0)
+            g_rpp = dg.buf(kargs[15]) if sstep != 1 else np.uint64(0)
+            g_rtpp = dg.buf(kargs[16]) if sstep != 1 else np.uint64(0)
+            ge, be = _g1d(nlev * nedges)
+            _fn2("fast_acoustic_ru_fused_ad_scatter")(ge, be, (
+                np.int32(nlev), np.int32(nedges), np.int32(ncells), np.int32(sstep),
+                dts, grav, rgas, cp_v, kargs[8], kargs[9], kargs[10], kargs[11], kargs[12], kargs[13],
+                kargs[16], gy_rup, gy_ravg,
+                g_cqu, g_tru, g_rup, g_ravg, g_ex, g_rpp, g_rtpp,
+            ))
+            dg.flush()
+            return True
         g_cqu = dg.buf(kargs[12]) if sstep != 1 else None
         g_tru = dg.buf(kargs[14])
         g_rup = dg.buf(kargs[17]) if sstep != 1 else np.uint64(0)
@@ -950,7 +1542,7 @@ def dispatch_fast_gather_bwd(
             g_ex = dg.buf(kargs[11])
             g_rpp = dg.buf(kargs[15])
             g_rtpp = dg.buf(kargs[16])
-            gc, bc = _g1d(nlev * ncells)
+            gc, bc = _g1d_k(nlev, ncells, 4)
             _fn2("fast_acoustic_ru_cell_ad")(gc, bc, (
                 np.int32(nlev), np.int32(nedges), np.int32(ncells),
                 dts, grav, rgas, cp_v, coe_ptr, coe_src, coe_slot, kargs[8], kargs[9], kargs[10], kargs[11], kargs[12], kargs[13], kargs[16],
@@ -977,11 +1569,23 @@ def dispatch_fast_gather_bwd(
         n_solve, nlev, ncells, nedges = int(kargs[6]), int(kargs[7]), int(kargs[8]), int(kargs[9])
         gy_rup = _cot_f64(cots, 10, (nlev, nedges))
         add_grad_fn(kargs[10], gy_rup)
+        if use_f32_scatter:
+            g_th = dg.buf(kargs[0])
+            g_rt = dg.buf(kargs[1])
+            g_rto = dg.buf(kargs[2])
+            ge, be = _g1d(nlev * nedges)
+            _fn2("fast_divergence_damping_fused_ad_scatter")(ge, be, (
+                np.int32(nlev), np.int32(ncells), np.int32(nedges), np.int32(n_solve), coeff,
+                kargs[3], kargs[0], kargs[1], kargs[2], kargs[4], gy_rup,
+                g_th, g_rt, g_rto,
+            ))
+            dg.flush()
+            return True
         coe_ptr, coe_src, coe_slot = mc.get_transpose_csr(kargs[3], ncells, nedges, 2)
         g_th = dg.buf(kargs[0])
         g_rt = dg.buf(kargs[1])
         g_rto = dg.buf(kargs[2])
-        gc, bc = _g1d(nlev * ncells)
+        gc, bc = _g1d_k(nlev, ncells, 4)
         _fn2("fast_divergence_damping_cell_ad")(gc, bc, (
             np.int32(nlev), np.int32(ncells), np.int32(nedges), np.int32(n_solve), coeff,
             coe_ptr, coe_src, coe_slot, kargs[3], kargs[0], kargs[1], kargs[2], kargs[4], gy_rup, g_th, g_rt, g_rto,
@@ -991,29 +1595,28 @@ def dispatch_fast_gather_bwd(
 
     if kname == "vertical_u_flux_f32":
         # (nlev, ncells, nedges, u, rw, coe, fzm, fzp, flux)
-        m2 = _get_mod2()
+        m2 = _get_mod2(gdtype, _max_nlev_2)
         nlev, ncells, nedges = int(kargs[0]), int(kargs[1]), int(kargs[2])
         gy_fl = _cot_f64(cots, 8, (nlev + 1, nedges))
         coe_ptr, coe_src, _ = mc.get_transpose_csr(kargs[5], ncells, nedges, 2)
-        g_u = cp.zeros_like(kargs[3], dtype=cp.float64)
+        g_u = dg.buf(kargs[3])
         ge, be = _g1d(nlev * nedges)
-        m2.get_function("fast_vertical_u_flux_u_ad")(ge, be, (
+        _fn2("fast_vertical_u_flux_u_ad")(ge, be, (
             np.int32(nlev), np.int32(ncells), np.int32(nedges),
             kargs[4], kargs[5], kargs[6], kargs[7], gy_fl, g_u,
         ))
-        g_rw = cp.zeros_like(kargs[4], dtype=cp.float64)
+        g_rw = dg.buf(kargs[4])
         gc, bc = _g1d((nlev - 1) * ncells)
-        m2.get_function("fast_vertical_u_flux_rw_ad")(gc, bc, (
+        _fn2("fast_vertical_u_flux_rw_ad")(gc, bc, (
             np.int32(nlev), np.int32(ncells), np.int32(nedges),
             coe_ptr, coe_src, kargs[5], kargs[3], kargs[4], kargs[6], kargs[7], gy_fl, g_rw,
         ))
-        add_grad_fn(kargs[3], g_u)
-        add_grad_fn(kargs[4], g_rw)
+        dg.flush()
         return True
 
     if kname == "pv_apvm_v841_f32":
         # (u, v, pv_v, pv_c, voe, coe, inv_dc, inv_dv, scale, nlev, ncells, nedges, nverts, pv_edge, gn, gt)
-        m2 = _get_mod2()
+        m2 = _get_mod2(gdtype, _max_nlev_2)
         scale = np.float32(kargs[8])
         nlev, ncells, nedges, nverts = int(kargs[9]), int(kargs[10]), int(kargs[11]), int(kargs[12])
         gy_pve = _cot_f64(cots, 13, (nlev, nedges))
@@ -1021,98 +1624,89 @@ def dispatch_fast_gather_bwd(
         gy_gt = _cot_f64(cots, 15, (nlev, nedges)) if (15 in cots) else None
         coe_ptr, coe_src, coe_slot = mc.get_transpose_csr(kargs[5], ncells, nedges, 2)
         voe_ptr, voe_src, voe_slot = mc.get_transpose_csr(kargs[4], nverts, nedges, 2)
-        g_u = cp.zeros_like(kargs[0], dtype=cp.float64)
-        g_v = cp.zeros_like(kargs[1], dtype=cp.float64)
-        g_pve = cp.zeros_like(kargs[13], dtype=cp.float64)
+        g_u = dg.buf(kargs[0])
+        g_v = dg.buf(kargs[1])
+        g_pve = dg.buf(kargs[13])
         ge, be = _g1d(nlev * nedges)
-        m2.get_function("fast_pv_apvm_edge_ad")(ge, be, (
+        _fn2("fast_pv_apvm_edge_ad")(ge, be, (
             np.int32(nlev), np.int32(ncells), np.int32(nedges), np.int32(nverts), scale,
             kargs[2], kargs[3], kargs[4], kargs[5], kargs[6], kargs[7], gy_pve, g_u, g_v, g_pve,
         ))
-        g_pvc = cp.zeros_like(kargs[3], dtype=cp.float64)
-        gc, bc = _g1d(nlev * ncells)
-        m2.get_function("fast_pv_apvm_cell_ad")(gc, bc, (
+        g_pvc = dg.buf(kargs[3])
+        gc, bc = _g1d_k(nlev, ncells, 4)
+        _fn2("fast_pv_apvm_cell_ad")(gc, bc, (
             np.int32(nlev), np.int32(ncells), np.int32(nedges), scale,
             coe_ptr, coe_src, coe_slot, kargs[0], kargs[6], gy_pve,
             gy_gn if gy_gn is not None else np.uint64(0), g_pvc,
         ))
-        g_pvv = cp.zeros_like(kargs[2], dtype=cp.float64)
-        gv, bv = _g1d(nlev * nverts)
-        m2.get_function("fast_pv_apvm_vertex_ad")(gv, bv, (
+        g_pvv = dg.buf(kargs[2])
+        gv, bv = _g1d_k(nlev, nverts, 4)
+        _fn2("fast_pv_apvm_vertex_ad")(gv, bv, (
             np.int32(nlev), np.int32(nedges), np.int32(nverts), scale,
             voe_ptr, voe_src, voe_slot, kargs[1], kargs[7], gy_pve,
             gy_gt if gy_gt is not None else np.uint64(0), g_pvv,
         ))
-        add_grad_fn(kargs[0], g_u)
-        add_grad_fn(kargs[1], g_v)
-        add_grad_fn(kargs[2], g_pvv)
-        add_grad_fn(kargs[3], g_pvc)
-        add_grad_fn(kargs[13], g_pve)
+        dg.flush()
         return True
 
     if kname == "recover_edge_velocity_f32":
         # (rho, ru, coe, u, nlev, ncells, nedges)
-        m2 = _get_mod2()
+        m2 = _get_mod2(gdtype, _max_nlev_2)
         nlev, ncells, nedges = int(kargs[4]), int(kargs[5]), int(kargs[6])
         gy_u = _cot_f64(cots, 3, (nlev, nedges))
         coe_ptr, coe_src, _ = mc.get_transpose_csr(kargs[2], ncells, nedges, 2)
-        g_ru = cp.zeros_like(kargs[1], dtype=cp.float64)
+        g_ru = dg.buf(kargs[1])
         ge, be = _g1d(nlev * nedges)
-        m2.get_function("fast_recover_edge_vel_edge_ad")(ge, be, (
+        _fn2("fast_recover_edge_vel_edge_ad")(ge, be, (
             np.int32(nlev), np.int32(ncells), np.int32(nedges), kargs[0], kargs[2], gy_u, g_ru,
         ))
-        g_rho = cp.zeros_like(kargs[0], dtype=cp.float64)
+        g_rho = dg.buf(kargs[0])
         gc, bc = _g1d(nlev * ncells)
-        m2.get_function("fast_recover_edge_vel_cell_ad")(gc, bc, (
+        _fn2("fast_recover_edge_vel_cell_ad")(gc, bc, (
             np.int32(nlev), np.int32(ncells), np.int32(nedges),
             coe_ptr, coe_src, kargs[2], kargs[0], kargs[1], gy_u, g_rho,
         ))
-        add_grad_fn(kargs[0], g_rho)
-        add_grad_fn(kargs[1], g_ru)
+        dg.flush()
         return True
 
     if kname == "theta_vertical_flux_f32":
         # (nlev, ncells, coeff, theta, theta_saved, rw, rw_saved, fzm, fzp, flux)
-        m2 = _get_mod2()
+        m2 = _get_mod2(gdtype, _max_nlev_2)
         nlev, ncells = int(kargs[0]), int(kargs[1])
         coeff = np.float32(kargs[2])
         gy_fl = _cot_f64(cots, 9, (nlev + 1, ncells))
-        g_th = cp.zeros_like(kargs[3], dtype=cp.float64)
-        g_ths = cp.zeros_like(kargs[4], dtype=cp.float64)
-        g_rw = cp.zeros_like(kargs[5], dtype=cp.float64)
-        g_rws = cp.zeros_like(kargs[6], dtype=cp.float64)
+        g_th = dg.buf(kargs[3])
+        g_ths = dg.buf(kargs[4])
+        g_rw = dg.buf(kargs[5])
+        g_rws = dg.buf(kargs[6])
         gc, bc = _g1d((nlev + 1) * ncells)
-        m2.get_function("fast_theta_vertical_flux_ad")(gc, bc, (
+        _fn2("fast_theta_vertical_flux_ad")(gc, bc, (
             np.int32(nlev), np.int32(ncells), coeff,
             kargs[3], kargs[4], kargs[5], kargs[6], kargs[7], kargs[8], gy_fl,
             g_th, g_ths, g_rw, g_rws,
         ))
-        add_grad_fn(kargs[3], g_th)
-        add_grad_fn(kargs[4], g_ths)
-        add_grad_fn(kargs[5], g_rw)
-        add_grad_fn(kargs[6], g_rws)
+        dg.flush()
         return True
 
     if kname == "edge_fields_from_saved_u_f32":
         # (rho, u, dc, dv, coe, nlev, ncells, nedges, rho_edge, ke_edge)
-        m2 = _get_mod2()
+        m2 = _get_mod2(gdtype, _max_nlev_2)
         nlev, ncells, nedges = int(kargs[5]), int(kargs[6]), int(kargs[7])
         gy_re = _cot_f64(cots, 8, (nlev, nedges))
         gy_ke = _cot_f64(cots, 9, (nlev, nedges))
         coe_ptr, coe_src, _ = mc.get_transpose_csr(kargs[4], ncells, nedges, 2)
-        g_u = cp.zeros_like(kargs[1], dtype=cp.float64)
+        g_u = dg.buf(kargs[1])
         ge, be = _g1d(nlev * nedges)
-        m2.get_function("fast_edge_fields_saved_u_edge_ad")(ge, be, (
+        _fn2("fast_edge_fields_saved_u_edge_ad")(ge, be, (
             np.int32(nlev), np.int32(nedges), kargs[1], kargs[2], kargs[3], gy_ke, g_u,
         ))
-        g_rho = cp.zeros_like(kargs[0], dtype=cp.float64)
+        g_rho = dg.buf(kargs[0])
         gc, bc = _g1d(nlev * ncells)
-        m2.get_function("fast_edge_fields_saved_u_cell_ad")(gc, bc, (
+        _fn2("fast_edge_fields_saved_u_cell_ad")(gc, bc, (
             np.int32(nlev), np.int32(ncells), np.int32(nedges),
             coe_ptr, coe_src, gy_re, g_rho,
         ))
-        add_grad_fn(kargs[0], g_rho)
-        add_grad_fn(kargs[1], g_u)
+        dg.flush()
         return True
 
     if kname == "recover_edges_f32":
@@ -1140,9 +1734,9 @@ def dispatch_fast_gather_bwd(
         eoc_ptr, eoc_src, eoc_slot = mc.get_transpose_csr(
             kargs[6], nedges, ncells, max_edges, counts=kargs[5], transposed=True
         )
-        gcm_b = cp.empty((ntr, nlev, ncells), dtype=cp.float64)
-        ginc_b = cp.empty((ntr, nlev, ncells), dtype=cp.float64)
-        gout_b = cp.empty((ntr, nlev, ncells), dtype=cp.float64)
+        gcm_b = cp.empty((ntr, nlev, ncells), dtype=gdtype)
+        ginc_b = cp.empty((ntr, nlev, ncells), dtype=gdtype)
+        gout_b = cp.empty((ntr, nlev, ncells), dtype=gdtype)
         g_m = dg.buf(kargs[11])
         g_si = dg.buf(kargs[12])
         g_so = dg.buf(kargs[13])
@@ -1201,7 +1795,7 @@ def dispatch_fast_gather_bwd(
 
     if kname == "fct_minmax_source_elem_v841":
         # (ntr, nlev, ncells, max_edges, dt, n_eoc, coc_t, old, source, rho_old, source_old, minimum, maximum)
-        m2 = _get_mod2()
+        m2 = _get_mod2(gdtype, _max_nlev_2)
         ntr, nlev, ncells, max_edges = int(kargs[0]), int(kargs[1]), int(kargs[2]), int(kargs[3])
         dt = np.float32(kargs[4])
         gy_so = _cot_f64(cots, 10, (ntr, nlev, ncells))
@@ -1214,22 +1808,20 @@ def dispatch_fast_gather_bwd(
         amin = cp.empty((ntr, nlev, ncells), dtype=cp.int32)
         amax = cp.empty((ntr, nlev, ncells), dtype=cp.int32)
         ga, ba = _g1d(ntr * nlev * ncells)
-        m2.get_function("fast_fct_minmax_arg_pass")(ga, ba, (
+        _fn2("fast_fct_minmax_arg_pass")(ga, ba, (
             np.int32(ntr), np.int32(nlev), np.int32(ncells), dt,
             kargs[5], kargs[6], kargs[7], kargs[8], kargs[9], amin, amax,
         ))
-        g_old = cp.zeros_like(kargs[7], dtype=cp.float64)
-        g_src = cp.zeros_like(kargs[8], dtype=cp.float64)
-        g_ro = cp.zeros_like(kargs[9], dtype=cp.float64)
+        g_old = dg.buf(kargs[7])
+        g_src = dg.buf(kargs[8])
+        g_ro = dg.buf(kargs[9])
         gc, bc = _g1d(nlev * ncells)
-        m2.get_function("fast_fct_minmax_gather_ad")(gc, bc, (
+        _fn2("fast_fct_minmax_gather_ad")(gc, bc, (
             np.int32(ntr), np.int32(nlev), np.int32(ncells), dt,
             coc_ptr, coc_src, kargs[8], kargs[9], amin, amax,
             gy_so, gy_min, gy_max, g_old, g_src, g_ro,
         ))
-        add_grad_fn(kargs[7], g_old)
-        add_grad_fn(kargs[8], g_src)
-        add_grad_fn(kargs[9], g_ro)
+        dg.flush()
         return True
 
     # ---- Part 3: Remaining 8 hot kernels + 5 trivial elementwise ops ----
@@ -1283,7 +1875,7 @@ def dispatch_fast_gather_bwd(
         # (nlevels, nowners, reciprocal, accumulator, average)
         gy = cots.get(4)
         if gy is not None:
-            add_grad_fn(kargs[3], gy * float(kargs[2]))
+            add_grad_fn(kargs[3], gy * gdtype.type(kargs[2]))
         return True
 
     if kname == "acoustic_coefficients_v841":
@@ -1291,7 +1883,7 @@ def dispatch_fast_gather_bwd(
         #  rtheta_p, qtot, rdzw, fzm, fzp, rdzu, etp, ewp, cofwr, cofwz, coftz, cofwt, cofrz,
         #  a_tri, b_tri, c_tri, alpha_tri, gamma_tri, singular)
         nlev, ncells = int(kargs[0]), int(kargs[1])
-        if nlev > 64:
+        if nlev > 256:
             return False
         g_cqw = dg.buf(kargs[7])
         g_ex  = dg.buf(kargs[8])
@@ -1351,7 +1943,7 @@ def dispatch_fast_gather_bwd(
     if kname == "fct_vertical_low_order_v841":
         # (ntr, nlev, ncells, dt, src_old, rho_old, vvel, rdzw, high_vert, mass, vres, scale_in, scale_out)
         ntr, nlev, ncells = int(kargs[0]), int(kargs[1]), int(kargs[2])
-        if nlev > 64:
+        if nlev > 256:
             return False
         dt = np.float32(kargs[3])
         g_so = dg.buf(kargs[4])
@@ -1459,8 +2051,8 @@ def dispatch_fast_gather_bwd(
         gy = cots.get(4)
         if gy is not None:
             w = float(kargs[1])
-            add_grad_fn(kargs[2], gy * (1.0 - w))
-            add_grad_fn(kargs[3], gy * w)
+            add_grad_fn(kargs[2], gy * gdtype.type(1.0 - w))
+            add_grad_fn(kargs[3], gy * gdtype.type(w))
         return True
 
     if kname == "w_vertical_flux_f32":
@@ -1479,7 +2071,7 @@ def dispatch_fast_gather_bwd(
     if kname == "moist_cell_coefficients_v841_f32":
         # (nlev, ncells, nmass, scalars, qtot, cqw, invalid)
         nlev, ncells, nmass = int(kargs[0]), int(kargs[1]), int(kargs[2])
-        if nlev > 64:
+        if nlev > 256:
             return False
         g_sc = dg.buf(kargs[3])
         gc, bc = _g1d(ncells)
@@ -1567,6 +2159,680 @@ def dispatch_fast_gather_bwd(
             g_rho, g_rth,
         ))
         dg.flush()
+        return True
+
+    if kname == "external_tendency_f32":
+        # (n, ext, tend)
+        n = int(kargs[0])
+        gy_t = _cot_opt(cots, 2)
+        if n > 0 and isinstance(gy_t, cp.ndarray):
+            g_ext = dg.buf(kargs[1])
+            g_tend = dg.buf(kargs[2])
+            gc, bc = _g1d(n)
+            _fn3("fast_external_tendency_ad")(gc, bc, (
+                np.int32(n), gy_t, g_ext, g_tend,
+            ))
+            dg.flush()
+        return True
+
+    if kname == "clamp_wsm6_v841_f32":
+        # (count, apply_clamp, values, invalid)
+        count, apply_clamp = int(kargs[0]), int(kargs[1])
+        gy_v = _cot_opt(cots, 2)
+        if count > 0 and isinstance(gy_v, cp.ndarray):
+            g_v = dg.buf(kargs[2])
+            gc, bc = _g1d(count)
+            _fn3("fast_clamp_wsm6_ad")(gc, bc, (
+                np.int32(count), np.int32(apply_clamp), kargs[2], gy_v, g_v,
+            ))
+            dg.flush()
+        return True
+
+    if kname == "add_lagged_diabatic_theta_v842_f32":
+        # (nlev, ncells, rho, diabatic_theta, tend_rt)
+        nlev, ncells = int(kargs[0]), int(kargs[1])
+        gy_t = _cot_opt(cots, 4)
+        if isinstance(gy_t, cp.ndarray):
+            g_rho = dg.buf(kargs[2])
+            g_heat = dg.buf(kargs[3])
+            g_tend = dg.buf(kargs[4])
+            gc, bc = _g1d(nlev * ncells)
+            _fn3("fast_add_lagged_diabatic_ad")(gc, bc, (
+                np.int32(nlev), np.int32(ncells), kargs[2], kargs[3], gy_t, g_rho, g_heat, g_tend,
+            ))
+            dg.flush()
+        return True
+
+    if kname == "couple_cells_v841_f32":
+        # (nlev, ncells, nspecies, rvord, rho, rho_theta, q, dtheta, rates, out_rho, out_rtheta, out_q, invalid)
+        nlev, ncells, nspecies = int(kargs[0]), int(kargs[1]), int(kargs[2])
+        if ptr_rows and 8 in ptr_rows:
+            rates_stacked, row_targets = ptr_rows[8]
+        elif isinstance(kargs[8], cp.ndarray) and kargs[8].dtype == cp.float32:
+            rates_stacked, row_targets = kargs[8], None
+        else:
+            return False
+        g_rho = dg.buf(kargs[4])
+        g_rth = dg.buf(kargs[5])
+        g_q = dg.buf(kargs[6])
+        g_dth = dg.buf(kargs[7])
+        g_rates = cp.zeros((nspecies, nlev, ncells), dtype=gdtype)
+        gc, bc = _g1d(nlev * ncells)
+        _fn3("fast_couple_cells_ad")(gc, bc, (
+            np.int32(nlev), np.int32(ncells), np.int32(nspecies), np.float32(kargs[3]),
+            kargs[4], kargs[5], kargs[6], kargs[7], rates_stacked,
+            _cot_opt(cots, 10), _cot_opt(cots, 11),
+            g_rho, g_rth, g_q, g_dth, g_rates,
+        ))
+        dg.flush()
+        if row_targets is not None:
+            for s, row in enumerate(row_targets):
+                if row is not None:
+                    add_grad_fn(row, g_rates[s])
+        else:
+            add_grad_fn(kargs[8], g_rates)
+        return True
+
+    if kname == "project_edges_v841_f32":
+        # (nlev, ncells, nedges, cells, east, north, normal, du, dv, rho_edge, out_ru, invalid)
+        nlev, ncells, nedges = int(kargs[0]), int(kargs[1]), int(kargs[2])
+        gy_ru = _cot_opt(cots, 10)
+        if isinstance(gy_ru, cp.ndarray):
+            coe_ptr, coe_src, _ = mc.get_transpose_csr(kargs[3], ncells, nedges, 2)
+            g_re = dg.buf(kargs[9])
+            g_du = dg.buf(kargs[7])
+            g_dv = dg.buf(kargs[8])
+            ge, be = _g1d(nlev * nedges)
+            _fn3("fast_project_edges_edge_ad")(ge, be, (
+                np.int32(nlev), np.int32(ncells), np.int32(nedges), kargs[3],
+                kargs[4], kargs[5], kargs[6], kargs[7], kargs[8], kargs[9], gy_ru, g_re,
+            ))
+            gc, bc = _g1d(nlev * ncells)
+            _fn3("fast_project_edges_cell_ad")(gc, bc, (
+                np.int32(nlev), np.int32(ncells), np.int32(nedges),
+                coe_ptr, coe_src, kargs[3], kargs[4], kargs[5], kargs[6], kargs[9], gy_ru, g_du, g_dv,
+            ))
+            dg.flush()
+        return True
+
+    if kname == "recover_edge_f32":
+        # (rho, rho_u, dc_edge, dv_edge, cells_on_edge, nlev, ncells, nedges, normal_velocity, rho_edge, ke_edge)
+        nlev, ncells, nedges = int(kargs[5]), int(kargs[6]), int(kargs[7])
+        coe_ptr, coe_src, _ = mc.get_transpose_csr(kargs[4], ncells, nedges, 2)
+        g_rho = dg.buf(kargs[0])
+        g_ru = dg.buf(kargs[1])
+        gy_u = _cot_opt(cots, 8)
+        gy_re = _cot_opt(cots, 9)
+        gy_ke = _cot_opt(cots, 10)
+        ge, be = _g1d(nlev * nedges)
+        _fn3("fast_recover_edge_edge_ad")(ge, be, (
+            np.int32(nlev), np.int32(ncells), np.int32(nedges), kargs[4],
+            kargs[0], kargs[1], kargs[2], kargs[3], gy_u, gy_re, gy_ke, g_ru,
+        ))
+        gc, bc = _g1d(nlev * ncells)
+        _fn3("fast_recover_edge_cell_ad")(gc, bc, (
+            np.int32(nlev), np.int32(ncells), np.int32(nedges),
+            coe_ptr, coe_src, kargs[4],
+            kargs[0], kargs[1], kargs[2], kargs[3], gy_u, gy_re, gy_ke, g_rho,
+        ))
+        dg.flush()
+        return True
+
+    if kname == "prep_mass_v841_f32":
+        # (nlev, ncells, nspecies, rvord, rho_zz, theta_m, scalars, exner, pressure_base, pressure_p, zgrid, zz,
+        #  qout(12), zz_p(13), rho_dry(14), rho_p(15), th_p(16), t_p(17), pi_p(18), pres_p(19), zmid_p(20), dz_p(21), invalid)
+        nlev, ncells, nspecies = int(kargs[0]), int(kargs[1]), int(kargs[2])
+        g_rzz = dg.buf(kargs[4])
+        g_thm = dg.buf(kargs[5])
+        g_sc = dg.buf(kargs[6])
+        g_ex = dg.buf(kargs[7])
+        g_pp = dg.buf(kargs[9])
+        gc, bc = _g1d(nlev * ncells)
+        _fn3("fast_prep_mass_ad")(gc, bc, (
+            np.int32(nlev), np.int32(ncells), np.int32(nspecies), np.float32(kargs[3]),
+            kargs[4], kargs[5], kargs[6], kargs[7], kargs[8], kargs[9], kargs[11],
+            _cot_opt(cots, 12), _cot_opt(cots, 14), _cot_opt(cots, 15),
+            _cot_opt(cots, 16), _cot_opt(cots, 17), _cot_opt(cots, 18), _cot_opt(cots, 19),
+            g_rzz, g_thm, g_sc, g_ex, g_pp,
+        ))
+        dg.flush()
+        return True
+
+    if kname == "reconstruct_winds_v841_f32":
+        # (nlev, ncells, nedges, maxedges, normal_velocity(4), edges_on_cell(5), n_edges_on_cell(6),
+        #  coeffs_reconstruct(7), lat_cell(8), lon_cell(9), sealed...(10..14), x(15), y(16), z(17), u_p(18), v_p(19), invalid)
+        if mc.active_cells_on_edge is None:
+            return False
+        nlev, ncells, nedges, maxedges = int(kargs[0]), int(kargs[1]), int(kargs[2]), int(kargs[3])
+        c0_slot, c1_slot = mc.get_edge_cell_slots(
+            mc.active_cells_on_edge, kargs[5], kargs[6], ncells, nedges, maxedges, transposed_eoc=False,
+        )
+        g_nv = dg.buf(kargs[4])
+        ge, be = _g1d(nlev * nedges)
+        _fn3("fast_reconstruct_winds_ad")(ge, be, (
+            np.int32(nlev), np.int32(ncells), np.int32(nedges), np.int32(maxedges),
+            mc.active_cells_on_edge, c0_slot, c1_slot,
+            kargs[7], kargs[8], kargs[9],
+            _cot_opt(cots, 15), _cot_opt(cots, 16), _cot_opt(cots, 17),
+            _cot_opt(cots, 18), _cot_opt(cots, 19), g_nv,
+        ))
+        dg.flush()
+        return True
+
+    if kname == "prep_interfaces_v841_f32":
+        # (nlev, ncells, gravity, rho_zz(3), zz(4), qv_p(5), pres_p(6), t_p(7), rho_p(8), dz_p(9), zgrid(10), w(11),
+        #  w_p(12), z_p(13), t2_p(14), pres2_p(15), pres_hyd_p(16), pres2_hyd_p(17), pres_hydd_p(18),
+        #  pres2_hydd_p(19), psfc_p(20), psfc_hyd_p(21), psfc_hydd_p(22), znu_p(23), znu_hyd_p(24), plrad(25), invalid)
+        nlev, ncells = int(kargs[0]), int(kargs[1])
+        g_rzz = dg.buf(kargs[3])
+        g_qv = dg.buf(kargs[5])
+        g_pr = dg.buf(kargs[6])
+        g_tp = dg.buf(kargs[7])
+        g_rp = dg.buf(kargs[8])
+        g_w = dg.buf(kargs[11])
+        gc, bc = _g1d(ncells)
+        _fn3("fast_prep_interfaces_ad")(gc, bc, (
+            np.int32(nlev), np.int32(ncells), np.float32(kargs[2]),
+            kargs[3], kargs[4], kargs[5], kargs[6], kargs[7], kargs[8], kargs[9], kargs[10],
+            _cot_opt(cots, 12), _cot_opt(cots, 14), _cot_opt(cots, 15),
+            _cot_opt(cots, 16), _cot_opt(cots, 17), _cot_opt(cots, 18), _cot_opt(cots, 19),
+            _cot_opt(cots, 20), _cot_opt(cots, 21), _cot_opt(cots, 22),
+            _cot_opt(cots, 23), _cot_opt(cots, 24), _cot_opt(cots, 25),
+            g_rzz, g_qv, g_pr, g_tp, g_rp, g_w,
+        ))
+        dg.flush()
+        return True
+
+    # ---- Part 4: 9 horizontal mixing & filter kernels (mpas_mixing_fast_gather_ad.cu) ----
+    if kname == "smagorinsky_v841_f32":
+        # (normal_velocity(0), tangential_velocity(1), edges_on_cell(2), n_edges_on_cell(3),
+        #  coef_c2(4), coef_s2(5), coef_cs(6), strain_scale(7), ceiling(8),
+        #  nlev(9), ncells(10), nedges(11), max_edges(12), kdiff(13))
+        if not _all_static(kargs, (4, 5, 6), static_ptrs, assume_geometry_static):
+            return False
+        nlev, ncells, nedges, max_edges = int(kargs[9]), int(kargs[10]), int(kargs[11]), int(kargs[12])
+        _req_nonneg(nlev=nlev, ncells=ncells, nedges=nedges, max_edges=max_edges)
+        u    = _req_f32(kargs[0], nlev * nedges, "normal_velocity", dev_id)
+        v    = _req_f32(kargs[1], nlev * nedges, "tangential_velocity", dev_id)
+        eoc  = _req_i32(kargs[2], ncells * max_edges, "edges_on_cell", dev_id)
+        neoc = _req_i32(kargs[3], ncells, "n_edges_on_cell", dev_id)
+        c2a  = _req_f32(kargs[4], ncells * max_edges, "coef_c2", dev_id)
+        s2a  = _req_f32(kargs[5], ncells * max_edges, "coef_s2", dev_id)
+        csa  = _req_f32(kargs[6], ncells * max_edges, "coef_cs", dev_id)
+        _req_out_f32(kargs[13], nlev * ncells, "kdiff", dev_id)
+        eoc_ptr, eoc_src_cell, eoc_src_slot = mc.get_transpose_csr(
+            eoc, nedges, ncells, max_edges, counts=neoc, allow_negative_sentinel=False, strict_bounds=True
+        )
+        gy_kd = _norm_cot_any(cots, 13, gdtype, dev_id)
+        if isinstance(gy_kd, cp.ndarray):
+            _req_cot_size(gy_kd, nlev * ncells, "kdiff")
+            if nlev > 0 and ncells > 0 and nedges > 0:
+                dg.reserve_readonly(eoc, neoc, c2a, s2a, csa, *mc.all_cached_arrays())
+                dg.reserve_reads(u, v, gy_kd)
+                try:
+                    g_u = dg.buf(u)
+                    g_v = dg.buf(v)
+                except _ReadonlyOverlapError:
+                    dg.abort()
+                    return False
+                tmp_gd  = cp.empty((nlev, ncells), dtype=gdtype)
+                tmp_g12 = cp.empty((nlev, ncells), dtype=gdtype)
+                gc, bc = _g1d_checked(nlev * ncells)
+                _fn4("fast_smagorinsky_cell_ad")(gc, bc, (
+                    np.int32(nlev), np.int32(ncells), np.int32(nedges), np.int32(max_edges),
+                    np.float32(kargs[7]), np.float32(kargs[8]),
+                    u, v, eoc, neoc, c2a, s2a, csa,
+                    gy_kd, tmp_gd, tmp_g12,
+                ))
+                ge, be = _g1d_checked(nlev * nedges)
+                _fn4("fast_smagorinsky_edge_ad")(ge, be, (
+                    np.int32(nlev), np.int32(ncells), np.int32(nedges), np.int32(max_edges),
+                    eoc_ptr, eoc_src_cell, eoc_src_slot,
+                    c2a, s2a, csa,
+                    tmp_gd, tmp_g12, g_u, g_v,
+                ))
+                del tmp_gd, tmp_g12
+                dg.flush()
+        return True
+
+    if kname == "momentum_filter_seed_v841_f32":
+        # (rho_edge(0), divergence(1), vorticity(2), kdiff(3), del2(4),
+        #  cells_on_edge(5), vertices_on_edge(6), dc_edge(7), dv_edge(8),
+        #  nlev(9), ncells(10), nedges(11), nvertices(12), delsq_u(13), tendency(14 inout))
+        if not _all_static(kargs, (4, 7, 8), static_ptrs, assume_geometry_static):
+            return False
+        nlev, ncells, nedges, nvertices = int(kargs[9]), int(kargs[10]), int(kargs[11]), int(kargs[12])
+        _req_nonneg(nlev=nlev, ncells=ncells, nedges=nedges, nvertices=nvertices)
+        re   = _req_f32(kargs[0], nlev * nedges, "rho_edge", dev_id)
+        div  = _req_f32(kargs[1], nlev * ncells, "divergence", dev_id)
+        vort = _req_f32(kargs[2], nlev * nvertices, "vorticity", dev_id)
+        kd   = _req_f32(kargs[3], nlev * ncells, "kdiff", dev_id)
+        d2   = _req_f32(kargs[4], nedges, "del2", dev_id)
+        coe  = _req_i32(kargs[5], nedges * 2, "cells_on_edge", dev_id)
+        voe  = _req_i32(kargs[6], nedges * 2, "vertices_on_edge", dev_id)
+        dc   = _req_f32(kargs[7], nedges, "dc_edge", dev_id)
+        dv   = _req_f32(kargs[8], nedges, "dv_edge", dev_id)
+        _req_out_f32(kargs[13], nlev * nedges, "delsq_u", dev_id)
+        out_t = _req_out_f32(kargs[14], nlev * nedges, "tendency", dev_id)
+        coe_ptr, coe_src_e, coe_src_s = mc.get_transpose_csr(coe, ncells, nedges, 2, allow_negative_sentinel=False, strict_bounds=True)
+        voe_ptr, voe_src_e, voe_src_s = mc.get_transpose_csr(voe, nvertices, nedges, 2, allow_negative_sentinel=False, strict_bounds=True)
+        gy_du = _norm_cot_any(cots, 13, gdtype, dev_id)
+        gy_t  = _norm_cot_any(cots, 14, gdtype, dev_id)
+        if isinstance(gy_du, cp.ndarray) or isinstance(gy_t, cp.ndarray):
+            _req_cot_size(gy_du, nlev * nedges, "delsq_u")
+            _req_cot_size(gy_t, nlev * nedges, "tendency")
+            dg.reserve_readonly(d2, coe, voe, dc, dv, *mc.all_cached_arrays())
+            dg.reserve_reads(re, div, vort, kd, gy_du, gy_t)
+            try:
+                if isinstance(gy_t, cp.ndarray):
+                    dg.check_dest(out_t)
+                if nlev > 0 and nedges > 0:
+                    g_re   = dg.buf(re)
+                    g_div  = dg.buf(div)
+                    g_vort = dg.buf(vort)
+                    g_kd   = dg.buf(kd)
+            except _ReadonlyOverlapError:
+                dg.abort()
+                return False
+            gy_t_id = gy_t
+            if nlev > 0 and nedges > 0:
+                tmp_glap = cp.empty((nlev, nedges), dtype=gdtype)
+                tmp_gke  = cp.empty((nlev, nedges), dtype=gdtype)
+                ge, be = _g1d_checked(nlev * nedges)
+                _fn4("fast_momentum_filter_seed_edge_ad")(ge, be, (
+                    np.int32(nlev), np.int32(ncells), np.int32(nedges), np.int32(nvertices),
+                    re, div, vort, kd, d2, coe, voe, dc, dv,
+                    gy_du, gy_t, g_re, tmp_glap, tmp_gke,
+                ))
+                if ncells > 0:
+                    gc, bc = _g1d_checked(nlev * ncells)
+                    _fn4("fast_momentum_filter_seed_cell_ad")(gc, bc, (
+                        np.int32(nlev), np.int32(ncells), np.int32(nedges),
+                        coe_ptr, coe_src_e, coe_src_s, coe, dc,
+                        tmp_glap, tmp_gke, g_div, g_kd,
+                    ))
+                if nvertices > 0:
+                    gv, bv = _g1d_checked(nlev * nvertices)
+                    _fn4("fast_momentum_filter_seed_vtx_ad")(gv, bv, (
+                        np.int32(nlev), np.int32(nedges), np.int32(nvertices),
+                        voe_ptr, voe_src_e, voe_src_s, voe, dc, dv,
+                        tmp_glap, g_vort,
+                    ))
+                del tmp_glap, tmp_gke
+                if isinstance(gy_t, cp.ndarray) and dg.has_deferred():
+                    gy_t_id = gy_t.copy()
+                dg.flush()
+            if isinstance(gy_t_id, cp.ndarray):
+                add_grad_fn(out_t, gy_t_id)
+        return True
+
+    if kname == "laplacian_divergence_v841_f32":
+        # (delsq_u(0), edges_on_cell(1), n_edges_on_cell(2), cells_on_edge(3),
+        #  dv_edge(4), area_cell(5), nlev(6), ncells(7), nedges(8), max_edges(9), delsq_divergence(10))
+        if not _all_static(kargs, (4, 5), static_ptrs, assume_geometry_static):
+            return False
+        nlev, ncells, nedges, max_edges = int(kargs[6]), int(kargs[7]), int(kargs[8]), int(kargs[9])
+        _req_nonneg(nlev=nlev, ncells=ncells, nedges=nedges, max_edges=max_edges)
+        du   = _req_f32(kargs[0], nlev * nedges, "delsq_u", dev_id)
+        eoc  = _req_i32(kargs[1], ncells * max_edges, "edges_on_cell", dev_id)
+        neoc = _req_i32(kargs[2], ncells, "n_edges_on_cell", dev_id)
+        coe  = _req_i32(kargs[3], nedges * 2, "cells_on_edge", dev_id)
+        dv   = _req_f32(kargs[4], nedges, "dv_edge", dev_id)
+        ac   = _req_f32(kargs[5], ncells, "area_cell", dev_id)
+        _req_out_f32(kargs[10], nlev * ncells, "delsq_divergence", dev_id)
+        eoc_ptr, eoc_src_cell, eoc_src_slot = mc.get_transpose_csr(
+            eoc, nedges, ncells, max_edges, counts=neoc, allow_negative_sentinel=False, strict_bounds=True
+        )
+        gy = _norm_cot_any(cots, 10, gdtype, dev_id)
+        if isinstance(gy, cp.ndarray):
+            _req_cot_size(gy, nlev * ncells, "delsq_divergence")
+            if nlev > 0 and ncells > 0 and nedges > 0:
+                dg.reserve_readonly(eoc, neoc, coe, dv, ac, *mc.all_cached_arrays())
+                dg.reserve_reads(gy)
+                try:
+                    g_du = dg.buf(du)
+                except _ReadonlyOverlapError:
+                    dg.abort()
+                    return False
+                ge, be = _g1d_checked(nlev * nedges)
+                _fn4("fast_laplacian_divergence_ad")(ge, be, (
+                    np.int32(nlev), np.int32(ncells), np.int32(nedges),
+                    eoc_ptr, eoc_src_cell, coe, dv, ac, gy, g_du,
+                ))
+                dg.flush()
+        return True
+
+    if kname == "laplacian_vorticity_v841_f32":
+        # (delsq_u(0), edges_on_vertex(1), vertices_on_edge(2), dc_edge(3), area_triangle(4),
+        #  nlev(5), nedges(6), nvertices(7), vertex_degree(8), delsq_vorticity(9))
+        if not _all_static(kargs, (3, 4), static_ptrs, assume_geometry_static):
+            return False
+        nlev, nedges, nvertices, vdeg = int(kargs[5]), int(kargs[6]), int(kargs[7]), int(kargs[8])
+        _req_nonneg(nlev=nlev, nedges=nedges, nvertices=nvertices, vertex_degree=vdeg)
+        du  = _req_f32(kargs[0], nlev * nedges, "delsq_u", dev_id)
+        eov = _req_i32(kargs[1], nvertices * vdeg, "edges_on_vertex", dev_id)
+        voe = _req_i32(kargs[2], nedges * 2, "vertices_on_edge", dev_id)
+        dc  = _req_f32(kargs[3], nedges, "dc_edge", dev_id)
+        at  = _req_f32(kargs[4], nvertices, "area_triangle", dev_id)
+        _req_out_f32(kargs[9], nlev * nvertices, "delsq_vorticity", dev_id)
+        eov_ptr, eov_src_vtx, eov_src_slot = mc.get_transpose_csr(
+            eov, nedges, nvertices, vdeg, allow_negative_sentinel=True, strict_bounds=True
+        )
+        gy = _norm_cot_any(cots, 9, gdtype, dev_id)
+        if isinstance(gy, cp.ndarray):
+            _req_cot_size(gy, nlev * nvertices, "delsq_vorticity")
+            if nlev > 0 and nedges > 0 and nvertices > 0:
+                dg.reserve_readonly(eov, voe, dc, at, *mc.all_cached_arrays())
+                dg.reserve_reads(gy)
+                try:
+                    g_du = dg.buf(du)
+                except _ReadonlyOverlapError:
+                    dg.abort()
+                    return False
+                ge, be = _g1d_checked(nlev * nedges)
+                _fn4("fast_laplacian_vorticity_ad")(ge, be, (
+                    np.int32(nlev), np.int32(nedges), np.int32(nvertices),
+                    eov_ptr, eov_src_vtx, voe, dc, at, gy, g_du,
+                ))
+                dg.flush()
+        return True
+
+    if kname == "momentum_filter_lap4_v841_f32":
+        # (rho_edge(0), delsq_divergence(1), delsq_vorticity(2), del4(3),
+        #  cells_on_edge(4), vertices_on_edge(5), dc_edge(6), dv_edge(7),
+        #  h4(8), div_factor(9), nlev(10), ncells(11), nedges(12), nvertices(13), tendency(14 inout))
+        if not _all_static(kargs, (3, 6, 7), static_ptrs, assume_geometry_static):
+            return False
+        nlev, ncells, nedges, nvertices = int(kargs[10]), int(kargs[11]), int(kargs[12]), int(kargs[13])
+        _req_nonneg(nlev=nlev, ncells=ncells, nedges=nedges, nvertices=nvertices)
+        re    = _req_f32(kargs[0], nlev * nedges, "rho_edge", dev_id)
+        ddiv  = _req_f32(kargs[1], nlev * ncells, "delsq_divergence", dev_id)
+        dvort = _req_f32(kargs[2], nlev * nvertices, "delsq_vorticity", dev_id)
+        d4    = _req_f32(kargs[3], nedges, "del4", dev_id)
+        coe   = _req_i32(kargs[4], nedges * 2, "cells_on_edge", dev_id)
+        voe   = _req_i32(kargs[5], nedges * 2, "vertices_on_edge", dev_id)
+        dc    = _req_f32(kargs[6], nedges, "dc_edge", dev_id)
+        dv    = _req_f32(kargs[7], nedges, "dv_edge", dev_id)
+        out_t = _req_out_f32(kargs[14], nlev * nedges, "tendency", dev_id)
+        coe_ptr, coe_src_e, coe_src_s = mc.get_transpose_csr(coe, ncells, nedges, 2, allow_negative_sentinel=False, strict_bounds=True)
+        voe_ptr, voe_src_e, voe_src_s = mc.get_transpose_csr(voe, nvertices, nedges, 2, allow_negative_sentinel=False, strict_bounds=True)
+        gy_t = _norm_cot_any(cots, 14, gdtype, dev_id)
+        if isinstance(gy_t, cp.ndarray):
+            _req_cot_size(gy_t, nlev * nedges, "tendency")
+            dg.reserve_readonly(d4, coe, voe, dc, dv, *mc.all_cached_arrays())
+            dg.reserve_reads(re, ddiv, dvort, gy_t)
+            try:
+                dg.check_dest(out_t)
+                if nlev > 0 and nedges > 0:
+                    g_re    = dg.buf(re)
+                    g_ddiv  = dg.buf(ddiv)
+                    g_dvort = dg.buf(dvort)
+            except _ReadonlyOverlapError:
+                dg.abort()
+                return False
+            gy_t_id = gy_t
+            if nlev > 0 and nedges > 0:
+                h4, div_factor = np.float32(kargs[8]), np.float32(kargs[9])
+                ge, be = _g1d_checked(nlev * nedges)
+                _fn4("fast_momentum_filter_lap4_edge_ad")(ge, be, (
+                    np.int32(nlev), np.int32(ncells), np.int32(nedges), np.int32(nvertices),
+                    h4, div_factor, ddiv, dvort, d4, coe, voe, dc, dv, gy_t, g_re,
+                ))
+                if ncells > 0:
+                    gc, bc = _g1d_checked(nlev * ncells)
+                    _fn4("fast_momentum_filter_lap4_cell_ad")(gc, bc, (
+                        np.int32(nlev), np.int32(ncells), np.int32(nedges),
+                        h4, div_factor, coe_ptr, coe_src_e, coe_src_s, coe,
+                        re, d4, dc, gy_t, g_ddiv,
+                    ))
+                if nvertices > 0:
+                    gv, bv = _g1d_checked(nlev * nvertices)
+                    _fn4("fast_momentum_filter_lap4_vtx_ad")(gv, bv, (
+                        np.int32(nlev), np.int32(nedges), np.int32(nvertices),
+                        h4, voe_ptr, voe_src_e, voe_src_s, voe,
+                        re, d4, dc, dv, gy_t, g_dvort,
+                    ))
+                if dg.has_deferred():
+                    gy_t_id = gy_t.copy()
+                dg.flush()
+            add_grad_fn(out_t, gy_t_id)
+        return True
+
+    if kname == "theta_filter_lap2_v841_f32":
+        # (theta_m(0), rho_edge(1), kdiff(2), del2(3),
+        #  edges_on_cell(4), n_edges_on_cell(5), cells_on_edge(6),
+        #  dc_edge(7), dv_edge(8), area_cell(9),
+        #  nlev(10), ncells(11), nedges(12), max_edges(13), delsq_theta(14), tendency(15))
+        if not _all_static(kargs, (3, 7, 8, 9), static_ptrs, assume_geometry_static):
+            return False
+        nlev, ncells, nedges, max_edges = int(kargs[10]), int(kargs[11]), int(kargs[12]), int(kargs[13])
+        _req_nonneg(nlev=nlev, ncells=ncells, nedges=nedges, max_edges=max_edges)
+        thm  = _req_f32(kargs[0], nlev * ncells, "theta_m", dev_id)
+        re   = _req_f32(kargs[1], nlev * nedges, "rho_edge", dev_id)
+        kd   = _req_f32(kargs[2], nlev * ncells, "kdiff", dev_id)
+        d2   = _req_f32(kargs[3], nedges, "del2", dev_id)
+        eoc  = _req_i32(kargs[4], ncells * max_edges, "edges_on_cell", dev_id)
+        neoc = _req_i32(kargs[5], ncells, "n_edges_on_cell", dev_id)
+        coe  = _req_i32(kargs[6], nedges * 2, "cells_on_edge", dev_id)
+        dc   = _req_f32(kargs[7], nedges, "dc_edge", dev_id)
+        dv   = _req_f32(kargs[8], nedges, "dv_edge", dev_id)
+        ac   = _req_f32(kargs[9], ncells, "area_cell", dev_id)
+        _req_out_f32(kargs[14], nlev * ncells, "delsq_theta", dev_id)
+        _req_out_f32(kargs[15], nlev * ncells, "tendency", dev_id)
+        eoc_ptr, eoc_src_cell, eoc_src_slot = mc.get_transpose_csr(
+            eoc, nedges, ncells, max_edges, counts=neoc, allow_negative_sentinel=False, strict_bounds=True
+        )
+        coe_ptr, coe_src_e, coe_src_s = mc.get_transpose_csr(
+            coe, ncells, nedges, 2, allow_negative_sentinel=False, strict_bounds=True, active_src_ptr=eoc_ptr
+        )
+        gy_lap = _norm_cot_any(cots, 14, gdtype, dev_id)
+        gy_t   = _norm_cot_any(cots, 15, gdtype, dev_id)
+        if isinstance(gy_lap, cp.ndarray) or isinstance(gy_t, cp.ndarray):
+            _req_cot_size(gy_lap, nlev * ncells, "delsq_theta")
+            _req_cot_size(gy_t, nlev * ncells, "tendency")
+            if nlev > 0 and ncells > 0 and nedges > 0:
+                dg.reserve_readonly(d2, eoc, neoc, coe, dc, dv, ac, *mc.all_cached_arrays())
+                dg.reserve_reads(thm, re, kd, gy_lap, gy_t)
+                try:
+                    g_thm = dg.buf(thm)
+                    g_re  = dg.buf(re)
+                    g_kd  = dg.buf(kd)
+                except _ReadonlyOverlapError:
+                    dg.abort()
+                    return False
+                ge, be = _g1d_checked(nlev * nedges)
+                _fn4("fast_theta_filter_lap2_edge_ad")(ge, be, (
+                    np.int32(nlev), np.int32(ncells), np.int32(nedges),
+                    eoc_ptr, eoc_src_cell,
+                    thm, kd, d2, coe, dc, dv, ac,
+                    gy_lap, gy_t, g_re,
+                ))
+                gc, bc = _g1d_checked(nlev * ncells)
+                _fn4("fast_theta_filter_lap2_cell_ad")(gc, bc, (
+                    np.int32(nlev), np.int32(ncells), np.int32(nedges),
+                    coe_ptr, coe_src_e, coe_src_s, eoc_ptr, eoc_src_cell,
+                    thm, re, kd, d2, coe, dc, dv, ac,
+                    gy_lap, gy_t, g_thm, g_kd,
+                ))
+                dg.flush()
+        return True
+
+    if kname == "theta_filter_lap4_v841_f32":
+        # (delsq_theta(0), del4(1), edges_on_cell(2), n_edges_on_cell(3), cells_on_edge(4),
+        #  dc_edge(5), dv_edge(6), area_cell(7), h4(8), nlev(9), ncells(10), max_edges(11), tendency(12 inout))
+        if not _all_static(kargs, (1, 5, 6, 7), static_ptrs, assume_geometry_static):
+            return False
+        nlev, ncells, max_edges = int(kargs[9]), int(kargs[10]), int(kargs[11])
+        nedges = int(kargs[4].size) // 2
+        _req_nonneg(nlev=nlev, ncells=ncells, nedges=nedges, max_edges=max_edges)
+        dt    = _req_f32(kargs[0], nlev * ncells, "delsq_theta", dev_id)
+        d4    = _req_f32(kargs[1], nedges, "del4", dev_id)
+        eoc   = _req_i32(kargs[2], ncells * max_edges, "edges_on_cell", dev_id)
+        neoc  = _req_i32(kargs[3], ncells, "n_edges_on_cell", dev_id)
+        coe   = _req_i32(kargs[4], nedges * 2, "cells_on_edge", dev_id)
+        dc    = _req_f32(kargs[5], nedges, "dc_edge", dev_id)
+        dv    = _req_f32(kargs[6], nedges, "dv_edge", dev_id)
+        ac    = _req_f32(kargs[7], ncells, "area_cell", dev_id)
+        out_t = _req_out_f32(kargs[12], nlev * ncells, "tendency", dev_id)
+        eoc_ptr, eoc_src_cell, eoc_src_slot = mc.get_transpose_csr(
+            eoc, nedges, ncells, max_edges, counts=neoc, allow_negative_sentinel=False, strict_bounds=True
+        )
+        coe_ptr, coe_src_e, coe_src_s = mc.get_transpose_csr(
+            coe, ncells, nedges, 2, allow_negative_sentinel=False, strict_bounds=True, active_src_ptr=eoc_ptr
+        )
+        gy_t = _norm_cot_any(cots, 12, gdtype, dev_id)
+        if isinstance(gy_t, cp.ndarray):
+            _req_cot_size(gy_t, nlev * ncells, "tendency")
+            dg.reserve_readonly(d4, eoc, neoc, coe, dc, dv, ac, *mc.all_cached_arrays())
+            dg.reserve_reads(gy_t)
+            try:
+                dg.check_dest(out_t)
+                if nlev > 0 and ncells > 0 and nedges > 0:
+                    g_dt = dg.buf(dt)
+            except _ReadonlyOverlapError:
+                dg.abort()
+                return False
+            gy_t_id = gy_t
+            if nlev > 0 and ncells > 0 and nedges > 0:
+                gc, bc = _g1d_checked(nlev * ncells)
+                _fn4("fast_theta_filter_lap4_ad")(gc, bc, (
+                    np.int32(nlev), np.int32(ncells), np.float32(kargs[8]),
+                    coe_ptr, coe_src_e, coe_src_s, eoc_ptr, eoc_src_cell,
+                    d4, coe, dc, dv, ac, gy_t, g_dt,
+                ))
+                if dg.has_deferred():
+                    gy_t_id = gy_t.copy()
+                dg.flush()
+            add_grad_fn(out_t, gy_t_id)
+        return True
+
+    if kname == "w_filter_lap2_v841_f32":
+        # (vertical_velocity(0), rho_edge(1), kdiff(2), del2(3),
+        #  edges_on_cell(4), n_edges_on_cell(5), cells_on_edge(6),
+        #  dc_edge(7), dv_edge(8), factors(9),
+        #  nlev(10), ncells(11), nedges(12), max_edges(13), delsq_w(14), tendency(15))
+        if not _all_static(kargs, (3, 7, 8), static_ptrs, assume_geometry_static):
+            return False
+        nlev, ncells, nedges, max_edges = int(kargs[10]), int(kargs[11]), int(kargs[12]), int(kargs[13])
+        _req_nonneg(nlev=nlev, ncells=ncells, nedges=nedges, max_edges=max_edges)
+        w       = _req_f32(kargs[0], nlev * ncells, "vertical_velocity", dev_id)
+        re      = _req_f32(kargs[1], nlev * nedges, "rho_edge", dev_id)
+        kd      = _req_f32(kargs[2], nlev * ncells, "kdiff", dev_id)
+        d2      = _req_f32(kargs[3], nedges, "del2", dev_id)
+        neoc    = _req_i32(kargs[5], ncells, "n_edges_on_cell", dev_id)
+        out_lap = _req_out_f32(kargs[14], nlev * ncells, "delsq_w", dev_id)
+        out_t   = _req_out_f32(kargs[15], nlev * ncells, "tendency", dev_id)
+        facs    = kargs[9]
+        if not isinstance(facs, cp.ndarray) or int(facs.device.id) != dev_id:
+            raise ValueError("factors must be a CuPy array on the active CUDA device")
+        (wf_e_ptr, wf_e_sc, wf_e_sl,
+         wf_c_ptr, wf_c_sc, wf_c_sl, wf_c_cs) = mc.get_w_factors_csr(
+            facs, neoc, ncells, nedges, max_edges
+        )
+        gy_lap = _norm_cot_any(cots, 14, gdtype, dev_id)
+        gy_t   = _norm_cot_any(cots, 15, gdtype, dev_id)
+        if isinstance(gy_lap, cp.ndarray) or isinstance(gy_t, cp.ndarray):
+            _req_cot_size(gy_lap, nlev * ncells, "delsq_w")
+            _req_cot_size(gy_t, nlev * ncells, "tendency")
+            written = nlev * ncells
+            dg.reserve_readonly(
+                d2, kargs[4], neoc, kargs[6], kargs[7], kargs[8], facs, *mc.all_cached_arrays(),
+            )
+            dg.reserve_reads(w, re, kd, gy_lap, gy_t)
+            try:
+                if isinstance(gy_lap, cp.ndarray) and int(gy_lap.size) > written:
+                    dg.check_dest(out_lap)
+                if isinstance(gy_t, cp.ndarray) and int(gy_t.size) > written:
+                    dg.check_dest(out_t)
+                if nlev > 1 and ncells > 0 and nedges > 0:
+                    g_w  = dg.buf(w)
+                    g_re = dg.buf(re)
+                    g_kd = dg.buf(kd)
+            except _ReadonlyOverlapError:
+                dg.abort()
+                return False
+            gy_lap_id = gy_lap
+            gy_t_id   = gy_t
+            if nlev > 1 and ncells > 0 and nedges > 0:
+                ge, be = _g1d_checked(nlev * nedges)
+                _fn4("fast_w_filter_lap2_edge_ad")(ge, be, (
+                    np.int32(nlev), np.int32(ncells), np.int32(nedges),
+                    wf_e_ptr, wf_e_sc, wf_e_sl,
+                    w, kd, d2, facs,
+                    gy_lap, gy_t, g_re,
+                ))
+                gc, bc = _g1d_checked(nlev * ncells)
+                _fn4("fast_w_filter_lap2_cell_ad")(gc, bc, (
+                    np.int32(nlev), np.int32(ncells), np.int32(nedges),
+                    wf_c_ptr, wf_c_sc, wf_c_sl, wf_c_cs,
+                    w, re, kd, d2, facs,
+                    gy_lap, gy_t, g_w, g_kd,
+                ))
+                if dg.has_deferred():
+                    if isinstance(gy_lap, cp.ndarray) and int(gy_lap.size) > written:
+                        gy_lap_id = gy_lap.copy()
+                    if isinstance(gy_t, cp.ndarray) and int(gy_t.size) > written:
+                        gy_t_id = gy_t.copy()
+                dg.flush()
+            # Forward overwrites linear offsets [0, nlev*ncells); capture BOTH tails before invoking either add_grad_fn!
+            pending_tails = []
+            for out_arr, gy_o in ((out_lap, gy_lap_id), (out_t, gy_t_id)):
+                if isinstance(gy_o, cp.ndarray) and int(gy_o.size) > written:
+                    out_sz = int(out_arr.size) if isinstance(out_arr, cp.ndarray) else int(np.prod(out_arr.shape))
+                    tail = cp.zeros(out_arr.shape, dtype=gdtype)
+                    tail.ravel()[written:] = gy_o.ravel()[written:out_sz]
+                    pending_tails.append((out_arr, tail))
+            for out_arr, tail in pending_tails:
+                add_grad_fn(out_arr, tail)
+        return True
+
+    if kname == "w_filter_lap4_v841_f32":
+        # (delsq_w(0), del4(1), edges_on_cell(2), n_edges_on_cell(3), cells_on_edge(4),
+        #  dc_edge(5), dv_edge(6), area_cell(7), h4(8), nlev(9), ncells(10), max_edges(11), tendency(12 inout))
+        if not _all_static(kargs, (1, 5, 6, 7), static_ptrs, assume_geometry_static):
+            return False
+        nlev, ncells, max_edges = int(kargs[9]), int(kargs[10]), int(kargs[11])
+        nedges = int(kargs[4].size) // 2
+        _req_nonneg(nlev=nlev, ncells=ncells, nedges=nedges, max_edges=max_edges)
+        dw    = _req_f32(kargs[0], nlev * ncells, "delsq_w", dev_id)
+        d4    = _req_f32(kargs[1], nedges, "del4", dev_id)
+        eoc   = _req_i32(kargs[2], ncells * max_edges, "edges_on_cell", dev_id)
+        neoc  = _req_i32(kargs[3], ncells, "n_edges_on_cell", dev_id)
+        coe   = _req_i32(kargs[4], nedges * 2, "cells_on_edge", dev_id)
+        dc    = _req_f32(kargs[5], nedges, "dc_edge", dev_id)
+        dv    = _req_f32(kargs[6], nedges, "dv_edge", dev_id)
+        ac    = _req_f32(kargs[7], ncells, "area_cell", dev_id)
+        out_t = _req_out_f32(kargs[12], nlev * ncells, "tendency", dev_id)
+        eoc_ptr, eoc_src_cell, eoc_src_slot = mc.get_transpose_csr(
+            eoc, nedges, ncells, max_edges, counts=neoc, allow_negative_sentinel=False, strict_bounds=True
+        )
+        coe_ptr, coe_src_e, coe_src_s = mc.get_transpose_csr(
+            coe, ncells, nedges, 2, allow_negative_sentinel=False, strict_bounds=True, active_src_ptr=eoc_ptr
+        )
+        gy_t = _norm_cot_any(cots, 12, gdtype, dev_id)
+        if isinstance(gy_t, cp.ndarray):
+            _req_cot_size(gy_t, nlev * ncells, "tendency")
+            dg.reserve_readonly(d4, eoc, neoc, coe, dc, dv, ac, *mc.all_cached_arrays())
+            dg.reserve_reads(gy_t)
+            try:
+                dg.check_dest(out_t)
+                if nlev > 1 and ncells > 0 and nedges > 0:
+                    g_dw = dg.buf(dw)
+            except _ReadonlyOverlapError:
+                dg.abort()
+                return False
+            gy_t_id = gy_t
+            if nlev > 1 and ncells > 0 and nedges > 0:
+                gc, bc = _g1d_checked((nlev - 1) * ncells)
+                _fn4("fast_w_filter_lap4_ad")(gc, bc, (
+                    np.int32(nlev), np.int32(ncells), np.float32(kargs[8]),
+                    coe_ptr, coe_src_e, coe_src_s, eoc_ptr, eoc_src_cell,
+                    d4, coe, dc, dv, ac, gy_t, g_dw,
+                ))
+                if dg.has_deferred():
+                    gy_t_id = gy_t.copy()
+                dg.flush()
+            add_grad_fn(out_t, gy_t_id)
         return True
 
     return False

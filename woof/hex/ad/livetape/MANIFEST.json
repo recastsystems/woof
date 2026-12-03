@@ -14,12 +14,17 @@
   "templates_sha256": {
     "satmedmf_column_ad_entry.cuh": "023d5610155118f0bd8607ba7bd2730a7ceb0c318523826f619cc892b174c1c6",
     "satmedmf_column_ad_vocab.cuh": "739f020a7e5c2f68237bb3f1fdfa3bf3d08a5fb96a4abc64e31cc50b5b157334",
+    "satmedmf_column_f32_tl_vocab.cuh": "8d3058ec93e685be3bcdea6ff2827179ee6a4a22c009fefe7fb3149e518cd4ce",
     "satmedmf_column_tl_entry.cuh": "cc2fae545663b276a05b5cba8f0aa1527b0937041dbb10052d7ddc69779e55f5",
     "satmedmf_column_tl_vocab.cuh": "0870345ec301753f79e1aea0565776a58b6aa340869c3fb19e74f1b14190ede5",
+    "satmedmf_df32_core.cuh": "bde9cd052d274c1bad062c155d7ba76fa436c3188c45e28e1f9289457e6d6c82",
     "satmedmf_exner.cuh": "29938841eb329089016d49bb78fee042afb30537cd1506479e9ed0f92cede28d",
     "satmedmf_gfsv17_tempo_column_ad_entry.cuh": "e8e99f656c58b71b4ef5f17d87ffbafa9ea2aba991fb80243dda38423292c04b",
     "satmedmf_gfsv17_tempo_column_ad_vocab.cuh": "df5dea7e9855614231ddf5ae12861be59691bbb19822814766c96dd67c5e5e03",
-    "satmedmf_gfsv17_tempo_column_tl_entry.cuh": "ab48eb35ed619183b5a6a5db1893e9fab0ffccd4dfb5cd518bbd48998eca6077"
+    "satmedmf_gfsv17_tempo_column_tl_entry.cuh": "ab48eb35ed619183b5a6a5db1893e9fab0ffccd4dfb5cd518bbd48998eca6077",
+    "satmedmf_gfsv17_tempo_f32_column_tl_entry.cuh": "1c89bf47c7b9b0eea7e9d3cb8e308f54967377ce115f05337e76fbf31b84664f",
+    "satmedmf_gfsv17_tempo_s2s_f32_entry.cuh": "662e8a7b96a8f6cae6376994798eaaae3d41eae1dd9e8ebf24e011f3f502a3c7",
+    "satmedmf_gfsv17_tempo_s2s_f32_vocab.cuh": "b525d1b8a81ee8dd8dda09dae33bd778fea999cede42f6544a56dd071640158f"
   },
   "units": {
     "satmedmf_column_ad": {
@@ -109,6 +114,44 @@
       "templates": [
         "satmedmf_column_tl_vocab.cuh",
         "satmedmf_gfsv17_tempo_column_tl_entry.cuh"
+      ]
+    },
+    "satmedmf_gfsv17_tempo_f32_column_ad": {
+      "engine_sources": [
+        "gfs_physcons.cuh",
+        "satmedmf_column_gfsv17.cuh"
+      ],
+      "file": "kernels/satmedmf_gfsv17_tempo_f32_column_ad.cu",
+      "forward_unit": "satmedmf_gfsv17_tempo",
+      "forward_unit_text_sha256": "eb266ec61a8d6a27be4e2e1758b2adef3ff36070ba56755587658a836dbf805a",
+      "kernels": [
+        "satmedmf_gfsv17_tempo_s2s_f32_column_ad"
+      ],
+      "sha256": "82cd62876a753de61abc970d05c74d75f668470cdbef6bf0af7305215c887297",
+      "templates": [
+        "satmedmf_df32_core.cuh",
+        "satmedmf_gfsv17_tempo_s2s_f32_vocab.cuh",
+        "@column_s2s",
+        "satmedmf_gfsv17_tempo_s2s_f32_entry.cuh"
+      ]
+    },
+    "satmedmf_gfsv17_tempo_f32_column_tl": {
+      "column_transform": "f32_tl",
+      "engine_sources": [
+        "gfs_physcons.cuh",
+        "satmedmf_column_gfsv17.cuh"
+      ],
+      "file": "kernels/satmedmf_gfsv17_tempo_f32_column_tl.cu",
+      "forward_unit": "satmedmf_gfsv17_tempo",
+      "forward_unit_text_sha256": "eb266ec61a8d6a27be4e2e1758b2adef3ff36070ba56755587658a836dbf805a",
+      "kernels": [
+        "satmedmf_gfsv17_tempo_f32_column_tl"
+      ],
+      "sha256": "670f9c087f0c76292dcd5c28538ff765cbec321f2b4b0d497b8809a14ff84c13",
+      "templates": [
+        "satmedmf_df32_core.cuh",
+        "satmedmf_column_f32_tl_vocab.cuh",
+        "satmedmf_gfsv17_tempo_f32_column_tl_entry.cuh"
       ]
     },
     "satmedmf_gfsv17_tempo_held_massflux_column_ad": {

@@ -275,8 +275,14 @@ impl WrfProcessOptions {
             return true;
         };
         required.iter().any(|name| !surface_only_store_name(name)
-            // W needs geometry, but none of the thermodynamic warm-up.
-            && !matches!(name.as_str(), "vertical_velocity_1km_agl" | "vertical_velocity_3km_agl"))
+            // W and composite reflectivity need none of the thermodynamic 3-D warm-up
+            // (REFC/REFL_10CM reads its own field; fallback hydrometeor dbz still reads lazily).
+            && !matches!(
+                name.as_str(),
+                "vertical_velocity_1km_agl"
+                    | "vertical_velocity_3km_agl"
+                    | COMPOSITE_REFLECTIVITY_STORE
+            ))
     }
 
     /// Whether the stored-plane sweep (and the NetCDF index it needs) runs:
@@ -2989,23 +2995,46 @@ fn read_wrf_products(
     let timings = std::env::var_os("RUSTWX_IMPORT_TIMINGS").is_some();
     let prefetch_started = std::time::Instant::now();
     if options.wants_three_dimensional_prefetch() {
-        rayon::join(
-            || {
-                rayon::join(
-                    || {
-                        let _ = rayon::join(|| file.full_pressure(timeidx), || file.full_theta(timeidx));
-                        let _ = file.temperature(timeidx);
-                    },
-                    || {
-                        let _ = rayon::join(|| file.full_geopotential(timeidx), || file.terrain(timeidx));
-                        let _ = file.height_agl(timeidx);
-                    },
-                )
-            },
-            || {
-                let _ = rayon::join(|| file.qvapor(timeidx), || file.geopotential_stag(timeidx));
-            },
-        );
+        // Only prefetch 3-D fields whose backing WRF variables actually exist in
+        // this file; otherwise `full_pressure`/`full_geopotential` decompress
+        // hundreds of megabytes of `P`/`PH` only to error out when `PB`/`PHB` are absent.
+        let has_pres = file.has_var("P") && file.has_var("PB");
+        let has_theta = file.has_var("T");
+        let has_geop = file.has_var("PH") && file.has_var("PHB");
+        let has_hgt = file.has_var("HGT");
+        let has_qv = file.has_var("QVAPOR");
+        if has_pres || has_theta || has_geop || has_hgt || has_qv {
+            rayon::join(
+                || {
+                    rayon::join(
+                        || {
+                            rayon::join(
+                                || if has_pres { let _ = file.full_pressure(timeidx); },
+                                || if has_theta { let _ = file.full_theta(timeidx); },
+                            );
+                            if has_pres && has_theta {
+                                let _ = file.temperature(timeidx);
+                            }
+                        },
+                        || {
+                            rayon::join(
+                                || if has_geop { let _ = file.full_geopotential(timeidx); },
+                                || if has_hgt { let _ = file.terrain(timeidx); },
+                            );
+                            if has_geop && has_hgt {
+                                let _ = file.height_agl(timeidx);
+                            }
+                        },
+                    )
+                },
+                || {
+                    rayon::join(
+                        || if has_qv { let _ = file.qvapor(timeidx); },
+                        || if has_geop { let _ = file.geopotential_stag(timeidx); },
+                    );
+                },
+            );
+        }
     }
     if timings {
         progress(format!("IMPORT_STAGE prefetch-3d {:.3}s", prefetch_started.elapsed().as_secs_f64()));

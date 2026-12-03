@@ -12,6 +12,7 @@ mod error;
 mod features;
 pub mod footer;
 pub mod georeference;
+pub mod ladder;
 pub mod layout_plan;
 pub mod mesh_cells;
 mod overlay;
@@ -1242,6 +1243,7 @@ fn with_render_state_profile_with_style<T>(
                     label_offset_y_px: place_label.style.label_offset_y_px * label_factor as i32,
                     label_placement: place_label.style.label_placement,
                     label_bold: place_label.style.label_bold,
+                    label_size_permille: place_label.style.label_size_permille,
                 },
             });
         }
@@ -1256,6 +1258,7 @@ fn with_render_state_profile_with_style<T>(
                 radius_px: point.radius_px,
                 width_px: point.width_px,
                 shape: point.shape,
+                fill: point.fill.map(Into::into),
             })
             .collect::<Vec<_>>();
 

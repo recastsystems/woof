@@ -137,27 +137,33 @@ def _module():
     """
     import cupy as cp
 
+    from woof.core import regional_speed
+    fast_libm = regional_speed.fast_libm_enabled()
     device = cp.cuda.runtime.getDevice()
-    module = _MODULE_CACHE.get(device)
+    mkey = (device, fast_libm)
+    module = _MODULE_CACHE.get(mkey)
     if module is None:
         module = compile_runtime_unit(
             _MODULE_NAME,
-            module_key=f"woof.core.noahmp_slab_libm:{_MODULE_NAME}")
-        _MODULE_CACHE[device] = module
+            module_key=f"woof.core.noahmp_slab_libm:{_MODULE_NAME}",
+            fast_libm=fast_libm)
+        _MODULE_CACHE[mkey] = module
     return module
 
 
-#: Keyed by device: the loaded module lives in one card's context.
-_MODULE_CACHE: dict[int, object] = {}
-#: Keyed by ``(device, name)``: a ``Function`` handle is bound to the module
+#: Keyed by ``(device, fast_libm)``: the loaded module lives in one card's context.
+_MODULE_CACHE: dict[tuple[int, bool], object] = {}
+#: Keyed by ``(device, name, fast_libm)``: a ``Function`` handle is bound to the module
 #: of the card it was taken from, and calling it on another card fails.
-_KERNEL_CACHE: dict[tuple[int, str], object] = {}
+_KERNEL_CACHE: dict[tuple[int, str, bool], object] = {}
 
 
 def _kernel(name: str):
     import cupy as cp
+    from woof.core import regional_speed
 
-    key = (cp.cuda.runtime.getDevice(), name)
+    fast_libm = regional_speed.fast_libm_enabled()
+    key = (cp.cuda.runtime.getDevice(), name, fast_libm)
     if key not in _KERNEL_CACHE:
         _KERNEL_CACHE[key] = _module().get_function(name)
     return _KERNEL_CACHE[key]

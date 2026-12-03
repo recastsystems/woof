@@ -464,10 +464,14 @@ class DeviceSegmentScheduler:
                 except BaseException as exc:  # noqa: BLE001
                     self._record_failure(device, exc)
                 finally:
+                    # No return inside finally (a SyntaxWarning from Python 3.14): the flag carries it out.
                     try:
                         self._end_barrier.wait()
+                        broken_end = False
                     except threading.BrokenBarrierError:
-                        return
+                        broken_end = True
+                if broken_end:
+                    return
         finally:
             if bound is not None:
                 try:

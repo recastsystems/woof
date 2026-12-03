@@ -11509,6 +11509,12 @@ def run_prepared_forecast(
             report["devices"]["cards_released"] = cards_released
     elif streaming_report:
         report["tiles"] = streaming_report
+    # The opt-in step timer's table (WOOF_STEP_TIMING).  None, and no key,
+    # unless the switch was on for this run.
+    from woof.core.step_timer import run_receipt as _step_timing_receipt
+    _step_timing = _step_timing_receipt()
+    if _step_timing is not None:
+        report["step_timing"] = _step_timing
     # WHICH INITIALIZATION ROAD RAN, and the numbers it was chosen on.
     # Present only for a run that streams -- ``init_receipt`` is None for
     # every other -- on the same emptiness contract as report["tiles"]: a

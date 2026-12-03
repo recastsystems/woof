@@ -2,7 +2,7 @@
   "schema": "arwen.research.diagnostics.v1",
   "scope": "A reviewed subset of products supported by the WOOF-ArWen WRF-history import path. Product membership is source-capability metadata, not forecast-skill or GPU qualification. The renderer still checks actual saved fields and complete time windows.",
   "authority": {
-    "tools/rustwx/crates/rw-wrfbatch/src/wrf_process.rs": "91a0ead7afb505b66d45249f50c4bc8cde9121e0db34f585975847ea721e449b",
+    "tools/rustwx/crates/rw-wrfbatch/src/wrf_process.rs": "67f8dda2d8c595d752e3e66d3de07dfc91ce9087a2ca50bf68a2ce153dc8cce3",
     "tools/rustwx/crates/rw-wrfbatch/src/local_import.rs": "e94432382e8300801ae2b1e281c4720c9628dcf1d97710ad7de51874229c31d4",
     "tools/rustwx/crates/rustwx-products/src/windowed.rs": "f9e5efdf92737383631dc795ef2ff248fc5ec087303e807d448a5af382004da3",
     "tools/rustwx/crates/rw-wrfbatch/src/derived_diagnostics.rs": "0b52fb1a802dff0a8bdd49c54e3a9b032d780f6e52919be58980d4f68fcd75aa",

@@ -313,10 +313,10 @@ def measure_live(*, log=None) -> dict:
     frames: dict[str, int] = {}
     functions: dict[str, dict[str, dict[str, int]]] = {}
     for unit_name in NOAHMP_TRANSLATION_UNITS:
-        unit = runtime_unit(unit_name)
+        unit = runtime_unit(unit_name, fast_libm=False)
         module = compile_runtime_unit(
             unit_name, module_key=f"noahmp_frame_measurement:{unit_name}",
-            log_stream=log)
+            log_stream=log, fast_libm=False)
         rows = {}
         for symbol in unit.exports:
             # Attribute inspection only; this never launches the kernel.

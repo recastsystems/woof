@@ -82,10 +82,55 @@ def forward_mismatch() -> list[str]:
     return bad + K.engine_mismatch(("satmedmf_gfsv17_tempo_column_tl", "satmedmf_gfsv17_tempo_column_ad"))
 
 
+_PINS_VERIFIED_SIG: tuple | None = None
+
+
+def _pbl_stat_sig() -> tuple | None:
+    """Stat-based signature of every source file and manifest verified by forward_mismatch() (~30 us)."""
+    if (forward_mismatch is not _ORIG_FORWARD_MISMATCH
+            or forward_texts is not _ORIG_FORWARD_TEXTS
+            or K.engine_mismatch is not _ORIG_ENGINE_MISMATCH
+            or inspect.getsource is not _ORIG_GETSOURCE):
+        return None
+    from pathlib import Path
+    from woof.core import gfs_v17_bind as B
+    from woof.core.kernels import _KDIR
+    from .generate import engine_kernel_dir
+    files = [
+        Path(B.__file__),
+        _KDIR / "gfs_mp_post.cu",
+        K.MANIFEST,
+    ]
+    kdir = engine_kernel_dir()
+    doc = K.manifest()
+    for name in sorted(doc.get("engine_sources_sha256", {}).keys()):
+        files.append(kdir / name)
+    stats = []
+    for fp in files:
+        if fp.exists():
+            st = fp.stat()
+            stats.append((str(fp), st.st_mtime_ns, st.st_size))
+        else:
+            stats.append((str(fp), -1, -1))
+    return (tuple(sorted(FORWARD_PINS.items())), tuple(stats))
+
+
 def _refuse_if_moved():
+    global _PINS_VERIFIED_SIG
+    sig = _pbl_stat_sig()
+    if sig is not None and _PINS_VERIFIED_SIG == sig:
+        return
     bad = forward_mismatch()
     if bad:
         raise K.LivetapeRefusal("the gfs_v17 PBL derivatives were written against another forward: " + ", ".join(bad))
+    if sig is not None:
+        _PINS_VERIFIED_SIG = sig
+
+
+_ORIG_FORWARD_MISMATCH = forward_mismatch
+_ORIG_FORWARD_TEXTS = forward_texts
+_ORIG_ENGINE_MISMATCH = K.engine_mismatch
+_ORIG_GETSOURCE = inspect.getsource
 
 
 # --------------------------------------------------------------------------------------------- packing
@@ -147,6 +192,40 @@ def satmedmf_adjoint(inputs, gy_out, *, dt, options=OPTIONS):
     k, nt = inputs["u"].shape[1], inputs["q"].shape[2]
     g, _ = K.column_adjoint(pack(inputs), pack_outputs(gy_out, k, nt), k, nt, dt, _table(), options=options)
     return unpack_inputs(g, k, nt)
+
+
+def pack_f32(inputs):
+    import cupy as cp
+    n = inputs["u"].shape[0]
+    return cp.asfortranarray(cp.concatenate([cp.asarray(inputs[key], dtype=cp.float32).reshape(n, -1, order="F")
+                                             for key in INPUTS], axis=1))
+
+
+def pack_outputs_f32(outs, k, nt):
+    import cupy as cp
+    n = outs["du"].shape[0]
+    return cp.asfortranarray(cp.concatenate([cp.asarray(outs[key], dtype=cp.float32).reshape(n, -1, order="F")
+                                             for key in OUTPUTS], axis=1))
+
+
+def satmedmf_tangent_f32(inputs, d_inputs, *, dt, options="gfs_v17_tempo_f32"):
+    """(out, d_out, kpbl) from generator-emitted pure-FP32 tangent-linear kernel (returns float64 dicts)."""
+    _refuse_if_moved()
+    k, nt = inputs["u"].shape[1], inputs["q"].shape[2]
+    out, dout, kpbl = K.column_tangent_f32(pack(inputs), pack(d_inputs), k, nt, dt, _table(), options=options)
+    return (
+        {key: val.astype(out.dtype.__class__(float)) if False else val.astype("float64") for key, val in unpack_outputs(out, k, nt).items()},
+        {key: val.astype("float64") for key, val in unpack_outputs(dout, k, nt).items()},
+        kpbl,
+    )
+
+
+def satmedmf_adjoint_f32(inputs, gy_out, *, dt, options="gfs_v17_tempo_f32"):
+    """Input gradients from generator-emitted zero-Wengert pure-FP32 S2S adjoint kernel (returns float64 dict)."""
+    _refuse_if_moved()
+    k, nt = inputs["u"].shape[1], inputs["q"].shape[2]
+    g, _ = K.column_adjoint_s2s_f32(pack(inputs), pack_outputs(gy_out, k, nt), k, nt, dt, _table(), options=options)
+    return {key: val.astype("float64") for key, val in unpack_inputs(g, k, nt).items()}
 
 
 def interface_tke_tangent(tke, dtke):

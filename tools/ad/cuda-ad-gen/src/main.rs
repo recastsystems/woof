@@ -2,6 +2,7 @@
 // cuda-ad-gen: writes the tangent-linear and adjoint versions of a CUDA kernel
 // source, for gpuwm.ad. A developer and CI tool; it never ships in a wheel.
 mod codegen;
+mod compiled_rev;
 mod json;
 mod lexer;
 mod parser;
@@ -50,6 +51,8 @@ fn main() {
     let mut notice: Option<String> = None;
     let mut strip_comments = false;
     let mut allow_widening = false;
+    let mut compiled_rev_rrtmgp = false;
+    let mut out_file: Option<String> = None;
 
     let mut i = 1;
     while i < args.len() {
@@ -107,6 +110,13 @@ fn main() {
             "--allow-widening" => {
                 allow_widening = true;
             }
+            "--compiled-rev-rrtmgp" => {
+                compiled_rev_rrtmgp = true;
+            }
+            "--out" => {
+                i += 1;
+                out_file = args.get(i).cloned();
+            }
             other => {
                 eprintln!("Unknown argument: {}", other);
                 usage();
@@ -143,6 +153,32 @@ fn main() {
         eprintln!("Failed to read '{}': {}", input_path, e);
         process::exit(1);
     });
+
+    if compiled_rev_rrtmgp {
+        let default_label = Path::new(&input_path)
+            .file_name()
+            .and_then(|s| s.to_str())
+            .unwrap_or("gfs_rrtmgp.cu")
+            .to_string();
+        let source_label = source_label_override.unwrap_or(default_label);
+        let generated = compiled_rev::generate_rrtmgp_solvers_rev(&src, &source_label, source_sha256.as_deref())
+            .unwrap_or_else(|e| {
+                eprintln!("cuda-ad-gen (--compiled-rev-rrtmgp) failed: {}", e);
+                process::exit(1);
+            });
+        let target = match out_file {
+            Some(f) => std::path::PathBuf::from(f),
+            None => Path::new(&out_dir).join("gfs_rad_rev_solvers_gen.cuh"),
+        };
+        if let Some(parent) = target.parent() {
+            if !parent.as_os_str().is_empty() {
+                fs::create_dir_all(parent).expect("create parent dir");
+            }
+        }
+        fs::write(&target, &generated).expect("write compiled-rev output");
+        println!("[cuda-ad-gen] compiled-rev-rrtmgp {} -> {}", source_label, target.display());
+        return;
+    }
 
     let spec_val = if let Some(sp) = &spec_path {
         let s = fs::read_to_string(sp).unwrap_or_else(|e| {

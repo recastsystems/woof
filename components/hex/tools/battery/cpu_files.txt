@@ -1872,3 +1872,19 @@ tests/test_gfs_v17_inputs_by_identity.py
 tests/test_gfs_v17_doc_run_figures.py
 tests/test_release_tests_carry_no_home_paths.py
 tests/test_release_guides.py
+
+tests/test_async_io_frametransport.py
+tests/test_frame_transport_pin_hygiene.py
+tests/test_mc_fast_dycore_v841.py
+tests/test_p2p_halo_transport_v841.py
+tests/test_fwd_speed_regressions.py
+tests/test_coldstart_prep.py
+tests/test_fast_dycore_fusion.py
+tests/test_ad_gfs_v17_species_transpose.py
+tests/test_ad_gfs_v17_sensitivity_fields.py
+# gfs_v17 adjoint long-window stabilisation hooks (no card, no CuPy)
+tests/test_ad_gfs_v17_stabilize_cpu.py
+tests/test_ad_gfs_v17_fast_ad_price.py
+tests/test_ad_gfs_v17_fast_reverse_refused.py
+tests/test_resident_les_extents.py
+tests/test_frame_transport_close_race.py

@@ -83,6 +83,11 @@ pub fn sha256_file(path: &Path) -> MpasResult<String> {
     source_digest::digest(path)
 }
 
+/// SHA-256 of an already-opened file descriptor (never re-resolving a path).
+pub fn sha256_open_file(file: &mut std::fs::File) -> MpasResult<String> {
+    source_digest::digest_open_file(file)
+}
+
 fn sha256_file_uncached(path: &Path) -> MpasResult<String> {
     let mut file = std::fs::File::open(path)?;
     let mut hasher = Sha256::new();

@@ -604,6 +604,13 @@ _SYS_PATH_SIBLING_SITES: dict[str, str] = {
         "so it is a checkout-only script by construction. Terrain lane's "
         "file; handed off rather than changed here."
     ),
+    "tools/health_census_receipt.py": (
+        "the scheduled health-field census receipt (3.0.9): `run` inserts "
+        "TREE/tools and TREE ahead of everything, imports health_field_census "
+        "by bare name, and asserts it resolved to TREE/tools -- the receipt is "
+        "sealed to the checkout it measured, so resolving an installed copy "
+        "would be the defect. A checkout instrument."
+    ),
 }
 
 _REQUIREMENT_NAME = re.compile(r"^\s*([A-Za-z0-9][A-Za-z0-9._-]*)")

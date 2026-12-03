@@ -231,6 +231,11 @@ def _resolve_collected(item: Any) -> Mapping[str, Any]:
             kind, axis, owned, tail = derive[path]
             value = _derive_block(value, kind, axis, owned, tail, contiguous=False)
         blocks[path] = value
+        if hasattr(item, "release"):
+            item.release(path)
+    done_fn = getattr(item, "done_future", None)
+    if callable(done_fn):
+        done_fn().result()
     return {"header": header, "blocks": blocks}
 
 
@@ -646,6 +651,9 @@ def _streamed_record(layouts, first, assembled, deferred, proof):
     from woof.hex import cuda_dualrun
     module = _proof_module(proof)
     entity = {path: (blocks, kind, axis, native_padding) for path, blocks, kind, axis, native_padding in deferred}
+    # Transfer sole ownership of per-rank block lists to ``entity`` so ``entity.pop(path)`` drops the last view.
+    if isinstance(deferred, list):
+        deferred.clear()
     atmosphere_names = {f"__atmosphere__/{owner}/{name}": name for name, owner, _kind in _ATMO_FIELDS}
 
     def atmosphere_field(path):
@@ -688,13 +696,18 @@ def _streamed_record(layouts, first, assembled, deferred, proof):
     workers = min(_fingerprint_workers(), len(jobs)) or 1
 
     def run(path):
-        return path, (atmosphere_field(path) if path in atmosphere_names else backend_field(path))
+        try:
+            return path, (atmosphere_field(path) if path in atmosphere_names else backend_field(path))
+        finally:
+            # Drop per-rank views as each boundary field finishes hashing so shared-arena leases return promptly.
+            entity.pop(path, None)
     if workers > 1:
         from concurrent.futures import ThreadPoolExecutor
         with ThreadPoolExecutor(max_workers=workers, thread_name_prefix="hex-boundary-hash") as pool:
             done = dict(pool.map(run, jobs))
     else:
         done = dict(map(run, jobs))
+    entity.clear()
 
     def group(names, metadata):
         fields = {name: done[path] for name in sorted(names)
@@ -787,7 +800,7 @@ def assemble_owned_arrays(layouts: Sequence[Any], mappings: Sequence[Mapping[str
 
 
 def assemble_owned_field(layouts: Sequence[Any], pending: Sequence[Any], name: str, kind: str | None, out=None, *,
-                         native_pad: bool = False) -> np.ndarray:
+                         native_pad: bool = False, _validated: bool = False) -> np.ndarray:
     """One history field assembled as soon as every rank's slab of it is on this host.
 
     ``pending`` holds one rank frame per rank (``ProcessRankGroup.call("capture", deferred=True)``: ``.field(name)``
@@ -798,7 +811,8 @@ def assemble_owned_field(layouts: Sequence[Any], pending: Sequence[Any], name: s
     layouts = tuple(layouts)
     if len(layouts) != len(pending):
         raise ExecutorError("history collection count differs from rank count")
-    build_all(layouts)
+    if not _validated:
+        build_all(layouts)
     blocks = {}
     for frame in pending:
         if isinstance(frame, Mapping):

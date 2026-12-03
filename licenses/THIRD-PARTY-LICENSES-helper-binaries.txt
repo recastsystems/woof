@@ -41,7 +41,7 @@ WHAT IT COVERS
 The source identity above is the resolved build workspace. The hashed bridge
 manifest retains each binary's own source identity and lock override;
 its top-level identity is the fallback for entries without an override.
-  scorer resolved against  gpuwm commit 47e70d697ad0d21bc56453d6644b30f4eec3833a,
+  scorer resolved against  gpuwm commit 99fba5c0bcba11e12101ae1d5a7cbe375427d39d,
                            Cargo.lock sha256 a0391aeb590e5d6a275e391989e2086c5d4d8990cd5130bbf0a0c896ec9a4f88
   [B] also resolved against gpuwm commit 4846fcbb05340782d10962f1db770dd1bd8bddda,
                            Cargo.lock sha256 2ec7a4d81a4e4e42c7226f881eaf897108b69308c23e74fe9c920532258f2597

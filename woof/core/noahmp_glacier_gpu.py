@@ -143,7 +143,7 @@ def _raise_on_errors(errors: np.ndarray) -> None:
 
 
 @lru_cache(maxsize=None)
-def _module(device: int, options: tuple[str, ...], selected_options: bool = False):
+def _module(device: int, options: tuple[str, ...], selected_options: bool = False, fast_libm: bool = False):
     """Compile (once per option set) the COMPOSED glacier translation
     unit -- noahmp_leaves.cu (the single glibc device transcription)
     followed by noahmp_glacier.cu, exactly as
@@ -152,7 +152,7 @@ def _module(device: int, options: tuple[str, ...], selected_options: bool = Fals
     return compile_runtime_unit(
         "noahmp_glacier", module_key="woof.core.noahmp_glacier_gpu:glacier"
         + ("(selected-options)" if selected_options else ""),
-        options=options, selected_options=selected_options)
+        options=options, selected_options=selected_options, fast_libm=fast_libm)
 
 
 def glacier_module(options: tuple[str, ...] = DEFAULT_OPTIONS, *,
@@ -164,10 +164,12 @@ def glacier_module(options: tuple[str, ...] = DEFAULT_OPTIONS, *,
     # generation compiles runtime_unit("noahmp_glacier") exactly -- the unit
     # identity the frame recordings and the kernel manifest are keyed on --
     # and only the explicit wrf_461 reproduction adds a define.
+    from woof.core import regional_speed
+    fast_libm = regional_speed.fast_libm_enabled()
     if generation == "wrf_470":
-        return _module(_current_device(), tuple(options), selected_options)
+        return _module(_current_device(), tuple(options), selected_options, fast_libm)
     return _module(_current_device(), tuple(options) + ("-DGPUWM_NOAHMP_NIGHT_AGE=0",),
-                   selected_options)
+                   selected_options, fast_libm)
 
 
 def evaluate_simple_glacier_slab(fields, count: int, dt: float, *,

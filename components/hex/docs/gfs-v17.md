@@ -33,15 +33,22 @@ The global door builds the mesh and initial conditions, runs the forecast and re
 | Global mesh | Default GFS state, 55 levels | Other configurations |
 |---|---|---|
 | 120 km, 40,962 cells | One 32 GB card | The 127-level grid also fits this class. |
-| 60 km, 163,842 cells | One 96 GB card demonstrated. A 48 GB card is projected from the measured peak. | One 32 GB card with the binary32 physics pool, only with at least 31,642.6 MiB free; the door refuses it with less. Use a 96 GB card for 127 levels with the default state. |
+| 60 km, 163,842 cells | One 96 GB card demonstrated. A 48 GB card is projected from the measured peak. | One 32 GB card with the binary32 physics pool, only with at least 30,548 MiB free (the largest whole-card peak of its runs there); the door refuses it with less. Use a 96 GB card for 127 levels with the default state. |
 | 30 km, 655,362 cells | Two or three 96 GB cards on one host | One rank per card. A single 96 GB card cannot hold the default state. |
-| 15 km, 2,621,442 cells | Plan for eight 96 GB cards on one host | The default-state admission estimate rules out six. Eight is a sizing estimate from the door's pricing; no 15 km run of this release's code has completed. |
+| 15 km, 2,621,442 cells | Plan for eight 96 GB cards on one host | The default-state admission estimate rules out six. Eight is a sizing estimate from the door's pricing; no 15 km run of the default state has completed. Fast mode (`GPUWM_FWD_SPEED=1`, binary32 state) is admitted on four 96 GB cards of one host. |
 
 ### Forward-speed mode
 
-For a 60 km forecast on one card, or a 30 km forecast on two cards of one host (`--devices 0,1`), use 55 levels and a uniform time step. Prefix the global command with `WOOF_FWD_SPEED=1`. This experimental switch selects the binary32 GFS pool, fast forward physics, dynamics kernels and history I/O. Forecast fields can change, including convective rainfall. Leave it unset for the normal forecast. The smaller-memory pool alone is available separately as `WOOF_GFS_V17_FP32_POOL=1`.
+Fast mode is admitted on these shapes. Each `gfs_v17` shape uses 55 levels and a uniform time step.
 
-The fast-mode guard refuses strict numerics, local time stepping, other meshes, the 127-level grid and rank counts outside those two layouts; of the other suites it admits only `hrrrv5` on one regional mesh (59,419 cells, 3 km over Los Angeles to 6.8 km, 59 levels, one card). Strict arithmetic has a different numerical contract. The remaining combinations are outside the shapes admitted by this build. Leave the switch unset for other supported multi-card forecasts.
+- `gfs_v17` 60 km (x1.163842) on one card.
+- `gfs_v17` 30 km (x1.655362) on two cards of one host (`--devices 0,1`).
+- `gfs_v17` 15 km (x1.2621442) on four cards of one host (`--devices 0,1,2,3`).
+- `hrrrv5` at 59 levels on two regional meshes: the 59,419-cell California mesh (3 km over Los Angeles to 6.8 km) on one card, and the 2,341,818-cell CONUS 3 km mesh on eight cards of one host.
+
+Prefix the command with `GPUWM_FWD_SPEED=1`. This experimental switch selects the binary32 GFS pool, fast forward physics, dynamics kernels and history I/O. Forecast fields can change, including convective rainfall. Leave it unset for the normal forecast. The smaller-memory pool alone is available separately as `WOOF_GFS_V17_FP32_POOL=1`.
+
+From 0.7.3 the fast-mode guard refuses only strict numerics, with gpuwm 3.0.9 as with later engines (0.7.2 removed the list on the woof hex side; gpuwm 3.0.9 has a list of its own for `gfs_v17`, which woof hex 0.7.3 no longer lets stop a run). Other meshes, the 127-level grid, other rank counts, other suites and local time stepping run; the layouts above are the ones this release measured, and no number is given here for any other. With fast mode on, `WOOF_HEX_P2P_HALO=1` (experimental, off by default) sends a same-host multi-card run's halos straight from card to card (CUDA peer-to-peer IPC) instead of through shared host memory. Also with fast mode on, the `gfs_v17` start fields are kept in `~/.cache/gpuwm-hex/gfs-v17-start-cache/`, keyed by the sha256 of every input, and reused by a later run from the same inputs (`WOOF_HEX_GFS_V17_CACHE=0` turns that off; `WOOF_HEX_GFS_V17_CACHE=1` turns it on without fast mode). Strict arithmetic has a different numerical contract. The remaining combinations are outside the shapes admitted by this build. Leave the switch unset for other supported multi-card forecasts. On `woof hex regional`, the switch applies to the forecast stage; the contract stage's strict class mint and deck run without it.
 
 ### Time per forecast hour
 
@@ -54,7 +61,7 @@ The following untraced runs reserved every card for the forecast (RESERVED-CARD)
 | 30 km, 655,362 cells, 180 s | 2 | Cold | 2 only | 26.91 | 16.44 |
 | 30 km, 655,362 cells, 180 s | 2 | Warm | 2–6 | 26.24 | 16.48 |
 
-The 60 km default runs used engine `fbf7a4d20d` and hex `0037af998`. The fast runs used engine `fc79a989c9` and hex `d21609d25`. The 30 km runs used engine `c8344a268a` and hex `4aae3584d` for both modes. The 30 km warm pair's receipts are [default](https://github.com/recastsystems/gpuwm-hex/tree/v0.7.0/tree/benchmarks/receipts/verification-30-b30-def-warm.json) and [fast](https://github.com/recastsystems/gpuwm-hex/tree/v0.7.0/tree/benchmarks/receipts/verification-30-b30-fwd-warm.json). Forward-speed mode is not offered at 15 km in this release, and its guard refuses that mesh; the default binary64 state was refused at admission on four 96 GB cards at 15 km.
+The 60 km default runs used engine `fbf7a4d20d` and hex `0037af998`. The fast runs used engine `fc79a989c9` and hex `d21609d25`. The 30 km runs used engine `c8344a268a` and hex `4aae3584d` for both modes. The 30 km warm pair's receipts are [default](https://github.com/recastsystems/gpuwm-hex/tree/v0.7.3/tree/benchmarks/receipts/verification-30-b30-def-warm.json) and [fast](https://github.com/recastsystems/gpuwm-hex/tree/v0.7.3/tree/benchmarks/receipts/verification-30-b30-fwd-warm.json). The timing table covers the 60 km shape and the 30 km two-card shape only. At 15 km the default binary64 state was refused at admission on four 96 GB cards. Known issue: on one machine, four-card 15 km runs with the binary32 state ended in a host reset three times while the host's other cards were busy, and completed with those cards idle; the cause is not yet found.
 
 ### Cards, memory and time
 
@@ -80,8 +87,8 @@ What a card holds, by memory class:
 - **32 GB class:** 120 km at 55 levels and at 127 levels with the default state. 60 km at 55 levels only with
   `WOOF_GFS_V17_FP32_POOL=1` set in the environment of the command: the GFS physics state held in binary32
   (experimental, opt-in, fast numerics only; values change). The binary32 runs in the table had 31,642.6 MiB free on a
-  card of 32,149.8 MiB; the door admits this shape only with at least that much free, so it refuses a 32 GB
-  card with less (one with 31,642.5 MiB free was refused). The door refuses 60 km with the default state on a 32 GB
+  card of 32,149.8 MiB and held at most 30,548 MiB of it; the door admits this shape on a card with at least
+  30,548 MiB free and refuses a 32 GB card with less. The door refuses 60 km with the default state on a 32 GB
   card and names that switch. The switch ran from a fresh install of this release's wheels at 120 km (1 h, exit
   status 0).
 - **48 GB class:** 60 km at 55 levels with the default state, by its measured peak (40,923 MiB); not run on such a card.
@@ -218,7 +225,7 @@ the foundation temperature and NSST's skin layer stays on top (`WOOF_GFS_V17_OCE
 - **Card memory:** the quarter-degree ocean has not been run on this release's code, and no card memory is
   stated for it. A 1-degree ocean (30 levels, 270 x 360) beside the 60 km atmosphere (x1.163842, 55 levels, 360 s,
   `WOOF_GFS_V17_FP32_POOL=1`, GFS 2024-05-21 00Z) ran 6 h on one 32 GB card, 27,074 MiB at its peak. The door admits that
-  atmosphere on a 32 GB card only with at least 31,642.6 MiB free.
+  atmosphere on a 32 GB card only with at least 30,548 MiB free.
 - **Checked from this release's wheels:** with `WOOF_GFS_V17_OCEAN_GRID` naming a file that is not there, a 120 km
   run stops at its first step naming the variable and the path ('no tripolar grid file there'). No coupled run was
   made from this release's wheels.

@@ -16,10 +16,11 @@ ATM_KEYS = ("temperature", "u", "v", "pressure", "p_interface", "z_interface", "
 FORWARD_IN = ("gfs_state.from_column_state",)
 FORWARD_OUT = ("gfs_state.tendencies",)
 
-def _c(a):
+def _c(a, _dt=None):
     import cupy as cp
+    _dt = cp.float64 if _dt is None else _dt
     a = cp.asarray(a)
-    return a.reshape(a.shape[0], -1).astype(cp.float64) if a.ndim == 3 else a.astype(cp.float64)
+    return a.reshape(a.shape[0], -1).astype(_dt) if a.ndim == 3 else a.astype(_dt)
 
 
 def _z(dsrc, src, key):
@@ -66,7 +67,7 @@ def _carried(scalars):
 
 def state_in_tl(atmosphere, scalars, datm, dscal, d) -> None:
     import cupy as cp
-    dtype = cp.float64
+    dtype = getattr(d, 'dtype', cp.float64)
     _dp = d
     f = {}
     _sh = {}
@@ -175,7 +176,7 @@ def state_in_tl(atmosphere, scalars, datm, dscal, d) -> None:
     nlev, ncol = t.shape
     _cp29 = cp.zeros((len(GS.TRACERS), nlev, ncol), dtype=dtype)
     q = _cp29
-    _d_q = cp.zeros_like(q, dtype=cp.float64)
+    _d_q = cp.zeros_like(q, dtype=dtype)
     if 'qv' in scalars:
         _in30 = _c(scalars['qv'])
         _mm31 = cp.maximum(_in30, 0.0)
@@ -288,7 +289,7 @@ def state_in_tl(atmosphere, scalars, datm, dscal, d) -> None:
 
 def state_in_ad(atmosphere, scalars, a) -> tuple[dict, dict]:
     import cupy as cp
-    dtype = cp.float64
+    dtype = getattr(a, 'dtype', cp.float64)
     _ap = a
     f = {}
     _sh = {}
@@ -434,13 +435,13 @@ def state_in_ad(atmosphere, scalars, a) -> tuple[dict, dict]:
         _g = _adj.pop('_sub62', None)
         if _g is not None:
             _ab = _adj.get('wi')
-            if _ab is None: _ab = cp.zeros_like(wi, dtype=cp.float64)
+            if _ab is None: _ab = cp.zeros_like(wi, dtype=getattr(_ap, 'dtype', cp.float64))
             _ab[:-1] += _unb(_g, _ab[:-1].shape)
             _adj['wi'] = _ab
         _g = _adj.pop('_sub61', None)
         if _g is not None:
             _ab = _adj.get('wi')
-            if _ab is None: _ab = cp.zeros_like(wi, dtype=cp.float64)
+            if _ab is None: _ab = cp.zeros_like(wi, dtype=getattr(_ap, 'dtype', cp.float64))
             _ab[1:] += _unb(_g, _ab[1:].shape)
             _adj['wi'] = _ab
         _g = _adj.pop('_b60', None)
@@ -477,13 +478,13 @@ def state_in_ad(atmosphere, scalars, a) -> tuple[dict, dict]:
     _g = _adj.pop('_sub53', None)
     if _g is not None:
         _ab = _adj.get('_sub52')
-        if _ab is None: _ab = cp.zeros_like(_sub52, dtype=cp.float64)
+        if _ab is None: _ab = cp.zeros_like(_sub52, dtype=getattr(_ap, 'dtype', cp.float64))
         _ab[0] += _unb(_g, _ab[0].shape)
         _adj['_sub52'] = _ab
     _g = _adj.pop('_sub52', None)
     if _g is not None:
         _ab = _adj.get('q')
-        if _ab is None: _ab = cp.zeros_like(q, dtype=cp.float64)
+        if _ab is None: _ab = cp.zeros_like(q, dtype=getattr(_ap, 'dtype', cp.float64))
         _ab[0] += _unb(_g, _ab[0].shape)
         _adj['q'] = _ab
     _g = _ap('height_above_ground_at_lowest_model_layer')[...].copy()
@@ -499,13 +500,13 @@ def state_in_ad(atmosphere, scalars, a) -> tuple[dict, dict]:
     _g = _adj.pop('_sub49', None)
     if _g is not None:
         _ab = _adj.get('zi')
-        if _ab is None: _ab = cp.zeros_like(zi, dtype=cp.float64)
+        if _ab is None: _ab = cp.zeros_like(zi, dtype=getattr(_ap, 'dtype', cp.float64))
         _ab[0] += _unb(_g, _ab[0].shape)
         _adj['zi'] = _ab
     _g = _adj.pop('_sub48', None)
     if _g is not None:
         _ab = _adj.get('zi')
-        if _ab is None: _ab = cp.zeros_like(zi, dtype=cp.float64)
+        if _ab is None: _ab = cp.zeros_like(zi, dtype=getattr(_ap, 'dtype', cp.float64))
         _ab[1] += _unb(_g, _ab[1].shape)
         _adj['zi'] = _ab
     _g = _ap('ratio_of_exner_function_between_midlayer_and_interface_at_lowest_model_layer')[...].copy()
@@ -524,7 +525,7 @@ def state_in_ad(atmosphere, scalars, a) -> tuple[dict, dict]:
     _g = _adj.pop('_sub44', None)
     if _g is not None:
         _ab = _adj.get('prsl')
-        if _ab is None: _ab = cp.zeros_like(prsl, dtype=cp.float64)
+        if _ab is None: _ab = cp.zeros_like(prsl, dtype=getattr(_ap, 'dtype', cp.float64))
         _ab[0] += _unb(_g, _ab[0].shape)
         _adj['prsl'] = _ab
     _g = _ap('surface_dimensionless_exner_function')[...].copy()
@@ -542,7 +543,7 @@ def state_in_ad(atmosphere, scalars, a) -> tuple[dict, dict]:
     _g = _adj.pop('_sub41', None)
     if _g is not None:
         _ab = _adj.get('prsi')
-        if _ab is None: _ab = cp.zeros_like(prsi, dtype=cp.float64)
+        if _ab is None: _ab = cp.zeros_like(prsi, dtype=getattr(_ap, 'dtype', cp.float64))
         _ab[0] += _unb(_g, _ab[0].shape)
         _adj['prsi'] = _ab
     _ap('process_split_cumulative_tendency_of_tracers')[...] = 0.0
@@ -613,13 +614,13 @@ def state_in_ad(atmosphere, scalars, a) -> tuple[dict, dict]:
     _g = _adj.pop('_sub25', None)
     if _g is not None:
         _ab = _adj.get('phii')
-        if _ab is None: _ab = cp.zeros_like(phii, dtype=cp.float64)
+        if _ab is None: _ab = cp.zeros_like(phii, dtype=getattr(_ap, 'dtype', cp.float64))
         _ab[1:] += _unb(_g, _ab[1:].shape)
         _adj['phii'] = _ab
     _g = _adj.pop('_sub24', None)
     if _g is not None:
         _ab = _adj.get('phii')
-        if _ab is None: _ab = cp.zeros_like(phii, dtype=cp.float64)
+        if _ab is None: _ab = cp.zeros_like(phii, dtype=getattr(_ap, 'dtype', cp.float64))
         _ab[:-1] += _unb(_g, _ab[:-1].shape)
         _adj['phii'] = _ab
     _g = _ap('geopotential_at_interface')[...].copy()
@@ -638,7 +639,7 @@ def state_in_ad(atmosphere, scalars, a) -> tuple[dict, dict]:
     _g = _adj.pop('_sub21', None)
     if _g is not None:
         _ab = _adj.get('zi')
-        if _ab is None: _ab = cp.zeros_like(zi, dtype=cp.float64)
+        if _ab is None: _ab = cp.zeros_like(zi, dtype=getattr(_ap, 'dtype', cp.float64))
         _ab[0] += _unb(_g, _ab[0].shape)
         _adj['zi'] = _ab
     _g = _ap('height_above_mean_sea_level')[...].copy()
@@ -650,7 +651,7 @@ def state_in_ad(atmosphere, scalars, a) -> tuple[dict, dict]:
     _g = _adj.pop('_sub19', None)
     if _g is not None:
         _ab = _adj.get('zi')
-        if _ab is None: _ab = cp.zeros_like(zi, dtype=cp.float64)
+        if _ab is None: _ab = cp.zeros_like(zi, dtype=getattr(_ap, 'dtype', cp.float64))
         _ab[0] += _unb(_g, _ab[0].shape)
         _adj['zi'] = _ab
     _g = _adj.pop('zi', None)
@@ -687,13 +688,13 @@ def state_in_ad(atmosphere, scalars, a) -> tuple[dict, dict]:
     _g = _adj.pop('_sub12', None)
     if _g is not None:
         _ab = _adj.get('prsi')
-        if _ab is None: _ab = cp.zeros_like(prsi, dtype=cp.float64)
+        if _ab is None: _ab = cp.zeros_like(prsi, dtype=getattr(_ap, 'dtype', cp.float64))
         _ab[1:] += _unb(_g, _ab[1:].shape)
         _adj['prsi'] = _ab
     _g = _adj.pop('_sub11', None)
     if _g is not None:
         _ab = _adj.get('prsi')
-        if _ab is None: _ab = cp.zeros_like(prsi, dtype=cp.float64)
+        if _ab is None: _ab = cp.zeros_like(prsi, dtype=getattr(_ap, 'dtype', cp.float64))
         _ab[:-1] += _unb(_g, _ab[:-1].shape)
         _adj['prsi'] = _ab
     if 'surface_air_pressure' in _ap.own:
@@ -706,7 +707,7 @@ def state_in_ad(atmosphere, scalars, a) -> tuple[dict, dict]:
     _g = _adj.pop('_sub9', None)
     if _g is not None:
         _ab = _adj.get('prsi')
-        if _ab is None: _ab = cp.zeros_like(prsi, dtype=cp.float64)
+        if _ab is None: _ab = cp.zeros_like(prsi, dtype=getattr(_ap, 'dtype', cp.float64))
         _ab[0] += _unb(_g, _ab[0].shape)
         _adj['prsi'] = _ab
     _g = _ap('air_pressure_at_interface')[...].copy()
@@ -774,10 +775,10 @@ def state_in_ad(atmosphere, scalars, a) -> tuple[dict, dict]:
         aatm['temperature'] = _ad_acc(aatm.get('temperature'), _unb(_g, _c(atmosphere['temperature']).shape))
     for _k in ATM_KEYS:
         if _k not in aatm:
-            aatm[_k] = cp.zeros_like(_c(atmosphere[_k]), dtype=cp.float64)
+            aatm[_k] = cp.zeros_like(_c(atmosphere[_k], dtype), dtype=dtype)
     for _n, _name, _key in _carried(scalars):
         if _key not in ascal:
-            ascal[_key] = cp.zeros_like(_c(scalars[_key]), dtype=cp.float64)
+            ascal[_key] = cp.zeros_like(_c(scalars[_key], dtype), dtype=dtype)
     return aatm, ascal
 
 
@@ -914,7 +915,7 @@ def state_out_ad(state, aout: dict, a, dt: float) -> None:
             _g = _adj.pop('_sub26', None)
             if _g is not None:
                 _ab = _adj.get('q0')
-                if _ab is None: _ab = cp.zeros_like(q0, dtype=cp.float64)
+                if _ab is None: _ab = cp.zeros_like(q0, dtype=getattr(_ap, 'dtype', cp.float64))
                 _ab[n] += _unb(_g, _ab[n].shape)
                 _adj['q0'] = _ab
             _g = _adj.pop('_b25', None)
@@ -924,7 +925,7 @@ def state_out_ad(state, aout: dict, a, dt: float) -> None:
             _g = _adj.pop('_sub24', None)
             if _g is not None:
                 _ab = _adj.get('q1')
-                if _ab is None: _ab = cp.zeros_like(q1, dtype=cp.float64)
+                if _ab is None: _ab = cp.zeros_like(q1, dtype=getattr(_ap, 'dtype', cp.float64))
                 _ab[n] += _unb(_g, _ab[n].shape)
                 _adj['q1'] = _ab
         else:
@@ -941,13 +942,13 @@ def state_out_ad(state, aout: dict, a, dt: float) -> None:
             _g = _adj.pop('_sub31', None)
             if _g is not None:
                 _ab = _adj.get('q0')
-                if _ab is None: _ab = cp.zeros_like(q0, dtype=cp.float64)
+                if _ab is None: _ab = cp.zeros_like(q0, dtype=getattr(_ap, 'dtype', cp.float64))
                 _ab[n] += _unb(_g, _ab[n].shape)
                 _adj['q0'] = _ab
             _g = _adj.pop('_sub30', None)
             if _g is not None:
                 _ab = _adj.get('q1')
-                if _ab is None: _ab = cp.zeros_like(q1, dtype=cp.float64)
+                if _ab is None: _ab = cp.zeros_like(q1, dtype=getattr(_ap, 'dtype', cp.float64))
                 _ab[n] += _unb(_g, _ab[n].shape)
                 _adj['q1'] = _ab
     _g = _adj.pop('inv0', None)
@@ -962,7 +963,7 @@ def state_out_ad(state, aout: dict, a, dt: float) -> None:
     _g = _adj.pop('_sub21', None)
     if _g is not None:
         _ab = _adj.get('q0')
-        if _ab is None: _ab = cp.zeros_like(q0, dtype=cp.float64)
+        if _ab is None: _ab = cp.zeros_like(q0, dtype=getattr(_ap, 'dtype', cp.float64))
         _ab[0] += _unb(_g, _ab[0].shape)
         _adj['q0'] = _ab
     _g = _adj.pop('inv1', None)
@@ -977,7 +978,7 @@ def state_out_ad(state, aout: dict, a, dt: float) -> None:
     _g = _adj.pop('_sub18', None)
     if _g is not None:
         _ab = _adj.get('q1')
-        if _ab is None: _ab = cp.zeros_like(q1, dtype=cp.float64)
+        if _ab is None: _ab = cp.zeros_like(q1, dtype=getattr(_ap, 'dtype', cp.float64))
         _ab[0] += _unb(_g, _ab[0].shape)
         _adj['q1'] = _ab
     _g = _adj.pop('q1', None)

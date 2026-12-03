@@ -38,9 +38,34 @@ CON_RD = float(_host.CON_RD)
 CON_CP = float(_host.CON_CP)
 ROCP = float(_host.ROCP)
 
-_HOST_KMODS: dict[int, object] = {}
+_HOST_KMODS: dict[tuple[int, bool], object] = {}
 
-_HOST_KERNELS_SRC = r"""
+
+def _start_time_from_iso(iso_arr) -> datetime:
+    """Decode GFS ISO initialization array ``[year, month, day, 0, hour, minute, second, ms]`` -> UTC datetime."""
+    if hasattr(iso_arr, "get"):
+        vals = [int(x) for x in iso_arr.get()[:7]]
+    else:
+        vals = [int(x) for x in np.asarray(iso_arr).reshape(-1)[:7]]
+    sec = vals[6] if len(vals) > 6 else 0
+    return datetime(vals[0], vals[1], vals[2], vals[4], vals[5], sec)
+
+
+def _pool_array_fingerprint(f: dict, extra_arrays: tuple = ()) -> int:
+    """Compact deterministic 64-bit hash over ALL live pool array pointers, shapes, and dtypes."""
+    import hashlib
+    h = hashlib.blake2b(digest_size=8)
+    for k in sorted(f):
+        v = f[k]
+        if _is_array(v) and hasattr(v, "data") and hasattr(v.data, "ptr"):
+            h.update(f"{k}:{int(v.data.ptr)}:{v.shape}:{v.dtype};".encode("ascii"))
+    for idx, a in enumerate(extra_arrays):
+        if a is not None and hasattr(a, "data") and hasattr(a.data, "ptr"):
+            h.update(f"__ex{idx}:{int(a.data.ptr)}:{a.shape}:{a.dtype};".encode("ascii"))
+    return int.from_bytes(h.digest(), "little")
+
+
+_HOST_KERNELS_LEGACY_SRC = r"""
 
 extern "C" __global__ void gfs_atm_pack_f32(
     int ncol, int nlev, float con_g, float rocp,
@@ -297,16 +322,152 @@ extern "C" __global__ void gfs_interstitial_4_f32(
 }
 """
 
+_HOST_KERNELS_BOX_SRC = r"""
+extern "C" __global__ void gfs_atm_pack_box_f32(
+    int ncol, int nlev, float con_g, float rocp,
+    const GfsStepParamsF32* __restrict__ params,
+    float* __restrict__ t_start, float* __restrict__ t_cur,
+    float* __restrict__ u_start, float* __restrict__ u_cur,
+    float* __restrict__ v_start, float* __restrict__ v_cur,
+    float* __restrict__ p_out, float* __restrict__ pi_out,
+    float* __restrict__ ex_out, float* __restrict__ exi_out,
+    float* __restrict__ phii_out, float* __restrict__ phil_out,
+    float* __restrict__ omega_out,
+    float* __restrict__ tr_start, float* __restrict__ tr_cur,
+    float* __restrict__ sfc_ps, float* __restrict__ sfc_exi0,
+    float* __restrict__ prslki_out, float* __restrict__ zlvl_out,
+    float* __restrict__ q_init_sfc_out, int* __restrict__ date_us_out)
+{
+    int i = blockIdx.x * blockDim.x + threadIdx.x;
+    if (date_us_out && i < 8) date_us_out[i] = params->date_us[i];
+    if (i >= ncol) return;
+    const float* u_in = (const float*)params->atm_ptrs[0];
+    const float* v_in = (const float*)params->atm_ptrs[1];
+    const float* theta_in = (const float*)params->atm_ptrs[2];
+    const float* exner_in = (const float*)params->atm_ptrs[3];
+    const float* p_in = (const float*)params->atm_ptrs[4];
+    const float* pi_in = (const float*)params->atm_ptrs[5];
+    const float* zi_in = (const float*)params->atm_ptrs[6];
+    const float* w_in = (const float*)params->atm_ptrs[7];
+    const float* rho_dry_in = (const float*)params->atm_ptrs[8];
+    const float* sps[10];
+    for (int n = 0; n < 10; ++n) sps[n] = (const float*)params->atm_ptrs[9 + n];
 
-def _host_kmod():
+    long long plane = (long long)nlev * ncol;
+    float z0 = zi_in[i];
+    float pi0 = pi_in[i];
+    float exi0 = powf(pi0 * 1.0e-5f, rocp);
+    pi_out[i] = pi0;
+    if (exi_out) exi_out[i] = exi0;
+    phii_out[i] = 0.0f;
+    if (sfc_ps) sfc_ps[i] = pi0;
+    if (sfc_exi0) sfc_exi0[i] = exi0;
+
+    for (int k = 0; k < nlev; ++k) {
+        long long idx = (long long)k * ncol + i;
+        long long idx1 = (long long)(k + 1) * ncol + i;
+        float p = p_in[idx];
+        float pi1 = pi_in[idx1];
+        float ex_mpas = exner_in[idx];
+        float t = theta_in[idx] * ex_mpas;
+        float u = u_in[idx];
+        float v = v_in[idx];
+        float ex = powf(p * 1.0e-5f, rocp);
+        float exi1 = powf(pi1 * 1.0e-5f, rocp);
+        float z_lo = zi_in[idx] - z0;
+        float z_hi = zi_in[idx1] - z0;
+        float phii_lo = z_lo * con_g;
+        float phii_hi = z_hi * con_g;
+        float rv = sps[0] ? fmaxf(sps[0][idx], 0.0f) : 0.0f;
+        float inv1p = 1.0f / (1.0f + rv);
+        float wl = 0.5f * (w_in[idx] + w_in[idx1]);
+        float rho = rho_dry_in[idx] * (1.0f + rv);
+
+        t_start[idx] = t; t_cur[idx] = t;
+        u_start[idx] = u; u_cur[idx] = u;
+        v_start[idx] = v; v_cur[idx] = v;
+        p_out[idx] = p;
+        pi_out[idx1] = pi1;
+        ex_out[idx] = ex;
+        if (exi_out) exi_out[idx1] = exi1;
+        phii_out[idx1] = phii_hi;
+        phil_out[idx] = 0.5f * (phii_lo + phii_hi);
+        omega_out[idx] = -rho * con_g * wl;
+
+        if (k == 0) {
+            if (prslki_out) prslki_out[i] = exi0 / ex;
+            if (zlvl_out) zlvl_out[i] = 0.5f * z_hi;
+        }
+
+        for (int n = 0; n < 10; ++n) {
+            long long tidx = (long long)n * plane + idx;
+            float val = 0.0f;
+            if (sps[n]) {
+                float r = sps[n][idx];
+                val = (n == 8) ? r : (r * inv1p);
+            }
+            tr_start[tidx] = val;
+            tr_cur[tidx] = val;
+            if (k == 0 && n == 0 && q_init_sfc_out) q_init_sfc_out[i] = val;
+        }
+    }
+}
+
+extern "C" __global__ void gfs_tend_unpack_box_f32(
+    long long plane, const GfsStepParamsF32* __restrict__ params,
+    const float* __restrict__ t1, const float* __restrict__ t0,
+    const float* __restrict__ u1, const float* __restrict__ u0,
+    const float* __restrict__ v1, const float* __restrict__ v0,
+    const float* __restrict__ q1, const float* __restrict__ q0,
+    float* __restrict__ dtheta, float* __restrict__ du, float* __restrict__ dv,
+    float* __restrict__ dq0, float* __restrict__ dq1, float* __restrict__ dq2, float* __restrict__ dq3,
+    float* __restrict__ dq4, float* __restrict__ dq5, float* __restrict__ dq6, float* __restrict__ dq7,
+    float* __restrict__ dq8, float* __restrict__ dq9)
+{
+    long long idx = (long long)blockIdx.x * blockDim.x + threadIdx.x;
+    if (idx >= plane) return;
+    const float rdt = params->rdt;
+    const float* ex_mpas = (const float*)params->atm_ptrs[3];
+    dtheta[idx] = ((t1[idx] - t0[idx]) / ex_mpas[idx]) * rdt;
+    du[idx] = (u1[idx] - u0[idx]) * rdt;
+    dv[idx] = (v1[idx] - v0[idx]) * rdt;
+    float qv1 = q1[idx];
+    float qv0 = q0[idx];
+    float inv1 = 1.0f / (1.0f - qv1);
+    float inv0 = 1.0f / (1.0f - qv0);
+    float* outs[10] = {dq0, dq1, dq2, dq3, dq4, dq5, dq6, dq7, dq8, dq9};
+    for (int n = 0; n < 10; ++n) {
+        long long tidx = (long long)n * plane + idx;
+        if (n == 8) {
+            outs[n][idx] = (q1[tidx] - q0[tidx]) * rdt;
+        } else {
+            outs[n][idx] = (q1[tidx] * inv1 - q0[tidx] * inv0) * rdt;
+        }
+    }
+}
+"""
+
+
+def _build_host_kernels_src(fast_fwd: bool = False) -> str:
+    if not fast_fwd:
+        return _HOST_KERNELS_LEGACY_SRC
+    from woof.core.gfs_v17_fast_graph import STEP_PARAMS_CUH
+    return STEP_PARAMS_CUH + "\n" + _HOST_KERNELS_LEGACY_SRC + "\n" + _HOST_KERNELS_BOX_SRC
+
+
+def _host_kmod(fast_fwd: bool = False):
     import cupy as cp
     dev = int(cp.cuda.Device().id)
-    mod = _HOST_KMODS.get(dev)
+    key = (dev, bool(fast_fwd))
+    mod = _HOST_KMODS.get(key)
     if mod is None:
         from woof.certify.kernel_manifest import record_module
-        mod = cp.RawModule(code=_HOST_KERNELS_SRC, options=("-std=c++17", "--fmad=true"), backend="nvrtc")
-        record_module('gfs_v17:gfs_v17_pool_f32:_host_kmod', source=_HOST_KERNELS_SRC, options=('-std=c++17', '--fmad=true'), module=mod)
-        _HOST_KMODS[dev] = mod
+        src = _build_host_kernels_src(fast_fwd=bool(fast_fwd))
+        mod = cp.RawModule(code=src, options=("-std=c++17", "--fmad=true"), backend="nvrtc")
+        mname = ('gfs_v17:gfs_v17_pool_f32:_host_kmod_fast'
+                 if fast_fwd else 'gfs_v17:gfs_v17_pool_f32:_host_kmod')
+        record_module(mname, source=src, options=('-std=c++17', '--fmad=true'), module=mod)
+        _HOST_KMODS[key] = mod
     return mod
 
 
@@ -331,7 +492,8 @@ def _rad_prep_only(rad, cols, ts):
     rad._keep = []
     colin = rad._struct(rad.COLIN, dict(nc=nc, nlay=L, **c))
     colwork = rad._struct(rad.COLWORK, w)
-    co2map = rad._arr(ts["co2map"])
+    co2map = cp.asarray(np.ascontiguousarray(ts["co2map"], dtype=dt))
+    rad._keep.append(co2map)
     cfg = dict(
         lw_tmin=rad.lw["temp_ref_min"], lw_tmax=rad.lw["temp_ref_max"],
         lw_pmin=rad.lw["press_ref_min"], lw_pmax=rad.lw["press_ref_max"],
@@ -395,9 +557,9 @@ class GfsV17BindingsF32:
         self._samf_chunk = min(self._samf_chunk, self.ncol)
         self._rad = None
         self._photo = None
-        self._kmod = _host_kmod()
-        self._sfc_sync_plan = self._build_sfc_sync_plan()
         self._fast_fwd = bool(fast_forward)
+        self._kmod = _host_kmod(fast_fwd=self._fast_fwd)
+        self._sfc_sync_plan = self._build_sfc_sync_plan()
         self._fast_arena = None
         self._fast_satmedmf = None
         self._fast_samf = None
@@ -408,12 +570,160 @@ class GfsV17BindingsF32:
         self._fast_dcyc_surf = None
         self._fast_dcyc_lat = None
         self._fast_photo_k = None
+        self._fast_dcyc = None
+        self._fast_photo = None
+        self._fast_sfc_sync = None
+        self._fast_i1_w_init = False
+        self._graph_d_params = None
 
     def _arena(self):
         if self._fast_arena is None:
             from woof.core.gfs_v17_fast_kernels import SharedScratchArena
-            self._fast_arena = SharedScratchArena()
+            cap = _persistent_fast_arena_cap_bytes(self._fast_fwd, self.ncol, self.nlev)
+            self._fast_arena = SharedScratchArena(cap_bytes=cap)
         return self._fast_arena
+
+    def _sfc_sync(self):
+        if self._fast_sfc_sync is None:
+            from woof.core.gfs_v17_fast_kernels import SurfaceSyncF32
+            self._fast_sfc_sync = SurfaceSyncF32(self.ncol)
+        return self._fast_sfc_sync
+
+    def invalidate_fast_caches(self, f: dict | None = None) -> None:
+        """Invalidate ALL cached device pointer tables, derived helpers, and active-column lists."""
+        self._fast_i1_w_init = False
+        self._fast_i3_trmap = None
+        self._fast_i3_ntrans = 0
+        self._photo = None
+        self._fast_photo = None
+        self._fast_ugwp = None
+        if self._nsst is not None and hasattr(self._nsst, "invalidate_caches"):
+            self._nsst.invalidate_caches()
+        if self._fast_sfc_sync is not None:
+            self._fast_sfc_sync.invalidate()
+        if self._fast_dcyc is not None:
+            self._fast_dcyc.invalidate()
+        if self._noahmp is not None and hasattr(self._noahmp, "invalidate"):
+            self._noahmp.invalidate()
+        if self._fast_sice is not None and hasattr(self._fast_sice, "invalidate"):
+            self._fast_sice.invalidate(f)
+
+    def invalidate_masks(self, f: dict | None = None) -> None:
+        """Drop land/ice compaction lists and Noah-MP dry buffer so they rebuild AFTER composites_pre/i1."""
+        if self._noahmp is not None and hasattr(self._noahmp, "invalidate"):
+            self._noahmp.invalidate()
+        self._fast_sice = None
+
+    def prepare_for_graph(self, f: dict) -> bool:
+        """Pre-bind/validate all fast-path pointer tables & helpers OUTSIDE CUDA Graph capture.
+
+        Returns True iff every scheme in Phase 1 can run inside begin_capture..end_capture with
+        zero allocations, zero cp.asarray H2D pointer uploads, and zero layout-conversion temporaries.
+        """
+        if not self._fast_fwd:
+            return False
+        import cupy as cp
+        from woof.ocean import nsst as _nsst
+        # 1. Surface gather/scatter + generic_post_land tables (and pre-create twa if waxy exists)
+        ins_by = {sch: plan[0] for sch, plan in self._sfc_sync_plan.items()}
+        outs_by = {sch: plan[1] for sch, plan in self._sfc_sync_plan.items()}
+        if not self._sfc_sync().prepare_for_graph(self._surface, f, ins_by, outs_by):
+            return False
+        # 2. dcyc2t3 direct-pool pointer table
+        if self._fast_dcyc is None:
+            from woof.core.gfs_v17_fast_kernels import Dcyc2t3PoolF32
+            self._fast_dcyc = Dcyc2t3PoolF32(self.ncol, self.nlev)
+        if not self._fast_dcyc.prepare_for_graph(f):
+            return False
+        # 3. NSST direct-flag pointer tables
+        if self._nsst is None:
+            self._nsst = GfsNsstF32(self.ncol, fast_fwd=self._fast_fwd)
+            names = {}
+            for sch in ("sfc_nst_post", "sfc_nst", "sfc_nst_pre"):
+                names.update(_bind.local_to_standard(sch))
+            self._nsst_names = names
+        names_nsst = self._nsst_names
+        nsst_in = {n: _bind.get(f, names_nsst[n]) for n in _nsst.INPUTS}
+        nsst_st = {n: _bind.get(f, names_nsst[n]) for n in _nsst.STATE}
+        lake = _bind.get(f, names_nsst.get("use_lake_model", "flag_for_using_lake_model"))
+        if not self._nsst.prepare_for_graph(
+            nsst_in, nsst_st,
+            _bind.get(f, "flag_nonzero_wet_surface_fraction"),
+            _bind.get(f, "flag_for_iteration"),
+            _bind.get(f, "flag_for_guess_run"),
+            lake,
+        ):
+            return False
+        # 4. Noah-MP compact binding (rebuilds dry bool buffer & land_idx outside capture!)
+        if self._noahmp is None:
+            from woof.core.gfs_v17_fast_kernels import NoahmpGfsCompactF32
+            self._noahmp = NoahmpGfsCompactF32(self.ncol)
+            self._noahmp_names = _bind.local_to_standard("noahmpdrv")
+            self._noahmp_intents = {a["local_name"].lower(): a["intent"] for a in _bind.scheme_args("noahmpdrv")}
+        if not self._noahmp.prepare_for_graph(f, self._noahmp_names, _bind.get, _bind.scalar):
+            return False
+        # 5. SICE compact active-ice list & layout check
+        if self._fast_sice is None:
+            from woof.core.gfs_v17_fast_kernels import SiceCompactF32
+            self._fast_sice = SiceCompactF32(f)
+        if not self._fast_sice.prepare_for_graph(f):
+            return False
+        # 6. Pre-init SATMEDMF / UGWP / SAMF / Photochem / i3 helpers outside capture
+        vd = _bind.get(f, "vertically_diffused_tracer_concentration")
+        if vd is None:
+            return False
+        if self._fast_satmedmf is None:
+            from woof.core.gfs_v17_fast_kernels import SatmedmfGfsF32
+            self._fast_satmedmf = SatmedmfGfsF32(self.ncol, self.nlev, ntrac=int(vd.shape[0]), arena=self._arena())
+        if self._fast_ugwp is None:
+            from woof.core.gfs_v17_fast_kernels import UgwpGfsF32
+            self._fast_ugwp = UgwpGfsF32(f, self.ncol, self.nlev, drag_overrides=self.drag_overrides, arena=self._arena())
+        if self._fast_samf is None:
+            from woof.core.gfs_v17_fast_kernels import SamfGfsF32
+            self._fast_samf = SamfGfsF32(self.nlev, self.ncol, arena=self._arena())
+        # Ensure SAMF fallback pads are never lazily allocated inside capture
+        tr_samf = self._fast_samf.tr
+        for key_s in ("convective_transportable_tracers", "tendency_of_convective_transportable_tracers"):
+            arr_s = _bind.get(f, key_s)
+            if arr_s is None:
+                return False
+            if (arr_s.shape[0] < tr_samf.nn
+                    and self._fast_samf._backed_full_array(arr_s, tr_samf.nn, self.nlev, self.ncol) is None):
+                return False
+        oz_on = bool(_bind.scalar(f, "flag_for_nrl_2015_ozone_scheme"))
+        h2o_on = bool(_bind.scalar(f, "flag_for_stratospheric_water_vapor_physics"))
+        if oz_on or h2o_on:
+            if self._photo is None or (h2o_on and self._photo.h2of is None):
+                from woof.core import gfs_photochem as G
+                start = _start_time_from_iso(f["date_and_time_at_model_initialization_in_iso_order"])
+                self._photo = G.GfsPhotochemistry(
+                    latitude_deg=_bind.need(f, "latitude_in_degree", "GFS_photochemistry"),
+                    start_time=start, ozone=oz_on, h2o=h2o_on, precision="single",
+                )
+                self._fast_photo = None
+            if self._fast_photo is None:
+                from woof.core.gfs_v17_fast_kernels import PhotochemF32
+                self._fast_photo = PhotochemF32(self._photo, self.ncol, self.nlev)
+        if self._fast_i3_trmap is None:
+            s3 = "GFS_suite_interstitial_3"
+            ntrac = int(_bind.scalar(f, "number_of_tracers"))
+            do_tr = (bool(_bind.scalar(f, "flag_for_Chikira_Sugiyama_deep_convection", False))
+                     or bool(_bind.scalar(f, "flag_for_scale_aware_TKE_moist_EDMF_PBL", False))
+                     or bool(_bind.scalar(f, "flag_for_convective_transport_of_tracers", False)))
+            tr_list = []
+            if do_tr:
+                flag = cp.asnumpy(_bind.need(f, "flag_convective_tracer_transport_interstitial", s3)).astype(bool)
+                for n in range(2, ntrac + 1):
+                    if flag[n - 1]:
+                        tr_list.append(n)
+            self._fast_i3_trmap = cp.asarray(np.array(tr_list or [1], dtype=np.int32))
+            self._fast_i3_ntrans = len(tr_list)
+        # Ensure acc_q == 0 bypass invariant before first graph capture
+        if not self._fast_i1_w_init:
+            acc_q = f.get("process_split_cumulative_tendency_of_tracers")
+            if acc_q is not None:
+                acc_q.fill(0)
+        return True
 
     def _inter_mod(self):
         if self._fast_inter is None:
@@ -441,24 +751,34 @@ class GfsV17BindingsF32:
         return {
             "get_prs_fv3": self.get_prs_fv3,
             "GFS_suite_interstitial_1": self.suite_interstitial_1,
-            "GFS_surface_generic_pre": self._sfc("GFS_surface_generic_pre", lambda g, c: g.generic_pre()),
-            "GFS_surface_composites_pre": self._sfc("GFS_surface_composites_pre", lambda g, c: g.composites_pre(int(c.kdt))),
+            "GFS_surface_generic_pre": self._sfc("GFS_surface_generic_pre", lambda g, c, f: g.generic_pre()),
+            "GFS_surface_composites_pre": self._sfc(
+                "GFS_surface_composites_pre",
+                lambda g, c, f: (g.composites_pre_box(self._graph_d_params)
+                                 if self._graph_d_params is not None else g.composites_pre(int(c.kdt))),
+            ),
             "dcyc2t3": self.dcyc2t3,
-            "GFS_surface_composites_inter": self._sfc("GFS_surface_composites_inter", lambda g, c: g.composites_inter()),
+            "GFS_surface_composites_inter": self._sfc("GFS_surface_composites_inter", lambda g, c, f: g.composites_inter()),
             "GFS_suite_interstitial_2": self.suite_interstitial_2,
-            "sfc_diff": self._sfc("sfc_diff", lambda g, c: g.sfc_diff()),
-            "GFS_surface_loop_control_part1": self._sfc("GFS_surface_loop_control_part1", lambda g, c: g.loop_part1(int(c.iteration))),
+            "sfc_diff": self._sfc("sfc_diff", lambda g, c, f: g.sfc_diff()),
+            "GFS_surface_loop_control_part1": self._sfc("GFS_surface_loop_control_part1", lambda g, c, f: g.loop_part1(int(c.iteration))),
             "sfc_nst_pre": self.nsst,
             "sfc_nst": self.fused,
             "sfc_nst_post": self.fused,
             "noahmpdrv": self.noahmpdrv,
             "sfc_land": self.sfc_land,
             "sfc_sice": self.sfc_sice,
-            "GFS_surface_loop_control_part2": self._sfc("GFS_surface_loop_control_part2", lambda g, c: g.loop_part2(int(c.iteration))),
-            "GFS_surface_composites_post": self._sfc("GFS_surface_composites_post", lambda g, c: g.composites_post()),
-            "sfc_diag": self._sfc("sfc_diag", lambda g, c: g.sfc_diag()),
-            "sfc_diag_post": self._sfc("sfc_diag_post", lambda g, c: g.sfc_diag_post(True)),
-            "GFS_surface_generic_post": self._sfc("GFS_surface_generic_post", lambda g, c: g.generic_post(float(c.extra["dtf"]), True)),
+            "GFS_surface_loop_control_part2": self._sfc("GFS_surface_loop_control_part2", lambda g, c, f: g.loop_part2(int(c.iteration))),
+            "GFS_surface_composites_post": self._sfc("GFS_surface_composites_post", lambda g, c, f: g.composites_post()),
+            "sfc_diag": self._sfc("sfc_diag", lambda g, c, f: g.sfc_diag()),
+            "sfc_diag_post": self._sfc(
+                "sfc_diag_post",
+                lambda g, c, f: g.sfc_diag_post(bool(_bind.scalar(f, "flag_for_diagnostics", True))),
+            ),
+            "GFS_surface_generic_post": self._sfc(
+                "GFS_surface_generic_post",
+                lambda g, c, f: g.generic_post(float(c.extra["dtf"]), bool(_bind.scalar(f, "flag_for_diagnostics", True))),
+            ),
             "GFS_PBL_generic_pre": self.pbl_generic_pre,
             "satmedmfvdifq": self.satmedmfvdifq,
             "GFS_PBL_generic_post": self.pbl_generic_post,
@@ -506,6 +826,32 @@ class GfsV17BindingsF32:
         area = _bind.need(f, "cell_area", s)
         dxmin = float(_bind.scalar(f, "min_grid_scale"))
         dxinv = float(_bind.scalar(f, "reciprocal_of_grid_scale_range"))
+        if self._fast_fwd:
+            for name in ("x_wind", "y_wind", "air_temperature"):
+                key = "process_split_cumulative_tendency_of_" + name
+                if key not in f:
+                    f[key] = cp.zeros((self.nlev, self.ncol), dtype=cp.float32)
+            plane = self.nlev * self.ncol
+            init_w = 0 if self._fast_i1_w_init else 1
+            if init_w:
+                acc_q = f.get("process_split_cumulative_tendency_of_tracers")
+                if acc_q is not None:
+                    acc_q.fill(0)
+            self._inter_mod().get_function("gfs_interstitial_1_fused_f32")(
+                ((plane + 255) // 256,), (256,),
+                (np.int64(plane), np.int32(self.ncol), np.int32(init_w),
+                 np.float32(dxmin), np.float32(dxinv),
+                 slmsk, area, _bind.need(f, "surface_air_pressure", s),
+                 f["sea_land_ice_mask"],
+                 f["grid_size_related_coefficient_used_in_scale_sensitive_schemes"],
+                 f["grid_size_related_coefficient_used_in_scale_sensitive_schemes_complement"],
+                 f["surface_air_pressure_diag"],
+                 f["process_split_cumulative_tendency_of_x_wind"],
+                 f["process_split_cumulative_tendency_of_y_wind"],
+                 f["process_split_cumulative_tendency_of_air_temperature"]),
+            )
+            self._fast_i1_w_init = True
+            return
         f["sea_land_ice_mask"][...] = cp.rint(slmsk).astype(cp.int32)
         w1 = cp.clip((cp.log(area) - np.float32(dxmin)) * np.float32(dxinv), np.float32(0.0), np.float32(1.0))
         f["grid_size_related_coefficient_used_in_scale_sensitive_schemes"][...] = w1
@@ -576,6 +922,16 @@ class GfsV17BindingsF32:
             import cupy as cp
             g = self._surface
             f = state.fields
+            if self._fast_fwd:
+                sync = self._sfc_sync()
+                sync.gather(scheme, g, f, ins)
+                call(g, ctx, f)
+                sync.scatter(scheme, g, f, outs, _put_f32)
+                if scheme == "GFS_surface_generic_post":
+                    do_diag = bool(_bind.scalar(f, "flag_for_diagnostics"))
+                    dtf = float(_bind.scalar(f, "timestep_for_dynamics"))
+                    sync.generic_post_land(g, f, dtf, do_diag)
+                return
             for idx, std in ins:
                 v = _bind.get(f, std)
                 if v is not None:
@@ -584,7 +940,7 @@ class GfsV17BindingsF32:
                 g.S[_gs.INDEX["phil1"]] = _bind.need(f, "geopotential", scheme)[0]
                 vt = _bind.need(f, "vegetation_type_classification", scheme)
                 g.S[_gs.INDEX["vegtype"]] = vt if vt.dtype == cp.float32 else vt.astype(cp.float32)
-            call(g, ctx)
+            call(g, ctx, f)
             for idx, std, ftype in outs:
                 _put_f32(f, std, g.S[idx], ftype)
             if scheme == "GFS_surface_generic_post":
@@ -619,31 +975,74 @@ class GfsV17BindingsF32:
         import cupy as cp
         f = state.fields
         s = "dcyc2t3"
-        rad = self.radiation()
         if self._fast_fwd:
-            if self._fast_dcyc_surf is None:
-                self._fast_dcyc_surf = cp.empty(self.ncol, dtype=cp.int32)
-            self._inter_mod().get_function("gfs_dcyc_surf_pack_f32")(
-                ((self.ncol + 255) // 256,), (256,),
-                (np.int32(self.ncol),
-                 _bind.need(f, "flag_nonzero_land_surface_fraction", s),
-                 _bind.need(f, "flag_nonzero_sea_ice_surface_fraction", s),
-                 _bind.need(f, "flag_nonzero_wet_surface_fraction", s),
-                 self._fast_dcyc_surf),
-            )
-            surf = self._fast_dcyc_surf
-            lat = _bind.get(f, "latitude")
-            if lat is None:
-                if self._fast_dcyc_lat is None:
-                    self._fast_dcyc_lat = cp.arcsin(_bind.need(f, "sine_of_latitude", s))
-                lat = self._fast_dcyc_lat
-        else:
-            surf = (_bind.need(f, "flag_nonzero_land_surface_fraction", s).astype(cp.int32)
-                    + 2 * _bind.need(f, "flag_nonzero_sea_ice_surface_fraction", s).astype(cp.int32)
-                    + 4 * _bind.need(f, "flag_nonzero_wet_surface_fraction", s).astype(cp.int32))
-            lat = _bind.get(f, "latitude")
-            if lat is None:
-                lat = cp.arcsin(_bind.need(f, "sine_of_latitude", s))
+            # Validate ALL 1-D (ncol,) and 2-D (nlev, ncol) fields + partial ten_t/dtdt byte overlap
+            # BEFORE entering either binary32 RRTMGP v2 or the fast-physics Dcyc2t3PoolF32 so malformed/short/strided
+            # inputs ALWAYS fall back cleanly to safe stock rad.dcyc2t3().
+            from woof.core.gfs_v17_fast_kernels import _DCYC_POOL_FIELD_ORDER
+            _exp1d = (int(self.ncol),)
+            _exp2d = (int(self.nlev), int(self.ncol))
+            _int_f = {
+                "flag_nonzero_land_surface_fraction",
+                "flag_nonzero_sea_ice_surface_fraction",
+                "flag_nonzero_wet_surface_fraction",
+            }
+            _f2d = {
+                "tendency_of_air_temperature_due_to_shortwave_heating_on_radiation_timestep",
+                "tendency_of_air_temperature_due_to_longwave_heating_on_radiation_timestep",
+                "tendency_of_air_temperature",
+                "process_split_cumulative_tendency_of_air_temperature",
+            }
+            _fast_dcyc_safe = True
+            for _std in _DCYC_POOL_FIELD_ORDER:
+                if _std == "__lat__":
+                    _arr = _bind.get(f, "latitude")
+                    if _arr is None:
+                        _arr = _bind.get(f, "sine_of_latitude")
+                else:
+                    _arr = _bind.get(f, _std)
+                _wdt = cp.int32 if _std in _int_f else cp.float32
+                _wsh = _exp2d if _std in _f2d else _exp1d
+                if not (isinstance(_arr, cp.ndarray) and _arr.dtype == _wdt and _arr.flags.c_contiguous and _arr.shape == _wsh):
+                    _fast_dcyc_safe = False
+                    break
+            if _fast_dcyc_safe:
+                _ten_a = f.get("tendency_of_air_temperature")
+                _dtdt_a = f.get("process_split_cumulative_tendency_of_air_temperature")
+                _p1, _p2 = int(_ten_a.data.ptr), int(_dtdt_a.data.ptr)
+                if _p1 != _p2 and max(_p1, _p2) < min(_p1 + int(_ten_a.nbytes), _p2 + int(_dtdt_a.nbytes)):
+                    _fast_dcyc_safe = False
+            if _fast_dcyc_safe:
+                if self._graph_d_params is None:
+                    from woof.core import gfs_radiation_fast as _grf
+                    rad = self.radiation()
+                    if isinstance(rad, _grf.GfsRadiationFast):
+                        if _grf.run_pool_dcyc2t3_v2(self, state, rad):
+                            return
+                        # If v2 rejected (e.g. extra output/alias check), fall through to safe stock rad.dcyc2t3()!
+                        _fast_dcyc_safe = False
+            if _fast_dcyc_safe:
+                if self._fast_dcyc is None:
+                    from woof.core.gfs_v17_fast_kernels import Dcyc2t3PoolF32
+                    self._fast_dcyc = Dcyc2t3PoolF32(self.ncol, self.nlev)
+                self._fast_dcyc.run_pool(
+                    f,
+                    solhr=float(_bind.scalar(f, "forecast_utc_hour")),
+                    slag=float(_bind.scalar(f, "equation_of_time")),
+                    sdec=float(_bind.scalar(f, "sine_of_solar_declination_angle")),
+                    cdec=float(_bind.scalar(f, "cosine_of_solar_declination_angle")),
+                    deltim=float(_bind.scalar(f, "timestep_for_dynamics")),
+                    fhswr=float(_bind.scalar(f, "period_of_shortwave_radiation_calls")),
+                    d_params=self._graph_d_params,
+                )
+                return
+        rad = self.radiation()
+        surf = (_bind.need(f, "flag_nonzero_land_surface_fraction", s).astype(cp.int32)
+                + 2 * _bind.need(f, "flag_nonzero_sea_ice_surface_fraction", s).astype(cp.int32)
+                + 4 * _bind.need(f, "flag_nonzero_wet_surface_fraction", s).astype(cp.int32))
+        lat = _bind.get(f, "latitude")
+        if lat is None:
+            lat = cp.arcsin(_bind.need(f, "sine_of_latitude", s))
         inp = dict(
             coszen=_bind.need(f, "cosine_of_solar_zenith_angle_for_daytime_points_on_radiation_timestep", s),
             lon=_bind.need(f, "longitude", s), lat=lat,
@@ -718,7 +1117,7 @@ class GfsV17BindingsF32:
         f = state.fields
         s = "sfc_nst"
         if self._nsst is None:
-            self._nsst = GfsNsstF32(self.ncol)
+            self._nsst = GfsNsstF32(self.ncol, fast_fwd=self._fast_fwd)
             names = {}
             for sch in ("sfc_nst_post", "sfc_nst", "sfc_nst_pre"):
                 names.update(_bind.local_to_standard(sch))
@@ -727,6 +1126,19 @@ class GfsV17BindingsF32:
         inputs = {n: _bind.need(f, names[n], s) for n in _nsst.INPUTS}
         state_ = {n: _bind.need(f, names[n], s) for n in _nsst.STATE}
         lake = _bind.get(f, names.get("use_lake_model", "flag_for_using_lake_model"))
+        if self._fast_fwd:
+            self._nsst.run_pass_fast(
+                inputs, state_,
+                _bind.need(f, "flag_nonzero_wet_surface_fraction", s),
+                _bind.need(f, "flag_for_iteration", s),
+                _bind.need(f, "flag_for_guess_run", s),
+                lake,
+                timestep=float(_bind.scalar(f, names["timestep"])),
+                kdt=int(_bind.scalar(f, "index_of_timestep")),
+                solhr=float(_bind.scalar(f, "forecast_utc_hour")),
+                d_params=self._graph_d_params,
+            )
+            return
         self._nsst.run_pass(
             inputs, state_,
             _bind.need(f, "flag_nonzero_wet_surface_fraction", s),
@@ -748,7 +1160,11 @@ class GfsV17BindingsF32:
                 self._noahmp = NoahmpGfsF32(self.ncol)
             self._noahmp_names = _bind.local_to_standard("noahmpdrv")
             self._noahmp_intents = {a["local_name"].lower(): a["intent"] for a in _bind.scheme_args("noahmpdrv")}
-        self._noahmp.run_pass(f, self._noahmp_names, self._noahmp_intents, _bind.get, _bind.scalar)
+        if self._fast_fwd:
+            self._noahmp.run_pass(f, self._noahmp_names, self._noahmp_intents, _bind.get, _bind.scalar,
+                                  d_params=self._graph_d_params)
+        else:
+            self._noahmp.run_pass(f, self._noahmp_names, self._noahmp_intents, _bind.get, _bind.scalar)
 
     def sfc_land(self, state, ctx) -> None:
         if bool(_bind.scalar(state.fields, "flag_for_one_way_land_coupling_to_atmosphere", False)):
@@ -886,12 +1302,12 @@ class GfsV17BindingsF32:
             ten_q[...] = tq
         if self._fast_fwd:
             plane = self.nlev * self.ncol
-            ntrac = int(tq.shape[0])
             do_diag = 1 if bool(_bind.scalar(f, "flag_for_diagnostics")) else 0
             dtf = np.float32(_bind.scalar(f, "timestep_for_dynamics"))
-            self._inter_mod().get_function("gfs_pbl_post_fused_f32")(
+            # V2: skips acc_q (UGWP V2 consumes ten_q directly; acc_q remains 0.0f).
+            self._inter_mod().get_function("gfs_pbl_post_fused_v2_f32")(
                 ((plane + 255) // 256,), (256,),
-                (np.int64(plane), np.int32(ntrac), np.int32(self.ncol), dtf, np.int32(do_diag),
+                (np.int64(plane), np.int32(self.ncol), dtf, np.int32(do_diag),
                  _bind.need(f, "process_split_cumulative_tendency_of_air_temperature", s),
                  _bind.need(f, "tendency_of_air_temperature", s),
                  f["tendency_of_air_temperature_due_to_PBL"],
@@ -899,8 +1315,7 @@ class GfsV17BindingsF32:
                  _bind.need(f, "tendency_of_x_wind", s),
                  _bind.need(f, "process_split_cumulative_tendency_of_y_wind", s),
                  _bind.need(f, "tendency_of_y_wind", s),
-                 _bind.need(f, "process_split_cumulative_tendency_of_tracers", s),
-                 tq, f["tendency_of_specific_humidity_concentration_due_to_PBL"],
+                 tq[0], f["tendency_of_specific_humidity_concentration_due_to_PBL"],
                  _bind.need(f, "surface_upward_sensible_heat_flux_reduction_factor", s),
                  _bind.need(f, "instantaneous_surface_x_momentum_flux", s),
                  _bind.need(f, "instantaneous_surface_y_momentum_flux", s),
@@ -1046,6 +1461,26 @@ class GfsV17BindingsF32:
         s = "GFS_photochemistry"
         oz_on = bool(_bind.scalar(f, "flag_for_nrl_2015_ozone_scheme"))
         h2o_on = bool(_bind.scalar(f, "flag_for_stratospheric_water_vapor_physics"))
+        if self._fast_fwd:
+            if not (oz_on or h2o_on):
+                return
+            if self._photo is None or (h2o_on and self._photo.h2of is None):
+                start = _start_time_from_iso(f["date_and_time_at_model_initialization_in_iso_order"])
+                self._photo = G.GfsPhotochemistry(latitude_deg=_bind.need(f, "latitude_in_degree", s), start_time=start,
+                                                  ozone=oz_on, h2o=h2o_on, precision="single")
+                self._fast_photo = None
+            if self._fast_photo is None:
+                from woof.core.gfs_v17_fast_kernels import PhotochemF32
+                self._fast_photo = PhotochemF32(self._photo, self.ncol, self.nlev)
+            elapsed = float(_bind.scalar(f, "forecast_time")) * 3600.0
+            (_, n1, n2, tx1, tx2), (_, m1, m2, hx1, hx2) = self._photo.clock(elapsed)
+            dtp = float(_bind.scalar(f, "timestep_for_physics"))
+            self._fast_photo.run_and_apply(
+                f, oz_on=oz_on, h2o_on=h2o_on, dtp=dtp,
+                n1=n1, n2=n2, tx1=tx1, tx2=tx2, m1=m1, m2=m2, hx1=hx1, hx2=hx2,
+                d_params=self._graph_d_params,
+            )
+            return
         q = _bind.need(f, "tracer_concentration", s)
         tq = _bind.need(f, "tendency_of_tracer_concentration", s)
         tq.fill(0)
@@ -1053,9 +1488,8 @@ class GfsV17BindingsF32:
             f[name].fill(0)
         if not (oz_on or h2o_on):
             return
-        if self._photo is None:
-            iso = [int(x) for x in cp.asnumpy(cp.asarray(f["date_and_time_at_model_initialization_in_iso_order"]))[:6]]
-            start = datetime(*iso[:5])
+        if self._photo is None or (h2o_on and self._photo.h2of is None):
+            start = _start_time_from_iso(f["date_and_time_at_model_initialization_in_iso_order"])
             self._photo = G.GfsPhotochemistry(latitude_deg=_bind.need(f, "latitude_in_degree", s), start_time=start,
                                               ozone=oz_on, h2o=h2o_on, precision="single")
         pc = self._photo
@@ -1075,13 +1509,7 @@ class GfsV17BindingsF32:
         null = np.uint64(0)
         dtp = float(_bind.scalar(f, "timestep_for_physics"))
         threads = 128
-        if self._fast_fwd:
-            if self._fast_photo_k is None:
-                from woof.core.gfs_v17_fast_kernels import _photochem_f32_only_kernel
-                self._fast_photo_k = _photochem_f32_only_kernel()
-            photo_fn = self._fast_photo_k
-        else:
-            photo_fn = pc._kernel("gfs_photochem_f32")
+        photo_fn = pc._kernel("gfs_photochem_f32")
         photo_fn(
             ((self.ncol + threads - 1) // threads,), (threads,),
             (np.int32(self.ncol), np.int32(self.nlev), np.float32(dtp), np.float32(1.0 / G.CON_G),
@@ -1093,19 +1521,14 @@ class GfsV17BindingsF32:
              np.int32(m1), np.int32(m2), np.float32(hx1), np.float32(hx2), null, null, null, null, null, null))
 
     def photochemistry_post(self, state, ctx) -> None:
+        if self._fast_fwd:
+            # Already fused into PhotochemF32.run_and_apply (bitwise identical ozi + dt * rate).
+            return
         f = state.fields
         s = "GFS_photochemistry_post"
         dtp = np.float32(_bind.scalar(f, "timestep_for_physics"))
         g_q = _bind.need(f, "tracer_concentration", s)
         t_q = _bind.need(f, "tendency_of_tracer_concentration", s)
-        if self._fast_fwd:
-            ntoz = int(_bind.scalar(f, "index_of_ozone_mixing_ratio_in_tracer_concentration_array")) - 1
-            ntqv = int(_bind.scalar(f, "index_of_specific_humidity_in_tracer_concentration_array")) - 1
-            plane = self.nlev * self.ncol
-            axpy = self._kmod.get_function("gfs_axpy_inplace_f32")
-            axpy(((plane + 255) // 256,), (256,), (np.int64(plane), dtp, g_q[ntoz], t_q[ntoz]))
-            axpy(((plane + 255) // 256,), (256,), (np.int64(plane), dtp, g_q[ntqv], t_q[ntqv]))
-            return
         self._kmod.get_function("gfs_axpy_inplace_f32")(
             ((g_q.size + 255) // 256,), (256,), (np.int64(g_q.size), dtp, g_q, t_q))
 
@@ -1348,7 +1771,7 @@ class GfsV17BindingsF32:
                 self._fast_samf = SamfGfsF32(self.nlev, self.ncol, arena=self._arena())
             n = _bind.local_to_standard(s)
             clstp = float(_bind.scalar(f, n["clstp"]))
-            self._fast_samf.run_cnvc90(f, clstp)
+            self._fast_samf.run_cnvc90(f, clstp, d_params=self._graph_d_params)
             return
         samf = self._ensure_samf()
         ch = self._samf_chunk
@@ -1408,7 +1831,8 @@ class GfsV17HostF32:
         self.start_time = start_time
         self.numerics = numerics
         self.kdt = 0
-        self._kmod = _host_kmod()
+        self._fast_fwd = fast_forward_enabled(numerics)
+        self._kmod = _host_kmod(fast_fwd=self._fast_fwd)
 
         t = _host._template()
         self.f = f = {}
@@ -1430,7 +1854,7 @@ class GfsV17HostF32:
             "vertically_diffused_tracer_concentration",
             "tendency_of_vertically_diffused_tracer_concentration",
         }
-        self._sfc_f32 = GfsSurfaceF32(self.ncol)
+        self._sfc_f32 = GfsSurfaceF32(self.ncol, fast_fwd=self._fast_fwd)
         std_to_flds: dict[str, set[str]] = {}
         for smap in _bind.surface_map().values():
             for fld, a in smap.items():
@@ -1511,8 +1935,36 @@ class GfsV17HostF32:
 
         from woof.core.gfs_radiation_fix import ensure_radiation_data_dir
         resolved_rad = ensure_radiation_data_dir(radiation_data, year=getattr(start_time, "year", None))
-        self._fast_fwd = fast_forward_enabled(numerics)
         self._fast_mp_post = None
+        self._clw_backing = None
+        self._dqtr_backing = None
+        self._date_us_dev = None
+        self._last_date_us: tuple[int, ...] = (0, 0, 0, 0, 0, 0, 0, 0)
+        self._extra_reset_gpu = None
+        self._extra_reset_residual: list[tuple[str, float]] = []
+        self._mask_generation = 0
+        self._graph_runner = None
+        self._graph_warmed = False
+        if self._fast_fwd:
+            from woof.core import samf_ccpp as _samf_ccpp
+            from woof.core.gfs_v17_fast_graph import GfsPhaseOneGraphRunner, cuda_graph_enabled
+            nn_samf = _samf_ccpp.GFSV17_TEMPO.nn
+            for key_c, attr_c in (("convective_transportable_tracers", "_clw_backing"),
+                                  ("tendency_of_convective_transportable_tracers", "_dqtr_backing")):
+                cur_c = f.get(key_c)
+                if cur_c is not None and cur_c.ndim == 3 and cur_c.shape[0] < nn_samf:
+                    backing = cp.zeros((nn_samf, self.nlev, self.ncol), dtype=cp.float32)
+                    backing[: cur_c.shape[0]] = cur_c
+                    setattr(self, attr_c, backing)
+                    f[key_c] = backing[: cur_c.shape[0]]
+            for name in ("x_wind", "y_wind", "air_temperature"):
+                key_acc = "process_split_cumulative_tendency_of_" + name
+                if key_acc not in f:
+                    f[key_acc] = cp.zeros((self.nlev, self.ncol), dtype=cp.float32)
+            self._date_us_dev = cp.zeros(8, dtype=cp.int32)
+            f["date_and_time_of_forecast_in_united_states_order"] = self._date_us_dev
+            if cuda_graph_enabled(self._fast_fwd, numerics):
+                self._graph_runner = GfsPhaseOneGraphRunner()
         self.binder = GfsV17BindingsF32(
             self.ncol, self.nlev, sfc_f32=self._sfc_f32, aliased_stds=aliased_stds,
             radiation_data=resolved_rad, fast_forward=self._fast_fwd,
@@ -1536,7 +1988,47 @@ class GfsV17HostF32:
                 std = snames.get(fld)
                 if std in f and std not in aliased_stds and hasattr(f[std], "shape"):
                     self._extra_resets.append((std, val))
+        if self._fast_fwd and self._extra_resets:
+            self._rebuild_extra_reset_gpu()
         self.ocean = _host._ocean_attach(self)
+
+    def _rebuild_extra_reset_gpu(self) -> None:
+        cp = self.cp
+        f = self.f
+        ptrs, vals, kinds = [], [], []
+        residual: list[tuple[str, float]] = []
+        for std, val in self._extra_resets:
+            arr = f[std]
+            if arr.ndim == 1 and arr.size == self.ncol and arr.flags.c_contiguous and arr.dtype in (cp.float32, cp.int32):
+                ptrs.append(int(arr.data.ptr))
+                vals.append(float(val))
+                kinds.append(0 if arr.dtype == cp.float32 else 1)
+            else:
+                residual.append((std, val))
+        self._extra_reset_residual = residual
+        if ptrs:
+            self._extra_reset_gpu = (
+                cp.asarray(np.asarray(ptrs, dtype=np.uint64)),
+                cp.asarray(np.asarray(vals, dtype=np.float32)),
+                cp.asarray(np.asarray(kinds, dtype=np.int32)),
+                len(ptrs),
+            )
+        else:
+            self._extra_reset_gpu = None
+
+    def _invalidate_graph(self, reason: str) -> None:
+        if self._graph_runner is not None:
+            self._graph_runner.synchronize_pending()
+            self._graph_runner.invalidate(reason)
+
+    def invalidate_masks(self, reason: str = "mask_update") -> None:
+        """Version land/ice mask membership, invalidate graphs, and run one eager warmup step to rebind
+        Noah-MP ``dry`` and SICE active masks AFTER ``suite_interstitial_1`` and ``composites_pre``."""
+        self._mask_generation += 1
+        self._graph_warmed = False
+        self._invalidate_graph(reason)
+        if self._fast_fwd and getattr(self, "binder", None) is not None:
+            self.binder.invalidate_masks(self.f)
 
     def _load_start(self, path):
         import cupy as cp
@@ -1622,7 +2114,7 @@ class GfsV17HostF32:
         f["surface_skin_temperature_after_iteration_over_land"][...] = f["surface_skin_temperature_over_land"]
         f["surface_skin_temperature_after_iteration_over_ice"][...] = f["surface_skin_temperature_over_ice"]
 
-    def _clock(self, elapsed):
+    def _clock(self, elapsed, *, defer_date_upload: bool = False):
         f = self.f
         self.kdt += 1
         kdt, dt = self.kdt, self.dt
@@ -1636,12 +2128,18 @@ class GfsV17HostF32:
         f["forecast_utc_hour"] = valid.hour + valid.minute / 60.0 + valid.second / 3600.0
         doy = valid.timetuple().tm_yday
         f["forecast_julian_day"] = (doy - 1) + f["forecast_utc_hour"] / 24.0
-        f["date_and_time_of_forecast_in_united_states_order"] = self.cp.asarray(
-            np.array([valid.year, valid.month, valid.day, 0, valid.hour, valid.minute, valid.second, 0], np.int32))
+        date_us = (valid.year, valid.month, valid.day, 0, valid.hour, valid.minute, valid.second, 0)
+        self._last_date_us = date_us
+        if self._fast_fwd and self._date_us_dev is not None:
+            if not defer_date_upload:
+                self._date_us_dev.set(np.array(date_us, dtype=np.int32))
+        else:
+            f["date_and_time_of_forecast_in_united_states_order"] = self.cp.asarray(
+                np.array(date_us, np.int32))
         s = self.start_time
         if kdt == 1:
             f["date_and_time_at_model_initialization_in_iso_order"] = self.cp.asarray(
-                np.array([s.year, s.month, s.day, 0, s.hour, s.minute, 0, 0], np.int32))
+                np.array([s.year, s.month, s.day, 0, s.hour, s.minute, s.second, 0], np.int32))
             f["date_and_time_at_model_initialization_in_united_states_order"] = self.cp.asarray(
                 np.array([s.hour, s.month, s.day, s.year], np.int32))
         return valid
@@ -1688,8 +2186,204 @@ class GfsV17HostF32:
     def _reset(self):
         self._sfc_f32.reset_interstitials()
         f = self.f
+        if self._fast_fwd and self._extra_reset_gpu is not None:
+            d_ptrs, d_vals, d_kinds, nf = self._extra_reset_gpu
+            self.binder._inter_mod().get_function("gfs_reset_extra_ptrs_f32")(
+                ((self.ncol + 255) // 256,), (256,),
+                (np.int32(self.ncol), np.int32(nf), d_ptrs, d_vals, d_kinds),
+            )
+            for std, val in self._extra_reset_residual:
+                f[std].fill(val)
+            return
         for std, val in self._extra_resets:
             f[std].fill(val)
+
+    def _try_phase_one_graph(self, *, inputs: dict) -> bool:
+        """Attempt persistent CUDA Graph capture/replay for a plain (non-radiation) fast_fwd step."""
+        from woof.core.gfs_group import StepContext
+        from woof.core.gfs_v17_fast_graph import (
+            ATM_SPECIES_ORDER,
+            build_phase_one_graph_key,
+            pack_step_params,
+        )
+        cp = self.cp
+        f = self.f
+        b = self.binder
+        if self._extra_reset_residual or not b.prepare_for_graph(f):
+            return False
+        species = inputs["species"]
+        u32 = cp.ascontiguousarray(inputs["u"], dtype=cp.float32)
+        v32 = cp.ascontiguousarray(inputs["v"], dtype=cp.float32)
+        th32 = cp.ascontiguousarray(inputs["theta"], dtype=cp.float32)
+        ex32 = cp.ascontiguousarray(inputs["exner"], dtype=cp.float32)
+        p32 = cp.ascontiguousarray(inputs["pressure"], dtype=cp.float32)
+        pi32 = cp.ascontiguousarray(inputs["pressure_interface"], dtype=cp.float32)
+        zi32 = cp.ascontiguousarray(inputs["z_interface"], dtype=cp.float32)
+        w32 = cp.ascontiguousarray(inputs["w"], dtype=cp.float32)
+        rho32 = cp.ascontiguousarray(inputs["rho_dry"], dtype=cp.float32)
+        sp_arrs = [cp.ascontiguousarray(species[nm], dtype=cp.float32) if nm in species else None
+                   for nm in ATM_SPECIES_ORDER]
+        _keep_inputs = [u32, v32, th32, ex32, p32, pi32, zi32, w32, rho32, *(a for a in sp_arrs if a is not None)]
+        atm_ptrs = [int(a.data.ptr) for a in (u32, v32, th32, ex32, p32, pi32, zi32, w32, rho32)]
+        has_sp_mask = 0
+        for idx_sp, a in enumerate(sp_arrs):
+            if a is not None:
+                atm_ptrs.append(int(a.data.ptr))
+                has_sp_mask |= (1 << idx_sp)
+            else:
+                atm_ptrs.append(0)
+        self._exner_mpas = ex32
+
+        oz_on = bool(_bind.scalar(f, "flag_for_nrl_2015_ozone_scheme"))
+        h2o_on = bool(_bind.scalar(f, "flag_for_stratospheric_water_vapor_physics"))
+        n1 = n2 = m1 = m2 = 1
+        tx1 = tx2 = hx1 = hx2 = 0.0
+        if (oz_on or h2o_on) and b._photo is not None:
+            elapsed_pc = float(_bind.scalar(f, "forecast_time")) * 3600.0
+            (_, n1, n2, tx1, tx2), (_, m1, m2, hx1, hx2) = b._photo.clock(elapsed_pc)
+
+        dt_phys = float(_bind.scalar(f, "timestep_for_physics"))
+        dt_dyn = float(_bind.scalar(f, "timestep_for_dynamics"))
+        first_ts = bool(_bind.scalar(f, "flag_for_first_timestep", False))
+        restart = bool(_bind.scalar(f, "flag_for_restart", False))
+        do_diag = bool(_bind.scalar(f, "flag_for_diagnostics"))
+        cnvc_names = _bind.local_to_standard("cnvc90")
+        clstp = float(_bind.scalar(f, cnvc_names["clstp"]))
+        nmp_names = b._noahmp_names or _bind.local_to_standard("noahmpdrv")
+        itime = int(_bind.scalar(f, nmp_names["itime"]))
+        julian = float(_bind.scalar(f, nmp_names["julian"]))
+
+        arena = b._arena()
+        tr = f["tracer_concentration"]
+        ob = self._out_bufs
+        _noah_gen = int(getattr(b._noahmp, "_bind_generation", 0)) if b._noahmp is not None else 0
+        _noah_args_ptr = (int(b._noahmp._d_args.data.ptr)
+                          if (b._noahmp is not None and getattr(b._noahmp, "_d_args", None) is not None) else 0)
+        _sice_idx_ptr = (int(b._fast_sice._ice_idx.data.ptr)
+                         if (b._fast_sice is not None and getattr(b._fast_sice, "_ice_idx", None) is not None) else 0)
+        _dcyc_ptr = (int(b._fast_dcyc._d_ptrs.data.ptr)
+                     if (b._fast_dcyc is not None and getattr(b._fast_dcyc, "_d_ptrs", None) is not None) else 0)
+        _nsst_pin = (int(b._nsst._pin.data.ptr)
+                     if (b._nsst is not None and getattr(b._nsst, "_pin", None) is not None) else 0)
+        _nsst_pst = (int(b._nsst._pst.data.ptr)
+                     if (b._nsst is not None and getattr(b._nsst, "_pst", None) is not None) else 0)
+        pool_ptrs = (
+            _pool_array_fingerprint(f, (self._date_us_dev,)),
+            int(f["air_temperature"].data.ptr),
+            int(tr.data.ptr),
+            _noah_gen,
+            _noah_args_ptr,
+            _sice_idx_ptr,
+            _dcyc_ptr,
+            _nsst_pin,
+            _nsst_pst,
+        )
+        out_ptrs = tuple(int(ob[k].data.ptr) for k in (
+            "dtheta", "du", "dv", "dqv", "dqc", "dqr", "dqi", "dqs", "dqg", "dni", "dnr", "dtke_edmf", "do3mr"))
+        n_land = int(getattr(b._noahmp, "_n_land", -1)) if b._noahmp is not None else -1
+        n_ice = int(getattr(b._fast_sice, "_n_ice", -1)) if b._fast_sice is not None else -1
+        do_ugwp_v1 = bool(b._fast_ugwp.settings.do_ugwp_v1) if b._fast_ugwp is not None else True
+
+        key = build_phase_one_graph_key(
+            device_id=int(cp.cuda.Device().id),
+            ncol=self.ncol,
+            nlev=self.nlev,
+            ntrac=int(tr.shape[0]),
+            dt_phys=dt_phys,
+            dt_dyn=dt_dyn,
+            host_dt=float(self.dt),
+            first_ts=first_ts,
+            restart=restart,
+            do_diag=do_diag,
+            plan_generation=self._graph_runner.plan_generation,
+            arena_generation=arena.generation,
+            arena_ptr=arena.ptr,
+            sfc_ptr=int(self._sfc_f32.S.data.ptr),
+            pool_ptrs=pool_ptrs,
+            out_ptrs=out_ptrs,
+            n_land=n_land,
+            n_ice=n_ice,
+            mask_generation=self._mask_generation,
+            do_ugwp_v1=do_ugwp_v1,
+            oz_on=oz_on,
+            h2o_on=h2o_on,
+            has_sp_mask=has_sp_mask,
+        )
+        host_rec, slot_idx = self._graph_runner.acquire_host_slot()
+        pack_step_params(
+            host_rec,
+            atm_ptrs=atm_ptrs,
+            dt_phys=dt_phys,
+            dt_dyn=dt_dyn,
+            host_dt=float(self.dt),
+            solhr=float(_bind.scalar(f, "forecast_utc_hour")),
+            julian=julian,
+            slag=float(_bind.scalar(f, "equation_of_time")),
+            sdec=float(_bind.scalar(f, "sine_of_solar_declination_angle")),
+            cdec=float(_bind.scalar(f, "cosine_of_solar_declination_angle")),
+            fhswr=float(_bind.scalar(f, "period_of_shortwave_radiation_calls")),
+            clstp=clstp,
+            oz_n1=n1, oz_n2=n2, oz_tx1=tx1, oz_tx2=tx2,
+            h_n1=m1, h_n2=m2, h_tx1=hx1, h_tx2=hx2,
+            kdt=self.kdt,
+            itime=itime,
+            first_ts=first_ts,
+            restart=restart,
+            do_diag=do_diag,
+            date_us=self._last_date_us,
+        )
+
+        null = np.uint64(0)
+        exi_out = f.get("dimensionless_exner_function_at_interface", null)
+        sfc_ps = f.get("surface_air_pressure", null)
+        sfc_exi0 = f.get("surface_dimensionless_exner_function", null)
+        prslki_out = f.get("ratio_of_exner_function_between_midlayer_and_interface_at_lowest_model_layer", null)
+        zlvl_out = f.get("height_above_ground_at_lowest_model_layer", null)
+        q_init_sfc = f.get("physics_timestep_initial_specific_humidity_at_surface_adjacent_layer", null)
+        date_us_out = self._date_us_dev if self._date_us_dev is not None else null
+        plane = self.nlev * self.ncol
+        ctx = StepContext(dt=self.dt, kdt=self.kdt, extra={"dtf": self.dt})
+
+        def _emit(d_params):
+            b._graph_d_params = d_params
+            try:
+                self._kmod.get_function("gfs_atm_pack_box_f32")(
+                    ((self.ncol + 127) // 128,), (128,),
+                    (np.int32(self.ncol), np.int32(self.nlev), np.float32(CON_G), np.float32(ROCP),
+                     d_params,
+                     f["physics_timestep_initial_air_temperature"], f["air_temperature"],
+                     f["physics_timestep_initial_x_wind"], f["x_wind"],
+                     f["physics_timestep_initial_y_wind"], f["y_wind"],
+                     f["air_pressure"], f["air_pressure_at_interface"],
+                     f["dimensionless_exner_function"], exi_out,
+                     f["geopotential_at_interface"], f["geopotential"],
+                     f["lagrangian_tendency_of_air_pressure"],
+                     f["physics_timestep_initial_tracer_concentration"], f["tracer_concentration"],
+                     sfc_ps, sfc_exi0, prslki_out, zlvl_out, q_init_sfc, date_us_out),
+                )
+                self._reset()
+                self.group.run(self.state, ctx)
+                self._kmod.get_function("gfs_tend_unpack_box_f32")(
+                    ((plane + 255) // 256,), (256,),
+                    (np.int64(plane), d_params,
+                     f["air_temperature"], f["physics_timestep_initial_air_temperature"],
+                     f["x_wind"], f["physics_timestep_initial_x_wind"],
+                     f["y_wind"], f["physics_timestep_initial_y_wind"],
+                     f["tracer_concentration"], f["physics_timestep_initial_tracer_concentration"],
+                     ob["dtheta"], ob["du"], ob["dv"],
+                     ob["dqv"], ob["dqc"], ob["dqr"], ob["dqi"], ob["dqs"], ob["dqg"],
+                     ob["dni"], ob["dnr"], ob["dtke_edmf"], ob["do3mr"]),
+                )
+            finally:
+                b._graph_d_params = None
+
+        ok = self._graph_runner.run_or_capture(
+            key, host_rec, slot_idx, _emit, retained_refs=_keep_inputs
+        )
+        if not ok:
+            # Roll back any Python cache state touched during an aborted capture before eager fallback.
+            self.binder.invalidate_fast_caches(f)
+        return ok
 
     def radiation_due(self) -> bool:
         n = int(round(float(self.f["period_of_shortwave_radiation_calls"]) / self.dt))
@@ -1704,7 +2398,28 @@ class GfsV17HostF32:
         from woof.core.gfs_state import GfsState
         cp = self.cp
         f = self.f
-        valid = self._clock(float(elapsed))
+        next_kdt = self.kdt + 1
+        rad_n = int(round(float(f["period_of_shortwave_radiation_calls"]) / self.dt))
+        will_rad = (rad_n <= 1 or (next_kdt % rad_n) == 1)
+        can_graph = (
+            self._fast_fwd
+            and self._graph_runner is not None
+            and self._graph_runner.available
+            and self._graph_warmed
+            and next_kdt > 1
+            and not will_rad
+            and self.state is not None
+            and not self._extra_reset_residual
+            and not _should_release_fast_arena_after_step(self._fast_fwd, self.ncol, self.nlev)
+        )
+        valid = self._clock(float(elapsed), defer_date_upload=can_graph)
+        self.radiation_ran = self.radiation_due()
+        if can_graph and not self.radiation_ran:
+            if self._try_phase_one_graph(inputs=inputs):
+                return self._out_bufs
+            # Graph capture unavailable/failed: ensure date_us device buffer is current before eager fallback.
+            if self._date_us_dev is not None:
+                self._date_us_dev.set(np.array(self._last_date_us, dtype=np.int32))
         self._atmosphere(**inputs)
         if self.kdt == 1:
             from woof.core import gfs_v17_whole_mesh     # the whole mesh's columns on a rank (see the module)
@@ -1714,7 +2429,6 @@ class GfsV17HostF32:
             f["sigma_pressure_hybrid_coordinate_b_coefficient"][...] = b
             f["sigma_pressure_hybrid_vertical_coordinate"][...] = b
         self._reset()
-        self.radiation_ran = self.radiation_due()
         if self.radiation_ran:
             self._radiation(seam_state, valid)
         if self.state is None:
@@ -1735,12 +2449,16 @@ class GfsV17HostF32:
              ob["dqv"], ob["dqc"], ob["dqr"], ob["dqi"], ob["dqs"], ob["dqg"],
              ob["dni"], ob["dnr"], ob["dtke_edmf"], ob["do3mr"]),
         )
-        if _should_release_fast_arena(self._fast_fwd, self.ncol, self.nlev):
+        if _should_release_fast_arena_after_step(self._fast_fwd, self.ncol, self.nlev):
+            self._invalidate_graph("arena_release_after_step")
             if self.binder._fast_arena is not None:
                 self.binder._fast_arena.release()
             cp.get_default_memory_pool().free_all_blocks()
         elif self.nlev > 64 and self.radiation_ran:
+            self._invalidate_graph("l127_rad_purge")
             cp.get_default_memory_pool().free_all_blocks()
+        if self._fast_fwd:
+            self._graph_warmed = True
         return ob
 
     def _radiation(self, seam_state, valid):
@@ -1759,16 +2477,25 @@ class GfsV17HostF32:
                 self._rad.chunk = 2048
             self._rad_inputs = GfsRadiationInputs(self._lat_rad_host, self._lon_rad_host,
                                                   self._rad.dir, fast=True)
-            if _use_fast_rad:
-                _grf.attach_fast_merra2(self._rad_inputs)
+            if self._fast_fwd and _use_fast_rad:
+                _grf.attach_fast_merra2(self._rad_inputs, rad=self._rad)
             self.binder._rad = self._rad
         rad, inp = self._rad, self._rad_inputs
-        if self.nlev > 64 or _should_release_fast_arena(self._fast_fwd, self.ncol, self.nlev):
+        _release_after = self.nlev > 64 or _should_release_fast_arena_after_step(self._fast_fwd, self.ncol, self.nlev)
+        if _release_after:
+            self._invalidate_graph("radiation_arena_release")
             if self._fast_fwd and self.binder._fast_arena is not None:
                 self.binder._fast_arena.release()
             from woof.core import satmedmf
             satmedmf.release_workspace()
             cp.get_default_memory_pool().free_all_blocks()
+        from woof.core import gfs_radiation_fast as _grf
+        if isinstance(rad, _grf.GfsRadiationFast):
+            _grf.run_pool_radiation_v2(self, seam_state, valid)
+            if _release_after:
+                rad.release_v2_workspace()
+                cp.get_default_memory_pool().free_all_blocks()
+            return
         tr = f["tracer_concentration"]
         n = self.ncol
         effc = cp.asarray(seam_state.effc, cp.float32).reshape(self.nlev, n)
@@ -1881,6 +2608,14 @@ class GfsV17HostF32:
             self._fast_mp_post.run(
                 self, rain_m=rain_m, frozen_fraction=frozen_fraction, snow_m=snow_m,
                 graupel_m=graupel_m, ice_m=ice_m, rain0_m=rain0_m, refl_10cm=refl_10cm)
+            if getattr(self, "_mp_done_ev", None) is None:
+                self._mp_done_ev = self.cp.cuda.Event(disable_timing=True)
+            self._mp_done_ev.record(self.cp.cuda.get_current_stream())
+            ocean = getattr(self, "ocean", None)
+            if ocean is not None:
+                updated = ocean.after_step(self.f, dt=self.dt, kdt=self.kdt)
+                if updated is not False:
+                    self.invalidate_masks("ocean_after_step")
             return
         _host.GfsV17Host.after_microphysics(
             self, rain_m=rain_m, frozen_fraction=frozen_fraction, snow_m=snow_m, graupel_m=graupel_m,
@@ -1912,6 +2647,12 @@ class GfsV17HostF32:
         aliased into it come with it), every other array the pool owns, the scalars, the clock and the held
         top-of-atmosphere longwave. Views and aliases are written once, by their owner."""
         cp = self.cp
+        if getattr(self, "_graph_runner", None) is not None:
+            self._graph_runner.synchronize_pending()
+        if getattr(self, "_mp_done_ev", None) is not None:
+            self._mp_done_ev.synchronize()
+        if hasattr(cp, "cuda"):
+            cp.cuda.Device().synchronize()
         arrays, views = self._owned_arrays()
         scalars = {k: v for k, v in self.f.items() if not _is_array(v)}     # kept as they are (NumPy types too)
         olr = getattr(self, "olr", None)
@@ -1930,8 +2671,8 @@ class GfsV17HostF32:
         })
 
     def restore_state(self, payload: dict) -> None:
-        """Restore a checkpointed pool in place: arrays are written into the live ones (their dtype, their
-        views and aliases kept), so every binding and cached pointer stays valid."""
+        """Restore a checkpointed pool in place: validates all shapes/dtypes and drains pending graph
+        replays BEFORE mutating live state so no race or partial overwrite can occur."""
         _host._ocean_refuse_resume(payload)
         cp = self.cp
         schema = payload.get("schema") if isinstance(payload, dict) else type(payload).__name__
@@ -1942,26 +2683,134 @@ class GfsV17HostF32:
         if int(payload["ncol"]) != self.ncol or int(payload["nlev"]) != self.nlev or float(payload["dt"]) != self.dt:
             raise ValueError(f"gfs_v17 binary32 pool restart shape ({payload['ncol']}, {payload['nlev']}, dt "
                              f"{payload['dt']}) != live ({self.ncol}, {self.nlev}, dt {self.dt})")
-        self.kdt = int(payload["kdt"])
-        self.radiation_ran = bool(payload.get("radiation_ran", False))
+        if "scalars" not in payload or not isinstance(payload["scalars"], dict):
+            raise ValueError("gfs_v17 binary32 pool restart payload missing dict 'scalars'")
+        if "arrays" not in payload or not isinstance(payload["arrays"], dict):
+            raise ValueError("gfs_v17 binary32 pool restart payload missing dict 'arrays'")
+        sfc_arr = np.asarray(payload["surface"])
+        if sfc_arr.shape != self._sfc_f32.S.shape or sfc_arr.dtype != self._sfc_f32.S.dtype:
+            raise ValueError(f"gfs_v17 binary32 pool restart surface ({sfc_arr.shape}, {sfc_arr.dtype}) "
+                             f"!= live ({self._sfc_f32.S.shape}, {self._sfc_f32.S.dtype})")
+        # Validate EVERY checkpoint top-level field, scalar (strict allowlist), and array BEFORE mutating!
+        raw_kdt = payload.get("kdt")
+        if isinstance(raw_kdt, bool) or not isinstance(raw_kdt, (int, np.integer)):
+            raise ValueError(f"gfs_v17 binary32 pool restart kdt must be int, got {type(raw_kdt).__name__}")
+        new_kdt = int(raw_kdt)
+        raw_rad_ran = payload.get("radiation_ran", False)
+        if not isinstance(raw_rad_ran, (bool, int, np.bool_, np.integer)):
+            raise ValueError(
+                f"gfs_v17 binary32 pool restart radiation_ran must be scalar bool/int, got {type(raw_rad_ran).__name__}"
+            )
+        new_rad_ran = bool(raw_rad_ran)
         olr = payload.get("olr")
-        self.olr = None if olr is None else cp.ascontiguousarray(cp.asarray(olr))
+        olr_np = None if olr is None else np.asarray(olr)
+        if olr_np is not None:
+            if olr_np.shape != (self.ncol,):
+                raise ValueError(
+                    f"gfs_v17 binary32 pool restart olr shape {olr_np.shape} != ({self.ncol},)"
+                )
+            if olr_np.dtype.kind not in ("f", "i", "u"):
+                raise ValueError(
+                    f"gfs_v17 binary32 pool restart olr must be numeric dtype, got {olr_np.dtype}"
+                )
         f = self.f
-        self._sfc_f32.S[...] = cp.asarray(payload["surface"])
-        for k, v in payload["scalars"].items():
-            f[k] = v
-        for k, arr in payload["arrays"].items():
+        scalars_in = payload["scalars"]
+        arrays_in = payload["arrays"]
+        overlap_keys = set(scalars_in).intersection(arrays_in)
+        if overlap_keys:
+            raise ValueError(
+                f"gfs_v17 binary32 pool restart key(s) present in both scalars and arrays: {sorted(overlap_keys)}"
+            )
+        for k, v in scalars_in.items():
+            if v is not None and not isinstance(v, (bool, int, float, str, np.generic)):
+                raise ValueError(
+                    f"gfs_v17 binary32 pool restart scalar {k!r} has non-scalar value of type {type(v).__name__}"
+                )
+            if k in f and _is_array(f[k]):
+                raise ValueError(
+                    f"gfs_v17 binary32 pool restart scalar {k!r} cannot overwrite live array {f[k].shape}"
+                )
+        validated_arrays: list[tuple[str, np.ndarray]] = []
+        for k, arr in arrays_in.items():
             src = np.asarray(arr)
+            if src.dtype.kind not in ("b", "i", "u", "f"):
+                raise ValueError(
+                    f"gfs_v17 binary32 pool restart array {k!r} has unsupported non-numeric dtype {src.dtype}"
+                )
+            if k in f:
+                cur = f[k]
+                if not _is_array(cur):
+                    raise ValueError(
+                        f"gfs_v17 binary32 pool restart array {k!r} cannot overwrite live scalar {type(cur).__name__}"
+                    )
+                if cur.shape != src.shape or cur.dtype != src.dtype:
+                    raise ValueError(
+                        f"gfs_v17 binary32 pool restart array {k!r} ({src.shape}, {src.dtype}) "
+                        f"!= live ({cur.shape}, {cur.dtype})"
+                    )
+            validated_arrays.append((k, src))
+        # Stage ALL device uploads BEFORE mutating kdt / surface / f so any dtype/upload failure commits nothing!
+        sfc_dev = cp.asarray(sfc_arr)
+        olr_dev = None if olr_np is None else cp.ascontiguousarray(cp.asarray(olr_np))
+        staged_arrays: list[tuple[str, object, bool]] = []
+        for k, src in validated_arrays:
             cur = f.get(k)
-            if cur is not None and hasattr(cur, "shape") and cur.shape == src.shape and cur.dtype == src.dtype:
-                cur[...] = cp.asarray(src)
-            else:
-                f[k] = cp.asarray(src)
+            in_place = cur is not None and _is_array(cur)
+            dev_arr = cp.asarray(src) if in_place else cp.ascontiguousarray(cp.asarray(src))
+            staged_arrays.append((k, dev_arr, in_place))
+        # Drain ALL pending GPU work & hold the RRTMGP v2 _v2_lock (outer finally ensures lock is never stranded on CUDA error)!
+        _rad_obj = getattr(self, "_rad", None)
+        _rad_lock = getattr(_rad_obj, "_v2_lock", None) if _rad_obj is not None else None
+        if _rad_lock is not None:
+            _rad_lock.acquire()
+        try:
+            try:
+                if getattr(self, "_graph_runner", None) is not None:
+                    self._graph_runner.synchronize_pending()
+                if getattr(self, "_mp_done_ev", None) is not None:
+                    self._mp_done_ev.synchronize()
+                if _rad_obj is not None and hasattr(_rad_obj, "release_v2_workspace"):
+                    _rad_obj.release_v2_workspace()
+                if hasattr(cp, "cuda"):
+                    cp.cuda.Device().synchronize()
+                self.kdt = new_kdt
+                self.radiation_ran = new_rad_ran
+                self.olr = olr_dev
+                self._sfc_f32.S[...] = sfc_dev
+                for k, v in scalars_in.items():
+                    f[k] = v
+                for k, dev_arr, in_place in staged_arrays:
+                    if in_place:
+                        f[k][...] = dev_arr
+                    else:
+                        f[k] = dev_arr
+            finally:
+                if hasattr(cp, "cuda"):
+                    cp.cuda.get_current_stream().synchronize()
+        finally:
+            if _rad_lock is not None:
+                _rad_lock.release()
+        if "tracer_concentration" in f:
+            f["vertically_diffused_tracer_concentration"] = f["tracer_concentration"]
+        if "tendency_of_tracer_concentration" in f:
+            f["tendency_of_vertically_diffused_tracer_concentration"] = f["tendency_of_tracer_concentration"]
         for k in payload.get("views", ()):
             if k not in f:
                 v = _bind.get(f, k)
                 if v is not None:
                     f[k] = v
+        # Invalidate captured graphs & ALL cached device pointer tables/masks/helpers after checkpoint restore!
+        self._graph_warmed = False
+        self._fast_mp_post = None
+        if self._fast_fwd:
+            acc_q = f.get("process_split_cumulative_tendency_of_tracers")
+            if acc_q is not None:
+                acc_q.fill(0)
+            self._date_us_dev = f.get("date_and_time_of_forecast_in_united_states_order", self._date_us_dev)
+            if self._extra_resets:
+                self._rebuild_extra_reset_gpu()
+            self.binder.invalidate_fast_caches(f)
+        self.invalidate_masks("restore_state")
 
 
 #: checkpoint payload of the binary32 pool (the binary64 host writes gpuwm.gfs_v17_host/v1)
@@ -1982,13 +2831,51 @@ PROVEN_FWD_SPEED_COLUMN_SHAPES: tuple[tuple[int, int], ...] = (
 )
 
 _FAST_ARENA_RELEASE_CELL_LEVEL_THRESHOLD = 20_000_000
+_DEFAULT_LARGE_RANK_ARENA_CAP_MIB = 2048
 
 
 def _should_release_fast_arena(fast_fwd: bool, ncol: int, nlev: int) -> bool:
-    """Release the fast-forward shared scratch arena on L127 or large-column ranks."""
+    """Return True for L127 or large-column ranks (>20M cell-levels) where unbounded arena would OOM."""
     return bool(fast_fwd) and (
         int(nlev) > 64 or int(ncol) * int(nlev) > _FAST_ARENA_RELEASE_CELL_LEVEL_THRESHOLD
     )
+
+
+def _persistent_fast_arena_cap_bytes(fast_fwd: bool, ncol: int, nlev: int) -> int | None:
+    """Return fixed VRAM cap (bytes) for persistent SharedScratchArena on large L55 ranks.
+
+    Avoids grabbing 16 GiB (and then trashing via per-step release()+free_all_blocks()) on 15 km
+    4-card ranks while keeping >25k concurrent threads across all 188 SMs and stable CUDA Graph pointers.
+    """
+    if not fast_fwd:
+        return None
+    env_cap = os.environ.get("WOOF_FAST_ARENA_CAP_MIB", "").strip()
+    if env_cap:
+        val = int(env_cap)
+        return val * 1024 * 1024 if val > 0 else None
+    if int(nlev) <= 64 and int(ncol) * int(nlev) > _FAST_ARENA_RELEASE_CELL_LEVEL_THRESHOLD:
+        base_cap = _DEFAULT_LARGE_RANK_ARENA_CAP_MIB * 1024 * 1024
+        max_auto_cap = 6144 * 1024 * 1024
+        try:
+            import cupy as cp
+            free_b, _total_b = cp.cuda.runtime.memGetInfo()
+            # Scale up to 25% of free VRAM (max 6 GiB, >= 2 GiB floor, 64 MiB aligned)
+            # so 15 km 4-card (664k cols) utilizes available headroom without OOMing.
+            scaled = (int(free_b * 0.25) // (64 * 1024 * 1024)) * (64 * 1024 * 1024)
+            return max(base_cap, min(max_auto_cap, scaled))
+        except Exception:
+            return base_cap
+    return None
+
+
+def _should_release_fast_arena_after_step(fast_fwd: bool, ncol: int, nlev: int) -> bool:
+    """Release fast arena after plain steps only on L127 (>64 levels) or explicit env override."""
+    if not fast_fwd:
+        return False
+    raw = os.environ.get("WOOF_FAST_ARENA_RELEASE_EVERY_STEP", "").strip().lower()
+    if raw in _ON_VALS:
+        return _should_release_fast_arena(fast_fwd, ncol, nlev)
+    return int(nlev) > 64
 
 
 # Partitioned proven shapes: (nmesh, nlev, min_rank_ncol, max_rank_ncol)
@@ -1999,10 +2886,10 @@ PROVEN_FWD_SPEED_PARTITIONED_SHAPES: tuple[tuple[int, int, int, int], ...] = (
 
 
 def _fwd_speed_master(numerics_mode: str) -> bool:
-    raw = os.environ.get("WOOF_FWD_SPEED", "").strip().lower()
+    raw = os.environ.get("GPUWM_FWD_SPEED", "").strip().lower()
     if raw in _ON_VALS:
         if numerics_mode == "strict":
-            raise ValueError("WOOF_FWD_SPEED=1 is refused under strict numerics (--numerics strict)")
+            raise ValueError("GPUWM_FWD_SPEED=1 is refused under strict numerics (--numerics strict)")
         return True
     return False
 
@@ -2010,7 +2897,7 @@ def _fwd_speed_master(numerics_mode: str) -> bool:
 def require_proven_fwd_speed_shape(
     ncol: int, nlev: int, numerics_mode: str = "fast", nmesh: int | None = None
 ) -> None:
-    """Refuse unproven GFS v17 column shapes by name when WOOF_FWD_SPEED=1 is active."""
+    """Refuse unproven GFS v17 column shapes by name when GPUWM_FWD_SPEED=1 is active."""
     if not _fwd_speed_master(numerics_mode):
         return
     nc, nl = int(ncol), int(nlev)
@@ -2022,17 +2909,17 @@ def require_proven_fwd_speed_shape(
             if nm == p_nmesh and nl == p_nlev and lo <= nc <= hi:
                 return
     raise ValueError(
-        f"WOOF_FWD_SPEED=1 is refused for unproven GFS v17 shape "
+        f"GPUWM_FWD_SPEED=1 is refused for unproven GFS v17 shape "
         f"(ncol={nc}, nlev={nl}, nmesh={nm}); currently proven shapes: "
         f"global 60 km (ncol=163842, nlev=55, 1 rank), "
-        f"global 30 km (nmesh=655362, nlev=55, 2 ranks), and "
+        f"global 30 km (nmesh=655362, nlev=55, 1-2 ranks), and "
         f"global 15 km (nmesh=2621442, nlev=55, 4 ranks), fast numerics. "
-        f"Unset WOOF_FWD_SPEED (or set WOOF_FWD_SPEED=0) to run this shape."
+        f"Unset GPUWM_FWD_SPEED (or set GPUWM_FWD_SPEED=0) to run this shape."
     )
 
 
 def fp32_pool_enabled(numerics_mode: str) -> bool:
-    """Return True iff fast-mode FP32 pool is enabled (WOOF_GFS_V17_FP32_POOL=1 or WOOF_FWD_SPEED=1; refused in strict)."""
+    """Return True iff fast-mode FP32 pool is enabled (WOOF_GFS_V17_FP32_POOL=1 or GPUWM_FWD_SPEED=1; refused in strict)."""
     fwd_on = _fwd_speed_master(numerics_mode)
     raw = os.environ.get("WOOF_GFS_V17_FP32_POOL", "").strip().lower()
     if raw in _ON_VALS:
@@ -2045,7 +2932,7 @@ def fp32_pool_enabled(numerics_mode: str) -> bool:
 
 
 def fast_forward_enabled(numerics_mode: str) -> bool:
-    """Return True iff opt-in fast GFS v17 forward physics is enabled (WOOF_GFS_V17_FAST_FORWARD=1 or WOOF_FWD_SPEED=1; refused in strict)."""
+    """Return True iff opt-in fast GFS v17 forward physics is enabled (WOOF_GFS_V17_FAST_FORWARD=1 or GPUWM_FWD_SPEED=1; refused in strict)."""
     fwd_on = _fwd_speed_master(numerics_mode)
     raw = os.environ.get("WOOF_GFS_V17_FAST_FORWARD", "").strip().lower()
     if raw in _ON_VALS:

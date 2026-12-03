@@ -499,6 +499,12 @@ def _write_runtime_report(outdir: Path, exp: ExperimentConfig, summary, *,
         # The ocean each domain ran, in words, every run (door item 6).
         "ocean": domains_ocean_receipt(domain.run for domain in exp.domains),
     }
+    # The opt-in step timer's table (WOOF_STEP_TIMING).  None, and no key,
+    # unless the switch was on for this run.
+    from woof.core.step_timer import run_receipt as _step_timing_receipt
+    step_timing = _step_timing_receipt()
+    if step_timing is not None:
+        report["step_timing"] = step_timing
     path = Path(outdir) / "report.json"
     tmp = path.with_name(f".report.json.{os.getpid()}.tmp")
     tmp.write_text(json.dumps(report, indent=2, default=str) + "\n")

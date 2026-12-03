@@ -129,7 +129,7 @@ def _copy_constant(module, name: str, value: np.ndarray) -> None:
 @lru_cache(maxsize=None)
 def _module_on(_device: int, use_device_libm: bool = False,
                atan_profile: str = "glibc_2_39", selected_options: bool = False,
-               melt_reset_esat: bool = False):
+               melt_reset_esat: bool = False, fast_libm: bool = False):
     """The VEGE_FLUX translation unit on ONE card, constants uploaded.
 
     ``_device`` is a cache key and nothing else: it is the CURRENT device,
@@ -163,7 +163,7 @@ def _module_on(_device: int, use_device_libm: bool = False,
         + ("(melt-reset-esat)" if melt_reset_esat else "")
         + (":" + atan_profile if atan_profile != "glibc_2_39" else ""),
         options=options, atan_profile=atan_profile,
-        selected_options=selected_options)
+        selected_options=selected_options, fast_libm=fast_libm)
     for name, value in _constant_tables().items():
         _copy_constant(module, name, value)
     return module
@@ -174,8 +174,10 @@ def _module(use_device_libm: bool = False, *,
             melt_reset_esat: bool = False):
     import cupy as cp
 
+    from woof.core import regional_speed
     return _module_on(cp.cuda.runtime.getDevice(), use_device_libm, atan_profile,
-                      selected_options, bool(melt_reset_esat))
+                      selected_options, bool(melt_reset_esat),
+                      regional_speed.fast_libm_enabled())
 
 
 def _bind_call(args, kwargs) -> dict:

@@ -380,7 +380,7 @@ def _start_replay(device_id: int | None = None) -> dict[str, Any] | None:
         return _start_manifest_replay(device_id, plan_pool)
     finally:
         if plan_pool:
-            kernel_plan.close()
+            kernel_plan.close(keep_compiler_pool=True)
 
 
 def _start_manifest_replay(device_id: int | None, plan_pool: bool) -> dict[str, Any] | None:

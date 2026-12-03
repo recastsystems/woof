@@ -26,13 +26,32 @@ class _NumpyCP:
         return np.ascontiguousarray(a, dtype=dtype)
 
 
-def _pool(ncol=4, nlev=3, nsfc=6, fill=0.0):
+class _FastBinder:
+    """Records the fast-forward caches a restore must drop (the binder's pointer tables and masks)."""
+
+    def __init__(self):
+        self.calls = []
+
+    def invalidate_fast_caches(self, f=None):
+        self.calls.append(("fast_caches", f))
+
+    def invalidate_masks(self, f=None):
+        self.calls.append(("masks", f))
+
+
+def _pool(ncol=4, nlev=3, nsfc=6, fill=0.0, fast=False):
     """A GfsV17HostF32 without a card: its pool laid out as the constructor lays it out (surface fields as rows of
-    the surface buffer, the diffused tracers an alias of the tracers, a slice view, a 0-d array, scalars)."""
+    the surface buffer, the diffused tracers an alias of the tracers, a slice view, a 0-d array, scalars), with
+    the forward-speed attributes the constructor always sets (``fast`` mirrors GPUWM_FWD_SPEED on or off)."""
     h = gfs_v17_pool_f32.GfsV17HostF32.__new__(gfs_v17_pool_f32.GfsV17HostF32)
     h.cp = _NumpyCP()
     h.ncol, h.nlev, h.dt, h.kdt, h.radiation_ran = ncol, nlev, 360.0, 0, False
     h.olr = None
+    h._fast_fwd = fast
+    h._graph_runner = None
+    h._mask_generation = 0
+    h._extra_resets = []
+    h._date_us_dev = None
     S = np.full((nsfc, ncol), fill, dtype=np.float32)
     h._sfc_f32 = SimpleNamespace(S=S)
     tr = np.full((10, nlev, ncol), fill, dtype=np.float32)
@@ -48,11 +67,19 @@ def _pool(ncol=4, nlev=3, nsfc=6, fill=0.0):
         "index_of_timestep": 0,
         "timestep_for_physics": np.float32(360.0),
     }
+    if fast:
+        h.binder = _FastBinder()
+        h._date_us_dev = np.zeros(8, dtype=np.int32)
+        h.f["date_and_time_of_forecast_in_united_states_order"] = h._date_us_dev
+        h.f["process_split_cumulative_tendency_of_tracers"] = np.zeros((10, nlev, ncol), dtype=np.float32)
     return h
 
 
-def test_binary32_pool_round_trip_keeps_values_dtypes_aliases_and_views():
-    h1 = _pool()
+@pytest.mark.parametrize("fast", [False, True], ids=["default", "fwd_speed"])
+def test_binary32_pool_round_trip_keeps_values_dtypes_aliases_and_views(fast):
+    # The breakage (3.0.9 candidate): restore_state read self._fast_fwd, which this card-less pool did not carry,
+    # so the round trip stopped with AttributeError; the fast branch is checked here too.
+    h1 = _pool(fast=fast)
     rng = np.random.default_rng(7)
     h1.f["tracer_concentration"][...] = rng.random(h1.f["tracer_concentration"].shape, dtype=np.float32)
     h1._sfc_f32.S[...] = rng.random(h1._sfc_f32.S.shape, dtype=np.float32)
@@ -70,8 +97,13 @@ def test_binary32_pool_round_trip_keeps_values_dtypes_aliases_and_views():
                                      "surface_skin_temperature_over_land"}
     assert "vertically_diffused_tracer_concentration" not in payload["arrays"]
 
-    h2 = _pool(fill=-1.0)
+    h2 = _pool(fill=-1.0, fast=fast)
     h2.restore_state(payload)
+    assert h2._mask_generation == 1 and h2._graph_warmed is False
+    if fast:
+        # the fast caches are dropped against the restored pool, the date buffer is still the bound one
+        assert h2.binder.calls == [("fast_caches", h2.f), ("masks", h2.f)]
+        assert h2._date_us_dev is h2.f["date_and_time_of_forecast_in_united_states_order"]
     assert h2.kdt == 15 and h2.radiation_ran is True
     assert np.array_equal(h2.olr, h1.olr) and h2.olr.dtype == np.float32
     for k, v in h1.f.items():

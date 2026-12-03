@@ -1429,6 +1429,11 @@ tests/test_sas.py
 # 3.0.8: Morrison (mp 10, 40) REFL_10CM without the melting term: device dry path, default dispatch, exact mode.  Per cut: appended below
 # the shard-2 marker it failed the weekly-family rule, and it is no frozen cumulus oracle.
 tests/test_refl_morrison_melting_switch.py
+# 3.0.9: the GFS v17 card tests (fast PBL, convection and drag; the indexed start; the radiation adjoint step)
+# were appended below the shard-2 marker, which put them on the weekly cumulus-oracle shard; per cut, here.
+tests/test_gfs_v17_pbl_conv_gwd_fast_gpu.py
+tests/test_gfs_v17_start_indexed_gpu.py
+tests/test_ad_gfsv17_radiation_step.py
 
 # SHARD 1z: the gfs_v17 fold's device legs (3.0.8; experimental, opt-in suite gfs_v17).  These files were on
 # no list, so no leg ran them.  The kernels against the pinned ccpp-physics Fortran where the test finds its

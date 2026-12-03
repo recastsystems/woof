@@ -30,7 +30,8 @@ Four outcomes, never more:
                  writes the agreement in receipt.json and exits 0: offered with that stated agreement, never
                  called PASS. With --proof (the exact path: a result is offered only on PASS) this outcome does
                  not exist and the two cases read NOT JUDGEABLE and FAIL, as below;
-  FAIL           a wrong derivative: the house test's fail (no agreement where the forward is smooth), a remainder
+  FAIL           a wrong derivative: the house test's fail (no agreement where the forward is smooth, and no run
+                 inside the house's band that nothing resolved contradicts), a remainder
                  falling at slope near 1 with a steady centred ratio OUTSIDE the bar (or any such remainder under
                  --proof: a derivative off by a steady fraction), a centred ratio off the bar inside a second-order
                  range, a dot over the bar, or a nonzero word from a zero direction;
@@ -38,7 +39,9 @@ Four outcomes, never more:
                  steady (the forward is not smooth along the direction at these sizes), or it agrees to first order
                  only inside the house's 2 % and not inside the door's bar (or, under --proof, to first order at
                  all), or it is inside the bar only at the smallest sizes above the noise floor, too few for the
-                 house's minimum, with every larger size outside it (:func:`agrees_only_near_floor`). The door says
+                 house's minimum, with every larger size outside it (:func:`agrees_only_near_floor`), or the house
+                 names no range only because ratios inside its 2 % band vary between sizes by more than its 2 % and
+                 no resolved finer size contradicts them (:func:`agrees_in_band_unsettled`). The door says
                  why, keeps its files under NAME.NOT-JUDGEABLE.ext and exits 4: not offered, never a pass.
 
 THE BREAKAGE THIS PREVENTS: the doors judged one-sided differences at four or five sizes against a 1 % band. So
@@ -140,6 +143,11 @@ def centred_ladder(j_at, j0: float, derivative: float, sizes: list[float], floor
     except ValueError as error:   # sizes the house test cannot judge (fewer than 8, under 4 decades)
         return {"verdict": NOT_JUDGEABLE, "reason": f"the ladder cannot be judged: {error}", "outcome": None,
                 "rows": rows, "derivative": derivative, "noise_floor": floor, "bar": bar}
+    # the part of each size's reading that is even in h: |dJ(+h) + dJ(-h)| / (2 h |J'd|). For a smooth forward it is
+    # the second-order term and falls with h; where it is over the bar the reading at that size is not a first-order
+    # reading (agrees_in_band_unsettled)
+    res.extra["asymmetry"] = [abs((a - j0) + (b - j0)) / (2.0 * h * abs(de)) if de else math.inf
+                              for h, a, b, de in zip(sizes, jp, jm, dc or [derivative] * len(sizes))]
     doc = res.as_dict()
     for k, row in enumerate(rows):
         row["ratio"] = res.ratios[k]
@@ -156,6 +164,7 @@ def centred_ladder(j_at, j0: float, derivative: float, sizes: list[float], floor
         doc["agreement"] = {**agreement(res, bar), "steady_fraction": _steady_fraction(res)}
     if verdict == NOT_JUDGEABLE and res.outcome == "fail" and not res.window:
         doc["near_floor"] = agrees_only_near_floor(res, bar)
+        doc["in_band"] = agrees_in_band_unsettled(res, bar)
     return doc
 
 
@@ -356,6 +365,79 @@ def agrees_only_near_floor(res, bar: float) -> dict | None:
     return doc
 
 
+def agrees_in_band_unsettled(res, bar: float) -> dict | None:
+    """For the house's 'smooth somewhere' fail, which has no range: the ladder's finest run of
+    FIRST_ORDER_MIN_SIZES or more consecutive sizes over FIRST_ORDER_DECADES or more, every one above the noise floor
+    and its centred ratio inside the house's own first-order band (FIRST_ORDER_BAND) of 1, and no finer size that
+    speaks against it. A finer size speaks when its share, the floor's (floor / (h |J'd|)) plus its measured
+    asymmetry (|dJ(+h) + dJ(-h)| / (2 h |J'd|), the part of the reading that is not odd in h), is under the bar; it
+    speaks against when |ratio - 1| less that share is still over the bar. Such a ladder reads where the house reads
+    first-order agreement but its ratios vary between sizes by more than the house's FIRST_ORDER_STEADY, so the house
+    names no range: it neither shows the derivative right to the bar nor contradicts it. The verdict is NOT
+    JUDGEABLE (not offered), never FAIL. The band, the bar and the house's minimum are unchanged. None for any other
+    ladder: no such run, or a finer size against it, stays FAIL.
+
+    THE BREAKAGE THIS PREVENTS: the 120 km two-step tangent's rho_w_tl (the same derivative on 0.7.0 and 0.7.1, its
+    rows equal to 0.1 % or better from h 1 to 3.2e-4) read 1.0178 / 0.9988 / 1.0152 at h 3.2e-3 to 3.2e-4 on 0.7.0
+    (varying 1.90 %, a house first-order range: NOT JUDGEABLE) and 1.0183 / 0.9972 / 1.0138 on 0.7.1 (2.11 %, no
+    range: FAIL). The two finer sizes, 0.93 and 0.62, carry asymmetries of 0.06 and 0.08. One field's FAIL fails the
+    whole door, so the documented command exited 3 and withheld theta_m_tl and rho_tl, which agree to first order
+    on both runs. The same forwards against a derivative 3 per cent off still FAIL."""
+    from woof.ad import gates as G
+    sizes, ratios = res.sizes, res.ratios
+    n = len(sizes)
+    asym = list(res.extra.get("asymmetry") or [0.0] * n)
+    ok = [_above_floor(res, k) and math.isfinite(ratios[k]) and abs(ratios[k] - 1.0) <= G.FIRST_ORDER_BAND
+          for k in range(n)]
+    run, a = None, 0
+    while a < n:
+        if not ok[a]:
+            a += 1
+            continue
+        b = a
+        while b + 1 < n and ok[b + 1]:
+            b += 1
+        if b - a + 1 >= G.FIRST_ORDER_MIN_SIZES and math.log10(sizes[a] / sizes[b]) >= G.FIRST_ORDER_DECADES - 1e-9:
+            run = (a, b)          # the finest such run is kept
+        a = b + 1
+    if run is None:
+        return None
+    a, b = run
+    deriv = abs(float(res.derivative))
+    if not deriv:
+        return None
+    silent = {}
+    for k in range(b + 1, n):
+        share = float(res.floor or 0.0) / (sizes[k] * deriv) + float(asym[k])
+        if not math.isfinite(ratios[k]):
+            if share < bar:
+                return None
+            silent[sizes[k]] = share
+            continue
+        if share < bar:
+            if abs(ratios[k] - 1.0) - share > bar:
+                return None       # a resolved finer size reads outside the bar: the derivative is contradicted
+        else:
+            silent[sizes[k]] = share
+    rs = ratios[a:b + 1]
+    spread = max(rs) / min(rs) - 1.0 if min(rs) > 0 else math.inf
+    words = (f"the centred ratio is inside the house's {G.FIRST_ORDER_BAND:.0%} at {b - a + 1} consecutive sizes (h "
+             f"{sizes[a]:g} to {sizes[b]:g}: {min(rs):.6f} to {max(rs):.6f}) but varies by {spread:.2%} between them, "
+             f"over the house's {G.FIRST_ORDER_STEADY:.0%}, so no first-order range is named")
+    if silent:
+        words += (f"; the {len(silent)} finer size{'s' if len(silent) != 1 else ''} (h {max(silent):g} to "
+                  f"{min(silent):g}) carry a rounding and asymmetry share over {bar:g} and do not speak")
+    others = [k for k in range(a) if math.isfinite(ratios[k])]
+    if others:
+        ro = [ratios[k] for k in others]
+        words += (f"; at the {len(others)} larger size{'s' if len(others) != 1 else ''} it reads {min(ro):.6f} to "
+                  f"{max(ro):.6f}, where the forward's own difference is not a derivative of the step")
+    return {"h_largest": sizes[a], "h_smallest": sizes[b], "sizes": b - a + 1, "ratio_min": min(rs),
+            "ratio_max": max(rs), "spread": spread, "silent": silent,
+            "reason": words + ": nothing resolved contradicts the derivative and the ladder cannot show it inside "
+                              f"{bar:g}, so not offered (--check-precision f64 judges at smaller sizes)"}
+
+
 def verdict_of(res, bar: float, *, proof: bool = False) -> tuple[str, str]:
     """The door's verdict from a :class:`woof.ad.gates.TaylorResult`. ``proof`` (the door's --proof) leaves only
     PASS, FAIL and NOT JUDGEABLE: no result is offered on first-order agreement."""
@@ -404,6 +486,9 @@ def verdict_of(res, bar: float, *, proof: bool = False) -> tuple[str, str]:
         near = agrees_only_near_floor(res, bar)
         if near:
             return NOT_JUDGEABLE, near["reason"]
+        band = agrees_in_band_unsettled(res, bar)
+        if band:
+            return NOT_JUDGEABLE, band["reason"]
     return FAIL, res.reason
 
 
@@ -482,8 +567,7 @@ def multiplier_verdict(rows: list[dict], bar: float, *, proof: bool = False) -> 
 def multipliers_overall(alone: dict) -> tuple[str, list[str], list[str]]:
     """From the multipliers checked alone ({name: {'verdict': ...}}): (their verdict together, the names offered, the
     names not offered because they could not be judged). FAIL if any failed; NOT JUDGEABLE if none can be offered,
-    none checked included (zero comparisons are not a check); PASS when all passed; else AGREES TO FIRST ORDER.
-    Also the verdict of a door's exported fields, each checked alone."""
+    none checked included (zero comparisons are not a check); PASS when all passed; else AGREES TO FIRST ORDER."""
     failing = [f for f, doc in alone.items() if doc["verdict"] == FAIL]
     offered = [f for f, doc in alone.items() if doc["verdict"] in OFFERED]
     withheld = [f for f, doc in alone.items() if doc["verdict"] == NOT_JUDGEABLE]
@@ -493,6 +577,114 @@ def multipliers_overall(alone: dict) -> tuple[str, list[str], list[str]]:
         return NOT_JUDGEABLE, offered, withheld
     seen = {alone[f]["verdict"] for f in offered}
     return (AGREES if AGREES in seen else PASS), offered, withheld
+
+
+def directional_field_verdict(rows: list[dict], bar: float) -> dict:
+    """Judge one secondary sensitivity field from its resolved directional observations.
+
+    Each resolved row carries ``h``, ``ratio`` (centred difference over realised displacement derivative ``D``),
+    ``asymmetry`` (``|((dJ_+ - p_+) + (dJ_- - p_-))| / (2 |D|)``), ``q`` (``floor / |D|``), and (when provided)
+    ``state_digest`` identifying the represented ``(x_+, x_-)`` input pair.
+    Judges the **two smallest evaluated resolved sizes with distinct represented input pairs**, retaining all
+    observations:
+    - Fewer than 2 distinct resolved finite sizes -> ``NOT JUDGEABLE``;
+    - Requires ``asymmetry <= FIRST_ORDER_STEADY`` (0.02) at both, and ``|r_1 - r_2| <= FIRST_ORDER_STEADY``;
+    - Both intervals ``[r - q, r + q]`` inside ``[1 - bar, 1 + bar]`` -> ``AGREES TO FIRST ORDER``;
+    - Both intervals strictly outside ``[1 - bar, 1 + bar]`` on the same side -> ``FAIL``;
+    - Otherwise -> ``NOT JUDGEABLE``.
+    """
+    from woof.ad import gates as G
+    steady_lim = float(G.FIRST_ORDER_STEADY)
+    resolved = []
+    seen_digests: set[str] = set()
+    seen_hs: list[float] = []
+    for row in sorted(rows, key=lambda r: abs(float(r["h"])) if r.get("h") is not None else math.inf):
+        if not row.get("resolved", True):
+            continue
+        vals = (row.get("h"), row.get("ratio"), row.get("q"), row.get("asymmetry"))
+        if any(v is None or not math.isfinite(float(v)) for v in vals):
+            continue
+        dig = row.get("state_digest")
+        if not isinstance(dig, str) or not dig:
+            continue
+        h_val = abs(float(row["h"]))
+        if dig in seen_digests or any(abs(h_val - sh) <= 1e-9 * max(h_val, sh, 1e-300) for sh in seen_hs):
+            continue
+        seen_digests.add(dig)
+        seen_hs.append(h_val)
+        resolved.append(row)
+    if len(resolved) < 2:
+        return {"verdict": NOT_JUDGEABLE, "rows": rows, "judged_sizes": [float(r["h"]) for r in resolved],
+                "reason": (f"only {len(resolved)} distinct resolved finite size{'s' if len(resolved) != 1 else ''} "
+                           "available (need 2 distinct represented resolved sizes to offer a secondary field)")}
+    pair = resolved[:2]
+    hs = [float(row["h"]) for row in pair]
+    rs = [float(row["ratio"]) for row in pair]
+    qs = [float(row["q"]) for row in pair]
+    asyms = [float(row["asymmetry"]) for row in pair]
+    said = ", ".join(f"{r:.6f} (+/-{q:.4f}, asym {a:.4f}) at h={h:g}" for h, r, q, a in zip(hs, rs, qs, asyms))
+    if any(a > steady_lim for a in asyms):
+        return {"verdict": NOT_JUDGEABLE, "rows": rows, "judged_sizes": hs,
+                "reason": (f"directional readings {said}: asymmetry exceeds {steady_lim:g}, so the forward is not "
+                           "locally smooth/linear at these sizes")}
+    if abs(rs[0] - rs[1]) > steady_lim:
+        return {"verdict": NOT_JUDGEABLE, "rows": rows, "judged_sizes": hs,
+                "reason": (f"directional readings {said}: centred ratio moves by {abs(rs[0] - rs[1]):.4f} (> "
+                           f"{steady_lim:g}) between sizes, so the forward difference is not steady")}
+    lo = [r - q for r, q in zip(rs, qs)]
+    hi = [r + q for r, q in zip(rs, qs)]
+    in_bar = all(l >= 1.0 - bar and u <= 1.0 + bar for l, u in zip(lo, hi))
+    if in_bar:
+        return {"verdict": AGREES, "rows": rows, "judged_sizes": hs,
+                "agreement": {"h_largest": max(hs), "h_smallest": min(hs), "sizes": 2, "ratio_min": min(rs),
+                              "ratio_max": max(rs), "worst": max(abs(r - 1.0) for r in rs), "bar": bar},
+                "reason": f"directional readings {said}: both intervals inside {bar:g} and steady across two sizes"}
+    above = all(l > 1.0 + bar for l in lo)
+    below = all(u < 1.0 - bar for u in hi)
+    if above or below:
+        return {"verdict": FAIL, "rows": rows, "judged_sizes": hs,
+                "reason": (f"directional readings {said}: steady and strictly outside {bar:g} on the same side "
+                           "across two sizes: the sensitivity is off by a steady fraction")}
+    return {"verdict": NOT_JUDGEABLE, "rows": rows, "judged_sizes": hs,
+            "reason": (f"directional readings {said}: intervals straddle the {bar:g} bar or disagree in sign, "
+                       "so neither agreement nor a steady miss is established")}
+
+
+_VALID_VERDICTS = frozenset((PASS, AGREES, FAIL, NOT_JUDGEABLE))
+
+
+def sensitivity_fields_overall(checks: dict, *, required=None, proof: bool = False) -> tuple[str, list[str], list[str]]:
+    """Aggregate over ALL required exported sensitivity fields in strict precedence order:
+    FAIL > NOT JUDGEABLE > AGREES TO FIRST ORDER > PASS.
+
+    Validates the requested field set (missing entries count as NOT JUDGEABLE) and strict verdict vocabulary
+    (unknown/empty verdicts count as NOT JUDGEABLE). Under ``proof=True``, only ``PASS`` fields are offered
+    (so ``AGREES`` fields are withheld and exit eligibility is not met). Returns ``(verdict, offered, withheld)``.
+    """
+    expected = list(required) if required is not None else list(checks)
+    if not expected:
+        return NOT_JUDGEABLE, [], []
+    accept = (PASS,) if proof else OFFERED
+    verdicts: list[str] = []
+    offered: list[str] = []
+    withheld: list[str] = []
+    for f in expected:
+        doc = checks.get(f)
+        v = doc.get("verdict") if isinstance(doc, dict) else None
+        if v not in _VALID_VERDICTS:
+            v = NOT_JUDGEABLE
+        verdicts.append(v)
+        if v in accept:
+            offered.append(f)
+        else:
+            withheld.append(f)
+    if FAIL in verdicts:
+        return FAIL, offered, withheld
+    if NOT_JUDGEABLE in verdicts or (proof and any(v != PASS for v in verdicts)):
+        return NOT_JUDGEABLE, offered, withheld
+    if AGREES in verdicts:
+        return AGREES, offered, withheld
+    return PASS, offered, withheld
 
 
 def overall(parts: dict) -> str:

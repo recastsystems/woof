@@ -358,7 +358,9 @@ def test_process_group_capture_returns_streamed_rank_frames_and_assembly_reads_t
         thread = threading.Thread(target=serve, daemon=True)
         thread.start()
         children.append(thread)
-    group.group = SimpleNamespace(step_links=step_links, data_sockets=data_sockets)
+    # A group made without __init__ needs what abort() reads, so a failed frame raises its own cause.
+    group.ctx = SimpleNamespace(transport=None)
+    group.group = SimpleNamespace(step_links=step_links, data_sockets=data_sockets, abort=lambda reason: None)
     group._open_frame_links(None)
     monkeypatch.setattr(group, "_local", lambda name, kwargs, after=None: _Pending(dict(mappings[0])))
     values = group.call("capture", step=0, deferred=True)

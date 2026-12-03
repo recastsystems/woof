@@ -28,6 +28,12 @@ def _settings():
     return GfsSurfaceSettings(precision="double")
 
 
+def _ad_prec():
+    from woof.ad.gfs_v17.pool import default_ad_dtype
+    import numpy as _np
+    return "float32" if _np.dtype(default_ad_dtype()) == _np.float32 else "float64"
+
+
 
 # Static grid / land-sea mask / integer-flag fields carried as reals in the CCPP pool:
 # they have no derivative and must not be perturbed as active inputs (surface twin fix, 1 Dec 2026).
@@ -85,11 +91,29 @@ class _SurfaceSlot(SlotTwin):
     def __init__(self):
         self._twin = None
 
+    force_fp64 = False
+
+    def _slot_prec(self):
+        return "float64" if self.force_fp64 else _ad_prec()
+
     def _surface_twin(self, n):
+        import threading
+        import cupy as cp
         from .surface import SurfaceTwin
-        if self._twin is None or self._twin.n != n:
-            self._twin = SurfaceTwin(n)
-        return self._twin
+        prec = self._slot_prec()
+        cache = getattr(self, "_twin_cache", None)
+        if cache is None:
+            cache = self._twin_cache = {}
+        _sptr = int(cp.cuda.get_current_stream().ptr) if hasattr(cp.cuda, "get_current_stream") else 0
+        _tid = threading.get_ident() if _sptr <= 2 else 0
+        key = (int(cp.cuda.Device().id), _sptr, _tid, int(n), prec)
+        tw = cache.get(key)
+        if tw is None:
+            tw = SurfaceTwin(n, precision=prec)
+            if len(cache) >= 8:
+                cache.clear()
+            cache[key] = tw
+        return tw
 
     def _n(self, f):
         for a in self.smap().values():
@@ -103,11 +127,12 @@ class _SurfaceSlot(SlotTwin):
         import cupy as cp
         from woof.core.gfs_surface import FIELDS, INDEX
         n = self._n(f)
-        S = cp.zeros((len(FIELDS), n), dtype=cp.float64)
+        dt = cp.float32 if self._slot_prec() == "float32" else cp.float64
+        S = cp.zeros((len(FIELDS), n), dtype=dt)
         for fld, a in self.smap().items():
             v = B.get(f, a["standard_name"])
             if v is not None:
-                S[INDEX[fld]] = cp.asarray(v).astype(cp.float64)
+                S[INDEX[fld]] = cp.asarray(v, dtype=dt)
         self._extra_in(f, S, INDEX)
         return S, n
 
@@ -119,12 +144,14 @@ class _SurfaceSlot(SlotTwin):
 
     # --------------------------------------------------------------------------------------- tl / ad
     def tl(self, f, d):
+        if not self.outputs:
+            return
         import cupy as cp
         from woof.core.gfs_surface import INDEX
         S, n = self._build(f)
         dS = cp.zeros_like(S)
         for fld, a in self.smap().items():
-            v = _dv(d, a["standard_name"]) if _real(a) and B.get(f, a["standard_name"]) is not None else None
+            v = _dv(d, a["standard_name"]) if _real(a) and a["standard_name"] not in _FIXED_INPUTS and B.get(f, a["standard_name"]) is not None else None
             if v is not None:
                 dS[INDEX[fld]] = v
         self._extra_tl_in(f, d, dS, INDEX)
@@ -137,6 +164,8 @@ class _SurfaceSlot(SlotTwin):
         self._extra_tl_out(f, d, dY, INDEX)
 
     def ad(self, f, a):
+        if not self.outputs:
+            return
         import cupy as cp
         from woof.core.gfs_surface import INDEX
         S, n = self._build(f)
@@ -157,7 +186,7 @@ class _SurfaceSlot(SlotTwin):
             if v is not None:
                 v[...] = 0.0
         for fld, arg in m.items():
-            if _real(arg) and B.get(f, arg["standard_name"]) is not None:
+            if _real(arg) and arg["standard_name"] not in _FIXED_INPUTS and B.get(f, arg["standard_name"]) is not None:
                 v = _dv(a, arg["standard_name"])
                 if v is not None:
                     v[...] += Xb[INDEX[fld]]
@@ -222,7 +251,7 @@ class _GenericPre(_SurfaceSlot):
     def _extra_in(self, f, S, INDEX):
         import cupy as cp
         S[INDEX["phil1"]] = B.need(f, "geopotential", self.slot)[0]
-        S[INDEX["vegtype"]] = cp.asarray(B.need(f, "vegetation_type_classification", self.slot)).astype(cp.float64)
+        S[INDEX["vegtype"]] = cp.asarray(B.need(f, "vegetation_type_classification", self.slot), dtype=S.dtype)
 
     def _extra_tl_in(self, f, d, dS, INDEX):
         dS[INDEX["phil1"]] = d("geopotential")[0]
@@ -243,7 +272,7 @@ class _SfcDiff(_SurfaceSlot):
         if vt is None:
             raise KeyError(f"{self.slot}: the recorded pool has no {B.SURFACE_VEGTYPE} (the surface buffer's "
                            "vegetation type after GFS_surface_generic_pre), so the twin cannot take the forward's branch")
-        S[INDEX["vegtype"]] = cp.asarray(vt).astype(cp.float64)
+        S[INDEX["vegtype"]] = cp.asarray(vt, dtype=S.dtype)
 
 
 _DIAG = (("air_temperature_at_lowest_model_layer_for_diag", "t1"),
@@ -327,7 +356,7 @@ _SPECS = [
      lambda f: (_i(_iteration(f)), _i(s.lsm_is_noahmp), _i(s.nstf_name1)), _SurfaceSlot, {}),
     ("GFS_surface_composites_post", "gfs_composites_post",
      lambda f: (_i(s.frac_grid), _i(s.thsfc_loc), _i(s.lheatstrg), np.float64(s.h0facu), np.float64(s.h0facs)),
-     _SurfaceSlot, {}),
+     _SurfaceSlot, {"force_fp64": True}),
     ("sfc_diag", "gfs_sfc_diag", lambda f: (_i(0), _i(s.thsfc_loc), _table()), _SurfaceSlot, {}),
     ("sfc_diag_post", "gfs_sfc_diag_post", lambda f: (_i(s.lsm_is_noahmp), _i(s.opt_diag), _i(1)), _SurfaceSlot, {}),
     ("GFS_surface_generic_post", "gfs_generic_post",
@@ -370,31 +399,44 @@ class SfcNst(SlotTwin):
         from woof.ocean import nsst
         from .surface import NsstTwin
         ins, sts, nm = self._rows()
-        X = cp.stack([cp.asarray(B.need(f, k, "sfc_nst"), dtype=cp.float64) for k in ins + sts])
+        prec = _ad_prec()
+        dt = cp.float32 if prec == "float32" else cp.float64
+        X = cp.stack([cp.asarray(B.need(f, k, "sfc_nst"), dtype=dt) for k in ins + sts])
         lake = B.get(f, nm.get("use_lake_model", "flag_for_using_lake_model"))
         flags = nsst.flags(B.need(f, "flag_nonzero_wet_surface_fraction", "sfc_nst"),
                            B.need(f, "flag_for_iteration", "sfc_nst"), B.need(f, "flag_for_guess_run", "sfc_nst"),
                            None if lake is None else (lake > 0))
         n = X.shape[1]
-        if self._twin is None or self._twin.n != n:
-            self._twin = NsstTwin(n)
+        cache = getattr(self, "_twin_cache", None)
+        if cache is None:
+            cache = self._twin_cache = {}
+        import threading
+        _sptr = int(cp.cuda.get_current_stream().ptr) if hasattr(cp.cuda, "get_current_stream") else 0
+        _tid = threading.get_ident() if _sptr <= 2 else 0
+        key = (int(cp.cuda.Device().id), _sptr, _tid, int(n), prec)
+        tw = cache.get(key)
+        if tw is None:
+            tw = NsstTwin(n, precision=prec)
+            if len(cache) >= 8:
+                cache.clear()
+            cache[key] = tw
         scal = NsstTwin.scalars(flags, timestep=float(B.scalar(f, nm["timestep"])),
                                 kdt=int(B.scalar(f, "index_of_timestep")), solhr=float(B.scalar(f, "forecast_utc_hour")))
-        return X, scal, ins, sts
+        return X, scal, ins, sts, tw
 
     def tl(self, f, d):
         import cupy as cp
-        X, scal, ins, sts = self._setup(f)
-        dX = cp.stack([d(k) for k in ins + sts]).astype(cp.float64)
-        _, dY = self._twin.tl(X, dX, scal)
+        X, scal, ins, sts, tw = self._setup(f)
+        dX = cp.stack([d(k) for k in ins + sts]).astype(X.dtype)
+        _, dY = tw.tl(X, dX, scal)
         for k, std in enumerate(sts):
             d(std)[...] = dY[k]
 
     def ad(self, f, a):
         import cupy as cp
-        X, scal, ins, sts = self._setup(f)
-        Yb = cp.stack([a(k) for k in sts]).astype(cp.float64)
-        _, Xb = self._twin.ad(X, Yb, scal)
+        X, scal, ins, sts, tw = self._setup(f)
+        Yb = cp.stack([a(k) for k in sts]).astype(X.dtype)
+        _, Xb = tw.ad(X, Yb, scal)
         for std in sts:
             a(std)[...] = 0.0
         for k, std in enumerate(ins + sts):
@@ -442,14 +484,27 @@ class SfcSice(SlotTwin):
         import cupy as cp
         from .surface import SiceTwin
         rows, nm = self._rows()
-        X = cp.stack([cp.asarray(self._view(f, k, std), dtype=cp.float64) for k, std in rows])
+        prec = _ad_prec()
+        dt = cp.float32 if prec == "float32" else cp.float64
+        X = cp.stack([cp.asarray(self._view(f, k, std), dtype=dt) for k, std in rows])
         n = X.shape[1]
-        if self._twin is None or self._twin.n != n:
-            self._twin = SiceTwin(n)
-        scal = self._twin.scalars(B.need(f, nm["flag_iter"], "sfc_sice"), B.need(f, nm["use_lake_model"], "sfc_sice"),
-                                  B.need(f, nm["islmsk"], "sfc_sice"), delt=float(B.scalar(f, nm["delt"])),
-                                  thsfc_loc=bool(B.scalar(f, nm["thsfc_loc"])))
-        return X, scal, rows
+        cache = getattr(self, "_twin_cache", None)
+        if cache is None:
+            cache = self._twin_cache = {}
+        import threading
+        _sptr = int(cp.cuda.get_current_stream().ptr) if hasattr(cp.cuda, "get_current_stream") else 0
+        _tid = threading.get_ident() if _sptr <= 2 else 0
+        key = (int(cp.cuda.Device().id), _sptr, _tid, int(n), prec)
+        tw = cache.get(key)
+        if tw is None:
+            tw = SiceTwin(n, precision=prec)
+            if len(cache) >= 8:
+                cache.clear()
+            cache[key] = tw
+        scal = tw.scalars(B.need(f, nm["flag_iter"], "sfc_sice"), B.need(f, nm["use_lake_model"], "sfc_sice"),
+                          B.need(f, nm["islmsk"], "sfc_sice"), delt=float(B.scalar(f, nm["delt"])),
+                          thsfc_loc=bool(B.scalar(f, nm["thsfc_loc"])))
+        return X, scal, rows, tw
 
     def forward_difference_hp(self, f, name, v, sizes=(1e-6, 1e-8), side=0):
         """Centred differences of the slot's forward along ``v`` in the input ``name`` (a CCPP standard name), from
@@ -493,17 +548,17 @@ class SfcSice(SlotTwin):
 
     def tl(self, f, d):
         import cupy as cp
-        X, scal, rows = self._setup(f)
-        dX = cp.stack([self._view(d, k, std) for k, std in rows]).astype(cp.float64)
-        _, dY = self._twin.tl(X, dX, scal)
+        X, scal, rows, tw = self._setup(f)
+        dX = cp.stack([self._view(d, k, std) for k, std in rows]).astype(X.dtype)
+        _, dY = tw.tl(X, dX, scal)
         for j, (k, std) in enumerate(rows[15:]):
             self._view(d, k, std)[...] = dY[j]
 
     def ad(self, f, a):
         import cupy as cp
-        X, scal, rows = self._setup(f)
-        Yb = cp.stack([self._view(a, k, std) for k, std in rows[15:]]).astype(cp.float64)
-        _, Xb = self._twin.ad(X, Yb, scal)
+        X, scal, rows, tw = self._setup(f)
+        Yb = cp.stack([self._view(a, k, std) for k, std in rows[15:]]).astype(X.dtype)
+        _, Xb = tw.ad(X, Yb, scal)
         for k, std in rows[15:]:
             self._view(a, k, std)[...] = 0.0
         for j, (k, std) in enumerate(rows):

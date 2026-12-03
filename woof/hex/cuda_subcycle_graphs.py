@@ -171,10 +171,44 @@ def _layout(value: Any, cp: Any, *, pointers: bool = False) -> Any:
     return type(value).__qualname__
 
 
+
+_BDY_3STAGE_KERNEL_CACHE: dict[int, Any] = {}
+_BDY_3STAGE_SRC = r"""
+extern "C" __global__ void bdy_state_at_3stage_scatter_f32(
+    const int nlev, const int nsup, const int extent,
+    const float dt1, const float dt2, const float dt3,
+    const long long * __restrict__ idx,
+    const float * __restrict__ state,
+    const float * __restrict__ tend,
+    float * __restrict__ out1,
+    float * __restrict__ out2,
+    float * __restrict__ out3)
+{
+    const int total = nlev * nsup;
+    const int tid = blockDim.x * blockIdx.x + threadIdx.x;
+    if (tid >= total) return;
+    const int k = tid / nsup;
+    const int j = tid - k * nsup;
+    const long long dst_i = (long long)k * (long long)extent + idx[j];
+    const float st = state[tid];
+    const float td = tend[tid];
+    out1[dst_i] = __fsub_rn(st, __fmul_rn(dt1, td));
+    out2[dst_i] = __fsub_rn(st, __fmul_rn(dt2, td));
+    out3[dst_i] = __fsub_rn(st, __fmul_rn(dt3, td));
+}
+"""
+def _get_bdy_3stage_kernel(cp: Any) -> Any:
+    dev = cp.cuda.Device().id
+    k = _BDY_3STAGE_KERNEL_CACHE.get(dev)
+    if k is None:
+        k = _BDY_3STAGE_KERNEL_CACHE[dev] = cp.RawKernel(_BDY_3STAGE_SRC, "bdy_state_at_3stage_scatter_f32", options=("--std=c++17",))
+    return k
+
 def _stage(value: Any, cp: Any, previous: Any = None) -> Any:
     if isinstance(value, cp.ndarray):
         target = cp.empty_like(value) if previous is None else previous
-        cp.copyto(target, value)
+        if previous is None or target.data.ptr != value.data.ptr:
+            cp.copyto(target, value)
         return target
     if is_dataclass(value):
         return replace(value, **{
@@ -308,6 +342,8 @@ class SubcycleGraphs:
         self.require_replay = os.environ.get("WOOF_HEX_CUDA_GRAPHS_REQUIRE_REPLAY", "0") == "1"
         self.boundaries: dict[tuple[str, int], Any] = {}
         self.tendencies: dict[str, Any] = {}
+        self._tend_src_keys: dict[str, tuple[int, int]] = {}
+        self._const_stage_ptrs: dict[str, tuple[Any, ...]] = {}
         self.pool: dict[int, Any] = {}
         self.counter_delta: tuple[int, ...] = (0, 0, 0)
         self.disabled_key = None
@@ -406,16 +442,80 @@ class SubcycleGraphs:
         regional = self.driver.regional_v841
         if regional is None:
             return
+        from .turbo_controls import fwd_speed_enabled as _fwd_rb
+        _fast_rb = _fwd_rb() and os.environ.get("WOOF_HEX_GRAPH_ZEROCOPY", "1") != "0"
+        if not hasattr(self, "_tend_src_keys"):
+            self._tend_src_keys = {}
+        _drv = regional.driving
+        _tend_map = getattr(_drv, "_tend", None)
+        _expand_fn = getattr(_drv, "_expand", None)
         for name in ("rho_zz", "rtheta_m", "ru"):
-            self.tendencies[name] = _stage(regional.driving.tendency(name), self.cp,
-                                         self.tendencies.get(name))
-        for stage in (1, 2, 3):
+            if _fast_rb and isinstance(_tend_map, dict) and name in _tend_map and _expand_fn is not None:
+                # Always expand in-place into cached destination so in-place tendency updates are never missed.
+                self.tendencies[name] = _expand_fn(name, _tend_map[name], out=self.tendencies.get(name))
+            else:
+                self.tendencies[name] = _stage(_drv.tendency(name), self.cp,
+                                               self.tendencies.get(name))
+        _state_map = getattr(_drv, "_state", None)
+        _sup_map = getattr(_drv, "_support", None)
+        _sup_idx_fn = getattr(_drv, "_support_index", None)
+        if (_fast_rb and isinstance(_state_map, dict) and isinstance(_tend_map, dict)
+                and _sup_map is not None and _sup_idx_fn is not None):
+            _dt1 = _drv.remaining_seconds(regional.clock, regional._stage_offset(1))
+            _dt2 = _drv.remaining_seconds(regional.clock, regional._stage_offset(2))
+            _dt3 = _drv.remaining_seconds(regional.clock, regional._stage_offset(3))
+            _kern = _get_bdy_3stage_kernel(self.cp)
             for name in ("rho_zz", "rtheta_m", "ru", "u"):
-                key = (name, stage)
-                self.boundaries[key] = regional.driving.state_at(
-                    name, regional.clock, regional._stage_offset(stage),
-                    out=self.boundaries.get(key),
-                )
+                _st = _state_map[name]
+                _td = _tend_map[name]
+                if not (_st.dtype == self.cp.float32 and _td.dtype == self.cp.float32
+                        and _st.flags.c_contiguous and _td.flags.c_contiguous
+                        and _st.shape == _td.shape):
+                    for _stg in (1, 2, 3):
+                        _k = (name, _stg)
+                        self.boundaries[_k] = _drv.state_at(
+                            name, regional.clock, regional._stage_offset(_stg),
+                            out=self.boundaries.get(_k),
+                        )
+                    continue
+                _idx = _sup_idx_fn(name)
+                if _idx.dtype != self.cp.int64 or not _idx.flags.c_contiguous:
+                    _idx = self.cp.ascontiguousarray(_idx, dtype=self.cp.int64)
+                _nlev, _nsup = int(_st.shape[0]), int(_st.shape[1])
+                if tuple(_idx.shape) != (_nsup,):
+                    for _stg in (1, 2, 3):
+                        _k = (name, _stg)
+                        self.boundaries[_k] = _drv.state_at(
+                            name, regional.clock, regional._stage_offset(_stg),
+                            out=self.boundaries.get(_k),
+                        )
+                    continue
+                _ext = int(_drv.nedges if name in ("ru", "u") else _drv.ncells)
+                for _stg in (1, 2, 3):
+                    _k = (name, _stg)
+                    _o = self.boundaries.get(_k)
+                    if (
+                        _o is None
+                        or tuple(_o.shape) != (_nlev, _ext)
+                        or _o.dtype != _st.dtype
+                        or not _o.flags.c_contiguous
+                    ):
+                        self.boundaries[_k] = self.cp.zeros((_nlev, _ext), dtype=_st.dtype)
+                _tot = _nlev * _nsup
+                _kern(((_tot + 255) // 256,), (256,), (
+                    np.int32(_nlev), np.int32(_nsup), np.int32(_ext),
+                    np.float32(_dt1), np.float32(_dt2), np.float32(_dt3),
+                    _idx, _st, _td,
+                    self.boundaries[(name, 1)], self.boundaries[(name, 2)], self.boundaries[(name, 3)],
+                ))
+        else:
+            for stage in (1, 2, 3):
+                for name in ("rho_zz", "rtheta_m", "ru", "u"):
+                    key = (name, stage)
+                    self.boundaries[key] = regional.driving.state_at(
+                        name, regional.clock, regional._stage_offset(stage),
+                        out=self.boundaries.get(key),
+                    )
 
     @contextmanager
     def _boundary_scope(self):
@@ -501,6 +601,8 @@ class SubcycleGraphs:
             self.tables = None
             self.boundaries.clear()
             self.tendencies.clear()
+            if hasattr(self, '_tend_src_keys'): self._tend_src_keys.clear()
+            if hasattr(self, '_const_stage_ptrs'): self._const_stage_ptrs.clear()
             self.pool.clear()
             self.key = key
             self.disabled_key = self.disabled_error = None
@@ -510,7 +612,47 @@ class SubcycleGraphs:
                 _deferred_free_alloc.pool.free_all_blocks()
             return self._eager(eager, state, kwargs, "capture_unavailable")
         try:
-            self.inputs = _stage(dynamic, cp, self.inputs)
+            if not hasattr(self, "_const_stage_ptrs"):
+                self._const_stage_ptrs = {}
+            _zc = _fwd_graphs and os.environ.get("WOOF_HEX_GRAPH_ZEROCOPY", "1") != "0"
+            if _zc and self.inputs is not None and self.graph is not None:
+                _sub = int(kwargs.get("dynamics_substep", 1) or 1)
+                _no_cb = kwargs.get("physics_stage_callback") is None
+                _skip_keys = set()
+                if _no_cb and _sub > 1:
+                    for _ck in ("physics_tendencies", "moist_coefficients"):
+                        _obj = dynamic.get(_ck)
+                        if _obj is not None and _ck in self.inputs:
+                            _ptrs = _layout(_obj, cp, pointers=True)
+                            if self._const_stage_ptrs.get(_ck) == _ptrs:
+                                _skip_keys.add(_ck)
+                elif _no_cb and _sub == 1:
+                    for _ck in ("physics_tendencies", "moist_coefficients"):
+                        _obj = dynamic.get(_ck)
+                        if _obj is not None:
+                            self._const_stage_ptrs[_ck] = _layout(_obj, cp, pointers=True)
+                _dyn_view = dynamic
+                if _no_cb and kwargs.get("moist_coefficients") is not None:
+                    # Subcycle never reads state.scalars when moist_coefficients are precomputed;
+                    # bind self.inputs["state"].scalars to avoid a 182 MB/subcycle D2D copy!
+                    _dyn_view = dict(dynamic)
+                    _dyn_view["state"] = replace(state, scalars=self.inputs["state"].scalars)
+                for _dk, _dv in _dyn_view.items():
+                    if _dk in _skip_keys:
+                        continue
+                    self.inputs[_dk] = _stage(_dv, cp, self.inputs.get(_dk))
+                    if _no_cb and _dk in ("physics_tendencies", "moist_coefficients"):
+                        if _dv is None:
+                            self._const_stage_ptrs.pop(_dk, None)
+                        else:
+                            self._const_stage_ptrs[_dk] = _layout(_dv, cp, pointers=True)
+            else:
+                self.inputs = _stage(dynamic, cp, self.inputs)
+                if _zc and kwargs.get("physics_stage_callback") is None and int(kwargs.get("dynamics_substep", 1) or 1) == 1:
+                    for _ck in ("physics_tendencies", "moist_coefficients"):
+                        _obj = dynamic.get(_ck)
+                        if _obj is not None:
+                            self._const_stage_ptrs[_ck] = _layout(_obj, cp, pointers=True)
             if _fwd_graphs and regional is not None:
                 regional.bind_state_rho(self.inputs["state"].rho)
             self._refresh_boundaries()
@@ -521,6 +663,8 @@ class SubcycleGraphs:
             self.tables = None
             self.boundaries.clear()
             self.tendencies.clear()
+            if hasattr(self, '_tend_src_keys'): self._tend_src_keys.clear()
+            if hasattr(self, '_const_stage_ptrs'): self._const_stage_ptrs.clear()
             self.pool.clear()
             self.disabled_error = _error_detail(error)
             return self._eager(eager, state, kwargs, "staging_memory_exhausted", error)
@@ -677,5 +821,5 @@ class SubcycleGraphs:
         # Fresh host containers keep those edits out of the retained graph.
         return replace(self.result, state=replace(
             self.result.state, time_seconds=state.time_seconds,
-            scalars=self.inputs["state"].scalars,
+            scalars=state.scalars if (_fwd_graphs and os.environ.get("WOOF_HEX_GRAPH_ZEROCOPY", "1") != "0") else self.inputs["state"].scalars,
         ))

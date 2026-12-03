@@ -60,15 +60,16 @@ def thermal_source() -> str:
 
 
 @lru_cache(maxsize=None)
-def _module(device: int, options: tuple[str, ...], log10_profile="glibc_2_39"):
+def _module(device: int, options: tuple[str, ...], log10_profile="glibc_2_39", fast_libm: bool = False):
     return compile_runtime_unit(
         "noahmp_thermal", module_key="woof.core.noahmp_thermal_gpu:thermal",
-        options=options,log10_profile=log10_profile)
+        options=options, log10_profile=log10_profile, fast_libm=fast_libm)
 
 
 def thermal_module(options: tuple[str, ...] = DEFAULT_OPTIONS, *, log10_profile="glibc_2_39"):
     """Compile (once per option set) the composed thermal translation unit."""
-    return _module(_current_device(), tuple(options),log10_profile)
+    from woof.core import regional_speed
+    return _module(_current_device(), tuple(options), log10_profile, regional_speed.fast_libm_enabled())
 
 
 def evaluate_thermal(leaf: str, x, ix=None):

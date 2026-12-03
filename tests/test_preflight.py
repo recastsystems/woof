@@ -1473,7 +1473,19 @@ def test_every_scratch_call_site_is_classified(d01_cfg, monkeypatch):
     for slots in pf.nest_allocation_manifest(exp).values():
         manifest_names |= set(slots)
 
+    # The fast-mode work planes (GPUWM_FWD_SPEED): registered only while the switch is on.
+    from woof.core import regional_speed as _rs
+    _saved = (_rs.phy_prep_reuse_enabled, _rs.ysu_reuse_enabled)
+    _rs.phy_prep_reuse_enabled = _rs.ysu_reuse_enabled = lambda *a, **k: True
+    try:
+        known |= set(pf.scratch_slot_registry(RunConfig(**_TINY, moist=True, mp_physics=8, bl_pbl_physics=1),
+                                              n_lbc_intervals=2))
+    finally:
+        _rs.phy_prep_reuse_enabled, _rs.ysu_reuse_enabled = _saved
     known_prefixes = {"cu_", "smag_r", "lbc_weights_",
+                      # WOOF_REGIONAL_YSU_REUSE: registry shapes under the switch, restart
+                      # REBUILT_SCRATCH_PREFIXES entry.
+                      "ysu_out_",
                       "lbc_old_mup_frame_", "lbc_relax_",
                       # spec-zone ring-guard snapshot family: registry
                       # shapes from microphysics.spec_zone_ring_save_slots,

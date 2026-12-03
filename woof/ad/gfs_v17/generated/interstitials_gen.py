@@ -63,7 +63,7 @@ def _sh_ref(sh, f, key):
             sh[key] = base.copy()
         else:
             import cupy as cp
-            sh[key] = cp.zeros((_nlev(f) + 1, _ncol(f)), dtype=cp.float64)
+            sh[key] = cp.zeros((_nlev(f) + 1, _ncol(f)), dtype=getattr(f.get("air_temperature"), "dtype", cp.float64))
     return sh[key]
 
 
@@ -526,7 +526,7 @@ class GetPhiFv3Gen(SlotTwin):
             _g = _adj.pop('_sub11', None)
             if _g is not None:
                 _ab = _adj.get('d')
-                if _ab is None: _ab = cp.zeros_like(d, dtype=cp.float64)
+                if _ab is None: _ab = cp.zeros_like(d, dtype=getattr(_ap, 'dtype', cp.float64))
                 _ab[k] += _unb(_g, _ab[k].shape)
                 _adj['d'] = _ab
             _g = _adj.pop('_rs10', None)

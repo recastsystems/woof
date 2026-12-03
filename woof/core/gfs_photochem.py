@@ -199,7 +199,7 @@ class GfsPhotochemistry:
         d = self._dev
         null = np.uint64(0)
 
-        def f32(a):
+        def _as_f32(a):
             return null if a is None else cp.ascontiguousarray(a, dtype=cp.float32)
         h = self.h2of
         name = "gfs_photochem_engine_f64" if self.precision == "double" else "gfs_photochem_engine_f32"
@@ -207,8 +207,9 @@ class GfsPhotochemistry:
         self._kernel(name)(
             ((ncol + threads - 1) // threads,), (threads,),
             (np.int32(ncol), np.int32(nlev), rt(dt), rt(1.0 / CON_G), rt(H2O_PMAXL), rt(H2O_PRSMAX), d["lat"],
-             f32(pressure), f32(dp), f32(temperature), f32(dtdt), f32(ozone if self.ozone else None),
-             f32(doz_dt if self.ozone else None), f32(qv), f32(dqv_dt),
+             _as_f32(pressure), _as_f32(dp), _as_f32(temperature), _as_f32(dtdt),
+             _as_f32(ozone if self.ozone else None),
+             _as_f32(doz_dt if self.ozone else None), _as_f32(qv), _as_f32(dqv_dt),
              rate_oz if self.ozone else null, rate_qv if self.h2o else null,
              d["oz_lat"], d["oz_plog"], d["oz_data"], np.int32(self.oz.nlat), np.int32(self.oz.nlev),
              np.int32(self.oz.ncf), np.int32(n1), np.int32(n2), rt(tx1), rt(tx2),

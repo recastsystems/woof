@@ -133,33 +133,49 @@ READS = tuple(dict.fromkeys(INPUTS + _SFC_PASSIVE + ("surface_longwave_emissivit
 
 _INPUTS_CU = "woof/core/kernels/gfs_radiation_inputs.cu"
 _DUAL_REAL = "#ifndef REAL\n#define REAL double\n#endif\n"
+import os as _os
+
+def _rad_step_f32() -> bool:
+    return _os.environ.get('WOOF_GFS_V17_ANALYTICAL_AD', '').strip().lower() in ('1', 'true', 'yes', 'on')
+
 _MOD = {}
 
 
 def _inputs_dual_module():
-    """gfs_radiation_inputs.cu with REAL = ad::Dual<double>: the forward's own text, one substitution."""
+    """gfs_radiation_inputs.cu with REAL = ad::Dual<double> (default) or ad::Dual<float> (opt-in fast)."""
     import cupy as cp
-    if "m" not in _MOD:
+    f32 = _rad_step_f32()
+    key = "m_f32" if f32 else "m"
+    if key not in _MOD:
         src = (T._ROOT / _INPUTS_CU).read_text()
         if src.count(_DUAL_REAL) != 1:
             raise RuntimeError(f"gfs_v17 radiation step twin: {_INPUTS_CU} no longer declares its real type as "
                                "the twin expects; re-prove the twin")
         hsha = hashlib.sha256((T._HEADERS / "ad_dual_rev.cuh").read_bytes()).hexdigest()
-        src = (f'// ad_dual_rev.cuh sha256 {hsha}\n#include "ad_dual_rev.cuh"\n'
-               + src.replace(_DUAL_REAL, "#define REAL ad::Dual<double>\n"))
-        _MOD["m"] = cp.RawModule(code=src, options=("-std=c++17", "--fmad=false", "-DGPUWM_AD_NO_CONTRACTION=1",
-                                                     f"-I{T._HEADERS}"))
-    return _MOD["m"]
+        if f32:
+            hdr = (f'// ad_dual_rev.cuh sha256 {hsha}\n#include "ad_dual_rev.cuh"\n'
+                   "using ad_scalar_t = float;\nusing namespace ad;\nAD_DECLARE_FP64_LITERAL_SHIMS()\n")
+            src = hdr + src.replace(_DUAL_REAL, "#define REAL ad::Dual<float>\n")
+            opts = ("-std=c++17", "--fmad=true", "-DAD_PURE_FP32=1", f"-I{T._HEADERS}")
+        else:
+            src = (f'// ad_dual_rev.cuh sha256 {hsha}\n#include "ad_dual_rev.cuh"\n'
+                   + src.replace(_DUAL_REAL, "#define REAL ad::Dual<double>\n"))
+            opts = ("-std=c++17", "--fmad=false", "-DGPUWM_AD_NO_CONTRACTION=1", f"-I{T._HEADERS}")
+        _MOD[key] = cp.RawModule(code=src, options=opts)
+    return _MOD[key]
 
 
 def _z(a, t=None):
-    """A float64 device array (or scalar) as dual numbers (complex128 words: value, tangent)."""
+    """A float device array (or scalar) as dual numbers (complex64 in fast FP32 mode, complex128 in strict FP64)."""
     import cupy as cp
+    f32 = _rad_step_f32()
+    cdt = cp.complex64 if f32 else cp.complex128
+    rdt = cp.float32 if f32 else cp.float64
     if isinstance(a, (np.floating, float)):
-        return np.complex128(complex(float(a), 0.0 if t is None else float(t)))
-    z = cp.asarray(a, dtype=cp.complex128).copy()
+        return (np.complex64 if f32 else np.complex128)(complex(float(a), 0.0 if t is None else float(t)))
+    z = cp.asarray(a, dtype=cdt).copy()
     if t is not None:
-        z.imag[...] = cp.asarray(t, dtype=cp.float64)
+        z.imag[...] = cp.asarray(t, dtype=rdt)
     return z
 
 
@@ -167,14 +183,15 @@ def _dualize(args, tangents=None, outs=()):
     """The forward kernel's captured arguments as dual arguments: float arrays and float scalars become duals (with
     the given tangents by position), output positions become fresh dual arrays, integers stay."""
     import cupy as cp
+    cdt = cp.complex64 if _rad_step_f32() else cp.complex128
     tangents = tangents or {}
     out = []
     for j, a in enumerate(args):
         if j in outs:
-            out.append(cp.zeros(a.shape, dtype=cp.complex128))
-        elif isinstance(a, cp.ndarray) and a.dtype == cp.float64:
+            out.append(cp.zeros(a.shape, dtype=cdt))
+        elif isinstance(a, cp.ndarray) and a.dtype in (cp.float32, cp.float64):
             out.append(_z(a, tangents.get(j)))
-        elif isinstance(a, (np.float64, float)) and not isinstance(a, (bool, np.integer)):
+        elif isinstance(a, (np.floating, float)) and not isinstance(a, (bool, np.integer)):
             out.append(_z(a))
         else:
             out.append(a)
@@ -182,14 +199,28 @@ def _dualize(args, tangents=None, outs=()):
 
 
 # ------------------------------------------------------------------------------------- the forward, recorded
+def _freeze_value(v):
+    import cupy as cp
+    if isinstance(v, cp.ndarray):
+        return v.copy()
+    if isinstance(v, tuple):
+        return tuple(_freeze_value(x) for x in v)
+    if isinstance(v, list):
+        return [_freeze_value(x) for x in v]
+    if isinstance(v, dict):
+        return {kk: _freeze_value(vv) for kk, vv in v.items()}
+    return v
+
+
 class _Capture:
-    """Wraps a kernel (or method) of the host's radiation objects and keeps the arguments of every call."""
+    """Wraps a kernel (or method) of the host's radiation objects and keeps frozen arguments of every call."""
 
     def __init__(self, fn, keep):
         self.fn, self.keep = fn, keep
 
     def __call__(self, *a, **k):
-        self.keep.append((a, k))
+        # Freeze device arrays BEFORE self.fn runs so in-out args and later pool mutations never alias!
+        self.keep.append((_freeze_value(a), _freeze_value(k)))
         return self.fn(*a, **k)
 
 
@@ -202,7 +233,7 @@ class _HostView:
         self.f = f
         tr = f[TRC]
         self.nlev, self.ncol = int(tr.shape[1]), int(tr.shape[2])
-        self.numerics = "strict"
+        self.numerics = "fast" if _rad_step_f32() else "strict"
         self.start_time = start_time
         self.dt = float(dt)
         self.radiation_data = radiation_data
@@ -271,65 +302,256 @@ class _SamplingModule:
         return getattr(self._mod, name)
 
 
+import threading as _threading
+
 _OBJ = {}
+_RAD_CACHE = {}
+_INP_BASE_CACHE = {}
+_INP_GEOM_CACHE = {}
+_MERRA2_GRID_CACHE = {}
+_RAD_LOCKS: dict = {}
+_RAD_LOCKS_GUARD = _threading.Lock()
+
+
+def _rad_lock(key):
+    with _RAD_LOCKS_GUARD:
+        lk = _RAD_LOCKS.get(key)
+        if lk is None:
+            lk = _threading.RLock()
+            _RAD_LOCKS[key] = lk
+        return lk
+
+
+def clear_caches() -> None:
+    """Release cached RRTMGP/MERRA-2 device objects and geometry caches (emergency VRAM reclaim or tests)."""
+    _OBJ.clear()
+    _RAD_CACHE.clear()
+    _INP_BASE_CACHE.clear()
+    _INP_GEOM_CACHE.clear()
+    _MERRA2_GRID_CACHE.clear()
+
+
+def _merra2_1d_grid(inp):
+    """Cached 1D MERRA-2 lat/lon device arrays read ONLY from the active loaded month (never hardcoded month 1)."""
+    import os
+    import cupy as cp
+    from netCDF4 import Dataset
+    months = getattr(inp, "_months", None)
+    if not months or not months[0]:
+        raise RuntimeError("_merra2_1d_grid called before active MERRA-2 months were loaded")
+    active_month = int(months[0][0])
+    mpath = inp._merra2_path(active_month)
+    st = os.stat(mpath)
+    key = (int(cp.cuda.Device().id), str(mpath), int(st.st_mtime_ns), int(st.st_size))
+    g = _MERRA2_GRID_CACHE.get(key)
+    if g is None:
+        with Dataset(mpath) as ds:
+            # P1-01: Match gfs_radiation_inputs.read_merra2_month (disable NetCDF auto-mask & auto-scale)
+            ds.set_auto_maskandscale(False)
+            mlat = np.ascontiguousarray(ds.variables["lat"][:], dtype=np.float64)
+            mlon = np.ascontiguousarray(ds.variables["lon"][:], dtype=np.float64)
+        grid_sig = hashlib.sha256(mlat.tobytes() + mlon.tobytes()).hexdigest()
+        g = (cp.asarray(mlat), cp.asarray(mlon), int(mlat.size), int(mlon.size), grid_sig)
+        if len(_MERRA2_GRID_CACHE) >= 32:
+            _MERRA2_GRID_CACHE.clear()
+        _MERRA2_GRID_CACHE[key] = g
+    return g
+
+
+def _chunk_merra2_idx(inp, lat_dev, lon_dev):
+    import cupy as cp
+    from woof.core.gfs_radiation_inputs import CON_PI, _grid
+    d_lat, d_lon, nlat, nlon, grid_sig = _merra2_1d_grid(inp)
+    n = int(lat_dev.size)
+    idx = [cp.empty(n, cp.int32), cp.empty(n, cp.int32), cp.empty(n, cp.float64),
+           cp.empty(n, cp.int32), cp.empty(n, cp.int32), cp.empty(n, cp.float64)]
+    # Match woof/core/gfs_radiation_inputs.py:551-552 EXACT FP64 op order (never factor 180.0/CON_PI!).
+    lat_d = lat_dev * 180.0 / CON_PI
+    lon_d = lon_dev * 180.0 / CON_PI
+    g, b = _grid(n)
+    inp.k["merra2_setindx"](g, b, (lat_d, lon_d, np.int32(n), d_lat, np.int32(nlat), d_lon, np.int32(nlon), *idx))
+    return idx, grid_sig
 
 
 def _objects(nlev, lat, lon, radiation_data, year):
-    """The host's radiation objects (strict), shared by records of the same columns."""
+    """The host's radiation objects, sharing column-independent RRTMGP & MERRA-2 tables across chunks."""
+    import math as _math
     import cupy as cp
     from woof.core.gfs_radiation import GfsRadiation
     from woof.core.gfs_radiation_fix import ensure_radiation_data_dir
     from woof.core.gfs_radiation_inputs import GfsRadiationInputs
     rad_dir = ensure_radiation_data_dir(radiation_data, year=year)
-    lat_h, lon_h = cp.asnumpy(lat), cp.asnumpy(lon)
-    key = (int(nlev), str(rad_dir), hashlib.sha256(lat_h.tobytes() + lon_h.tobytes()).hexdigest())
-    if key not in _OBJ:
-        rad = GfsRadiation(int(nlev), precision="double", data_dir=rad_dir)
-        _OBJ.clear()
-        _OBJ[key] = (rad, GfsRadiationInputs(lat_h, lon_h, rad.dir, fast=False))
-    return _OBJ[key]
+    dev_id = int(cp.cuda.Device().id)
+    f32 = _rad_step_f32()
+    rad_key = (dev_id, int(nlev), str(rad_dir), f32)
+    rad = _RAD_CACHE.get(rad_key)
+    if rad is None:
+        rad = GfsRadiation(int(nlev), precision=("single" if f32 else "double"), data_dir=rad_dir)
+        _RAD_CACHE[rad_key] = rad
+
+    lat_h = np.ascontiguousarray(cp.asnumpy(lat), dtype=np.float64)
+    lon_h = np.ascontiguousarray(cp.asnumpy(lon), dtype=np.float64)
+    geom_digest = hashlib.sha256(lat_h.tobytes() + lon_h.tobytes()).hexdigest()
+    base_key = (dev_id, str(rad.dir), f32)
+    inp = _INP_BASE_CACHE.get(base_key)
+    if inp is None:
+        inp = GfsRadiationInputs(lat_h, lon_h, rad.dir, fast=f32)
+        _INP_BASE_CACHE[base_key] = inp
+        _INP_GEOM_CACHE[(base_key, geom_digest)] = {
+            "lat": inp.lat, "lon": inp.lon, "sinlat": inp.sinlat, "coslat": inp.coslat,
+            "ncol": inp.ncol, "idx": None,
+        }
+        inp._t9_geom_key = (base_key, geom_digest)
+        return rad, inp
+
+    gkey = (base_key, geom_digest)
+    # Persist computed MERRA-2 index of the previous chunk back into its geometry entry before switching
+    prev_key = getattr(inp, "_t9_geom_key", None)
+    if prev_key is not None and prev_key in _INP_GEOM_CACHE and inp._idx is not None:
+        _INP_GEOM_CACHE[prev_key]["idx"] = inp._idx
+
+    if prev_key == gkey:
+        return rad, inp
+
+    geom = _INP_GEOM_CACHE.get(gkey)
+    if geom is None:
+        if len(_INP_GEOM_CACHE) >= 256:
+            _INP_GEOM_CACHE.clear()
+        lon_norm = np.mod(lon_h, 2.0 * _math.pi)
+        lat_dev = cp.asarray(lat_h, dtype=cp.float64)
+        lon_dev = cp.asarray(lon_norm, dtype=cp.float64)
+        sinlat = cp.asarray(np.array([_math.sin(v) for v in lat_h]))
+        coslat = cp.asarray(np.array([_math.cos(v) for v in lat_h]))
+        geom = {"lat": lat_dev, "lon": lon_dev, "sinlat": sinlat, "coslat": coslat,
+                "ncol": int(lat_dev.size), "idx": None}
+        _INP_GEOM_CACHE[gkey] = geom
+
+    inp.lat = geom["lat"]
+    inp.lon = geom["lon"]
+    inp.sinlat = geom["sinlat"]
+    inp.coslat = geom["coslat"]
+    inp.ncol = geom["ncol"]
+    if inp._months is not None:
+        _, _, _, _, active_grid_sig = _merra2_1d_grid(inp)
+        if geom["idx"] is None or geom.get("grid_sig") != active_grid_sig:
+            geom["idx"], geom["grid_sig"] = _chunk_merra2_idx(inp, inp.lat, inp.lon)
+    inp._idx = geom["idx"]
+    inp._t9_geom_key = gkey
+    return rad, inp
 
 
-def run_forward(f, *, ctx, radii, capture=False, sampling=None):
+_FACTORED_BEAM_MODS = {}
+_SW_BEAM_FWD_OLD = (
+    "    D Rdir = RT * (((D)1 - k_mu) * (alpha2 + kg3) - ((D)1 + k_mu) * (alpha2 - kg3) * e2 -\n"
+    "                   (D)2.0 * (kg3 - alpha2 * k_mu) * e1 * Tn);\n"
+    "    D Tdir = -RT * (((D)1 + k_mu) * (alpha1 + kg4) * Tn - ((D)1 - k_mu) * (alpha1 - kg4) * e2 * Tn -\n"
+    "                    (D)2.0 * (kg4 + alpha1 * k_mu) * e1);"
+)
+_SW_BEAM_FWD_NEW = (
+    "    D Rdir, Tdir;\n"
+    "    if (gsb::near(k_mu)) {\n"
+    "      gsb::J jr, jt;\n"
+    "      gsb::beam(ts, w0, gs, mu, jr, jt);\n"
+    "      Rdir = jr.v;\n"
+    "      Tdir = jt.v;\n"
+    "    } else {\n"
+    "      Rdir = RT * (((D)1 - k_mu) * (alpha2 + kg3) - ((D)1 + k_mu) * (alpha2 - kg3) * e2 -\n"
+    "                   (D)2.0 * (kg3 - alpha2 * k_mu) * e1 * Tn);\n"
+    "      Tdir = -RT * (((D)1 + k_mu) * (alpha1 + kg4) * Tn - ((D)1 - k_mu) * (alpha1 - kg4) * e2 * Tn -\n"
+    "                    (D)2.0 * (kg4 + alpha1 * k_mu) * e1);\n"
+    "    }"
+)
+
+
+def _factored_sw_beam_mod(rad):
+    """Build (and cache) the pinned forward ``gfs_rrtmgp.cu`` module with ONLY the removable 0/0 direct-beam
+    singularity near ``|1 - k mu0| < 1/64`` evaluated through the algebraically identical factored form in
+    ``gfs_rad_sw_beam.cuh`` (identical in 60-digit exact arithmetic to < 1e-45; removes binary64 cancellation noise
+    of ~eps/|1 - k mu0| during finite-difference probing without touching the forward kernel file)."""
+    import cupy as cp
+    from . import twin as TW
+    TW.check_pins()
+    cu_path = TW._ROOT / "woof" / "core" / "kernels" / "gfs_rrtmgp.cu"
+    beam_path = TW._HERE / TW.BEAM
+    cu_bytes = cu_path.read_bytes()
+    beam_bytes = beam_path.read_bytes()
+    key = (int(rad.nlay), int(rad.lw["ngpt"]), int(rad.sw["ngpt"]),
+           hashlib.sha256(cu_bytes).hexdigest(), hashlib.sha256(beam_bytes).hexdigest())
+    if key not in _FACTORED_BEAM_MODS:
+        src = cu_bytes.decode("utf-8")
+        if src.count(_SW_BEAM_FWD_OLD) != 1:
+            raise RuntimeError("gfs_v17 radiation step: sw_2stream direct-beam lines changed; cannot build factored FD probe")
+        code = f'// {TW.BEAM} sha256 {key[4]}\n#include "{TW.BEAM}"\n' + src.replace(_SW_BEAM_FWD_OLD, _SW_BEAM_FWD_NEW, 1)
+        opts = ("-std=c++17", f"-DMAXLAY={int(rad.nlay)}", f"-DNGPT_LW={int(rad.lw['ngpt'])}",
+                f"-DNGPT_SW={int(rad.sw['ngpt'])}", "-DGFS_FP64", "--fmad=false", f"-I{TW._HERE}")
+        _FACTORED_BEAM_MODS[key] = cp.RawModule(code=code, options=opts)
+    return _FACTORED_BEAM_MODS[key]
+
+
+def run_forward(f, *, ctx, radii, capture=False, sampling=None, factored_sw_beam=False):
     """The host's radiation step on pool ``f`` (written in place, as the forecast writes it).  ``ctx``: start_time,
     valid, dt, cells, nmesh, radiation_data.  With ``capture`` returns the arguments of every kernel call of the
     chain (the trajectory of the tangent and adjoint).  ``sampling``: a :class:`HeldSampling`; its first run
-    records the McICA masks and every later run is given them (the forward the tangent linearises)."""
+    records the McICA masks and every later run is given them (the forward the tangent linearises).
+    ``factored_sw_beam``: opt-in finite-difference probe mode evaluating the direct-beam terms near ``k mu0 = 1``
+    via the algebraically identical factored form in ``gfs_rad_sw_beam.cuh`` (off by default)."""
+    import cupy as cp
     from woof.core.gfs_v17_host import GfsV17Host
-    rad, inp = _objects(int(f[TRC].shape[1]), f["latitude"], f["longitude"], ctx["radiation_data"],
-                        ctx["valid"].year)
-    host = _HostView(f, start_time=ctx["start_time"], dt=ctx["dt"], radiation_data=ctx["radiation_data"],
-                     cells=ctx.get("cells"), nmesh=ctx.get("nmesh"), rad=rad, rad_inputs=inp)
-    cap = {"sfc": [], "vinterp": [], "gocart": [], "run": []}
-    saved_k = dict(inp.k)
-    saved_run = rad.__dict__.get("run")
-    saved_mod = rad.mod
-    if sampling is not None:
-        sampling._begin()
-        rad.mod = _SamplingModule(saved_mod, sampling)
-    if capture:
-        for name, key in (("gfs_sfc_alb_emis", "sfc"), ("merra2_vinterp", "vinterp"), ("gocart_optics", "gocart")):
-            inp.k[name] = _Capture(saved_k[name], cap[key])
-
-        def run(cols, ts, cells, nmesh, aer=None, **kw):
-            o = type(rad).run(rad, cols, ts, cells, nmesh, aer=aer, **kw)
-            cap["run"].append({"cols": cols, "ts": ts, "cells": np.asarray(cells), "nmesh": nmesh, "aer": aer,
-                               "o": {k: o[k] for k in ("nirbm", "nirdf", "visbm", "visdf")}})
-            return o
-        rad.run = run
-    seam = SimpleNamespace(**{k: radii[n] for k, n in RADII})
+    from woof.core.gfs_radiation_fix import ensure_radiation_data_dir
+    rad_dir = ensure_radiation_data_dir(ctx["radiation_data"], year=ctx["valid"].year)
     try:
-        GfsV17Host._radiation(host, seam, ctx["valid"])
-    finally:
-        rad.mod = saved_mod
-        inp.k.clear()
-        inp.k.update(saved_k)
-        if "run" in rad.__dict__:
-            del rad.run
-        if saved_run is not None:
-            rad.run = saved_run
-    if sampling is not None:
-        sampling._end()
+        dev_id = int(cp.cuda.Device().id)
+    except cp.cuda.runtime.CUDARuntimeError:
+        dev_id = -1   # no card in this process (host stand-ins in the CPU tests): one lock for all
+    lock_key = (dev_id, str(rad_dir))
+    with _rad_lock(lock_key):
+        rad, inp = _objects(int(f[TRC].shape[1]), f["latitude"], f["longitude"], ctx["radiation_data"],
+                            ctx["valid"].year)
+        host = _HostView(f, start_time=ctx["start_time"], dt=ctx["dt"], radiation_data=ctx["radiation_data"],
+                         cells=ctx.get("cells"), nmesh=ctx.get("nmesh"), rad=rad, rad_inputs=inp)
+        # Validate radii and prepare optional factored module BEFORE mutating any cached object
+        seam = SimpleNamespace(**{k: radii[n] for k, n in RADII})
+        cap = {"sfc": [], "vinterp": [], "gocart": [], "run": []}
+        saved_k = dict(inp.k)
+        saved_run = rad.__dict__.get("run")
+        saved_mod = rad.mod
+        base_mod = _factored_sw_beam_mod(rad) if factored_sw_beam else saved_mod
+        try:
+            if sampling is not None:
+                sampling._begin()
+                rad.mod = _SamplingModule(base_mod, sampling)
+            elif factored_sw_beam:
+                rad.mod = base_mod
+            if capture:
+                for name, key in (("gfs_sfc_alb_emis", "sfc"), ("merra2_vinterp", "vinterp"), ("gocart_optics", "gocart")):
+                    inp.k[name] = _Capture(saved_k[name], cap[key])
+
+                def run(cols, ts, cells, nmesh, aer=None, **kw):
+                    # Freeze cols/aer before rad.run and before later slots mutate the pool in place.
+                    cols_frozen = _freeze_value(cols)
+                    aer_frozen = _freeze_value(aer)
+                    o = type(rad).run(rad, cols, ts, cells, nmesh, aer=aer, **kw)
+                    cap["run"].append({
+                        "cols": cols_frozen,
+                        "ts": ts,
+                        "cells": np.asarray(cells).copy(),
+                        "nmesh": nmesh,
+                        "aer": aer_frozen,
+                        "o": {k: _freeze_value(o[k]) for k in ("nirbm", "nirdf", "visbm", "visdf")},
+                    })
+                    return o
+                rad.run = run
+            GfsV17Host._radiation(host, seam, ctx["valid"])
+        finally:
+            rad.mod = saved_mod
+            inp.k.clear()
+            inp.k.update(saved_k)
+            if "run" in rad.__dict__:
+                del rad.run
+            if saved_run is not None:
+                rad.run = saved_run
+        if sampling is not None:
+            sampling._end()
     return cap if capture else None
 
 
@@ -381,23 +603,31 @@ class RadiationStep(SlotTwin):
 
     # -- recording ---------------------------------------------------------------------------------------------
     @staticmethod
-    def record(f, *, start_time, valid, dt, radii=None, cells=None, nmesh=None, radiation_data=None):
+    def record(f, *, start_time, valid, dt, radii=None, cells=None, nmesh=None, radiation_data=None,
+               keep_record: bool = True):
         """Run the radiation step on pool ``f`` (in place, as the forecast does) and return its record.  ``radii``:
         {CCPP radius name: (lev, col) microns} from the step's TEMPO state (the pool's own arrays when absent)."""
         import cupy as cp
         nlev, ncol = int(f[TRC].shape[1]), int(f[TRC].shape[2])
         rr = _radii(f, radii)
-        snap ={k: v for k, v in f.items() if not hasattr(v, "shape") or getattr(v, "ndim", 1) == 0}
+        ctx = {"start_time": start_time, "valid": valid, "dt": float(dt), "cells": cells, "nmesh": nmesh,
+               "radiation_data": radiation_data}
+        if not keep_record:
+            rr_view = {n: cp.asarray(a, dtype=cp.float64).reshape(nlev, ncol) for n, a in rr.items()}
+            run_forward(f, ctx=ctx, radii=rr_view, capture=False)
+            return None
+        snap = {k: v for k, v in f.items() if not hasattr(v, "shape") or getattr(v, "ndim", 1) == 0}
         for n in READS:
             a = B.get(f, n)
             if a is not None:
                 snap[n] = cp.array(a, copy=True)
         for n, a in rr.items():
             snap[n] = cp.array(cp.asarray(a, dtype=cp.float64).reshape(nlev, ncol), copy=True)
-        ctx = {"start_time": start_time, "valid": valid, "dt": float(dt), "cells": cells, "nmesh": nmesh,
-               "radiation_data": radiation_data}
         snap["__radiation_context__"] = ctx
-        run_forward(f, ctx=ctx, radii={n: snap[n] for _, n in RADII})
+        if _rad_step_f32():
+            snap["__radiation_cap__"] = run_forward(f, ctx=ctx, radii={n: snap[n] for _, n in RADII}, capture=True)
+        else:
+            run_forward(f, ctx=ctx, radii={n: snap[n] for _, n in RADII})
         return snap
 
     @staticmethod
@@ -407,6 +637,8 @@ class RadiationStep(SlotTwin):
         return start_time + timedelta(seconds=sec), float(B.scalar(f, "timestep_for_physics"))
 
     def _trace(self, snap):
+        if _rad_step_f32() and "__radiation_cap__" in snap:
+            return None, snap["__radiation_cap__"]
         pool = _rebuild(snap)
         cap = run_forward(pool, ctx=_context(snap), radii={n: snap[n] for _, n in RADII}, capture=True)
         if len(cap["sfc"]) != 1 or not (len(cap["vinterp"]) == len(cap["gocart"]) == len(cap["run"])):
@@ -436,13 +668,20 @@ class RadiationStep(SlotTwin):
         """bars: {'semis', 'semis_ice', 'sfcalb' (col, 4)}; adds into the pool's input adjoints."""
         g, b, args = self._sfc_args(snap, cap)
         fn = _inputs_dual_module().get_function("gfs_sfc_alb_emis")
-        import cupy as cp
+        # Pre-dualize invariant inputs & allocate outputs ONCE across all 12 unit sweeps (exact 0-diff).
+        za = _dualize(args, outs=(17, 21, 22, 23))
+        semis_ice_orig = za[16].copy()
+        za_tup = tuple(za)
         for j, n in _SFC_ACTIVE:
-            # one unit direction per input (the kernel is one column per thread: the column's own Jacobian column)
-            za = _dualize(args, {j: cp.ones_like(args[j])}, outs=(17, 21, 22, 23))
-            fn(g, b, tuple(za))
+            za[16][...] = semis_ice_orig
+            for out_idx in (17, 21, 22, 23):
+                za[out_idx].fill(0)
+            za[j].imag[...] = 1.0
+            fn(g, b, za_tup)
             s = bars["semis"] * za[21].imag + bars["semis_ice"] * za[16].imag + (bars["sfcalb"] * za[22].imag).sum(axis=1)
             a(n)[...] += s
+            if j != 16:
+                za[j].imag[...] = 0.0
 
     # -- aerosol mixing ratios and optics ----------------------------------------------------------------------
     @staticmethod
@@ -451,6 +690,14 @@ class RadiationStep(SlotTwin):
                         _context(snap)["radiation_data"], _context(snap)["valid"].year)[0]
 
     def tl(self, snap, d):
+        import cupy as cp
+        from woof.core.gfs_radiation_fix import ensure_radiation_data_dir
+        ctx = _context(snap)
+        rad_dir = ensure_radiation_data_dir(ctx["radiation_data"], year=ctx["valid"].year)
+        with _rad_lock((int(cp.cuda.Device().id), str(rad_dir))):
+            return self._tl_locked(snap, d)
+
+    def _tl_locked(self, snap, d):
         import cupy as cp
         from woof.core.gfs_v17_host import _rad_prep_only
         _ensure_shapes(snap, d)
@@ -529,6 +776,14 @@ class RadiationStep(SlotTwin):
 
     def ad(self, snap, a):
         import cupy as cp
+        from woof.core.gfs_radiation_fix import ensure_radiation_data_dir
+        ctx = _context(snap)
+        rad_dir = ensure_radiation_data_dir(ctx["radiation_data"], year=ctx["valid"].year)
+        with _rad_lock((int(cp.cuda.Device().id), str(rad_dir))):
+            return self._ad_locked(snap, a)
+
+    def _ad_locked(self, snap, a):
+        import cupy as cp
         from woof.core.gfs_radiation import CON_FVIRT
         from woof.core.gfs_v17_host import _rad_prep_only
         from .slots import _get_rad_twin
@@ -590,23 +845,31 @@ class RadiationStep(SlotTwin):
                 xb_plev = cp.zeros((nc, L + 1))
                 xb_af = cp.zeros((nc, L, 15))
 
-                def sweep(tans):
-                    zg = _dualize(gargs, tans, outs=tuple(range(20, 28)))
-                    fn(gg, gb, tuple(zg))
+                # Pre-dualize all 20 constant primal inputs/tables & 8 output buffers ONCE (exact 0-diff).
+                zg = _dualize(gargs, outs=tuple(range(20, 28)))
+                zg_tup = tuple(zg)
+
+                def _eval_and_contract():
+                    for out_idx in range(20, 28):
+                        zg[out_idx].fill(0)
+                    fn(gg, gb, zg_tup)
                     return sum((ybar[j] * zg[j].imag).sum(axis=2) for j in ybar)      # (col, lev)
+
                 for par in (0, 1):
-                    mask = cp.zeros((nc, L + 1))
-                    mask[:, par::2] = 1.0
-                    s = sweep({2: mask})
+                    zg[2].imag[:, par::2] = 1.0
+                    s = _eval_and_contract()
+                    zg[2].imag[:, par::2] = 0.0
                     own = (kk % 2) == par
                     xb_plev[:, :L] += cp.where(own[None, :], s, 0.0)
                     xb_plev[:, 1:L + 1] += cp.where(own[None, :], 0.0, s)
                 for j in (3, 4, 5):
-                    xb[j] += sweep({j: cp.ones((nc, L))})
+                    zg[j].imag[...] = 1.0
+                    xb[j] += _eval_and_contract()
+                    zg[j].imag[...] = 0.0
                 for ii in range(15):
-                    e = cp.zeros((nc, L, 15))
-                    e[:, :, ii] = 1.0
-                    xb_af[:, :, ii] = sweep({6: e})
+                    zg[6].imag[:, :, ii] = 1.0
+                    xb_af[:, :, ii] = _eval_and_contract()
+                    zg[6].imag[:, :, ii] = 0.0
                 extra["af"] = xb_af
                 tv_bar = xb[4].T
                 q = cc["q"]

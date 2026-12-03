@@ -25,9 +25,9 @@ from woof.core import gfs_surface as _gs
 _KDIR = Path(__file__).resolve().parent / "kernels"
 _NSST_CU = Path(__file__).resolve().parent.parent / "ocean" / "nsst" / "nsst.cu"
 
-_SFC_F32_MODS: dict[int, object] = {}
+_SFC_F32_MODS: dict[tuple[int, bool], object] = {}
 _SFC_RESET_MODS: dict[int, object] = {}
-_NSST_F32_MODS: dict[int, object] = {}
+_NSST_F32_MODS: dict[tuple[int, bool], object] = {}
 _FPVS_F32_CACHE: dict[int, object] = {}
 
 
@@ -42,11 +42,42 @@ def fpvs_table_f32():
     return arr
 
 
-def _build_surface_f32_source() -> str:
-    """Derive a pure-FP32 compilation unit from untouched gfs_surface.cu (no double compute in f32 entry points)."""
+def _must_replace(src: str, old: str, new: str, what: str) -> str:
+    """Replace every ``old`` in ``src``; raise when ``old`` is absent.
+
+    THE BREAKAGE THIS PREVENTS: a replacement whose text is not found does nothing and says nothing. In 3.0.8 the
+    short entry rewrite "double h0facu, double h0facs" ran first and took the tail of the generic_post entry line, so
+    the long rewrite "double dtf, double h0facu, double h0facs" no longer matched: gfs_generic_post_f32 kept
+    ``double dtf`` while its caller passes a float32, and the gflux and ep running totals never grew.
+    """
+    if old not in src:
+        raise RuntimeError(f"gfs_surface_f32: expected text for {what} not found: {old!r}")
+    return src.replace(old, new)
+
+
+def _check_f32_entry_scalars(src: str) -> None:
+    """Raise when an entry of GS_ENTRIES still takes a by-value double: every caller below passes float32 scalars."""
+    flat = re.sub(r"\\[ \t]*\r?\n", " ", src)
+    i = flat.find("#define GS_ENTRIES(T, SFX)")
+    if i < 0:
+        raise RuntimeError("gfs_surface_f32: GS_ENTRIES macro not found in gfs_surface.cu")
+    body = flat[i:flat.index("\n", i)]
+    left = sorted({" ".join(p.split()) for sig in re.findall(r"__global__ void [\w#]+\s*\((.*?)\)", body)
+                   for p in sig.split(",") if re.match(r"\s*double\s+\w+\s*$", p)})
+    if left:
+        raise RuntimeError(f"gfs_surface_f32: f32 entries still take double scalars: {left}")
+
+
+def _build_surface_f32_source(fast_fwd: bool = False) -> str:
+    """Derive a pure-FP32 compilation unit from untouched gfs_surface.cu (no double compute in f32 entry points).
+
+    Note: ``double dtf, double h0facu, double h0facs`` is always rewritten to ``float`` (even for legacy
+    ``fast_fwd=False``) to repair the pre-existing ABI mismatch with ``GfsSurfaceF32.generic_post`` passing
+    ``np.float32(dtf)``. Graph-only boxed entries are emitted only when ``fast_fwd=True``.
+    """
     src = (_KDIR / "gfs_surface.cu").read_text(encoding="utf-8")
     # Strip the f64 instantiations so only pure-FP32 kernels compile
-    src = src.replace("GS_ENTRIES(double, f64)", "// f64 omitted in gfs_surface_f32")
+    src = _must_replace(src, "GS_ENTRIES(double, f64)", "// f64 omitted in gfs_surface_f32", "the f64 instantiation")
     # Replace double-precision fpvs lookup with pure float linear interpolation on float* table
     fpvs_old = (
         "template <class T> __device__ __forceinline__ T gs_fpvs(T t, const double* table) {\n"
@@ -67,7 +98,7 @@ def _build_surface_f32_source() -> str:
         raise RuntimeError("gfs_surface_f32: unexpected gs_fpvs block in gfs_surface.cu")
     src = src.replace(fpvs_old, fpvs_new, 1)
     # Convert double table pointers and sfc_diag_post double arithmetic to float
-    src = src.replace("const double* table", "const float* table")
+    src = _must_replace(src, "const double* table", "const float* table", "the table pointers")
     # In gs_sfc_diag_post_col, replace local double arithmetic with float
     diag_old = (
         "    double u = (double)V(u10m), v = (double)V(v10m);\n"
@@ -87,46 +118,64 @@ def _build_surface_f32_source() -> str:
         "    tem = fmaxf((V(ps) * q) / (eps - epsm1 * q), (T)1.e-8f);\n"
         "    V(dpt2m) = (T)(243.5f / (17.67f / logf(tem / 611.2f) - 1.0f) + 273.14f);"
     )
-    src = src.replace(diag_old, diag_new)
-    # Parameter structs & entry args: float instead of double (avoids double->float cvt inside kernel)
+    src = _must_replace(src, diag_old, diag_new, "the sfc_diag_post arithmetic")
+    # Parameter structs & entry args: float instead of double (avoids double->float cvt inside kernel).
+    # Longer texts first: "double h0facu, double h0facs" is also the tail of the generic_post entry line.
     for old, new in (
         ("double min_lakeice, min_seaice;", "float min_lakeice, min_seaice;"),
         ("double min_lakeice, double min_seaice", "float min_lakeice, float min_seaice"),
         ("double delt;", "float delt;"),
         ("double delt,", "float delt,"),
-        ("double h0facu, h0facs;", "float h0facu, h0facs;"),
-        ("double h0facu, double h0facs", "float h0facu, float h0facs"),
         ("double dtf, h0facu, h0facs;", "float dtf, h0facu, h0facs;"),
         ("double dtf, double h0facu, double h0facs", "float dtf, float h0facu, float h0facs"),
+        ("double h0facu, h0facs;", "float h0facu, h0facs;"),
+        ("double h0facu, double h0facs", "float h0facu, float h0facs"),
     ):
-        src = src.replace(old, new)
+        src = _must_replace(src, old, new, "the entry and parameter-struct scalars")
+    _check_f32_entry_scalars(src)
     # Prepend required headers from kernels/
     common = (_KDIR / "satmedmf_common.cuh").read_text(encoding="utf-8")
     physcons = (_KDIR / "gfs_physcons.cuh").read_text(encoding="utf-8")
     # Replace strict glibc/gfk libm shims in satmedmf_common with pure CUDA fast libm
-    common = (common
-              .replace("glibc_exp(", "::exp(").replace("gfk_exp(", "::expf(")
-              .replace("glibc_log(", "::log(").replace("gfk_log(", "::logf(")
-              .replace("glibc_pow(", "::pow(").replace("gfk_pow(", "::powf("))
+    for old, new in (("glibc_exp(", "::exp("), ("gfk_exp(", "::expf("), ("glibc_log(", "::log("),
+                     ("gfk_log(", "::logf("), ("glibc_pow(", "::pow("), ("gfk_pow(", "::powf(")):
+        common = _must_replace(common, old, new, "the satmedmf_common libm shims")
     src = re.sub(r'#include\s+"(?:satmedmf_common|gfs_physcons)\.cuh"\s*', "", src)
-    return "#define SM_FAST_MATH 1\n" + physcons + "\n" + common + "\n" + src
+    if not fast_fwd:
+        return "#define SM_FAST_MATH 1\n" + physcons + "\n" + common + "\n" + src
+    from woof.core.gfs_v17_fast_graph import STEP_PARAMS_CUH
+    box_entry = """
+extern "C" __global__ void gfs_composites_pre_box_f32(
+    float* S, long long n, int frac_grid, int cplflx, int cplice,
+    const GfsStepParamsF32* __restrict__ params, float min_lakeice, float min_seaice) {
+  GS_IDX
+  S[(long long)GF_dry * n + i] = 0.0f; S[(long long)GF_wet * n + i] = 0.0f;
+  S[(long long)GF_icy * n + i] = 0.0f; S[(long long)GF_flag_cice * n + i] = 0.0f;
+  GsCompPreParams p{frac_grid, cplflx, cplice, params->kdt, min_lakeice, min_seaice};
+  gs_composites_pre_col<float>(S, n, i, p);
+}
+"""
+    return "#define SM_FAST_MATH 1\n" + STEP_PARAMS_CUH + "\n" + physcons + "\n" + common + "\n" + src + "\n" + box_entry
 
 
-def _surface_f32_module():
+def _surface_f32_module(fast_fwd: bool = False):
     import cupy as cp
     dev = int(cp.cuda.Device().id)
-    mod = _SFC_F32_MODS.get(dev)
+    key = (dev, bool(fast_fwd))
+    mod = _SFC_F32_MODS.get(key)
     if mod is None:
-        code = _build_surface_f32_source()
+        code = _build_surface_f32_source(fast_fwd=bool(fast_fwd))
         from woof.certify.kernel_manifest import record_module
         mod = cp.RawModule(
             code=code,
             options=("-std=c++17", "--fmad=true", f"-I{_KDIR}"),
             backend="nvrtc",
         )
-        record_module('gfs_v17:gfs_surface_f32:_surface_f32_module', source=code, options=('-std=c++17', '--fmad=true', f'-I{_KDIR}'), module=mod)
+        mname = ('gfs_v17:gfs_surface_f32:_surface_f32_module_fast'
+                 if fast_fwd else 'gfs_v17:gfs_surface_f32:_surface_f32_module')
+        record_module(mname, source=code, options=('-std=c++17', '--fmad=true', f'-I{_KDIR}'), module=mod)
         mod.get_function("gfs_sfc_diff_f32")
-        _SFC_F32_MODS[dev] = mod
+        _SFC_F32_MODS[key] = mod
     return mod
 
 
@@ -159,16 +208,17 @@ def _reset_kernel():
 class GfsSurfaceF32:
     """Pure-FP32 GFS surface group whose contiguous S[field, col] buffer is aliased directly by the FP32 pool."""
 
-    def __init__(self, n: int, settings: _gs.GfsSurfaceSettings | None = None):
+    def __init__(self, n: int, settings: _gs.GfsSurfaceSettings | None = None, *, fast_fwd: bool = False):
         import cupy as cp
         self.cp = cp
         self.n = int(n)
+        self.fast_fwd = bool(fast_fwd)
         self.settings = settings or _gs.GfsSurfaceSettings(precision="single")
         self.dtype = cp.float32
         self.S = cp.zeros((len(_gs.FIELDS), self.n), dtype=cp.float32)
         self._err = cp.zeros(1, dtype=cp.int32)
         self.table = fpvs_table_f32()
-        self._mod = _surface_f32_module()
+        self._mod = _surface_f32_module(fast_fwd=self.fast_fwd)
         # Precompute fused reset row/value tables for S
         rows, vals = [], []
         for lst, val in ((_gs._RESET_HUGE, np.float32(_gs.HUGE)),
@@ -206,6 +256,11 @@ class GfsSurfaceF32:
         s = self.settings
         self._launch("gfs_composites_pre", np.int32(s.frac_grid), np.int32(0), np.int32(0),
                      np.int32(kdt), np.float32(s.min_lakeice), np.float32(s.min_seaice))
+
+    def composites_pre_box(self, d_params) -> None:
+        s = self.settings
+        self._launch("gfs_composites_pre_box", np.int32(s.frac_grid), np.int32(0), np.int32(0),
+                     d_params, np.float32(s.min_lakeice), np.float32(s.min_seaice))
 
     def composites_inter(self) -> None:
         self._launch("gfs_composites_inter")
@@ -245,35 +300,36 @@ class GfsSurfaceF32:
 # ---------------------------------------------------------------------------------------------------
 # Pure-FP32 NSST (float* pointers directly into the FP32 pool, float fpvs table, 0 FP64 arithmetic)
 # ---------------------------------------------------------------------------------------------------
-def _build_nsst_f32_source() -> str:
+def _build_nsst_f32_source(fast_fwd: bool = False) -> str:
     src = _NSST_CU.read_text(encoding="utf-8")
     # Replace double pointer/table interfaces and casts in nsst_point/nsst_pass with float
-    src = src.replace("const double* __restrict__ tb", "const float* __restrict__ tb")
-    src = src.replace("const double* __restrict__ tbpvs", "const float* __restrict__ tbpvs")
-    src = src.replace("const double* tbpvs", "const float* tbpvs")
-    src = src.replace("const double* const* __restrict__ in, double* const* __restrict__ st",
-                      "const float* const* __restrict__ in, float* const* __restrict__ st")
-    src = src.replace("const double* const* in, double* const* st",
-                      "const float* const* in, float* const* st")
-    src = src.replace("double timestep, double solhr, double hvap,\n"
-                      "                                          double cp, double eps, double epsm1, double rvrdm1, double rd,\n"
-                      "                                          double tgice, double sbc",
-                      "float timestep, float solhr, float hvap,\n"
-                      "                                          float cp, float eps, float epsm1, float rvrdm1, float rd,\n"
-                      "                                          float tgice, float sbc")
-    src = src.replace("double timestep, solhr, hvap, cp, eps, epsm1, rvrdm1, rd, tgice, sbc;",
-                      "float timestep, solhr, hvap, cp, eps, epsm1, rvrdm1, rd, tgice, sbc;")
+    w = "the NSST pointer and scalar types"
+    src = _must_replace(src, "const double* __restrict__ tb", "const float* __restrict__ tb", w)
+    src = _must_replace(src, "const double* tbpvs", "const float* tbpvs", w)
+    src = _must_replace(src, "const double* const* __restrict__ in, double* const* __restrict__ st",
+                        "const float* const* __restrict__ in, float* const* __restrict__ st", w)
+    src = _must_replace(src, "const double* const* in, double* const* st",
+                        "const float* const* in, float* const* st", w)
+    src = _must_replace(src, "double timestep, double solhr, double hvap,\n"
+                        "                                          double cp, double eps, double epsm1, double rvrdm1, double rd,\n"
+                        "                                          double tgice, double sbc",
+                        "float timestep, float solhr, float hvap,\n"
+                        "                                          float cp, float eps, float epsm1, float rvrdm1, float rd,\n"
+                        "                                          float tgice, float sbc", w)
+    src = _must_replace(src, "double timestep, solhr, hvap, cp, eps, epsm1, rvrdm1, rd, tgice, sbc;",
+                        "float timestep, solhr, hvap, cp, eps, epsm1, rvrdm1, rd, tgice, sbc;", w)
     # Drop gfs_nsst_pass_f64 and convert gfs_nsst_pass_f32 to pure float* entry
     idx_f64 = src.find('extern "C" __global__ void gfs_nsst_pass_f64')
     if idx_f64 < 0:
         raise RuntimeError("gfs_surface_f32: gfs_nsst_pass_f64 marker not found in nsst.cu")
     src = src[:idx_f64]
     # Replace double(...) stores inside nsst_point with R(...)
-    src = src.replace("= double(", "= R(")
-    src = src.replace("double dtzm = 0.0;", "R dtzm = R(0.0);")
+    src = _must_replace(src, "= double(", "= R(", "the NSST stores")
+    src = _must_replace(src, "double dtzm = 0.0;", "R dtzm = R(0.0);", "the NSST dtzm")
     # Convert constexpr double parameters to float
-    src = src.replace("constexpr double ", "constexpr float ")
-    entry = """
+    src = _must_replace(src, "constexpr double ", "constexpr float ", "the NSST constants")
+    if not fast_fwd:
+        entry = """
 extern "C" __global__ void gfs_nsst_pass_ptr_f32(
     const float* const* __restrict__ in, float* const* __restrict__ st,
     const unsigned char* __restrict__ flags, const float* __restrict__ tbpvs,
@@ -284,21 +340,104 @@ extern "C" __global__ void gfs_nsst_pass_ptr_f32(
                    tgice, sbc, kdt, nstf_name1, nstf_name4, nstf_name5, lseaspray, thsfc_loc, n);
 }
 """
-    return "#define NSST_FAST 1\n" + src + "\n" + entry
+        return "#define NSST_FAST 1\n" + src + "\n" + entry
+    # Make nsst_point accept an inline flag byte via a small helper (eliminates separate flag-pack kernel!)
+    fl_old = (
+        "__device__ void nsst_point(int i, const float* const* __restrict__ in, float* const* __restrict__ st,\n"
+        "                           const unsigned char* __restrict__ flags, const float* __restrict__ tbpvs,\n"
+        "                           const NsstScalars& c) {\n"
+        "  using namespace nsst;\n"
+        "  typedef M<R> m;\n"
+        "  const unsigned char fl = flags[i];"
+    )
+    fl_new = (
+        "__device__ void nsst_point_fl(int i, const float* const* __restrict__ in, float* const* __restrict__ st,\n"
+        "                              unsigned char fl, const float* __restrict__ tbpvs,\n"
+        "                              const NsstScalars& c) {\n"
+        "  using namespace nsst;\n"
+        "  typedef M<R> m;"
+    )
+    if fl_old not in src:
+        raise RuntimeError("gfs_surface_f32: unexpected nsst_point flags signature in nsst.cu")
+    src = src.replace(fl_old, fl_new, 1)
+    src = src.replace(
+        "  nsst_point<R>(i, in, st, flags, tbpvs, c);",
+        "  nsst_point_fl<R>(i, in, st, flags[i], tbpvs, c);",
+        1,
+    )
+    from woof.core.gfs_v17_fast_graph import STEP_PARAMS_CUH
+    entry = """
+extern "C" __global__ void gfs_nsst_pass_ptr_f32(
+    const float* const* __restrict__ in, float* const* __restrict__ st,
+    const unsigned char* __restrict__ flags, const float* __restrict__ tbpvs,
+    float timestep, float solhr, float hvap, float cp, float eps, float epsm1, float rvrdm1,
+    float rd, float tgice, float sbc, int kdt, int nstf_name1, int nstf_name4, int nstf_name5,
+    int lseaspray, int thsfc_loc, int n) {
+  nsst_pass<float>(in, st, flags, tbpvs, timestep, solhr, hvap, cp, eps, epsm1, rvrdm1, rd,
+                   tgice, sbc, kdt, nstf_name1, nstf_name4, nstf_name5, lseaspray, thsfc_loc, n);
+}
+
+extern "C" __global__ void gfs_nsst_pass_direct_f32(
+    const float* const* __restrict__ in, float* const* __restrict__ st,
+    const int* __restrict__ wet, const int* __restrict__ fiter,
+    const int* __restrict__ fguess, const int* __restrict__ lake,
+    const float* __restrict__ tbpvs,
+    float timestep, float solhr, float hvap, float cp, float eps, float epsm1, float rvrdm1,
+    float rd, float tgice, float sbc, int kdt, int nstf_name1, int nstf_name4, int nstf_name5,
+    int lseaspray, int thsfc_loc, int n) {
+  int i = blockIdx.x * blockDim.x + threadIdx.x;
+  if (i >= n) return;
+  unsigned char fl = (wet[i] != 0 ? 1u : 0u)
+                   | (fiter[i] != 0 ? 2u : 0u)
+                   | (fguess[i] != 0 ? 4u : 0u)
+                   | ((lake && lake[i] > 0) ? 8u : 0u);
+  NsstScalars c{timestep, solhr, hvap, cp, eps, epsm1, rvrdm1, rd, tgice, sbc,
+                kdt, nstf_name1, nstf_name4, nstf_name5, lseaspray, thsfc_loc, n};
+  nsst_point_fl<float>(i, in, st, fl, tbpvs, c);
+}
+
+extern "C" __global__ void gfs_nsst_pass_box_f32(
+    const float* const* __restrict__ in, float* const* __restrict__ st,
+    const int* __restrict__ wet, const int* __restrict__ fiter,
+    const int* __restrict__ fguess, const int* __restrict__ lake,
+    const float* __restrict__ tbpvs,
+    const GfsStepParamsF32* __restrict__ params,
+    float hvap, float cp, float eps, float epsm1, float rvrdm1,
+    float rd, float tgice, float sbc, int nstf_name1, int nstf_name4, int nstf_name5,
+    int lseaspray, int thsfc_loc, int n) {
+  int i = blockIdx.x * blockDim.x + threadIdx.x;
+  if (i >= n) return;
+  unsigned char fl = (wet[i] != 0 ? 1u : 0u)
+                   | (fiter[i] != 0 ? 2u : 0u)
+                   | (fguess[i] != 0 ? 4u : 0u)
+                   | ((lake && lake[i] > 0) ? 8u : 0u);
+  // CCPP metadata maps NSST timestep to timestep_for_dynamics (dt_dyn), NOT dt_phys.
+  NsstScalars c{params->dt_dyn, params->solhr, hvap, cp, eps, epsm1, rvrdm1, rd, tgice, sbc,
+                params->kdt, nstf_name1, nstf_name4, nstf_name5, lseaspray, thsfc_loc, n};
+  nsst_point_fl<float>(i, in, st, fl, tbpvs, c);
+}
+"""
+    return "#define NSST_FAST 1\n" + STEP_PARAMS_CUH + "\n" + src + "\n" + entry
+
+
+def _nsst_f32_module(fast_fwd: bool = False):
+    import cupy as cp
+    dev = int(cp.cuda.Device().id)
+    key = (dev, bool(fast_fwd))
+    mod = _NSST_F32_MODS.get(key)
+    if mod is None:
+        code = _build_nsst_f32_source(fast_fwd=bool(fast_fwd))
+        from woof.certify.kernel_manifest import record_module
+        mod = cp.RawModule(code=code, options=("-std=c++17", "--fmad=true"), backend="nvrtc")
+        mname = ('gfs_v17:gfs_surface_f32:_nsst_f32_kernel_fast'
+                 if fast_fwd else 'gfs_v17:gfs_surface_f32:_nsst_f32_kernel')
+        record_module(mname, source=code, options=('-std=c++17', '--fmad=true'), module=mod)
+        _NSST_F32_MODS[key] = mod
+    return mod
 
 
 def _nsst_f32_kernel():
-    import cupy as cp
-    dev = int(cp.cuda.Device().id)
-    fn = _NSST_F32_MODS.get(dev)
-    if fn is None:
-        code = _build_nsst_f32_source()
-        from woof.certify.kernel_manifest import record_module
-        mod = cp.RawModule(code=code, options=("-std=c++17", "--fmad=true"), backend="nvrtc")
-        record_module('gfs_v17:gfs_surface_f32:_nsst_f32_kernel', source=code, options=('-std=c++17', '--fmad=true'), module=mod)
-        fn = mod.get_function("gfs_nsst_pass_ptr_f32")
-        _NSST_F32_MODS[dev] = fn
-    return fn
+    return _nsst_f32_module(fast_fwd=False).get_function("gfs_nsst_pass_ptr_f32")
 
 
 _FLAG_KERNEL_SRC = r"""
@@ -335,11 +474,15 @@ def _flag_pack_kernel():
 class GfsNsstF32:
     """Zero-copy pure-FP32 NSST launcher with cached device pointer tables."""
 
-    def __init__(self, n: int):
+    def __init__(self, n: int, *, fast_fwd: bool = False):
         import cupy as cp
         self.cp = cp
         self.n = int(n)
-        self._fn = _nsst_f32_kernel()
+        self.fast_fwd = bool(fast_fwd)
+        mod = _nsst_f32_module(fast_fwd=self.fast_fwd)
+        self._fn = mod.get_function("gfs_nsst_pass_ptr_f32")
+        self._fn_direct = mod.get_function("gfs_nsst_pass_direct_f32") if self.fast_fwd else None
+        self._fn_box = mod.get_function("gfs_nsst_pass_box_f32") if self.fast_fwd else None
         self._flag_fn = _flag_pack_kernel()
         self._table = fpvs_table_f32()
         self._flags_buf = cp.empty(self.n, dtype=cp.uint8)
@@ -347,10 +490,34 @@ class GfsNsstF32:
         self._pst = None
         self._cached_keys = None
 
-    def run_pass(self, inputs: dict, state: dict, wet, fiter, fguess, lake, *,
-                 timestep: float, kdt: int, solhr: float, nstf_name1: int = 2,
-                 nstf_name4: int = 0, nstf_name5: int = 0, lseaspray: bool = True,
-                 thsfc_loc: bool = True) -> None:
+    def invalidate_caches(self) -> None:
+        self._pin = None
+        self._pst = None
+        self._cached_keys = None
+
+    def prepare_for_graph(self, inputs: dict, state: dict, wet, fiter, fguess, lake) -> bool:
+        """Pre-build device pointer tables and validate zero-alloc contiguous layouts before capture."""
+        if not self.fast_fwd:
+            return False
+        from woof.ocean import nsst
+        cp = self.cp
+        for nm in nsst.INPUTS:
+            a = inputs.get(nm)
+            if a is None or a.dtype != cp.float32 or not a.flags.c_contiguous:
+                return False
+        for nm in nsst.STATE:
+            a = state.get(nm)
+            if a is None or a.dtype != cp.float32 or not a.flags.c_contiguous:
+                return False
+        for fl in (wet, fiter, fguess):
+            if fl is None or fl.dtype != cp.int32 or not fl.flags.c_contiguous:
+                return False
+        if lake is not None and (lake.dtype != cp.int32 or not lake.flags.c_contiguous):
+            return False
+        self._ensure_ptr_tables(inputs, state)
+        return True
+
+    def _ensure_ptr_tables(self, inputs: dict, state: dict) -> None:
         from woof.ocean import nsst
         cp = self.cp
         in_ptrs = tuple(int(inputs[nm].data.ptr) for nm in nsst.INPUTS)
@@ -360,6 +527,14 @@ class GfsNsstF32:
             self._pin = cp.asarray(np.asarray(in_ptrs, dtype=np.uint64))
             self._pst = cp.asarray(np.asarray(st_ptrs, dtype=np.uint64))
             self._cached_keys = key
+
+    def run_pass(self, inputs: dict, state: dict, wet, fiter, fguess, lake, *,
+                 timestep: float, kdt: int, solhr: float, nstf_name1: int = 2,
+                 nstf_name4: int = 0, nstf_name5: int = 0, lseaspray: bool = True,
+                 thsfc_loc: bool = True) -> None:
+        from woof.ocean import nsst
+        cp = self.cp
+        self._ensure_ptr_tables(inputs, state)
         # Pack flags in 1 fused kernel (ensure int32 pointers!)
         w_i = wet if (wet.dtype == cp.int32 and wet.flags.c_contiguous) else cp.ascontiguousarray(wet != 0, dtype=cp.int32)
         fi_i = fiter if (fiter.dtype == cp.int32 and fiter.flags.c_contiguous) else cp.ascontiguousarray(fiter != 0, dtype=cp.int32)
@@ -376,6 +551,39 @@ class GfsNsstF32:
                   np.float32(nsst.CON_SBC), np.int32(kdt), np.int32(nstf_name1),
                   np.int32(nstf_name4), np.int32(nstf_name5), np.int32(bool(lseaspray)),
                   np.int32(bool(thsfc_loc)), np.int32(self.n)))
+
+    def run_pass_fast(self, inputs: dict, state: dict, wet, fiter, fguess, lake, *,
+                      timestep: float, kdt: int, solhr: float, nstf_name1: int = 2,
+                      nstf_name4: int = 0, nstf_name5: int = 0, lseaspray: bool = True,
+                      thsfc_loc: bool = True, d_params=None) -> None:
+        """Direct int32-flag NSST (eliminates flag-pack kernel & _flags_buf HBM pass; CUDA-Graph-safe)."""
+        from woof.ocean import nsst
+        cp = self.cp
+        self._ensure_ptr_tables(inputs, state)
+        w_i = wet if (wet.dtype == cp.int32 and wet.flags.c_contiguous) else cp.ascontiguousarray(wet != 0, dtype=cp.int32)
+        fi_i = fiter if (fiter.dtype == cp.int32 and fiter.flags.c_contiguous) else cp.ascontiguousarray(fiter != 0, dtype=cp.int32)
+        fg_i = fguess if (fguess.dtype == cp.int32 and fguess.flags.c_contiguous) else cp.ascontiguousarray(fguess != 0, dtype=cp.int32)
+        lake_arg = lake if (lake is not None and lake.dtype == cp.int32 and lake.flags.c_contiguous) else (
+            cp.ascontiguousarray(lake > 0, dtype=cp.int32) if lake is not None else np.uint64(0))
+        grid = ((self.n + 127) // 128,)
+        if d_params is not None:
+            self._fn_box(grid, (128,),
+                         (self._pin, self._pst, w_i, fi_i, fg_i, lake_arg, self._table,
+                          d_params, np.float32(nsst.CON_HVAP), np.float32(nsst.CON_CP),
+                          np.float32(nsst.CON_EPS), np.float32(nsst.CON_EPSM1),
+                          np.float32(nsst.CON_FVIRT), np.float32(nsst.CON_RD),
+                          np.float32(nsst.CON_TICE), np.float32(nsst.CON_SBC),
+                          np.int32(nstf_name1), np.int32(nstf_name4), np.int32(nstf_name5),
+                          np.int32(bool(lseaspray)), np.int32(bool(thsfc_loc)), np.int32(self.n)))
+        else:
+            self._fn_direct(grid, (128,),
+                            (self._pin, self._pst, w_i, fi_i, fg_i, lake_arg, self._table,
+                             np.float32(timestep), np.float32(solhr), np.float32(nsst.CON_HVAP),
+                             np.float32(nsst.CON_CP), np.float32(nsst.CON_EPS), np.float32(nsst.CON_EPSM1),
+                             np.float32(nsst.CON_FVIRT), np.float32(nsst.CON_RD), np.float32(nsst.CON_TICE),
+                             np.float32(nsst.CON_SBC), np.int32(kdt), np.int32(nstf_name1),
+                             np.int32(nstf_name4), np.int32(nstf_name5), np.int32(bool(lseaspray)),
+                             np.int32(bool(thsfc_loc)), np.int32(self.n)))
 
 
 # ---------------------------------------------------------------------------------------------------

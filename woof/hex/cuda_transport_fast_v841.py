@@ -1,22 +1,30 @@
-"""Fast batched multi-tracer RK3 + monotonic FCT scalar transport (v4).
+"""Fast batched multi-tracer RK3 + monotonic FCT scalar transport (hyb8 / Round-2).
 
-Activated ONLY when ``WOOF_HEX_FAST_DYCORE=1`` (default OFF).
-V4 architecture:
-- Packed-gather ``stage_pk(K, C, NT)`` for 15-cell horizontal advection stencils.
-- Fully coalesced ``(NT, K, C/E)`` with ``float2`` paired arrays:
-  ``uh_skc(upwind, hres)``, ``scale_skc(scale_in, scale_out)``, ``minmax_skc(min, max)``
-  cutting random edge/cell L2/HBM lookups in half via 64-bit LDG/STG!
-- Horizontal FCT limiting fused directly into ``fct_finish_hvlimit_hybrid_v841``
-  (eliminates ``fct_limit_horizontal`` and 2.16 GB of HBM traffic).
-- ``elem = k * ncells + cell`` sweep keeps each level slab L2-resident and reads
-  shared velocity/mesh/density once across all NT tracers.
-- 0 FP64 ops, 0 local spills, 0 host syncs (100% CUDA-Graph capturable).
+Activated ONLY when ``WOOF_HEX_FAST_DYCORE=1`` / ``GPUWM_FWD_SPEED=1`` (default OFF).
+Round-2 (hyb8) wins over hyb7:
+- Fixes ``fct_finish_hvlimit_split_hybrid_v841`` compilation (undeclared ``n_cells_solve``)
+  and regional RK3 parity (continuity ``target3`` + ``bdy_mask_edge == 4 || 5`` residual mask).
+- **Fused FCT vertical + horizontal low-order & scale** (``fct_vh_low_order_scale_[split_]hybrid_v841``):
+  eliminates 24 B/species/cell-level of HBM traffic (2.16-8.78 GB/rank) + 1 launch per FCT
+  pass by keeping ``mass``, ``scale_in``, and ``scale_out`` in registers across vertical and
+  horizontal loops. 0-ULP bit-identical!
+- **Source preformation & zero-copy source_old:** when ``has_source=1``, computes
+  ``old + dt*source/rho`` once (eliminates 8/9 of ``source_full`` & ``rho_old`` reads and
+  divisions in the 9-point min/max stencil); when ``has_source=0``, reads ``scalar_old``
+  directly with zero ``source_old_skc`` allocation/copy.
+- **Peak FCT scratch <= ``p*(6A+I+2H)``** on ALL paths (single-card global, regional, and
+  multi-card) by releasing ``stage_pk`` before allocating ``mass/vres/scale``.
+- **Coalesced ``lpt``-hoisted ``transport_target_density_fast_v841``** with fused
+  global/regional density validation and garbage-cell pool fill.
+- **Paired ``float2 adv_pair_sm``** shared with ``cuda_dycore_fast_v841`` in edge kernels.
+- 0 FP64 ops, 0 local spills, int64-safe 3D indexing (665k+ columns x 55 x 16).
 """
 
 from __future__ import annotations
 
-AOT_FIRST_USE_ONLY = "opt-in WOOF_FWD_SPEED=1 fast dycore kernels compiled on first use for width-specialized launches"
+AOT_FIRST_USE_ONLY = "opt-in GPUWM_FWD_SPEED=1 fast dycore kernels compiled on first use for width-specialized launches"
 
+import threading
 from typing import Any
 
 import numpy as np
@@ -24,7 +32,121 @@ import numpy as np
 from . import cuda_transport_v841 as _base
 
 
-_FAST_TRANSPORT_SOURCE = r"""
+_TARGET_DENSITY_SOURCE = r"""
+#define HEX_HOIST_CELL 10
+
+__device__ __forceinline__ float mpas_add(float a, float b) { return __fadd_rn(a, b); }
+__device__ __forceinline__ float mpas_sub(float a, float b) { return __fsub_rn(a, b); }
+__device__ __forceinline__ float mpas_mul(float a, float b) { return __fmul_rn(a, b); }
+__device__ __forceinline__ int C2(int k, int c, int ncells) { return k * ncells + c; }
+__device__ __forceinline__ int E2(int k, int e, int nedges) { return k * nedges + e; }
+
+/* Coalesced lpt-hoisted RK3 continuity target density + fused global/regional validation */
+extern "C" __global__ void transport_target_density_fast_v841(
+    const int nlev, const int ncells, const int nedges,
+    const float dt, const int garbage_cell,
+    const int has_bdy_mask, const int bdy_mask_len, const int check_valid,
+    const int * __restrict__ bdy_mask_cell,
+    const int * __restrict__ n_edges_on_cell,
+    const int * __restrict__ edges_t,
+    const float * __restrict__ signs_t,
+    const float * __restrict__ dv_edge,
+    const float * __restrict__ inv_area_cell,
+    const float * __restrict__ velocity,
+    const float * __restrict__ vertical_velocity,
+    const float * __restrict__ rdzw,
+    const float * __restrict__ rho_old,
+    float * __restrict__ target_density,
+    int * __restrict__ invalid_flag,
+    const int lpt)
+{
+    const int nchunks = (nlev + lpt - 1) / lpt;
+    const int elem = blockDim.x * blockIdx.x + threadIdx.x;
+    if (elem >= ncells * nchunks) return;
+    const int cell = elem % ncells;
+    const int k0 = (elem / ncells) * lpt;
+    const int k1 = min(nlev, k0 + lpt);
+
+    if (garbage_cell >= 0 && cell == garbage_cell) {
+        for (int k = k0; k < k1; ++k) {
+            target_density[C2(k, cell, ncells)] = 1.0f;
+        }
+        return;
+    }
+
+    const int count = __ldg(&n_edges_on_cell[cell]);
+    const bool hoisted = count <= HEX_HOIST_CELL;
+    const float inv_area = __ldg(&inv_area_cell[cell]);
+    int ed[HEX_HOIST_CELL];
+    float sg[HEX_HOIST_CELL];
+    float dv[HEX_HOIST_CELL];
+#pragma unroll
+    for (int slot = 0; slot < HEX_HOIST_CELL; ++slot) {
+        const bool live = hoisted && slot < count;
+        const int e = live ? __ldg(&edges_t[slot * ncells + cell]) : 0;
+        ed[slot] = e;
+        sg[slot] = live ? -__ldg(&signs_t[slot * ncells + cell]) : 0.0f;
+        dv[slot] = live ? __ldg(&dv_edge[e]) : 0.0f;
+    }
+    int do_check = check_valid;
+    if (do_check && has_bdy_mask) {
+        const int bmc = (cell < bdy_mask_len) ? __ldg(&bdy_mask_cell[cell]) : 7;
+        if (bmc >= 6) do_check = 0;
+    }
+    float w_lo = vertical_velocity[C2(k0, cell, ncells)];
+    int bad = 0;
+    for (int k = k0; k < k1; ++k) {
+        const int ci = C2(k, cell, ncells);
+        const float w_hi = vertical_velocity[C2(k + 1, cell, ncells)];
+        float horizontal = 0.0f;
+        if (hoisted) {
+#pragma unroll
+            for (int slot = 0; slot < HEX_HOIST_CELL; ++slot) {
+                if (slot < count) {
+                    float contrib = mpas_mul(sg[slot], velocity[E2(k, ed[slot], nedges)]);
+                    contrib = mpas_mul(contrib, dv[slot]);
+                    contrib = mpas_mul(contrib, inv_area);
+                    horizontal = mpas_add(horizontal, contrib);
+                }
+            }
+        } else {
+            for (int slot = 0; slot < count; ++slot) {
+                const int e = edges_t[slot * ncells + cell];
+                const float sign = -signs_t[slot * ncells + cell];
+                float contrib = mpas_mul(sign, velocity[E2(k, e, nedges)]);
+                contrib = mpas_mul(contrib, dv_edge[e]);
+                contrib = mpas_mul(contrib, inv_area);
+                horizontal = mpas_add(horizontal, contrib);
+            }
+        }
+        const float val = mpas_add(rho_old[ci], mpas_mul(dt,
+            mpas_sub(horizontal, mpas_mul(rdzw[k], mpas_sub(w_hi, w_lo)))));
+        target_density[ci] = val;
+        if (do_check && !(isfinite(val) && val > 0.0f)) bad = 1;
+        w_lo = w_hi;
+    }
+    if (bad) atomicOr(invalid_flag, 1);
+}
+
+/* Lightweight owned-cell finiteness check after regional bdy_adjust_scalars */
+extern "C" __global__ void check_scalars_finite_v841(
+    const int ntracers, const int nlev, const int ncells, const int owned_cells,
+    const float * __restrict__ scalars,
+    int * __restrict__ invalid_flag)
+{
+    const long long total = (long long)ntracers * nlev * owned_cells;
+    const long long idx = (long long)blockDim.x * blockIdx.x + threadIdx.x;
+    if (idx >= total) return;
+    const int cell = (int)(idx % owned_cells);
+    const long long rem = idx / owned_cells;
+    const int k = (int)(rem % nlev);
+    const int s = (int)(rem / nlev);
+    const float val = scalars[((long long)s * nlev + k) * ncells + cell];
+    if (!isfinite(val)) atomicOr(invalid_flag, 1);
+}
+"""
+
+_TRANSPORT_COMMON_HEADER = r"""
 #ifndef HEX_PACK_NT
 #define HEX_PACK_NT 10
 #endif
@@ -56,6 +178,34 @@ __device__ __forceinline__ long long QE3(int s, int k, int e, int nlev, int nedg
 __device__ __forceinline__ int C2(int k, int c, int ncells) { return k * ncells + c; }
 __device__ __forceinline__ int E2(int k, int e, int nedges) { return k * nedges + e; }
 
+__device__ __forceinline__ float vflux_iface_skc(
+    const int iface, const int nlev, const int cell, const int ncells,
+    const int s, const float vel, const float coef,
+    const float * __restrict__ fzm, const float * __restrict__ fzp,
+    const float * __restrict__ q_skc)
+{
+    if (iface <= 0 || iface >= nlev) return 0.0f;
+    if (iface == 1 || iface == nlev - 1) {
+        return mpas_mul(vel, mpas_add(
+            mpas_mul(fzm[iface], q_skc[Q3(s, iface, cell, nlev, ncells)]),
+            mpas_mul(fzp[iface], q_skc[Q3(s, iface - 1, cell, nlev, ncells)])));
+    }
+    const float qm2 = q_skc[Q3(s, iface - 2, cell, nlev, ncells)];
+    const float qm1 = q_skc[Q3(s, iface - 1, cell, nlev, ncells)];
+    const float qi  = q_skc[Q3(s, iface,     cell, nlev, ncells)];
+    const float qp1 = q_skc[Q3(s, iface + 1, cell, nlev, ncells)];
+    const float centered = mpas_div(
+        mpas_mul(vel, mpas_sub(mpas_mul(7.0f, mpas_add(qi, qm1)), mpas_add(qp1, qm2))),
+        mpas_third_order_denominator);
+    const float upwind = mpas_div(
+        mpas_mul(mpas_mul(coef, mpas_abs(vel)),
+                 mpas_sub(mpas_sub(qp1, qm2), mpas_mul(3.0f, mpas_sub(qi, qm1)))),
+        mpas_third_order_denominator);
+    return mpas_add(centered, upwind);
+}
+"""
+
+_FAST_TRANSPORT_RK12_BODY = r"""
 /* Coalesced shared-memory transpose: src(S_full, K, C) -> dst_pk(K, C, NT) */
 extern "C" __global__ void transport_pack_skc_to_kcs_v841(
     const int nlev, const int ncells, const int s_offset,
@@ -86,33 +236,7 @@ extern "C" __global__ void transport_pack_skc_to_kcs_v841(
     }
 }
 
-__device__ __forceinline__ float vflux_iface_skc(
-    const int iface, const int nlev, const int cell, const int ncells,
-    const int s, const float vel, const float coef,
-    const float * __restrict__ fzm, const float * __restrict__ fzp,
-    const float * __restrict__ q_skc)
-{
-    if (iface <= 0 || iface >= nlev) return 0.0f;
-    if (iface == 1 || iface == nlev - 1) {
-        return mpas_mul(vel, mpas_add(
-            mpas_mul(fzm[iface], q_skc[Q3(s, iface, cell, nlev, ncells)]),
-            mpas_mul(fzp[iface], q_skc[Q3(s, iface - 1, cell, nlev, ncells)])));
-    }
-    const float qm2 = q_skc[Q3(s, iface - 2, cell, nlev, ncells)];
-    const float qm1 = q_skc[Q3(s, iface - 1, cell, nlev, ncells)];
-    const float qi  = q_skc[Q3(s, iface,     cell, nlev, ncells)];
-    const float qp1 = q_skc[Q3(s, iface + 1, cell, nlev, ncells)];
-    const float centered = mpas_div(
-        mpas_mul(vel, mpas_sub(mpas_mul(7.0f, mpas_add(qi, qm1)), mpas_add(qp1, qm2))),
-        mpas_third_order_denominator);
-    const float upwind = mpas_div(
-        mpas_mul(mpas_mul(coef, mpas_abs(vel)),
-                 mpas_sub(mpas_sub(qp1, qm2), mpas_mul(3.0f, mpas_sub(qi, qm1)))),
-        mpas_third_order_denominator);
-    return mpas_add(centered, upwind);
-}
-
-/* RK1/RK2 edge values: packed stage_pk gather, coalesced edge_skc(NT, K, E) write */
+/* RK1/RK2 edge values: packed stage_pk gather + float2 adv_pair_sm + coalesced edge_skc(NT, K, E) write */
 extern "C" __global__ void transport_edge_values_hybrid_v841(
     const int nlev, const int ncells, const int nedges,
     const float coefficient,
@@ -122,8 +246,7 @@ extern "C" __global__ void transport_edge_values_hybrid_v841(
     const int * __restrict__ cells_on_edge,
     const float * __restrict__ stage_pk,
     const float * __restrict__ velocity,
-    const float * __restrict__ adv,
-    const float * __restrict__ adv3,
+    const float2 * __restrict__ adv_pair_sm,
     const int * __restrict__ n_adv,
     const int * __restrict__ adv_cells,
     float * __restrict__ edge_skc,
@@ -136,7 +259,7 @@ extern "C" __global__ void transport_edge_values_hybrid_v841(
     const int k0 = (elem / nedges) * lpt;
     const int k1 = min(nlev, k0 + lpt);
     if (regional) {
-        const int mask = bdy_mask_edge[edge];
+        const int mask = __ldg(&bdy_mask_edge[edge]);
         if (mask > relax_zone) {
             for (int k = k0; k < k1; ++k) {
 #pragma unroll
@@ -147,9 +270,9 @@ extern "C" __global__ void transport_edge_values_hybrid_v841(
             return;
         }
         if (mask >= relax_zone - 1) {
-            const int cell1 = cells_on_edge[2 * edge];
-            const int cell2 = cells_on_edge[2 * edge + 1];
-            const float dv = dv_edge[edge];
+            const int cell1 = __ldg(&cells_on_edge[2 * edge]);
+            const int cell2 = __ldg(&cells_on_edge[2 * edge + 1]);
+            const float dv = __ldg(&dv_edge[edge]);
             for (int k = k0; k < k1; ++k) {
                 const float direction = mpas_copysign(0.5f, velocity[E2(k, edge, nedges)]);
                 const float u_pos = mpas_mul(dv, mpas_add(direction, 0.5f));
@@ -165,17 +288,15 @@ extern "C" __global__ void transport_edge_values_hybrid_v841(
             return;
         }
     }
-    const int count = n_adv[edge];
+    const int count = __ldg(&n_adv[edge]);
     const bool hoisted = count <= HEX_HOIST_ADV;
     int cl[HEX_HOIST_ADV];
-    float b[HEX_HOIST_ADV];
-    float t[HEX_HOIST_ADV];
+    float2 ap[HEX_HOIST_ADV];
 #pragma unroll
     for (int slot = 0; slot < HEX_HOIST_ADV; ++slot) {
         const bool live = hoisted && slot < count;
-        cl[slot] = live ? adv_cells[slot * nedges + edge] : 0;
-        b[slot]  = live ? adv[slot * nedges + edge] : 0.0f;
-        t[slot]  = live ? adv3[slot * nedges + edge] : 0.0f;
+        cl[slot] = live ? __ldg(&adv_cells[slot * nedges + edge]) : 0;
+        ap[slot] = live ? __ldg(&adv_pair_sm[slot * nedges + edge]) : make_float2(0.0f, 0.0f);
     }
     for (int k = k0; k < k1; ++k) {
         const float vel = velocity[E2(k, edge, nedges)];
@@ -189,22 +310,23 @@ extern "C" __global__ void transport_edge_values_hybrid_v841(
 #pragma unroll
             for (int slot = 0; slot < HEX_HOIST_ADV; ++slot) {
                 if (slot < count) {
-                    const float w = b[slot] + cs * t[slot];
+                    const float w = mpas_add(ap[slot].x, mpas_mul(cs, ap[slot].y));
                     const float * __restrict__ q = stage_pk + (k_off + cl[slot]) * HEX_PACK_NT;
 #pragma unroll
                     for (int s = 0; s < HEX_PACK_NT; ++s) {
-                        acc[s] += w * q[s];
+                        acc[s] = mpas_add(acc[s], mpas_mul(w, q[s]));
                     }
                 }
             }
         } else {
             for (int slot = 0; slot < count; ++slot) {
                 const int cell = adv_cells[slot * nedges + edge];
-                const float w = adv[slot * nedges + edge] + cs * adv3[slot * nedges + edge];
+                const float2 a = adv_pair_sm[slot * nedges + edge];
+                const float w = mpas_add(a.x, mpas_mul(cs, a.y));
                 const float * __restrict__ q = stage_pk + (k_off + cell) * HEX_PACK_NT;
 #pragma unroll
                 for (int s = 0; s < HEX_PACK_NT; ++s) {
-                    acc[s] += w * q[s];
+                    acc[s] = mpas_add(acc[s], mpas_mul(w, q[s]));
                 }
             }
         }
@@ -215,11 +337,13 @@ extern "C" __global__ void transport_edge_values_hybrid_v841(
     }
 }
 
-/* RK1/RK2 finish + fused vertical flux: shared velocity/mesh read ONCE across all NT tracers! */
+/* RK1/RK2 finish + fused vertical flux + in-register interpolated target density + owned finite check! */
 extern "C" __global__ void transport_standard_finish_hybrid_v841(
     const int nlev, const int ncells, const int nedges,
-    const int s_offset, const float dt, const float vcoef, const int has_source,
-    const int regional, const int relax_zone,
+    const int s_offset, const int stage_s_offset, const int out_s_offset,
+    const int owned_cells, const int check_finite,
+    const float dt, const float vcoef, const float target_weight, const int has_source,
+    const int regional, const int relax_zone, const int bdy_mask_len,
     const int * __restrict__ bdy_mask_cell,
     const int * __restrict__ n_edges_on_cell,
     const int * __restrict__ edges_on_cell,
@@ -234,39 +358,56 @@ extern "C" __global__ void transport_standard_finish_hybrid_v841(
     const float * __restrict__ stage_skc,
     const float * __restrict__ old_full,
     const float * __restrict__ rho_old,
-    const float * __restrict__ target_density,
+    const float * __restrict__ rho_new,
     const float * __restrict__ source_full,
-    float * __restrict__ out_skc)
+    float * __restrict__ out_skc,
+    int * target_flag,
+    int * valid_flag)
 {
     const int elem = blockDim.x * blockIdx.x + threadIdx.x;
     if (elem >= nlev * ncells) return;
     const int cell = elem % ncells;
     const int k = elem / ncells;
-    if (regional && bdy_mask_cell[cell] > relax_zone) {
+    if (regional) {
+        const int bmc = (cell < bdy_mask_len) ? __ldg(&bdy_mask_cell[cell]) : 7;
+        if (bmc > relax_zone) {
+            const int validate_cell = (check_finite && cell < owned_cells) ? 1 : 0;
+            int bad = 0;
 #pragma unroll
-        for (int s = 0; s < HEX_PACK_NT; ++s) {
-            out_skc[Q3(s, k, cell, nlev, ncells)] = stage_skc[Q3(s, k, cell, nlev, ncells)];
+            for (int s = 0; s < HEX_PACK_NT; ++s) {
+                const float val = stage_skc[Q3(stage_s_offset + s, k, cell, nlev, ncells)];
+                if (validate_cell && !isfinite(val)) bad = 1;
+                out_skc[Q3(out_s_offset + s, k, cell, nlev, ncells)] = val;
+            }
+            if (bad) atomicOr(valid_flag, 1);
+            return;
         }
-        return;
     }
-    const int count = n_edges_on_cell[cell];
+    const int count = __ldg(&n_edges_on_cell[cell]);
     const bool hoisted = count <= HEX_HOIST_CELL;
     int ed[HEX_HOIST_CELL];
     float sv[HEX_HOIST_CELL];
 #pragma unroll
     for (int slot = 0; slot < HEX_HOIST_CELL; ++slot) {
         const bool live = hoisted && slot < count;
-        const int edge = live ? edges_on_cell[slot * ncells + cell] : 0;
+        const int edge = live ? __ldg(&edges_on_cell[slot * ncells + cell]) : 0;
         ed[slot] = edge;
-        sv[slot] = live ? mpas_mul(-acoustic_sign[slot * ncells + cell],
+        sv[slot] = live ? mpas_mul(-__ldg(&acoustic_sign[slot * ncells + cell]),
             velocity[E2(k, edge, nedges)]) : 0.0f;
     }
-    const float inv_area = inv_area_cell[cell];
+    const float inv_area = __ldg(&inv_area_cell[cell]);
     const float rdzw_k = rdzw[k];
     const float rho_old_k = rho_old[C2(k, cell, ncells)];
-    const float rho_new_k = target_density[C2(k, cell, ncells)];
+    const float rho_new_k = rho_new[C2(k, cell, ncells)];
+    const float target_k = regional ? rho_new_k : mpas_add(
+        mpas_mul(mpas_sub(1.0f, target_weight), rho_old_k),
+        mpas_mul(target_weight, rho_new_k));
+    if (!regional && !(isfinite(target_k) && target_k > 0.0f)) atomicOr(target_flag, 1);
+    const float inv_target_k = mpas_div(1.0f, target_k);
     const float w_lo = (k > 0) ? vertical_velocity[C2(k, cell, ncells)] : 0.0f;
     const float w_hi = (k + 1 < nlev) ? vertical_velocity[C2(k + 1, cell, ncells)] : 0.0f;
+    const int validate_cell = (check_finite && cell < owned_cells) ? 1 : 0;
+    int bad = 0;
 
 #pragma unroll
     for (int s = 0; s < HEX_PACK_NT; ++s) {
@@ -289,142 +430,96 @@ extern "C" __global__ void transport_standard_finish_hybrid_v841(
         const long long idx_full = Q3(s_offset + s, k, cell, nlev, ncells);
         const float src_val = has_source ? source_full[idx_full] : 0.0f;
         const float tendency = mpas_add(mpas_mul(horiz, inv_area), src_val);
-        const float vf_hi = vflux_iface_skc(k + 1, nlev, cell, ncells, s, w_hi, vcoef, fzm, fzp, stage_skc);
-        const float vf_lo = vflux_iface_skc(k,     nlev, cell, ncells, s, w_lo, vcoef, fzm, fzp, stage_skc);
+        const int s_st = stage_s_offset + s;
+        const float vf_hi = vflux_iface_skc(k + 1, nlev, cell, ncells, s_st, w_hi, vcoef, fzm, fzp, stage_skc);
+        const float vf_lo = vflux_iface_skc(k,     nlev, cell, ncells, s_st, w_lo, vcoef, fzm, fzp, stage_skc);
         const float vertical = mpas_mul(rdzw_k, mpas_sub(vf_hi, vf_lo));
         const float num = mpas_add(mpas_mul(old_full[idx_full], rho_old_k), mpas_mul(dt, mpas_sub(tendency, vertical)));
-        out_skc[Q3(s, k, cell, nlev, ncells)] = mpas_div(num, rho_new_k);
+        const float q = mpas_mul(num, inv_target_k);
+        if (validate_cell && !isfinite(q)) bad = 1;
+        out_skc[Q3(out_s_offset + s, k, cell, nlev, ncells)] = q;
     }
+    if (bad) atomicOr(valid_flag, 1);
 }
+"""
 
-/* RK3 FCT Step 1: minmax (float2!) + source_old */
-extern "C" __global__ void fct_minmax_source_hybrid_v841(
+_FAST_TRANSPORT_FCT_COMMON_BODY = r"""
+/* RK3 FCT Step 1a (when has_source=1): compute old + dt*source/rho ONCE per (s, k, c)! */
+extern "C" __global__ void fct_source_old_hybrid_v841(
     const int nlev, const int ncells, const int s_offset,
-    const float dt, const int has_source,
-    const int * __restrict__ n_edges_on_cell,
-    const int * __restrict__ cells_on_cell,
+    const int garbage_cell, const float dt,
     const float * __restrict__ old_full,
     const float * __restrict__ source_full,
     const float * __restrict__ rho_old,
-    float * __restrict__ source_old_skc,
+    float * __restrict__ source_old_skc)
+{
+    const int elem = blockDim.x * blockIdx.x + threadIdx.x;
+    if (elem >= nlev * ncells) return;
+    const int cell = elem % ncells;
+    const int k = elem / ncells;
+    const float rho_c = (garbage_cell >= 0 && cell == garbage_cell) ? 1.0f : rho_old[C2(k, cell, ncells)];
+#pragma unroll
+    for (int s = 0; s < HEX_PACK_NT; ++s) {
+        const long long idx_f = Q3(s_offset + s, k, cell, nlev, ncells);
+        const long long idx_l = Q3(s, k, cell, nlev, ncells);
+        source_old_skc[idx_l] = mpas_add(old_full[idx_f], mpas_div(mpas_mul(dt, source_full[idx_f]), rho_c));
+    }
+}
+
+/* RK3 FCT Step 1b: 9-point minmax reading ONLY source_old (or scalar_old directly when has_source=0)! */
+extern "C" __global__ void fct_minmax_from_source_hybrid_v841(
+    const int nlev, const int ncells, const int src_s_offset,
+    const int * __restrict__ n_edges_on_cell,
+    const int * __restrict__ cells_on_cell,
+    const float * __restrict__ source_old_skc,
     float2 * __restrict__ minmax_skc)
 {
     const int elem = blockDim.x * blockIdx.x + threadIdx.x;
     if (elem >= nlev * ncells) return;
     const int cell = elem % ncells;
     const int k = elem / ncells;
-    const int count = n_edges_on_cell[cell];
+    const int count = __ldg(&n_edges_on_cell[cell]);
     const bool hoisted = count <= HEX_HOIST_CELL;
-    const float rho_c = rho_old[C2(k, cell, ncells)];
-    const float rho_dn = (k > 0) ? rho_old[C2(k - 1, cell, ncells)] : 1.0f;
-    const float rho_up = (k + 1 < nlev) ? rho_old[C2(k + 1, cell, ncells)] : 1.0f;
     int nb[HEX_HOIST_CELL];
-    float rho_nb[HEX_HOIST_CELL];
 #pragma unroll
     for (int slot = 0; slot < HEX_HOIST_CELL; ++slot) {
-        const bool live = hoisted && slot < count;
-        const int ncell = live ? cells_on_cell[slot * ncells + cell] : 0;
-        nb[slot] = ncell;
-        rho_nb[slot] = live ? rho_old[C2(k, ncell, ncells)] : 1.0f;
+        nb[slot] = (hoisted && slot < count) ? __ldg(&cells_on_cell[slot * ncells + cell]) : 0;
     }
 #pragma unroll
     for (int s = 0; s < HEX_PACK_NT; ++s) {
-        const int sf = s_offset + s;
-        const long long idx_f = Q3(sf, k, cell, nlev, ncells);
-        const long long idx_l = Q3(s,  k, cell, nlev, ncells);
-        const float cur = has_source
-            ? mpas_add(old_full[idx_f], mpas_div(mpas_mul(dt, source_full[idx_f]), rho_c))
-            : old_full[idx_f];
-        source_old_skc[idx_l] = cur;
+        const int ss = src_s_offset + s;
+        const float cur = source_old_skc[Q3(ss, k, cell, nlev, ncells)];
         float low = cur, high = cur;
         if (k > 0) {
-            const long long idn = Q3(sf, k - 1, cell, nlev, ncells);
-            const float v = has_source ? mpas_add(old_full[idn], mpas_div(mpas_mul(dt, source_full[idn]), rho_dn)) : old_full[idn];
+            const float v = source_old_skc[Q3(ss, k - 1, cell, nlev, ncells)];
             low = mpas_min(low, v); high = mpas_max(high, v);
         }
         if (k + 1 < nlev) {
-            const long long iup = Q3(sf, k + 1, cell, nlev, ncells);
-            const float v = has_source ? mpas_add(old_full[iup], mpas_div(mpas_mul(dt, source_full[iup]), rho_up)) : old_full[iup];
+            const float v = source_old_skc[Q3(ss, k + 1, cell, nlev, ncells)];
             low = mpas_min(low, v); high = mpas_max(high, v);
         }
         if (hoisted) {
 #pragma unroll
             for (int slot = 0; slot < HEX_HOIST_CELL; ++slot) {
                 if (slot < count) {
-                    const long long inb = Q3(sf, k, nb[slot], nlev, ncells);
-                    const float v = has_source ? mpas_add(old_full[inb], mpas_div(mpas_mul(dt, source_full[inb]), rho_nb[slot])) : old_full[inb];
+                    const float v = source_old_skc[Q3(ss, k, nb[slot], nlev, ncells)];
                     low = mpas_min(low, v); high = mpas_max(high, v);
                 }
             }
         } else {
             for (int slot = 0; slot < count; ++slot) {
-                const int ncell = cells_on_cell[slot * ncells + cell];
-                const long long inb = Q3(sf, k, ncell, nlev, ncells);
-                const float v = has_source ? mpas_add(old_full[inb], mpas_div(mpas_mul(dt, source_full[inb]), rho_old[C2(k, ncell, ncells)])) : old_full[inb];
+                const float v = source_old_skc[Q3(ss, k, cells_on_cell[slot * ncells + cell], nlev, ncells)];
                 low = mpas_min(low, v); high = mpas_max(high, v);
             }
         }
-        minmax_skc[idx_l] = make_float2(low, high);
+        minmax_skc[Q3(s, k, cell, nlev, ncells)] = make_float2(low, high);
     }
 }
 
-/* RK3 FCT Step 2: fused vertical flux + vertical low-order + float2 scale_skc init! */
-extern "C" __global__ void fct_vertical_low_order_vflux_hybrid_v841(
-    const int nlev, const int ncells, const float dt, const float vcoef,
-    const float * __restrict__ stage_skc,
-    const float * __restrict__ source_old_skc,
-    const float * __restrict__ rho_old,
-    const float * __restrict__ vertical_velocity,
-    const float * __restrict__ fzm,
-    const float * __restrict__ fzp,
-    const float * __restrict__ rdzw,
-    float * __restrict__ mass_skc,
-    float * __restrict__ vres_skc,
-    float2 * __restrict__ scale_skc)
-{
-    const int elem = blockDim.x * blockIdx.x + threadIdx.x;
-    if (elem >= nlev * ncells) return;
-    const int cell = elem % ncells;
-    const int k = elem / ncells;
-    const float rho_k = rho_old[C2(k, cell, ncells)];
-    const float rdzw_k = rdzw[k];
-    const float neg_rdzw_k = -rdzw_k;
-    const float v_lo = (k > 0) ? vertical_velocity[C2(k, cell, ncells)] : 0.0f;
-    const float v_lo_p = plus_f(v_lo), v_lo_m = minus_f(v_lo);
-    const float v_hi = (k + 1 < nlev) ? vertical_velocity[C2(k + 1, cell, ncells)] : 0.0f;
-    const float v_hi_p = plus_f(v_hi), v_hi_m = minus_f(v_hi);
-
-#pragma unroll
-    for (int s = 0; s < HEX_PACK_NT; ++s) {
-        const long long q = Q3(s, k, cell, nlev, ncells);
-        const float s_k = source_old_skc[q];
-        float m = mpas_mul(s_k, rho_k);
-        float res_lo = mpas_mul(dt, vflux_iface_skc(k,     nlev, cell, ncells, s, v_lo, vcoef, fzm, fzp, stage_skc));
-        float res_hi = mpas_mul(dt, vflux_iface_skc(k + 1, nlev, cell, ncells, s, v_hi, vcoef, fzm, fzp, stage_skc));
-        if (k + 1 < nlev) {
-            const float s_hi = source_old_skc[Q3(s, k + 1, cell, nlev, ncells)];
-            const float flux_hi = mpas_mul(dt, mpas_add(mpas_mul(v_hi_p, s_k), mpas_mul(v_hi_m, s_hi)));
-            m = mpas_sub(m, mpas_mul(flux_hi, rdzw_k));
-            res_hi = mpas_sub(res_hi, flux_hi);
-        }
-        if (k > 0) {
-            const float s_lo = source_old_skc[Q3(s, k - 1, cell, nlev, ncells)];
-            const float flux_lo = mpas_mul(dt, mpas_add(mpas_mul(v_lo_p, s_lo), mpas_mul(v_lo_m, s_k)));
-            m = mpas_add(m, mpas_mul(flux_lo, rdzw_k));
-            res_lo = mpas_sub(res_lo, flux_lo);
-        }
-        mass_skc[q] = m;
-        vres_skc[QI3(s, k, cell, nlev, ncells)] = res_lo;
-        if (k + 1 == nlev) vres_skc[QI3(s, nlev, cell, nlev, ncells)] = res_hi;
-        scale_skc[q] = make_float2(
-            mpas_mul(neg_rdzw_k, mpas_sub(minus_f(res_hi), plus_f(res_lo))),
-            mpas_mul(neg_rdzw_k, mpas_sub(plus_f(res_hi), minus_f(res_lo))));
-    }
-}
-
-/* RK3 FCT Step 3: FUSED mono edge high-order + upwind + hres written as float2 uh_skc! */
+/* RK3 FCT Step 2: FUSED mono edge high-order + upwind + hres written as float2 uh_skc! */
 extern "C" __global__ void fct_mono_edge_and_residual_hybrid_v841(
     const int nlev, const int ncells, const int nedges,
+    const int src_s_offset,
     const float dt, const float coefficient, const int has_bdy_edge,
     const float * __restrict__ stage_pk,
     const float * __restrict__ source_old_skc,
@@ -432,8 +527,7 @@ extern "C" __global__ void fct_mono_edge_and_residual_hybrid_v841(
     const float * __restrict__ dv_edge,
     const int * __restrict__ cells_on_edge,
     const int * __restrict__ bdy_mask_edge,
-    const float * __restrict__ adv,
-    const float * __restrict__ adv3,
+    const float2 * __restrict__ adv_pair_sm,
     const int * __restrict__ n_adv,
     const int * __restrict__ adv_cells,
     float2 * __restrict__ uh_skc,
@@ -445,21 +539,20 @@ extern "C" __global__ void fct_mono_edge_and_residual_hybrid_v841(
     const int edge = elem % nedges;
     const int k0 = (elem / nedges) * lpt;
     const int k1 = min(nlev, k0 + lpt);
-    const int count = n_adv[edge];
+    const int count = __ldg(&n_adv[edge]);
     const bool hoisted = count <= HEX_HOIST_ADV;
-    const int c0 = cells_on_edge[2 * edge];
-    const int c1 = cells_on_edge[2 * edge + 1];
-    const float dv_dt = mpas_mul(dv_edge[edge], dt);
-    const bool zero_res = has_bdy_edge && (bdy_mask_edge[edge] > 0);
+    const int c0 = __ldg(&cells_on_edge[2 * edge]);
+    const int c1 = __ldg(&cells_on_edge[2 * edge + 1]);
+    const float dv_dt = mpas_mul(__ldg(&dv_edge[edge]), dt);
+    const int bme = has_bdy_edge ? __ldg(&bdy_mask_edge[edge]) : 0;
+    const bool zero_res = has_bdy_edge && (bme == 4 || bme == 5);
     int cl[HEX_HOIST_ADV];
-    float b[HEX_HOIST_ADV];
-    float t[HEX_HOIST_ADV];
+    float2 ap[HEX_HOIST_ADV];
 #pragma unroll
     for (int slot = 0; slot < HEX_HOIST_ADV; ++slot) {
         const bool live = hoisted && slot < count;
-        cl[slot] = live ? adv_cells[slot * nedges + edge] : 0;
-        b[slot]  = live ? adv[slot * nedges + edge] : 0.0f;
-        t[slot]  = live ? adv3[slot * nedges + edge] : 0.0f;
+        cl[slot] = live ? __ldg(&adv_cells[slot * nedges + edge]) : 0;
+        ap[slot] = live ? __ldg(&adv_pair_sm[slot * nedges + edge]) : make_float2(0.0f, 0.0f);
     }
     for (int k = k0; k < k1; ++k) {
         const float vel = velocity[E2(k, edge, nedges)];
@@ -469,13 +562,13 @@ extern "C" __global__ void fct_mono_edge_and_residual_hybrid_v841(
         const long long k_off = (long long)k * ncells;
         float hf[HEX_PACK_NT];
         if (count == 10 && hoisted) {
-            const float w0 = mpas_add(b[0], mpas_mul(cs, t[0]));
+            const float w0 = mpas_add(ap[0].x, mpas_mul(cs, ap[0].y));
             const float * __restrict__ q0 = stage_pk + (k_off + cl[0]) * HEX_PACK_NT;
 #pragma unroll
             for (int s = 0; s < HEX_PACK_NT; ++s) hf[s] = mpas_mul(w0, q0[s]);
 #pragma unroll
             for (int slot = 1; slot < 10; ++slot) {
-                const float w = mpas_add(b[slot], mpas_mul(cs, t[slot]));
+                const float w = mpas_add(ap[slot].x, mpas_mul(cs, ap[slot].y));
                 const float * __restrict__ qs = stage_pk + (k_off + cl[slot]) * HEX_PACK_NT;
 #pragma unroll
                 for (int s = 0; s < HEX_PACK_NT; ++s) hf[s] = mpas_add(hf[s], mpas_mul(w, qs[s]));
@@ -488,7 +581,7 @@ extern "C" __global__ void fct_mono_edge_and_residual_hybrid_v841(
 #pragma unroll
             for (int slot = 0; slot < HEX_HOIST_ADV; ++slot) {
                 if (slot < count) {
-                    const float w = mpas_mul(vel, mpas_add(b[slot], mpas_mul(cs, t[slot])));
+                    const float w = mpas_mul(vel, mpas_add(ap[slot].x, mpas_mul(cs, ap[slot].y)));
                     const float * __restrict__ qs = stage_pk + (k_off + cl[slot]) * HEX_PACK_NT;
 #pragma unroll
                     for (int s = 0; s < HEX_PACK_NT; ++s) hf[s] = mpas_add(hf[s], mpas_mul(w, qs[s]));
@@ -499,8 +592,8 @@ extern "C" __global__ void fct_mono_edge_and_residual_hybrid_v841(
             for (int s = 0; s < HEX_PACK_NT; ++s) hf[s] = 0.0f;
             for (int slot = 0; slot < count; ++slot) {
                 const int cell = adv_cells[slot * nedges + edge];
-                const float w = mpas_mul(vel, mpas_add(adv[slot * nedges + edge],
-                    mpas_mul(cs, adv3[slot * nedges + edge])));
+                const float2 a = adv_pair_sm[slot * nedges + edge];
+                const float w = mpas_mul(vel, mpas_add(a.x, mpas_mul(cs, a.y)));
                 const float * __restrict__ qs = stage_pk + (k_off + cell) * HEX_PACK_NT;
 #pragma unroll
                 for (int s = 0; s < HEX_PACK_NT; ++s) hf[s] = mpas_add(hf[s], mpas_mul(w, qs[s]));
@@ -508,51 +601,91 @@ extern "C" __global__ void fct_mono_edge_and_residual_hybrid_v841(
         }
 #pragma unroll
         for (int s = 0; s < HEX_PACK_NT; ++s) {
-            const float s0 = source_old_skc[Q3(s, k, c0, nlev, ncells)];
-            const float s1 = source_old_skc[Q3(s, k, c1, nlev, ncells)];
+            const int ss = src_s_offset + s;
+            const float s0 = source_old_skc[Q3(ss, k, c0, nlev, ncells)];
+            const float s1 = source_old_skc[Q3(ss, k, c1, nlev, ncells)];
             const float up = mpas_mul(dv_dt, mpas_add(mpas_mul(vp, s0), mpas_mul(vm, s1)));
             const float hr = zero_res ? 0.0f : mpas_sub(mpas_mul(dt, hf[s]), up);
             uh_skc[QE3(s, k, edge, nlev, nedges)] = make_float2(up, hr);
         }
     }
 }
+"""
 
-/* RK3 FCT Step 4: horizontal low-order + scale_in/out via single LDG.64 uh_skc! */
-extern "C" __global__ void fct_horiz_low_order_scale_hybrid_v841(
+_FAST_TRANSPORT_FCT_SINGLE_BODY = r"""
+/* RK3 FCT Step 3 (FUSED!): vertical low-order + horizontal low-order + scale_in/out in registers!
+   Eliminates 24 B/species/cell-level of mass + scale HBM traffic & 1 launch per FCT pass. */
+extern "C" __global__ void fct_vh_low_order_scale_hybrid_v841(
     const int nlev, const int ncells, const int nedges,
+    const int stage_s_offset, const int src_s_offset, const int garbage_cell,
+    const float dt, const float vcoef,
     const int * __restrict__ n_edges_on_cell,
     const int * __restrict__ edges_on_cell,
     const float * __restrict__ acoustic_sign,
     const float * __restrict__ inv_area_cell,
+    const float * __restrict__ stage_skc,
+    const float * __restrict__ source_old_skc,
+    const float * __restrict__ rho_old,
+    const float * __restrict__ vertical_velocity,
+    const float * __restrict__ fzm,
+    const float * __restrict__ fzp,
+    const float * __restrict__ rdzw,
     const float2 * __restrict__ uh_skc,
-    float * __restrict__ mass_skc,
-    float2 * __restrict__ scale_skc,
     const float2 * __restrict__ minmax_skc,
-    const float * __restrict__ target_density)
+    const float * __restrict__ target_density,
+    float * __restrict__ mass_skc,
+    float * __restrict__ vres_skc,
+    float2 * __restrict__ scale_skc)
 {
     const int elem = blockDim.x * blockIdx.x + threadIdx.x;
     if (elem >= nlev * ncells) return;
     const int cell = elem % ncells;
     const int k = elem / ncells;
-    const int count = n_edges_on_cell[cell];
+    const int count = __ldg(&n_edges_on_cell[cell]);
     const bool hoisted = count <= HEX_HOIST_CELL;
-    const float inv_area = inv_area_cell[cell];
+    const float inv_area = __ldg(&inv_area_cell[cell]);
+    const float rho_k = (garbage_cell >= 0 && cell == garbage_cell) ? 1.0f : rho_old[C2(k, cell, ncells)];
     const float density = target_density[C2(k, cell, ncells)];
+    const float rdzw_k = rdzw[k];
+    const float neg_rdzw_k = -rdzw_k;
+    const float v_lo = (k > 0) ? vertical_velocity[C2(k, cell, ncells)] : 0.0f;
+    const float v_lo_p = plus_f(v_lo), v_lo_m = minus_f(v_lo);
+    const float v_hi = (k + 1 < nlev) ? vertical_velocity[C2(k + 1, cell, ncells)] : 0.0f;
+    const float v_hi_p = plus_f(v_hi), v_hi_m = minus_f(v_hi);
     int ed[HEX_HOIST_CELL];
     float sg[HEX_HOIST_CELL];
 #pragma unroll
     for (int slot = 0; slot < HEX_HOIST_CELL; ++slot) {
         const bool live = hoisted && slot < count;
-        ed[slot] = live ? edges_on_cell[slot * ncells + cell] : 0;
-        sg[slot] = live ? -acoustic_sign[slot * ncells + cell] : 0.0f;
+        ed[slot] = live ? __ldg(&edges_on_cell[slot * ncells + cell]) : 0;
+        sg[slot] = live ? -__ldg(&acoustic_sign[slot * ncells + cell]) : 0.0f;
     }
     const float eps = 1.0e-20f;
 #pragma unroll
     for (int s = 0; s < HEX_PACK_NT; ++s) {
         const long long idx = Q3(s, k, cell, nlev, ncells);
-        float cm = mass_skc[idx];
-        const float2 sc0 = scale_skc[idx];
-        float inc = sc0.x, outg = sc0.y;
+        const int s_st = stage_s_offset + s;
+        const int s_so = src_s_offset + s;
+        const float s_k = source_old_skc[Q3(s_so, k, cell, nlev, ncells)];
+        float cm = mpas_mul(s_k, rho_k);
+        float res_lo = mpas_mul(dt, vflux_iface_skc(k,     nlev, cell, ncells, s_st, v_lo, vcoef, fzm, fzp, stage_skc));
+        float res_hi = mpas_mul(dt, vflux_iface_skc(k + 1, nlev, cell, ncells, s_st, v_hi, vcoef, fzm, fzp, stage_skc));
+        if (k + 1 < nlev) {
+            const float s_hi = source_old_skc[Q3(s_so, k + 1, cell, nlev, ncells)];
+            const float flux_hi = mpas_mul(dt, mpas_add(mpas_mul(v_hi_p, s_k), mpas_mul(v_hi_m, s_hi)));
+            cm = mpas_sub(cm, mpas_mul(flux_hi, rdzw_k));
+            res_hi = mpas_sub(res_hi, flux_hi);
+        }
+        if (k > 0) {
+            const float s_lo = source_old_skc[Q3(s_so, k - 1, cell, nlev, ncells)];
+            const float flux_lo = mpas_mul(dt, mpas_add(mpas_mul(v_lo_p, s_lo), mpas_mul(v_lo_m, s_k)));
+            cm = mpas_add(cm, mpas_mul(flux_lo, rdzw_k));
+            res_lo = mpas_sub(res_lo, flux_lo);
+        }
+        vres_skc[QI3(s, k, cell, nlev, ncells)] = res_lo;
+        if (k + 1 == nlev) vres_skc[QI3(s, nlev, cell, nlev, ncells)] = res_hi;
+        float inc  = mpas_mul(neg_rdzw_k, mpas_sub(minus_f(res_hi), plus_f(res_lo)));
+        float outg = mpas_mul(neg_rdzw_k, mpas_sub(plus_f(res_hi),  minus_f(res_lo)));
         if (hoisted) {
 #pragma unroll
             for (int slot = 0; slot < HEX_HOIST_CELL; ++slot) {
@@ -586,12 +719,11 @@ extern "C" __global__ void fct_horiz_low_order_scale_hybrid_v841(
     }
 }
 
-/* RK3 FCT Step 5 (FUSED!): limit_horizontal + limit_vertical + fct_finish + finite check!
-   Single LDG.64 for neighbor scale_skc + eliminates fct_limit_horizontal (2.16 GB HBM)! */
+/* RK3 FCT Step 4 (FUSED!): limit_horizontal + limit_vertical + fct_finish + owned finite check! */
 extern "C" __global__ void fct_finish_hvlimit_hybrid_v841(
-    const int nlev, const int ncells, const int n_cells_solve, const int nedges,
-    const int s_offset, const int check_finite,
-    const int regional, const int * __restrict__ bdy_mask_cell,
+    const int nlev, const int ncells, const int nedges,
+    const int s_offset, const int owned_cells, const int check_finite,
+    const int regional, const int bdy_mask_len, const int * __restrict__ bdy_mask_cell,
     const float * __restrict__ stage_skc,
     const int * __restrict__ n_edges_on_cell,
     const int * __restrict__ edges_on_cell,
@@ -611,16 +743,24 @@ extern "C" __global__ void fct_finish_hvlimit_hybrid_v841(
     if (elem >= nlev * ncells) return;
     const int cell = elem % ncells;
     const int k = elem / ncells;
-    if (regional && bdy_mask_cell[cell] > 2) {
+    const int validate_cell = (check_finite && cell < owned_cells) ? 1 : 0;
+    if (regional) {
+        const int bmc = (cell < bdy_mask_len) ? __ldg(&bdy_mask_cell[cell]) : 7;
+        if (bmc > 2) {
+            int bad = 0;
 #pragma unroll
-        for (int s = 0; s < HEX_PACK_NT; ++s) {
-            output_full[Q3(s_offset + s, k, cell, nlev, ncells)] = stage_skc[Q3(s, k, cell, nlev, ncells)];
+            for (int s = 0; s < HEX_PACK_NT; ++s) {
+                const float val = stage_skc[Q3(s, k, cell, nlev, ncells)];
+                if (validate_cell && !isfinite(val)) bad = 1;
+                output_full[Q3(s_offset + s, k, cell, nlev, ncells)] = val;
+            }
+            if (bad) atomicOr(invalid_flag, 1);
+            return;
         }
-        return;
     }
-    const int count = n_edges_on_cell[cell];
+    const int count = __ldg(&n_edges_on_cell[cell]);
     const bool hoisted = count <= HEX_HOIST_CELL;
-    const float inv_area = inv_area_cell[cell];
+    const float inv_area = __ldg(&inv_area_cell[cell]);
     const float rdzw_k = rdzw[k];
     const float density = target_density[C2(k, cell, ncells)];
     int ed[HEX_HOIST_CELL];
@@ -630,11 +770,11 @@ extern "C" __global__ void fct_finish_hvlimit_hybrid_v841(
 #pragma unroll
     for (int slot = 0; slot < HEX_HOIST_CELL; ++slot) {
         const bool live = hoisted && slot < count;
-        const int e = live ? edges_on_cell[slot * ncells + cell] : 0;
-        const int c0 = live ? cells_on_edge[2 * e] : 0;
-        const int c1 = live ? cells_on_edge[2 * e + 1] : 0;
+        const int e = live ? __ldg(&edges_on_cell[slot * ncells + cell]) : 0;
+        const int c0 = live ? __ldg(&cells_on_edge[2 * e]) : 0;
+        const int c1 = live ? __ldg(&cells_on_edge[2 * e + 1]) : 0;
         ed[slot] = e;
-        sg[slot] = live ? -acoustic_sign[slot * ncells + cell] : 0.0f;
+        sg[slot] = live ? -__ldg(&acoustic_sign[slot * ncells + cell]) : 0.0f;
         is_c0[slot] = (c0 == cell) ? 1 : 0;
         nb[slot] = (c0 == cell) ? c1 : c0;
     }
@@ -688,39 +828,342 @@ extern "C" __global__ void fct_finish_hvlimit_hybrid_v841(
                 mpas_mul(minus_f(fl_hi), mpas_min(sc_up.y,   sc_self.x)));
         }
         const float v = mpas_sub(val, mpas_mul(rdzw_k, mpas_sub(fl_hi, fl_lo)));
-        const float q = mpas_max(0.0f, mpas_div(v, density));
-        if (check_finite && !isfinite(q)) bad = 1;
-        output_full[Q3(s_offset + s, k, cell, nlev, ncells)] = q;
+        const float raw_q = mpas_div(v, density);
+        if (validate_cell && !isfinite(raw_q)) bad = 1;
+        output_full[Q3(s_offset + s, k, cell, nlev, ncells)] = mpas_max(0.0f, raw_q);
     }
-    if (bad && cell < n_cells_solve) atomicOr(invalid_flag, 1);
+    if (bad) atomicOr(invalid_flag, 1);
+}
+"""
+
+_FAST_TRANSPORT_FCT_SPLIT_BODY = r"""
+/* Split-scale fused vertical + horizontal low-order & scale for multi-card Round E! */
+extern "C" __global__ void fct_vh_low_order_scale_split_hybrid_v841(
+    const int nlev, const int ncells, const int nedges,
+    const int stage_s_offset, const int src_s_offset, const int garbage_cell,
+    const float dt, const float vcoef,
+    const int * __restrict__ n_edges_on_cell,
+    const int * __restrict__ edges_on_cell,
+    const float * __restrict__ acoustic_sign,
+    const float * __restrict__ inv_area_cell,
+    const float * __restrict__ stage_skc,
+    const float * __restrict__ source_old_skc,
+    const float * __restrict__ rho_old,
+    const float * __restrict__ vertical_velocity,
+    const float * __restrict__ fzm,
+    const float * __restrict__ fzp,
+    const float * __restrict__ rdzw,
+    const float2 * __restrict__ uh_skc,
+    const float2 * __restrict__ minmax_skc,
+    const float * __restrict__ target_density,
+    float * __restrict__ mass_skc,
+    float * __restrict__ vres_skc,
+    float * __restrict__ scale_in_skc,
+    float * __restrict__ scale_out_skc)
+{
+    const int elem = blockDim.x * blockIdx.x + threadIdx.x;
+    if (elem >= nlev * ncells) return;
+    const int cell = elem % ncells;
+    const int k = elem / ncells;
+    const int count = __ldg(&n_edges_on_cell[cell]);
+    const bool hoisted = count <= HEX_HOIST_CELL;
+    const float inv_area = __ldg(&inv_area_cell[cell]);
+    const float rho_k = (garbage_cell >= 0 && cell == garbage_cell) ? 1.0f : rho_old[C2(k, cell, ncells)];
+    const float density = target_density[C2(k, cell, ncells)];
+    const float rdzw_k = rdzw[k];
+    const float neg_rdzw_k = -rdzw_k;
+    const float v_lo = (k > 0) ? vertical_velocity[C2(k, cell, ncells)] : 0.0f;
+    const float v_lo_p = plus_f(v_lo), v_lo_m = minus_f(v_lo);
+    const float v_hi = (k + 1 < nlev) ? vertical_velocity[C2(k + 1, cell, ncells)] : 0.0f;
+    const float v_hi_p = plus_f(v_hi), v_hi_m = minus_f(v_hi);
+    int ed[HEX_HOIST_CELL];
+    float sg[HEX_HOIST_CELL];
+#pragma unroll
+    for (int slot = 0; slot < HEX_HOIST_CELL; ++slot) {
+        const bool live = hoisted && slot < count;
+        ed[slot] = live ? __ldg(&edges_on_cell[slot * ncells + cell]) : 0;
+        sg[slot] = live ? -__ldg(&acoustic_sign[slot * ncells + cell]) : 0.0f;
+    }
+    const float eps = 1.0e-20f;
+#pragma unroll
+    for (int s = 0; s < HEX_PACK_NT; ++s) {
+        const long long idx = Q3(s, k, cell, nlev, ncells);
+        const int s_st = stage_s_offset + s;
+        const int s_so = src_s_offset + s;
+        const float s_k = source_old_skc[Q3(s_so, k, cell, nlev, ncells)];
+        float cm = mpas_mul(s_k, rho_k);
+        float res_lo = mpas_mul(dt, vflux_iface_skc(k,     nlev, cell, ncells, s_st, v_lo, vcoef, fzm, fzp, stage_skc));
+        float res_hi = mpas_mul(dt, vflux_iface_skc(k + 1, nlev, cell, ncells, s_st, v_hi, vcoef, fzm, fzp, stage_skc));
+        if (k + 1 < nlev) {
+            const float s_hi = source_old_skc[Q3(s_so, k + 1, cell, nlev, ncells)];
+            const float flux_hi = mpas_mul(dt, mpas_add(mpas_mul(v_hi_p, s_k), mpas_mul(v_hi_m, s_hi)));
+            cm = mpas_sub(cm, mpas_mul(flux_hi, rdzw_k));
+            res_hi = mpas_sub(res_hi, flux_hi);
+        }
+        if (k > 0) {
+            const float s_lo = source_old_skc[Q3(s_so, k - 1, cell, nlev, ncells)];
+            const float flux_lo = mpas_mul(dt, mpas_add(mpas_mul(v_lo_p, s_lo), mpas_mul(v_lo_m, s_k)));
+            cm = mpas_add(cm, mpas_mul(flux_lo, rdzw_k));
+            res_lo = mpas_sub(res_lo, flux_lo);
+        }
+        vres_skc[QI3(s, k, cell, nlev, ncells)] = res_lo;
+        if (k + 1 == nlev) vres_skc[QI3(s, nlev, cell, nlev, ncells)] = res_hi;
+        float inc  = mpas_mul(neg_rdzw_k, mpas_sub(minus_f(res_hi), plus_f(res_lo)));
+        float outg = mpas_mul(neg_rdzw_k, mpas_sub(plus_f(res_hi),  minus_f(res_lo)));
+        if (hoisted) {
+#pragma unroll
+            for (int slot = 0; slot < HEX_HOIST_CELL; ++slot) {
+                if (slot < count) {
+                    const float sign = sg[slot];
+                    const float2 uh = uh_skc[QE3(s, k, ed[slot], nlev, nedges)];
+                    cm = mpas_add(cm, mpas_mul(mpas_mul(sign, uh.x), inv_area));
+                    const float sr = mpas_mul(-sign, uh.y);
+                    outg = mpas_sub(outg, mpas_mul(plus_f(sr), inv_area));
+                    inc  = mpas_sub(inc,  mpas_mul(minus_f(sr), inv_area));
+                }
+            }
+        } else {
+            for (int slot = 0; slot < count; ++slot) {
+                const int edge = edges_on_cell[slot * ncells + cell];
+                const float sign = -acoustic_sign[slot * ncells + cell];
+                const float2 uh = uh_skc[QE3(s, k, edge, nlev, nedges)];
+                cm = mpas_add(cm, mpas_mul(mpas_mul(sign, uh.x), inv_area));
+                const float sr = mpas_mul(-sign, uh.y);
+                outg = mpas_sub(outg, mpas_mul(plus_f(sr), inv_area));
+                inc  = mpas_sub(inc,  mpas_mul(minus_f(sr), inv_area));
+            }
+        }
+        mass_skc[idx] = cm;
+        const float2 mm = minmax_skc[idx];
+        const float sc_in  = mpas_div(mpas_sub(mpas_mul(mm.y, density), cm), mpas_add(inc, eps));
+        const float sc_out = mpas_div(mpas_sub(mpas_mul(mm.x, density), cm), mpas_sub(outg, eps));
+        scale_in_skc[idx]  = mpas_min(1.0f, mpas_max(0.0f, sc_in));
+        scale_out_skc[idx] = mpas_min(1.0f, mpas_max(0.0f, sc_out));
+    }
+}
+
+/* Split-scale finish for multi-card Round E (separate contiguous scale_in/scale_out (NT, K, C)) */
+extern "C" __global__ void fct_finish_hvlimit_split_hybrid_v841(
+    const int nlev, const int ncells, const int nedges,
+    const int s_offset, const int owned_cells, const int check_finite,
+    const int * __restrict__ n_edges_on_cell,
+    const int * __restrict__ edges_on_cell,
+    const float * __restrict__ acoustic_sign,
+    const int * __restrict__ cells_on_edge,
+    const float * __restrict__ inv_area_cell,
+    const float * __restrict__ rdzw,
+    const float2 * __restrict__ uh_skc,
+    const float * __restrict__ vres_skc,
+    const float * __restrict__ scale_in_skc,
+    const float * __restrict__ scale_out_skc,
+    const float * __restrict__ target_density,
+    const float * __restrict__ mass_skc,
+    float * __restrict__ output_full,
+    int * __restrict__ invalid_flag)
+{
+    const int elem = blockDim.x * blockIdx.x + threadIdx.x;
+    if (elem >= nlev * ncells) return;
+    const int cell = elem % ncells;
+    const int k = elem / ncells;
+    const int count = __ldg(&n_edges_on_cell[cell]);
+    const bool hoisted = count <= HEX_HOIST_CELL;
+    const float inv_area = __ldg(&inv_area_cell[cell]);
+    const float rdzw_k = rdzw[k];
+    const float density = target_density[C2(k, cell, ncells)];
+    int ed[HEX_HOIST_CELL];
+    int nb[HEX_HOIST_CELL];
+    int is_c0[HEX_HOIST_CELL];
+    float sg[HEX_HOIST_CELL];
+#pragma unroll
+    for (int slot = 0; slot < HEX_HOIST_CELL; ++slot) {
+        const bool live = hoisted && slot < count;
+        const int e = live ? __ldg(&edges_on_cell[slot * ncells + cell]) : 0;
+        const int c0 = live ? __ldg(&cells_on_edge[2 * e]) : 0;
+        const int c1 = live ? __ldg(&cells_on_edge[2 * e + 1]) : 0;
+        ed[slot] = e;
+        sg[slot] = live ? -__ldg(&acoustic_sign[slot * ncells + cell]) : 0.0f;
+        is_c0[slot] = (c0 == cell) ? 1 : 0;
+        nb[slot] = (c0 == cell) ? c1 : c0;
+    }
+    const int validate_cell = (check_finite && cell < owned_cells) ? 1 : 0;
+    int bad = 0;
+#pragma unroll
+    for (int s = 0; s < HEX_PACK_NT; ++s) {
+        const long long idx = Q3(s, k, cell, nlev, ncells);
+        const float sc_self_in  = scale_in_skc[idx];
+        const float sc_self_out = scale_out_skc[idx];
+        float val = mass_skc[idx];
+        if (hoisted) {
+#pragma unroll
+            for (int slot = 0; slot < HEX_HOIST_CELL; ++slot) {
+                if (slot < count) {
+                    const float f = uh_skc[QE3(s, k, ed[slot], nlev, nedges)].y;
+                    const long long inb = Q3(s, k, nb[slot], nlev, ncells);
+                    const float sc_nb_in  = scale_in_skc[inb];
+                    const float sc_nb_out = scale_out_skc[inb];
+                    const float flim = is_c0[slot]
+                        ? mpas_add(mpas_mul(plus_f(f),  mpas_min(sc_self_out, sc_nb_in)),
+                                   mpas_mul(minus_f(f), mpas_min(sc_self_in,  sc_nb_out)))
+                        : mpas_add(mpas_mul(plus_f(f),  mpas_min(sc_nb_out,   sc_self_in)),
+                                   mpas_mul(minus_f(f), mpas_min(sc_nb_in,    sc_self_out)));
+                    val = mpas_add(val, mpas_mul(mpas_mul(sg[slot], flim), inv_area));
+                }
+            }
+        } else {
+            for (int slot = 0; slot < count; ++slot) {
+                const int e = edges_on_cell[slot * ncells + cell];
+                const float sign = -acoustic_sign[slot * ncells + cell];
+                const int c0 = cells_on_edge[2 * e];
+                const int c1 = cells_on_edge[2 * e + 1];
+                const float f = uh_skc[QE3(s, k, e, nlev, nedges)].y;
+                const long long i0 = Q3(s, k, c0, nlev, ncells);
+                const long long i1 = Q3(s, k, c1, nlev, ncells);
+                const float flim = mpas_add(
+                    mpas_mul(plus_f(f),  mpas_min(scale_out_skc[i0], scale_in_skc[i1])),
+                    mpas_mul(minus_f(f), mpas_min(scale_in_skc[i0],  scale_out_skc[i1])));
+                val = mpas_add(val, mpas_mul(mpas_mul(sign, flim), inv_area));
+            }
+        }
+        float fl_lo = vres_skc[QI3(s, k, cell, nlev, ncells)];
+        if (k > 0) {
+            const long long idn = Q3(s, k - 1, cell, nlev, ncells);
+            fl_lo = mpas_add(
+                mpas_mul(plus_f(fl_lo),  mpas_min(scale_out_skc[idn], sc_self_in)),
+                mpas_mul(minus_f(fl_lo), mpas_min(sc_self_out,        scale_in_skc[idn])));
+        }
+        float fl_hi = vres_skc[QI3(s, k + 1, cell, nlev, ncells)];
+        if (k + 1 < nlev) {
+            const long long iup = Q3(s, k + 1, cell, nlev, ncells);
+            fl_hi = mpas_add(
+                mpas_mul(plus_f(fl_hi),  mpas_min(sc_self_out,        scale_in_skc[iup])),
+                mpas_mul(minus_f(fl_hi), mpas_min(scale_out_skc[iup], sc_self_in)));
+        }
+        const float v = mpas_sub(val, mpas_mul(rdzw_k, mpas_sub(fl_hi, fl_lo)));
+        const float raw_q = mpas_div(v, density);
+        if (validate_cell && !isfinite(raw_q)) bad = 1;
+        output_full[Q3(s_offset + s, k, cell, nlev, ncells)] = mpas_max(0.0f, raw_q);
+    }
+    if (bad) atomicOr(invalid_flag, 1);
 }
 """
 
 
-_FAST_KERNELS: dict[tuple[Any, str, int], Any] = {}
+_FAST_TRANSPORT_RK12_SOURCE = _TRANSPORT_COMMON_HEADER + _FAST_TRANSPORT_RK12_BODY
+_FAST_TRANSPORT_FCT_SOURCE = _TRANSPORT_COMMON_HEADER + _FAST_TRANSPORT_FCT_COMMON_BODY + _FAST_TRANSPORT_FCT_SINGLE_BODY
+_FAST_TRANSPORT_FCT_SPLIT_SOURCE = _TRANSPORT_COMMON_HEADER + _FAST_TRANSPORT_FCT_COMMON_BODY + _FAST_TRANSPORT_FCT_SPLIT_BODY
+# Full combined source string retained for static audits/tests.
+_FAST_TRANSPORT_SOURCE = (
+    _TRANSPORT_COMMON_HEADER
+    + _FAST_TRANSPORT_RK12_BODY
+    + _FAST_TRANSPORT_FCT_COMMON_BODY
+    + _FAST_TRANSPORT_FCT_SINGLE_BODY
+    + _FAST_TRANSPORT_FCT_SPLIT_BODY
+)
+
+_RK12_KERNEL_NAMES = frozenset((
+    "transport_pack_skc_to_kcs_v841",
+    "transport_edge_values_hybrid_v841",
+    "transport_standard_finish_hybrid_v841",
+))
+_FCT_COMMON_KERNEL_NAMES = frozenset((
+    "fct_source_old_hybrid_v841",
+    "fct_minmax_from_source_hybrid_v841",
+    "fct_mono_edge_and_residual_hybrid_v841",
+))
+_FCT_SINGLE_KERNEL_NAMES = frozenset((
+    "fct_vh_low_order_scale_hybrid_v841",
+    "fct_finish_hvlimit_hybrid_v841",
+))
+_FCT_SPLIT_KERNEL_NAMES = frozenset((
+    "fct_vh_low_order_scale_split_hybrid_v841",
+    "fct_finish_hvlimit_split_hybrid_v841",
+))
+
+_FAST_KERNELS: dict[tuple[Any, str, str, int], Any] = {}
+_COMPILE_LOCK = threading.Lock()
+_DUMMY_F32_CACHE: dict[int, Any] = {}
+_DUMMY_I32_CACHE: dict[int, Any] = {}
 _PACK_CHUNK_MAX = 16
 
 
-def _get_kernel(name: str, nt: int, kernel_cache: Any | None) -> Any:
+def _get_dummy_f32(cp: Any) -> Any:
+    dev = int(cp.cuda.Device().id)
+    arr = _DUMMY_F32_CACHE.get(dev)
+    if arr is None:
+        arr = cp.zeros((1,), dtype=cp.float32)
+        _DUMMY_F32_CACHE[dev] = arr
+    return arr
+
+
+def _get_dummy_i32(cp: Any) -> Any:
+    dev = int(cp.cuda.Device().id)
+    arr = _DUMMY_I32_CACHE.get(dev)
+    if arr is None:
+        arr = cp.zeros((1,), dtype=cp.int32)
+        _DUMMY_I32_CACHE[dev] = arr
+    return arr
+
+
+def _get_target_unit_kernel(name: str, kernel_cache: Any | None) -> Any:
     cache = _base._CACHE if kernel_cache is None else kernel_cache
     if cache is None:
         from .cuda_backend.runtime import KernelCache
         cache = _base._CACHE = KernelCache()
-    key = (id(cache), name, int(nt))
+    key = (id(cache), "target.v1", name, 0)
     k = _FAST_KERNELS.get(key)
     if k is None:
-        src = f"#define HEX_PACK_NT {int(nt)}\n" + _FAST_TRANSPORT_SOURCE
-        k = cache.raw_kernel(name, src, module_key=f"woof.hex.cuda_transport_fast_v841.hyb4.nt{int(nt)}")
-        _FAST_KERNELS[key] = k
+        with _COMPILE_LOCK:
+            k = _FAST_KERNELS.get(key)
+            if k is None:
+                k = cache.raw_kernel(
+                    name,
+                    _TARGET_DENSITY_SOURCE,
+                    module_key="hexcore.cuda_transport_fast_v841.target.v1",
+                )
+                _FAST_KERNELS[key] = k
     return k
 
 
-def _launch(name: str, nt: int, count: int, args: tuple[Any, ...], kernel_cache: Any | None) -> None:
+def _get_target_kernel(kernel_cache: Any | None) -> Any:
+    return _get_target_unit_kernel("transport_target_density_fast_v841", kernel_cache)
+
+
+def _get_kernel(name: str, nt: int, kernel_cache: Any | None, *, split_fct: bool = False) -> Any:
+    cache = _base._CACHE if kernel_cache is None else kernel_cache
+    if cache is None:
+        from .cuda_backend.runtime import KernelCache
+        cache = _base._CACHE = KernelCache()
+    if name in _RK12_KERNEL_NAMES:
+        tu_tag = "rk12"
+        body = _FAST_TRANSPORT_RK12_SOURCE
+    elif name in _FCT_SPLIT_KERNEL_NAMES or (split_fct and name in _FCT_COMMON_KERNEL_NAMES):
+        tu_tag = "fct_split"
+        body = _FAST_TRANSPORT_FCT_SPLIT_SOURCE
+    else:
+        tu_tag = "fct"
+        body = _FAST_TRANSPORT_FCT_SOURCE
+    key = (id(cache), tu_tag, name, int(nt))
+    k = _FAST_KERNELS.get(key)
+    if k is None:
+        with _COMPILE_LOCK:
+            k = _FAST_KERNELS.get(key)
+            if k is None:
+                src = f"#define HEX_PACK_NT {int(nt)}\n" + body
+                k = cache.raw_kernel(
+                    name, src, module_key=f"woof.hex.cuda_transport_fast_v841.hyb8.{tu_tag}.nt{int(nt)}"
+                )
+                _FAST_KERNELS[key] = k
+    return k
+
+
+def _launch(
+    name: str, nt: int, count: int, args: tuple[Any, ...], kernel_cache: Any | None, *, split_fct: bool = False
+) -> None:
     if count <= 0:
         return
     threads = 256
     blocks = (int(count) + threads - 1) // threads
-    _get_kernel(name, nt, kernel_cache)((blocks,), (threads,), args)
+    _get_kernel(name, nt, kernel_cache, split_fct=split_fct)((blocks,), (threads,), args)
 
 
 def _launch_pack(nt: int, nlev: int, ncells: int, s_off: int, src: Any, dst: Any, kernel_cache: Any | None) -> None:
@@ -730,14 +1173,130 @@ def _launch_pack(nt: int, nlev: int, ncells: int, s_off: int, src: Any, dst: Any
     )
 
 
-def _chunk_plan(ntracers: int) -> list[tuple[int, int]]:
+def _check_scalars_finite(
+    scalars: Any, owned_cells: int, validation_flag: Any | None, kernel_cache: Any | None
+) -> None:
+    """Validate finiteness of owned cells after regional boundary adjustment."""
+    if validation_flag is None:
+        return
+    ntracers, nlev, ncells = map(int, scalars.shape)
+    own_c = min(int(owned_cells), ncells)
+    total = ntracers * nlev * own_c
+    if total <= 0:
+        return
+    threads = 256
+    blocks = (total + threads - 1) // threads
+    _get_target_unit_kernel("check_scalars_finite_v841", kernel_cache)(
+        (blocks,),
+        (threads,),
+        (np.int32(ntracers), np.int32(nlev), np.int32(ncells), np.int32(own_c), scalars, validation_flag),
+    )
+
+
+def _validate_transport_carriers(scalar_old: Any, scalar_tendency: Any | None) -> None:
+    """Validate exact float32 C-contiguous carrier invariants before raw kernel launches."""
+    if (
+        scalar_old.ndim != 3
+        or scalar_old.dtype != np.float32
+        or not bool(scalar_old.flags.c_contiguous)
+    ):
+        raise ValueError(
+            f"scalar_old must be 3-D C-contiguous float32, got shape={scalar_old.shape} "
+            f"dtype={scalar_old.dtype} c_contiguous={scalar_old.flags.c_contiguous}"
+        )
+    if scalar_tendency is not None:
+        if (
+            tuple(scalar_tendency.shape) != tuple(scalar_old.shape)
+            or scalar_tendency.dtype != np.float32
+            or not bool(scalar_tendency.flags.c_contiguous)
+            or type(scalar_tendency) is not type(scalar_old)
+            or getattr(scalar_tendency, "device", None) != getattr(scalar_old, "device", None)
+        ):
+            raise ValueError(
+                f"scalar_tendency must match scalar_old shape/dtype/device and be C-contiguous float32, "
+                f"got shape={scalar_tendency.shape} dtype={scalar_tendency.dtype} "
+                f"c_contiguous={scalar_tendency.flags.c_contiguous}"
+            )
+
+
+def _chunk_plan(ntracers: int, max_chunk: int = _PACK_CHUNK_MAX) -> list[tuple[int, int]]:
     out = []
     pos = 0
+    cap = max(1, min(_PACK_CHUNK_MAX, int(max_chunk)))
     while pos < ntracers:
-        step = min(_PACK_CHUNK_MAX, ntracers - pos)
+        step = min(cap, ntracers - pos)
         out.append((pos, step))
         pos += step
     return out
+
+
+def _stage12_target_weight(rk_step: int, config_time_integration_order: int) -> np.float32:
+    if rk_step == 1 and int(config_time_integration_order) == 3:
+        return np.float32(1.0 / 3.0)
+    if rk_step in (1, 2):
+        return np.float32(0.5)
+    return np.float32(1.0)
+
+
+def _compute_rk3_target_density(
+    cp: Any,
+    *,
+    nlev: int,
+    ncells: int,
+    nedges: int,
+    dt3: np.float32,
+    counts: Any,
+    edges_t: Any,
+    signs_t: Any,
+    dv: Any,
+    inv_area: Any,
+    uh_avg: Any,
+    ww_avg: Any,
+    rdzw: Any,
+    rho0: Any,
+    target_flag: Any | None,
+    garbage_cell: int | None = None,
+    bdy_mask_cell: Any | None = None,
+    bind_density_pool: Any | None = None,
+    kernel_cache: Any | None,
+) -> Any:
+    """Compute exact MPAS-A v8.4.1 split-transport RK3 continuity target density + fused validation."""
+    target = cp.empty_like(rho0)
+    if garbage_cell is not None and bind_density_pool is not None:
+        bind_density_pool(target)
+    lpt = 8 if nlev >= 8 else nlev
+    nchunks = (nlev + lpt - 1) // lpt
+    dummy_i32 = _get_dummy_i32(cp)
+    has_bdy = 1 if bdy_mask_cell is not None else 0
+    bdy_arr = bdy_mask_cell if has_bdy else dummy_i32
+    bdy_len = int(bdy_mask_cell.size) if has_bdy else 0
+    own_flag = target_flag is None
+    if own_flag:
+        capturing = bool(getattr(cp.cuda.get_current_stream(), "is_capturing", lambda: False)())
+        tflag = dummy_i32 if capturing else cp.zeros((1,), dtype=cp.int32)
+        check_valid = 0 if capturing else 1
+    else:
+        tflag = target_flag
+        check_valid = 1
+    gcell = -1 if garbage_cell is None else int(garbage_cell)
+    count = ncells * nchunks
+    if count > 0:
+        threads = 256
+        blocks = (int(count) + threads - 1) // threads
+        _get_target_kernel(kernel_cache)(
+            (blocks,),
+            (threads,),
+            (
+                np.int32(nlev), np.int32(ncells), np.int32(nedges),
+                dt3, np.int32(gcell),
+                np.int32(has_bdy), np.int32(bdy_len), np.int32(check_valid),
+                bdy_arr, counts, edges_t, signs_t, dv, inv_area,
+                uh_avg, ww_avg, rdzw, rho0, target, tflag, np.int32(lpt),
+            ),
+        )
+    if own_flag and check_valid and int(tflag.get()[0]) != 0:
+        raise ValueError("non-positive or non-finite RK3 transport target density")
+    return target
 
 
 def advance_scalars_rk3_fast_v841(
@@ -758,16 +1317,29 @@ def advance_scalars_rk3_fast_v841(
     config_coef_3rd_order: float,
     scalar_tendency: Any | None = None,
     validation_flag: Any | None = None,
+    column_flag: Any | None = None,
+    owned_cells: int | None = None,
+    check_finite: bool = True,
+    halo_exchange: Any | None = None,
     kernel_cache: Any | None = None,
 ) -> Any:
-    """Run all 3 split-transport RK stages (RK1, RK2 unlimited + RK3 monotonic FCT)."""
+    """Run all 3 split-transport RK stages (RK1, RK2 unlimited + RK3 monotonic FCT).
+
+    Supports both single-card (``halo_exchange=None``) and multi-card
+    (``halo_exchange`` emitting Round D before RK1/RK2/RK3 and ``fct_scale_parts``
+    Round E exchanges inside RK3 FCT; caller emits final Round D after return).
+    """
     cp = _base._cupy()
+    from .cuda_dycore_fast_v841 import fast_stencil_layout, get_adv_pair_sm
+
+    _validate_transport_carriers(scalar_old, scalar_tendency)
     ntracers, nlev, ncells = (int(scalar_old.shape[0]), int(scalar_old.shape[1]), int(scalar_old.shape[2]))
     nedges = int(uh_avg.shape[1])
     rho0 = rho_zz_old
     rho1 = rho_zz_new
     has_source = 1 if scalar_tendency is not None else 0
     vcoef = np.float32(config_coef_3rd_order)
+    own_c = ncells if owned_cells is None else int(owned_cells)
 
     counts = mesh.n_edges_on_cell
     edges_native = mesh.edges_on_cell
@@ -777,30 +1349,151 @@ def advance_scalars_rk3_fast_v841(
     dv = mesh.dv_edge
     inv_area = context.inv_area_cell
 
-    (adv_t, adv3_t, adv_cells_t) = _base._stencil_layout(
+    (adv_t, adv3_t, adv_cells_t) = fast_stencil_layout(
         (coefficients.adv_coefs, coefficients.adv_coefs_3rd, coefficients.adv_cells_for_edge), nedges
     )
-    (edges_t, signs_t) = _base._stencil_layout((edges_native, signs_native), ncells)
-    (coc_t,) = _base._stencil_layout((cells_on_cell_native,), ncells)
+    adv_pair_sm = get_adv_pair_sm(adv_t, adv3_t, kernel_cache)
+    (edges_t, signs_t) = fast_stencil_layout((edges_native, signs_native), ncells)
+    (coc_t,) = fast_stencil_layout((cells_on_cell_native,), ncells)
     n_adv = coefficients.n_adv_cells_for_edge
 
-    target = rho1
-    if validation_flag is not None:
-        _base._check_density(target, name="target_density", count=nlev * ncells,
-                             invalid_flag=validation_flag, kernel_cache=kernel_cache)
-
-    output = cp.empty_like(scalar_old)
-    dummy_i32 = cp.empty((1,), dtype=cp.int32)
-    dummy_f32 = cp.empty((1,), dtype=cp.float32)
+    dummy_i32 = _get_dummy_i32(cp)
+    dummy_f32 = _get_dummy_f32(cp)
     src_full = scalar_tendency if has_source else dummy_f32
+    tflag = column_flag if column_flag is not None else (validation_flag if validation_flag is not None else dummy_i32)
     vflag = dummy_i32 if validation_flag is None else validation_flag
-    check_fin = 1 if validation_flag is not None else 0
+    check_fin = 1 if (check_finite and validation_flag is not None) else 0
+
+    dt3 = np.float32(stages[-1].large_timestep)
+    target_rk3 = _compute_rk3_target_density(
+        cp,
+        nlev=nlev, ncells=ncells, nedges=nedges, dt3=dt3,
+        counts=counts, edges_t=edges_t, signs_t=signs_t, dv=dv, inv_area=inv_area,
+        uh_avg=uh_avg, ww_avg=ww_avg, rdzw=rdzw, rho0=rho0,
+        target_flag=(column_flag if column_flag is not None else validation_flag),
+        kernel_cache=kernel_cache,
+    )
 
     lpt = 8 if nlev >= 8 else nlev
     nchunks = (nlev + lpt - 1) // lpt
     edge_threads = nedges * nchunks
     cell_threads = nlev * ncells
 
+    if halo_exchange is not None:
+        # Multi-card path: stage-outer for Rounds D1/D2/D3, exact fct_scale_parts for Round E.
+        # Derive s12_chunk strictly from rank-uniform per_pass (NEVER from rank-local ncells/nedges)
+        # so every rank compiles the exact same module inventory and nt widths.
+        per_pass = _base.limiter_species_per_pass(ntracers, halo_exchange)
+        passes = [(first, min(first + per_pass, ntracers)) for first in range(0, ntracers, per_pass)]
+        parts = len(passes)
+        s12_chunk = min(_PACK_CHUNK_MAX, per_pass)
+
+        # Preserve start_levels_read_only = True: Round D #1 scatters in place.
+        scalar_stage = cp.array(scalar_old, copy=True)
+
+        # Stages 1 & 2 (unlimited, stage-outer with Round D before each stage)
+        for st_idx, st in enumerate(stages[:-1]):
+            halo_exchange.round_transport(scalar_stage)
+            dt_st = np.float32(st.large_timestep)
+            w_st = _stage12_target_weight(st_idx + 1, config_time_integration_order)
+            next_stage = cp.empty_like(scalar_old)
+            for s_off, nt in _chunk_plan(ntracers, max_chunk=s12_chunk):
+                stage_pk = cp.empty((nlev, ncells, nt), dtype=cp.float32)
+                edge_skc = cp.empty((nt, nlev, nedges), dtype=cp.float32)
+                _launch_pack(nt, nlev, ncells, s_off, scalar_stage, stage_pk, kernel_cache)
+                _launch("transport_edge_values_hybrid_v841", nt, edge_threads,
+                        (np.int32(nlev), np.int32(ncells), np.int32(nedges), vcoef,
+                         np.int32(0), np.int32(5), dummy_i32, dv, cells_on_edge,
+                         stage_pk, uh_avg, adv_pair_sm, n_adv, adv_cells_t, edge_skc, np.int32(lpt)),
+                        kernel_cache)
+                del stage_pk
+                _launch("transport_standard_finish_hybrid_v841", nt, cell_threads,
+                        (np.int32(nlev), np.int32(ncells), np.int32(nedges),
+                         np.int32(s_off), np.int32(s_off), np.int32(s_off),
+                         np.int32(own_c), np.int32(check_fin),
+                         dt_st, vcoef, w_st, np.int32(has_source),
+                         np.int32(0), np.int32(5), np.int32(0), dummy_i32,
+                         counts, edges_t, signs_t, inv_area, uh_avg, ww_avg, fzm, fzp, rdzw,
+                         edge_skc, scalar_stage, scalar_old, rho0, rho1, src_full,
+                         next_stage, tflag, vflag),
+                        kernel_cache)
+                del edge_skc
+            scalar_stage = next_stage
+
+        # Stage 3 (monotonic FCT with Round D #3 + fct_scale_parts Round E passes)
+        halo_exchange.round_transport(scalar_stage)
+        output = cp.empty_like(scalar_old)
+        for part, (first, last) in enumerate(passes):
+            s_off = first
+            nt = last - first
+
+            if has_source:
+                source_old_skc = cp.empty((nt, nlev, ncells), dtype=cp.float32)
+                _launch("fct_source_old_hybrid_v841", nt, cell_threads,
+                        (np.int32(nlev), np.int32(ncells), np.int32(s_off), np.int32(-1), dt3,
+                         scalar_old, src_full, rho0, source_old_skc),
+                        kernel_cache, split_fct=True)
+                src_arr = source_old_skc
+                src_off = 0
+            else:
+                source_old_skc = None
+                src_arr = scalar_old
+                src_off = s_off
+
+            minmax_skc = cp.empty((nt, nlev, ncells, 2), dtype=cp.float32)
+            _launch("fct_minmax_from_source_hybrid_v841", nt, cell_threads,
+                    (np.int32(nlev), np.int32(ncells), np.int32(src_off),
+                     counts, coc_t, src_arr, minmax_skc),
+                    kernel_cache, split_fct=True)
+
+            # Release stage_pk BEFORE allocating mass/vres/scale -> peak scratch <= p*(6A+I+2H).
+            stage_pk = cp.empty((nlev, ncells, nt), dtype=cp.float32)
+            _launch_pack(nt, nlev, ncells, s_off, scalar_stage, stage_pk, kernel_cache)
+            uh_skc = cp.empty((nt, nlev, nedges, 2), dtype=cp.float32)
+            _launch("fct_mono_edge_and_residual_hybrid_v841", nt, edge_threads,
+                    (np.int32(nlev), np.int32(ncells), np.int32(nedges), np.int32(src_off),
+                     dt3, vcoef, np.int32(0),
+                     stage_pk, src_arr, uh_avg, dv, cells_on_edge, dummy_i32,
+                     adv_pair_sm, n_adv, adv_cells_t, uh_skc, np.int32(lpt)),
+                    kernel_cache, split_fct=True)
+            del stage_pk
+
+            mass_skc = cp.empty((nt, nlev, ncells), dtype=cp.float32)
+            vres_skc = cp.empty((nt, nlev + 1, ncells), dtype=cp.float32)
+            scale_in_skc = cp.empty((nt, nlev, ncells), dtype=cp.float32)
+            scale_out_skc = cp.empty((nt, nlev, ncells), dtype=cp.float32)
+            _launch("fct_vh_low_order_scale_split_hybrid_v841", nt, cell_threads,
+                    (np.int32(nlev), np.int32(ncells), np.int32(nedges),
+                     np.int32(s_off), np.int32(src_off), np.int32(-1), dt3, vcoef,
+                     counts, edges_t, signs_t, inv_area,
+                     scalar_stage, src_arr, rho0, ww_avg, fzm, fzp, rdzw,
+                     uh_skc, minmax_skc, target_rk3,
+                     mass_skc, vres_skc, scale_in_skc, scale_out_skc),
+                    kernel_cache, split_fct=True)
+            del src_arr, source_old_skc, minmax_skc
+
+            if parts == 1:
+                halo_exchange.round_fct_scale(scale_in_skc, scale_out_skc)
+            else:
+                halo_exchange.round_fct_scale(scale_in_skc, scale_out_skc, part=part, parts=parts)
+
+            _launch("fct_finish_hvlimit_split_hybrid_v841", nt, cell_threads,
+                    (np.int32(nlev), np.int32(ncells), np.int32(nedges),
+                     np.int32(s_off), np.int32(own_c), np.int32(check_fin),
+                     counts, edges_t, signs_t, cells_on_edge, inv_area, rdzw,
+                     uh_skc, vres_skc, scale_in_skc, scale_out_skc, target_rk3, mass_skc,
+                     output, vflag),
+                    kernel_cache, split_fct=True)
+            del uh_skc, vres_skc, scale_in_skc, scale_out_skc, mass_skc
+
+        return output
+
+    # Single-card path (halo_exchange is None)
+    # Write RK2 directly into output[s_off:s_off+nt] (reused as RK3 stage input before
+    # global fct_finish_hvlimit writes final values without reading stage_skc) so live
+    # per-pass FCT scratch is strictly <= p*(6A+I+2H) even with has_source=1!
+    output = cp.empty_like(scalar_old)
+    n_pre = len(stages) - 1
     for s_off, nt in _chunk_plan(ntracers):
         stage_pk = cp.empty((nlev, ncells, nt), dtype=cp.float32)
         stage_skc = scalar_old[s_off:s_off + nt]
@@ -809,64 +1502,78 @@ def advance_scalars_rk3_fast_v841(
         # Stages 1 & 2 (unlimited)
         for st_idx, st in enumerate(stages[:-1]):
             dt_st = np.float32(st.large_timestep)
+            w_st = _stage12_target_weight(st_idx + 1, config_time_integration_order)
             _launch_pack(nt, nlev, ncells, s_off if st_idx == 0 else 0,
                          scalar_old if st_idx == 0 else stage_skc, stage_pk, kernel_cache)
-            next_skc = cp.empty((nt, nlev, ncells), dtype=cp.float32)
+            is_last_pre = (st_idx == n_pre - 1)
+            next_skc = output[s_off:s_off + nt] if is_last_pre else cp.empty((nt, nlev, ncells), dtype=cp.float32)
             _launch("transport_edge_values_hybrid_v841", nt, edge_threads,
                     (np.int32(nlev), np.int32(ncells), np.int32(nedges), vcoef,
                      np.int32(0), np.int32(5), dummy_i32, dv, cells_on_edge,
-                     stage_pk, uh_avg, adv_t, adv3_t, n_adv, adv_cells_t, edge_skc, np.int32(lpt)),
+                     stage_pk, uh_avg, adv_pair_sm, n_adv, adv_cells_t, edge_skc, np.int32(lpt)),
                     kernel_cache)
             _launch("transport_standard_finish_hybrid_v841", nt, cell_threads,
                     (np.int32(nlev), np.int32(ncells), np.int32(nedges),
-                     np.int32(s_off), dt_st, vcoef, np.int32(has_source),
-                     np.int32(0), np.int32(5), dummy_i32,
+                     np.int32(s_off), np.int32(0), np.int32(0),
+                     np.int32(own_c), np.int32(check_fin),
+                     dt_st, vcoef, w_st, np.int32(has_source),
+                     np.int32(0), np.int32(5), np.int32(0), dummy_i32,
                      counts, edges_t, signs_t, inv_area, uh_avg, ww_avg, fzm, fzp, rdzw,
-                     edge_skc, stage_skc, scalar_old, rho0, target, src_full, next_skc),
+                     edge_skc, stage_skc, scalar_old, rho0, rho1, src_full,
+                     next_skc, tflag, vflag),
                     kernel_cache)
             stage_skc = next_skc
 
         del edge_skc
-        # Stage 3 (monotonic FCT with float2 paired arrays + fused hlimit!)
-        dt3 = np.float32(stages[-1].large_timestep)
-        _launch_pack(nt, nlev, ncells, 0, stage_skc, stage_pk, kernel_cache)
+        # Stage 3 (monotonic FCT: live per-pass scratch strictly <= p*(6A+I+2H)!)
+        if has_source:
+            source_old_skc = cp.empty((nt, nlev, ncells), dtype=cp.float32)
+            _launch("fct_source_old_hybrid_v841", nt, cell_threads,
+                    (np.int32(nlev), np.int32(ncells), np.int32(s_off), np.int32(-1), dt3,
+                     scalar_old, src_full, rho0, source_old_skc),
+                    kernel_cache)
+            src_arr = source_old_skc
+            src_off = 0
+        else:
+            source_old_skc = None
+            src_arr = scalar_old
+            src_off = s_off
 
-        source_old_skc = cp.empty((nt, nlev, ncells), dtype=cp.float32)
         minmax_skc = cp.empty((nt, nlev, ncells, 2), dtype=cp.float32)
-        _launch("fct_minmax_source_hybrid_v841", nt, cell_threads,
-                (np.int32(nlev), np.int32(ncells), np.int32(s_off), dt3, np.int32(has_source),
-                 counts, coc_t, scalar_old, src_full, rho0, source_old_skc, minmax_skc),
+        _launch("fct_minmax_from_source_hybrid_v841", nt, cell_threads,
+                (np.int32(nlev), np.int32(ncells), np.int32(src_off),
+                 counts, coc_t, src_arr, minmax_skc),
                 kernel_cache)
+
+        _launch_pack(nt, nlev, ncells, 0, stage_skc, stage_pk, kernel_cache)
+        uh_skc = cp.empty((nt, nlev, nedges, 2), dtype=cp.float32)
+        _launch("fct_mono_edge_and_residual_hybrid_v841", nt, edge_threads,
+                (np.int32(nlev), np.int32(ncells), np.int32(nedges), np.int32(src_off),
+                 dt3, vcoef, np.int32(0),
+                 stage_pk, src_arr, uh_avg, dv, cells_on_edge, dummy_i32,
+                 adv_pair_sm, n_adv, adv_cells_t, uh_skc, np.int32(lpt)),
+                kernel_cache)
+        del stage_pk
 
         mass_skc = cp.empty((nt, nlev, ncells), dtype=cp.float32)
         vres_skc = cp.empty((nt, nlev + 1, ncells), dtype=cp.float32)
         scale_skc = cp.empty((nt, nlev, ncells, 2), dtype=cp.float32)
-        _launch("fct_vertical_low_order_vflux_hybrid_v841", nt, cell_threads,
-                (np.int32(nlev), np.int32(ncells), dt3, vcoef,
-                 stage_skc, source_old_skc, rho0, ww_avg, fzm, fzp, rdzw,
+        _launch("fct_vh_low_order_scale_hybrid_v841", nt, cell_threads,
+                (np.int32(nlev), np.int32(ncells), np.int32(nedges),
+                 np.int32(0), np.int32(src_off), np.int32(-1), dt3, vcoef,
+                 counts, edges_t, signs_t, inv_area,
+                 stage_skc, src_arr, rho0, ww_avg, fzm, fzp, rdzw,
+                 uh_skc, minmax_skc, target_rk3,
                  mass_skc, vres_skc, scale_skc),
                 kernel_cache)
-        uh_skc = cp.empty((nt, nlev, nedges, 2), dtype=cp.float32)
-        _launch("fct_mono_edge_and_residual_hybrid_v841", nt, edge_threads,
-                (np.int32(nlev), np.int32(ncells), np.int32(nedges), dt3, vcoef, np.int32(0),
-                 stage_pk, source_old_skc, uh_avg, dv, cells_on_edge, dummy_i32,
-                 adv_t, adv3_t, n_adv, adv_cells_t, uh_skc, np.int32(lpt)),
-                kernel_cache)
-        del stage_pk, source_old_skc
-
-        _launch("fct_horiz_low_order_scale_hybrid_v841", nt, cell_threads,
-                (np.int32(nlev), np.int32(ncells), np.int32(nedges),
-                 counts, edges_t, signs_t, inv_area, uh_skc,
-                 mass_skc, scale_skc, minmax_skc, target),
-                kernel_cache)
-        del minmax_skc
+        del src_arr, source_old_skc, minmax_skc
 
         _launch("fct_finish_hvlimit_hybrid_v841", nt, cell_threads,
-                (np.int32(nlev), np.int32(ncells), np.int32(ncells), np.int32(nedges),
-                 np.int32(s_off), np.int32(check_fin),
-                 np.int32(0), dummy_i32, stage_skc,
+                (np.int32(nlev), np.int32(ncells), np.int32(nedges),
+                 np.int32(s_off), np.int32(own_c), np.int32(check_fin),
+                 np.int32(0), np.int32(0), dummy_i32, dummy_f32,
                  counts, edges_t, signs_t, cells_on_edge, inv_area, rdzw,
-                 uh_skc, vres_skc, scale_skc, target, mass_skc,
+                 uh_skc, vres_skc, scale_skc, target_rk3, mass_skc,
                  output, vflag),
                 kernel_cache)
         del stage_skc, uh_skc, vres_skc, scale_skc, mass_skc
@@ -895,19 +1602,23 @@ def advance_scalars_rk3_regional_fast_v841(
     validation_flag: Any | None = None,
     kernel_cache: Any | None = None,
 ) -> Any:
-    """Fast regional 3-stage RK3 + monotonic FCT scalar transport (0-ULP exact)."""
+    """Fast regional 3-stage RK3 + monotonic FCT scalar transport (reference-parity RK3)."""
     cp = _base._cupy()
     from .cuda_regional_v841 import N_RELAX_ZONE
+    from .cuda_dycore_fast_v841 import fast_stencil_layout, get_adv_pair_sm
 
+    _validate_transport_carriers(scalar_old, scalar_tendency)
     ntracers, nlev, ncells = map(int, scalar_old.shape)
     nedges = int(uh_avg.shape[1])
     n_cells_solve = int(regional.n_cells_solve)
     relax_zone = int(N_RELAX_ZONE)
     bdy_mask_edge = regional.bdy_mask_edge
     bdy_mask_cell = regional.bdy_mask_cell
+    bdy_mask_len = int(bdy_mask_cell.size)
+    garbage_cell = int(regional.padded.garbage_cell)
 
     vcoef = np.float32(config_coef_3rd_order)
-    has_source = scalar_tendency is not None
+    has_source = 1 if scalar_tendency is not None else 0
 
     counts = mesh.n_edges_on_cell
     edges_native = mesh.edges_on_cell
@@ -917,18 +1628,18 @@ def advance_scalars_rk3_regional_fast_v841(
     dv = mesh.dv_edge
     inv_area = context.inv_area_cell
 
-    (adv_t, adv3_t, adv_cells_t) = _base._stencil_layout(
+    (adv_t, adv3_t, adv_cells_t) = fast_stencil_layout(
         (coefficients.adv_coefs, coefficients.adv_coefs_3rd, coefficients.adv_cells_for_edge), nedges
     )
-    (edges_t, signs_t) = _base._stencil_layout((edges_native, signs_native), ncells)
-    (coc_t,) = _base._stencil_layout((cells_on_cell_native,), ncells)
+    adv_pair_sm = get_adv_pair_sm(adv_t, adv3_t, kernel_cache)
+    (edges_t, signs_t) = fast_stencil_layout((edges_native, signs_native), ncells)
+    (coc_t,) = fast_stencil_layout((cells_on_cell_native,), ncells)
     n_adv = coefficients.n_adv_cells_for_edge
 
-    dummy_i32 = cp.empty((1,), dtype=cp.int32)
-    dummy_f32 = cp.empty((1,), dtype=cp.float32)
-    src_full = cp.ascontiguousarray(scalar_tendency) if has_source else dummy_f32
+    dummy_i32 = _get_dummy_i32(cp)
+    dummy_f32 = _get_dummy_f32(cp)
+    src_full = scalar_tendency if has_source else dummy_f32
     vflag = dummy_i32 if validation_flag is None else validation_flag
-    check_fin = 1 if validation_flag is not None else 0
 
     lpt = 8 if nlev >= 8 else nlev
     nchunks = (nlev + lpt - 1) // lpt
@@ -940,10 +1651,7 @@ def advance_scalars_rk3_regional_fast_v841(
     for st_idx, st in enumerate(stages[:-1]):
         rk_step = int(st.stage)
         dt_st = np.float32(st.large_timestep)
-        weight = np.float32(
-            1.0 / 3.0 if rk_step == 1 and config_time_integration_order == 3
-            else 0.5 if rk_step in (1, 2) else 1.0
-        )
+        weight = _stage12_target_weight(rk_step, config_time_integration_order)
         target = cp.empty_like(rho0)
         regional.shared_transport_v841_launch(
             "transport_interpolate_target_v841",
@@ -959,64 +1667,86 @@ def advance_scalars_rk3_regional_fast_v841(
             _launch("transport_edge_values_hybrid_v841", nt, edge_threads,
                     (np.int32(nlev), np.int32(ncells), np.int32(nedges), vcoef,
                      np.int32(1), np.int32(relax_zone), bdy_mask_edge, dv, cells_on_edge,
-                     stage_pk, uh_avg, adv_t, adv3_t, n_adv, adv_cells_t, edge_skc, np.int32(lpt)),
+                     stage_pk, uh_avg, adv_pair_sm, n_adv, adv_cells_t, edge_skc, np.int32(lpt)),
                     kernel_cache)
+            del stage_pk
             _launch("transport_standard_finish_hybrid_v841", nt, cell_threads,
                     (np.int32(nlev), np.int32(ncells), np.int32(nedges),
-                     np.int32(s_off), dt_st, vcoef, np.int32(has_source),
-                     np.int32(1), np.int32(relax_zone), bdy_mask_cell,
+                     np.int32(s_off), np.int32(0), np.int32(0),
+                     np.int32(n_cells_solve), np.int32(0),
+                     dt_st, vcoef, np.float32(1.0), np.int32(has_source),
+                     np.int32(1), np.int32(relax_zone), np.int32(bdy_mask_len), bdy_mask_cell,
                      counts, edges_t, signs_t, inv_area, uh_avg, ww_avg, fzm, fzp, rdzw,
                      edge_skc, scalar_stage[s_off:s_off + nt], scalar_old, rho0, target, src_full,
-                     next_full[s_off:s_off + nt]),
+                     next_full[s_off:s_off + nt], vflag, vflag),
                     kernel_cache)
-            del stage_pk, edge_skc
+            del edge_skc
         regional.bdy_adjust_scalars(next_full, rk_step)
+        _check_scalars_finite(next_full, n_cells_solve, validation_flag, kernel_cache)
         scalar_stage = next_full
 
     dt3 = np.float32(stages[-1].large_timestep)
-    target3 = rho1
-    regional.validate_density(target3, vflag)
+    target3 = _compute_rk3_target_density(
+        cp,
+        nlev=nlev, ncells=ncells, nedges=nedges, dt3=dt3,
+        counts=counts, edges_t=edges_t, signs_t=signs_t, dv=dv, inv_area=inv_area,
+        uh_avg=uh_avg, ww_avg=ww_avg, rdzw=rdzw, rho0=rho0,
+        target_flag=validation_flag,
+        garbage_cell=garbage_cell,
+        bdy_mask_cell=bdy_mask_cell,
+        bind_density_pool=regional.bind_state_rho,
+        kernel_cache=kernel_cache,
+    )
     output = cp.empty_like(scalar_old)
     for s_off, nt in plan:
         stage_slice = scalar_stage[s_off:s_off + nt]
+        if has_source:
+            source_old_skc = cp.empty((nt, nlev, ncells), dtype=cp.float32)
+            _launch("fct_source_old_hybrid_v841", nt, cell_threads,
+                    (np.int32(nlev), np.int32(ncells), np.int32(s_off), np.int32(garbage_cell), dt3,
+                     scalar_old, src_full, rho0, source_old_skc),
+                    kernel_cache)
+            src_arr = source_old_skc
+            src_off = 0
+        else:
+            source_old_skc = None
+            src_arr = scalar_old
+            src_off = s_off
+
+        minmax_skc = cp.empty((nt, nlev, ncells, 2), dtype=cp.float32)
+        _launch("fct_minmax_from_source_hybrid_v841", nt, cell_threads,
+                (np.int32(nlev), np.int32(ncells), np.int32(src_off),
+                 counts, coc_t, src_arr, minmax_skc),
+                kernel_cache)
+
         stage_pk = cp.empty((nlev, ncells, nt), dtype=cp.float32)
         _launch_pack(nt, nlev, ncells, 0, stage_slice, stage_pk, kernel_cache)
-
-        source_old_skc = cp.empty((nt, nlev, ncells), dtype=cp.float32)
-        minmax_skc = cp.empty((nt, nlev, ncells, 2), dtype=cp.float32)
-        _launch("fct_minmax_source_hybrid_v841", nt, cell_threads,
-                (np.int32(nlev), np.int32(ncells), np.int32(s_off), dt3, np.int32(has_source),
-                 counts, coc_t, scalar_old, src_full, rho0, source_old_skc, minmax_skc),
+        uh_skc = cp.empty((nt, nlev, nedges, 2), dtype=cp.float32)
+        _launch("fct_mono_edge_and_residual_hybrid_v841", nt, edge_threads,
+                (np.int32(nlev), np.int32(ncells), np.int32(nedges), np.int32(src_off),
+                 dt3, vcoef, np.int32(1),
+                 stage_pk, src_arr, uh_avg, dv, cells_on_edge, bdy_mask_edge,
+                 adv_pair_sm, n_adv, adv_cells_t, uh_skc, np.int32(lpt)),
                 kernel_cache)
+        del stage_pk
 
         mass_skc = cp.empty((nt, nlev, ncells), dtype=cp.float32)
         vres_skc = cp.empty((nt, nlev + 1, ncells), dtype=cp.float32)
         scale_skc = cp.empty((nt, nlev, ncells, 2), dtype=cp.float32)
-        _launch("fct_vertical_low_order_vflux_hybrid_v841", nt, cell_threads,
-                (np.int32(nlev), np.int32(ncells), dt3, vcoef,
-                 stage_slice, source_old_skc, rho0, ww_avg, fzm, fzp, rdzw,
+        _launch("fct_vh_low_order_scale_hybrid_v841", nt, cell_threads,
+                (np.int32(nlev), np.int32(ncells), np.int32(nedges),
+                 np.int32(0), np.int32(src_off), np.int32(garbage_cell), dt3, vcoef,
+                 counts, edges_t, signs_t, inv_area,
+                 stage_slice, src_arr, rho0, ww_avg, fzm, fzp, rdzw,
+                 uh_skc, minmax_skc, target3,
                  mass_skc, vres_skc, scale_skc),
                 kernel_cache)
-
-        uh_skc = cp.empty((nt, nlev, nedges, 2), dtype=cp.float32)
-        _launch("fct_mono_edge_and_residual_hybrid_v841", nt, edge_threads,
-                (np.int32(nlev), np.int32(ncells), np.int32(nedges), dt3, vcoef, np.int32(1),
-                 stage_pk, source_old_skc, uh_avg, dv, cells_on_edge, bdy_mask_edge,
-                 adv_t, adv3_t, n_adv, adv_cells_t, uh_skc, np.int32(lpt)),
-                kernel_cache)
-        del stage_pk, source_old_skc
-
-        _launch("fct_horiz_low_order_scale_hybrid_v841", nt, cell_threads,
-                (np.int32(nlev), np.int32(ncells), np.int32(nedges),
-                 counts, edges_t, signs_t, inv_area, uh_skc,
-                 mass_skc, scale_skc, minmax_skc, target3),
-                kernel_cache)
-        del minmax_skc
+        del src_arr, source_old_skc, minmax_skc
 
         _launch("fct_finish_hvlimit_hybrid_v841", nt, cell_threads,
-                (np.int32(nlev), np.int32(ncells), np.int32(n_cells_solve), np.int32(nedges),
-                 np.int32(s_off), np.int32(check_fin),
-                 np.int32(1), bdy_mask_cell, stage_slice,
+                (np.int32(nlev), np.int32(ncells), np.int32(nedges),
+                 np.int32(s_off), np.int32(n_cells_solve), np.int32(0),
+                 np.int32(1), np.int32(bdy_mask_len), bdy_mask_cell, stage_slice,
                  counts, edges_t, signs_t, cells_on_edge, inv_area, rdzw,
                  uh_skc, vres_skc, scale_skc, target3, mass_skc,
                  output, vflag),
@@ -1024,4 +1754,7 @@ def advance_scalars_rk3_regional_fast_v841(
         del uh_skc, vres_skc, scale_skc, mass_skc
 
     regional.bdy_adjust_scalars(output, 3)
+    _check_scalars_finite(output, n_cells_solve, validation_flag, kernel_cache)
     return output
+
+_FAST_TRANSPORT_FUSED_SOURCE = _FAST_TRANSPORT_FCT_SOURCE

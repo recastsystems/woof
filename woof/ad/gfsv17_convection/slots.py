@@ -79,8 +79,15 @@ class SamfChainSlotTwin(SlotTwin):
     # continuously (hwrf_samfdeep/hwrf_samfshal, the updraft's cloud-base velocity) is off in GFS v17.  Their exact derivative is zero off the switch.
     held_inputs = (S.STANDARD_NAMES["psp"], S.STANDARD_NAMES["hpbl"], S.STANDARD_NAMES["dot"])
 
-    def __init__(self, *, held_massflux: bool = False):
-        self.held_massflux = bool(held_massflux)
+    def __init__(self, *, held_massflux: bool | None = None, stabilize_policy=None):
+        if held_massflux is None:
+            if stabilize_policy is None:
+                from woof.ad.gfs_v17.stabilize import AdStabilizationPolicy
+                stabilize_policy = AdStabilizationPolicy.from_env()
+            self.held_massflux = bool(getattr(stabilize_policy, "samf_held_massflux", False))
+        else:
+            self.held_massflux = bool(held_massflux)
+        self.stabilize_policy = stabilize_policy
         self._tl = None
         self._ad = None
 
@@ -89,11 +96,26 @@ class SamfChainSlotTwin(SlotTwin):
         return int(t.shape[0]), int(t.shape[1])
 
     def _twin(self, mode, km, ncol):
-        attr = "_tl" if mode == "tl" else "_ad"
-        tw = getattr(self, attr)
-        if tw is None or tw.km != km or tw.ncol != ncol or tw.held_massflux != self.held_massflux:
-            tw = SamfChainTwin(km, ncol, mode=mode, held_massflux=self.held_massflux)
-            setattr(self, attr, tw)
+        import os
+        use_an = os.environ.get("WOOF_GFS_V17_ANALYTICAL_AD", "0").strip().lower() in ("1", "true", "yes", "on")
+        cache = getattr(self, "_twin_cache", None)
+        if cache is None:
+            cache = self._twin_cache = {}
+        import cupy as cp
+        key = (int(cp.cuda.Device().id), mode, int(km), int(ncol), bool(self.held_massflux), bool(use_an))
+        tw = cache.get(key)
+        if tw is None:
+            if use_an:
+                from woof.ad.gfs_v17.analytical.samf_ad_fast import SamfAnalyticalF32Twin
+                tw = SamfAnalyticalF32Twin(km, ncol, mode=mode, held_massflux=self.held_massflux)
+                tw._is_analytical_f32 = True
+            else:
+                tw = SamfChainTwin(km, ncol, mode=mode, held_massflux=self.held_massflux)
+                tw._is_analytical_f32 = False
+            if len(cache) >= 4:
+                cache.clear()
+            cache[key] = tw
+        setattr(self, "_tl" if mode == "tl" else "_ad", tw)
         return tw
 
     def inputs_for(self, f) -> tuple:
@@ -355,11 +377,26 @@ class Cnvc90SlotTwin(SlotTwin):
         return int(prsi.shape[0]) - 1, int(prsi.shape[1])
 
     def _twin(self, mode, km, ncol):
-        attr = "_tl" if mode == "tl" else "_ad"
-        tw = getattr(self, attr)
-        if tw is None or tw.km != km or tw.ncol != ncol:
-            tw = Cnvc90Twin(km, ncol, mode=mode)
-            setattr(self, attr, tw)
+        import os
+        use_an = os.environ.get("WOOF_GFS_V17_ANALYTICAL_AD", "0").strip().lower() in ("1", "true", "yes", "on")
+        cache = getattr(self, "_twin_cache", None)
+        if cache is None:
+            cache = self._twin_cache = {}
+        import cupy as cp
+        key = (int(cp.cuda.Device().id), mode, int(km), int(ncol), bool(use_an))
+        tw = cache.get(key)
+        if tw is None:
+            if use_an:
+                from woof.ad.gfs_v17.analytical.samf_ad_fast import Cnvc90AnalyticalF32Twin
+                tw = Cnvc90AnalyticalF32Twin(km, ncol, mode=mode)
+                tw._is_analytical_f32 = True
+            else:
+                tw = Cnvc90Twin(km, ncol, mode=mode)
+                tw._is_analytical_f32 = False
+            if len(cache) >= 4:
+                cache.clear()
+            cache[key] = tw
+        setattr(self, "_tl" if mode == "tl" else "_ad", tw)
         return tw
 
     def _pack(self, f):

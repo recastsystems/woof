@@ -1,4 +1,4 @@
-"""Unit tests for WOOF_FWD_SPEED=1 and fast forward sub-switch guards."""
+"""Unit tests for GPUWM_FWD_SPEED=1 and fast forward sub-switch guards."""
 from __future__ import annotations
 
 import pathlib
@@ -8,7 +8,7 @@ from woof.core import gfs_radiation_fast as grf
 from woof.core import gfs_v17_pool_f32 as pool
 
 _ENV_VARS = (
-    "WOOF_FWD_SPEED",
+    "GPUWM_FWD_SPEED",
     "WOOF_GFS_V17_FP32_POOL",
     "WOOF_GFS_V17_FAST_FORWARD",
     "GPUWM_RRTMGP_FAST_FLOAT",
@@ -41,7 +41,7 @@ def test_switches_off_by_default_and_explicit_zero(monkeypatch):
 
 def test_master_switch_enables_fast_mode_subswitches(monkeypatch):
     _clear_env(monkeypatch)
-    monkeypatch.setenv("WOOF_FWD_SPEED", "1")
+    monkeypatch.setenv("GPUWM_FWD_SPEED", "1")
     assert pool.fp32_pool_enabled("fast") is True
     assert pool.fast_forward_enabled("fast") is True
     assert grf.fast_float_enabled("fast") is True
@@ -55,13 +55,13 @@ def test_master_switch_enables_fast_mode_subswitches(monkeypatch):
 def test_strict_numerics_refuses_master_and_every_subswitch(monkeypatch, var):
     _clear_env(monkeypatch)
     monkeypatch.setenv(var, "1")
-    if var in ("WOOF_FWD_SPEED", "WOOF_GFS_V17_FP32_POOL"):
+    if var in ("GPUWM_FWD_SPEED", "WOOF_GFS_V17_FP32_POOL"):
         with pytest.raises(ValueError, match="strict"):
             pool.fp32_pool_enabled("strict")
-    if var in ("WOOF_FWD_SPEED", "WOOF_GFS_V17_FAST_FORWARD"):
+    if var in ("GPUWM_FWD_SPEED", "WOOF_GFS_V17_FAST_FORWARD"):
         with pytest.raises(ValueError, match="strict"):
             pool.fast_forward_enabled("strict")
-    if var in ("WOOF_FWD_SPEED", "GPUWM_RRTMGP_FAST_FLOAT"):
+    if var in ("GPUWM_FWD_SPEED", "GPUWM_RRTMGP_FAST_FLOAT"):
         with pytest.raises(ValueError, match="strict"):
             grf.fast_float_enabled("strict")
 
@@ -72,7 +72,7 @@ def test_proven_shape_accepted_and_unproven_shapes_refused_by_name(monkeypatch):
     pool.require_proven_fwd_speed_shape(40962, 55, numerics_mode="fast")
     pool.require_proven_fwd_speed_shape(163842, 127, numerics_mode="fast")
 
-    monkeypatch.setenv("WOOF_FWD_SPEED", "1")
+    monkeypatch.setenv("GPUWM_FWD_SPEED", "1")
     # Proven 60 km 1-rank, 30 km 2-rank, and 15 km 4-rank L55 global shapes accepted
     pool.require_proven_fwd_speed_shape(163842, 55, numerics_mode="fast")
     pool.require_proven_fwd_speed_shape(163842, 55, numerics_mode="fast", nmesh=163842)
@@ -91,7 +91,7 @@ def test_proven_shape_accepted_and_unproven_shapes_refused_by_name(monkeypatch):
         (655361, 127, 2621442),  # 15 km 4-card L127
         (655361, 59, 2621442),   # 15 km 4-card L59
     ):
-        with pytest.raises(ValueError, match="WOOF_FWD_SPEED"):
+        with pytest.raises(ValueError, match="GPUWM_FWD_SPEED"):
             pool.require_proven_fwd_speed_shape(ncol, nlev, numerics_mode="fast", nmesh=nmesh)
 
     # Unproven column/level shapes refused by name
@@ -103,7 +103,7 @@ def test_proven_shape_accepted_and_unproven_shapes_refused_by_name(monkeypatch):
         (2621442, 55),   # 15 km
         (59419, 59),     # 3 km regional
     ):
-        with pytest.raises(ValueError, match="WOOF_FWD_SPEED"):
+        with pytest.raises(ValueError, match="GPUWM_FWD_SPEED"):
             pool.require_proven_fwd_speed_shape(ncol, nlev, numerics_mode="fast")
 
     # Strict numerics refused even on proven shape

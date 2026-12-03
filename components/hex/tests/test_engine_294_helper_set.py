@@ -35,13 +35,16 @@ def test_294_source_set_is_admitted_on_the_ordinary_route():
 #: 1374e9960b) and the 3.0.7 candidate wheel (rel/3.0.7 1bdf5b8d48) both carry the same six sources byte for byte
 #: (measured 2026-11-26), so the 3.0.8 floor is expected to need no new row. MEASURE AGAIN on the published 3.0.8
 #: wheel at the cut; the forecast door refuses by name if they moved.
+#: gpuwm 3.0.9, the 0.7.1 floor: its tree (rel/3.0.9 afc6c47fea) carries the six sources of
+#: engine-3.0.8-candidate-ce41866fe6-source byte for byte (6 of 6 sha256 equal, measured 3 Dec 2026).
 FLOOR_HELPER_SET = {"2.9.10": "engine-2.9.7-source", "2.9.11": "engine-2.9.11-source", "2.9.12": "engine-2.9.12-source",
-                    "3.0.0": "engine-2.9.12-source", "3.0.8": "engine-2.9.12-source"}
+                    "3.0.0": "engine-2.9.12-source", "3.0.8": "engine-2.9.12-source",
+                    "3.0.9": "engine-3.0.8-candidate-ce41866fe6-source"}
 
 
 def test_the_floor_engine_has_an_admitted_helper_set():
     floor = engine_pin.gpuwm_floor()
     # The patch candidate advances the declared engine floor.
-    assert floor == "3.0.8"
+    assert floor == "3.0.9"
     assert FLOOR_HELPER_SET[floor] in scope.ADMITTED_SOURCE_SETS
     assert FLOOR_HELPER_SET[floor] in scope.PUBLISHED_MODES

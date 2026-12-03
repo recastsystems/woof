@@ -27,7 +27,7 @@ def broadcast_tree(tables):
 
 
 def process_halo_transport(tables, devices, rank, links, *, xp, timeout=1800., requested=None, nccl_uid=None,
-                           **options):
+                           p2p_config=None, **options):
     # requested: the word every rank of the run was given by the launching process
     # (woof.hex.samehost_auto.process_transport_word); unset, the environment knob as before.
     requested = (requested or os.environ.get('WOOF_HEX_PROCESS_TRANSPORT', 'auto')).lower()
@@ -40,6 +40,8 @@ def process_halo_transport(tables, devices, rank, links, *, xp, timeout=1800., r
     amd = bool(xp.cuda.runtime.is_hip)
     if requested in ('auto', 'shared') and not amd:
         from .partition_process_transport_v841 import ProcessHaloTransport
+        if p2p_config is not None:
+            options = dict(options, p2p_config=p2p_config)
         return ProcessHaloTransport(tables, devices, rank, links, xp=xp, timeout=timeout, **options)
     if requested == 'shared':
         raise ValueError('HIP mapped host flags are not stream signal memory; use the default RCCL process transport')

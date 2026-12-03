@@ -9,7 +9,14 @@ is seen through the other in the derivative as in the forward.  Missing entries 
 """
 from __future__ import annotations
 
+import os
+
 from woof.core import gfs_v17_bind as B
+
+
+def default_ad_dtype():
+    import cupy as cp
+    return cp.float32 if (os.environ.get('WOOF_GFS_V17_AD_F32', '0').strip().lower() in ('1', 'true', 'yes', 'on') or os.environ.get('WOOF_GFS_V17_ANALYTICAL_AD', '0').strip().lower() in ('1', 'true', 'yes', 'on')) else cp.float64
 
 
 def base_of(std: str):
@@ -21,13 +28,21 @@ def base_of(std: str):
     return std, None
 
 
+DEFAULT_F64_FIELDS: frozenset[str] = frozenset((
+    "sea_ice_area_fraction_of_sea_area_fraction",
+    "surface_skin_temperature",
+))
+
+
 class DerivPool(dict):
     """A derivative pool: ``dp(std)`` returns the (created on first use) derivative array of ``std``."""
 
-    def __init__(self, shapes: dict, *args, **kw):
+    def __init__(self, shapes: dict, *args, dtype=None, f64_fields=None, **kw):
         super().__init__(*args, **kw)
         self.shapes = dict(shapes)
         self.own = frozenset(self.shapes.pop(OWN, ()))
+        self.dtype = default_ad_dtype() if dtype is None else dtype
+        self.f64_fields = DEFAULT_F64_FIELDS if f64_fields is None else frozenset(f64_fields)
 
     def __call__(self, std: str):
         import cupy as cp
@@ -35,7 +50,8 @@ class DerivPool(dict):
         if base not in self:
             if base not in self.shapes:
                 raise KeyError(f"the derivative pool has no shape for {base} (not in the recorded forward pool)")
-            self[base] = cp.zeros(self.shapes[base], dtype=cp.float64)
+            dt = cp.float64 if base in self.f64_fields else self.dtype
+            self[base] = cp.zeros(self.shapes[base], dtype=dt)
         a = self[base]
         return a if row is None else a[row]
 
@@ -43,10 +59,15 @@ class DerivPool(dict):
         return {**self.shapes, OWN: self.own}
 
     def zeros_like(self) -> "DerivPool":
-        return DerivPool(self._layout())
+        return DerivPool(self._layout(), dtype=self.dtype, f64_fields=self.f64_fields)
 
     def copy(self) -> "DerivPool":
-        return DerivPool(self._layout(), {k: v.copy() for k, v in self.items()})
+        return DerivPool(
+            self._layout(),
+            {k: v.copy() for k, v in self.items()},
+            dtype=self.dtype,
+            f64_fields=self.f64_fields,
+        )
 
 
 #: Key of a layout (pool_shapes) holding the slice names that are arrays of their own in the forward pool.
@@ -76,10 +97,14 @@ def snapshot(f: dict, names) -> dict:
     """A recorded copy of ``names`` from forward pool ``f`` (slice names resolved), plus every host scalar."""
     import cupy as cp
     snap = {k: v for k, v in f.items() if not hasattr(v, "shape") or getattr(v, "ndim", 1) == 0}
+    _f32 = os.environ.get('WOOF_GFS_V17_AD_F32', '0').strip() in ('1', 'true', 'True')
     for n in names:
         a = B.get(f, n)
         if a is not None:
-            snap[n] = cp.array(a, copy=True)
+            if _f32 and getattr(a, 'dtype', None) == cp.float64:
+                snap[n] = cp.array(a, dtype=cp.float32, copy=True)
+            else:
+                snap[n] = cp.array(a, copy=True)
     return snap
 
 

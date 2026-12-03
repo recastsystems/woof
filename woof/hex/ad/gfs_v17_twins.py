@@ -11,6 +11,8 @@ top level, the triggers, the TKE floor), as the live tape differentiates the col
 """
 from __future__ import annotations
 
+import os
+
 from woof.ad.gfs_v17.interstitials import SlotTwin
 from woof.core import gfs_v17_bind as B
 
@@ -63,6 +65,10 @@ def _fit(cur, value):
     return value
 
 
+def _use_analytical_f32() -> bool:
+    return os.environ.get("WOOF_GFS_V17_ANALYTICAL_AD", "").strip().lower() in ("1", "true", "yes", "on")
+
+
 class Satmedmfvdifq(SlotTwin):
     slot = "satmedmfvdifq"
     forward = ("GfsV17Bindings.satmedmfvdifq",)
@@ -71,6 +77,19 @@ class Satmedmfvdifq(SlotTwin):
     outputs = tuple(std for _, std in OUTS) + (TVD, "atmosphere_boundary_layer_thickness", TKEI) + FLUX
     switches = ("SA-TKE-EDMF along the trajectory's branches (PBL top level and kpbl, mass-flux and stratocumulus "
                 "triggers and cloud levels, fpvs table bins, every max/min), the interface-TKE floor 1e-9 held")
+
+    def __init__(self, *, stabilize_policy=None):
+        from woof.ad.gfs_v17.stabilize import AdStabilizationPolicy
+        self.stabilize_policy = (
+            AdStabilizationPolicy.from_env() if stabilize_policy is None else stabilize_policy
+        )
+
+    def _pbl_column_weight(self, f):
+        pol = getattr(self, "stabilize_policy", None)
+        if pol is None or not (pol.enabled and pol.satmedmf_damping):
+            return None
+        from woof.ad.gfs_v17.stabilize import compute_pbl_column_weight
+        return compute_pbl_column_weight(f, pol)
 
     @staticmethod
     def _ntke(f):
@@ -117,7 +136,25 @@ class Satmedmfvdifq(SlotTwin):
         ntke = self._ntke(f)
         inp = _pack(lambda s: f[s])
         din = _pack(d)
-        _, dout, _ = P.satmedmf_tangent(inp, din, dt=float(B.scalar(f, "timestep_for_physics")))
+        dt_s = float(B.scalar(f, "timestep_for_physics"))
+        pol = getattr(self, "stabilize_policy", None)
+        if _use_analytical_f32():
+            _, dout, _ = P.satmedmf_tangent_f32(inp, din, dt=dt_s)
+            w_pbl = self._pbl_column_weight(f)
+            if w_pbl is not None:
+                w2 = w_pbl[:, None]
+                for k, _ in OUTS:
+                    dout[k] = dout[k] * w2
+                dout["rtg"] = dout["rtg"] * w_pbl[:, None, None]
+                dout["hpbl"] = dout["hpbl"] * w_pbl
+                dout["sflux"] = dout["sflux"] * w2
+        else:
+            pbl_opt = (
+                "gfs_v17_tempo_held_massflux"
+                if (pol is not None and pol.enabled and pol.satmedmf_held_massflux)
+                else P.OPTIONS
+            )
+            _, dout, _ = P.satmedmf_tangent(inp, din, dt=dt_s, options=pbl_opt)
         for k, std in OUTS:
             cur = d(std)
             cur[...] = _fit(cur, dout[k].T)
@@ -161,7 +198,25 @@ class Satmedmfvdifq(SlotTwin):
         gy["sflux"] = sfl
         tke = f[VD][ntke - 1]
         g_tkeh = take(TKEI, tke.shape[0])
-        g = P.satmedmf_adjoint(inp, gy, dt=float(B.scalar(f, "timestep_for_physics")))
+        dt_s = float(B.scalar(f, "timestep_for_physics"))
+        pol = getattr(self, "stabilize_policy", None)
+        if _use_analytical_f32():
+            w_pbl = self._pbl_column_weight(f)
+            if w_pbl is not None:
+                w2 = w_pbl[:, None]
+                for key, _ in OUTS:
+                    gy[key] = gy[key] * w2
+                gy["rtg"] = gy["rtg"] * w_pbl[:, None, None]
+                gy["hpbl"] = gy["hpbl"] * w_pbl
+                gy["sflux"] = gy["sflux"] * w2
+            g = P.satmedmf_adjoint_f32(inp, gy, dt=dt_s)
+        else:
+            pbl_opt = (
+                "gfs_v17_tempo_held_massflux"
+                if (pol is not None and pol.enabled and pol.satmedmf_held_massflux)
+                else P.OPTIONS
+            )
+            g = P.satmedmf_adjoint(inp, gy, dt=dt_s, options=pbl_opt)
         for key, std in COLS:
             a(std)[...] += g[key].T
         a(VD)[...] += cp.ascontiguousarray(g["q"].T)

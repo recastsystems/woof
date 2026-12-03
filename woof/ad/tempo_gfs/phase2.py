@@ -19,6 +19,7 @@ the clamp) is differentiated here line by line.  Nothing in the forecast imports
 """
 from __future__ import annotations
 
+import os
 import numpy as np
 
 from . import runtime as R
@@ -32,8 +33,9 @@ class TempoPhase2:
     """Forward, tangent-linear and adjoint of gfs_v17's phase-two TEMPO on ``(nz, ncol)`` float32 columns."""
 
     def __init__(self, nz: int, dt: float, *, inner_seconds: float = 0.0, mp_tend_lim: float = 10.0,
-                 tile: int = 512, runtime=None):
+                 tile: int = 512, runtime=None, stabilize_policy=None):
         from types import SimpleNamespace
+        from woof.ad.gfs_v17.stabilize import AdStabilizationPolicy
         from woof.core import constants as c
         from woof.core.tempo_profile import gfs_inner_steps
         from woof.core.tempo_runtime import TempoRuntime
@@ -43,13 +45,24 @@ class TempoPhase2:
         self.n_sub, self.sub_dt = gfs_inner_steps(self.dt, SimpleNamespace(tempo_inner_seconds=float(inner_seconds)))
         self.mp_tend_lim = float(mp_tend_lim)
         self.tile = int(tile)
+        self.stabilize_policy = (
+            AdStabilizationPolicy.from_env() if stabilize_policy is None else stabilize_policy
+        )
         # woof.core.tempo._runtime's gfs_v17 runtime: tempo_init without hail awareness, GFS host constants
         # the twin reads only the runtime's blob; the runtime's own column work area serves forward_runtime (the
         # identity check) alone, so it is kept small
         self.rt = runtime if runtime is not None else TempoRuntime(
             table_dir=ensure_tempo_tables(), nz_max=self.nz, hailaware=False, version="v3.2.5",
             precision="auto", host_constants="gfs", max_work_bytes=256 << 20)
-        self.tw = R.TempoGfsTwin(self.rt, self.nz)
+        use_fast = os.environ.get("WOOF_GFS_V17_ANALYTICAL_AD", "0").strip().lower() in ("1", "true", "yes", "on")
+        if use_fast:
+            from woof.ad.gfs_v17.analytical.tempo325_ad_fast import Tempo325AnalyticalF32Twin
+            self.tw = Tempo325AnalyticalF32Twin(self.rt, self.nz)
+            self.tile = max(self.tile, 163842)
+        else:
+            self.tw = R.TempoGfsTwin(
+                self.rt, self.nz, regularized=bool(self.stabilize_policy.tempo_held_precip)
+            )
         self.cfg = R.gfs_v17_config()
         self.ctx = R.ctx_for(self.rt, self.cfg, self.sub_dt)
         self.g = np.float32(c.G)
@@ -60,6 +73,9 @@ class TempoPhase2:
         """Give back the twin's tape and scratch buffers (kept between calls for speed); the compiled module stays.
         The coupled step calls this after each phase two, so the dynamics' derivative engine finds the room."""
         import cupy as cp
+        if hasattr(self.tw, "release"):
+            self.tw.release()
+            return
         for name in ("_states", "_work", "_scratch_av", "_scratch_dd_h", "_scratch_dd_l", "_live_buf", "_remap_buf",
                      "_slab_tag", "_slab_b", "_slab_p"):
             if hasattr(self.tw, name):
@@ -90,11 +106,12 @@ class TempoPhase2:
         import cupy as cp
         nz, ncol = theta.shape
         th0 = cp.ascontiguousarray(theta, dtype=cp.float32).copy()
-        p32 = cp.ascontiguousarray(pressure, dtype=cp.float32)
+        p32 = cp.ascontiguousarray(pressure, dtype=cp.float32).copy()
         pii = self._exner(p32)
         dz32 = self._dz(cp.ascontiguousarray(z_interface, dtype=cp.float32))
         w32 = cp.ascontiguousarray(w_interface[:-1], dtype=cp.float32)
-        q32 = {k: cp.ascontiguousarray(species[k], dtype=cp.float32).copy() for k in SPECIES}
+        q32_in = {k: cp.ascontiguousarray(species[k], dtype=cp.float32).copy() for k in SPECIES}
+        q32 = dict(q32_in)
         th = th0.copy()
         calls = []
         sfc = {k: cp.zeros(ncol, dtype=cp.float64) for k in SURFACE}
@@ -118,8 +135,15 @@ class TempoPhase2:
         lim = np.float32(np.float32(self.mp_tend_lim) * np.float32(self.dt))
         mpten = cp.maximum(-lim, cp.minimum(lim, th - th0))
         theta_out = th0 + mpten
+        w_mp, w_sfc = None, None
+        pol = getattr(self, "stabilize_policy", None)
+        if pol is not None and pol.enabled and pol.tempo_increment_damping:
+            from woof.ad.gfs_v17.stabilize import compute_phase2_weights
+            w_mp, w_sfc = compute_phase2_weights(th0, theta_out, q32_in, q32, pol)
         return {"theta0": th0, "p": p32, "pii": pii, "dz": dz32, "w": w32, "calls": calls, "theta_phy": th,
                 "inside": cp.abs(th - th0) <= lim, "theta": theta_out, "species": q32, "surface": sfc,
+                "stab_w_mp": w_mp, "stab_w_sfc": w_sfc,
+                "stab_policy_key": pol.cache_key() if pol is not None else None,
                 "logs": logs if (log_branches or held is not None) else None}
 
     def _run(self, f: dict, held=None, log: bool = False) -> dict:
@@ -235,7 +259,18 @@ class TempoPhase2:
                 dsfc[k] += yd["sfc"][k]
             dsfc["frozen_fraction"] = yd["sfc"]["frozen_fraction"]
         dtheta_out = cp.where(rec["inside"], dth, dth0)
-        return {"theta": dtheta_out, "species": dq, "surface": dsfc}
+        raw_out = {"theta": dtheta_out, "species": dq, "surface": dsfc}
+        pol = getattr(self, "stabilize_policy", None)
+        if pol is not None and "stab_policy_key" in rec and rec["stab_policy_key"] != pol.cache_key():
+            raise ValueError("TempoPhase2.tl received a trajectory record built under a different AdStabilizationPolicy")
+        w_mp = rec.get("stab_w_mp")
+        if pol is not None and pol.enabled and pol.tempo_increment_damping and w_mp is None:
+            raise ValueError("TempoPhase2.tl expected trajectory-frozen stab_w_mp weights under active damping")
+        if w_mp is not None:
+            from woof.ad.gfs_v17.stabilize import apply_phase2_damping_tl
+            dq0 = {k: cp.asarray(dspecies[k], dtype=cp.float64) for k in SPECIES}
+            return apply_phase2_damping_tl(dth0, dq0, raw_out, w_mp, rec.get("stab_w_sfc"))
+        return raw_out
 
     # -- adjoint ----------------------------------------------------------------------------------------------
     def ad(self, rec: dict, atheta, aspecies: dict, asurface: dict | None = None) -> dict:
@@ -244,11 +279,25 @@ class TempoPhase2:
         p = rec["p"].astype(cp.float64)
         ncol = pii.shape[1]
         asurface = asurface or {}
-        at = cp.asarray(atheta, dtype=cp.float64)
+        pol = getattr(self, "stabilize_policy", None)
+        if pol is not None and "stab_policy_key" in rec and rec["stab_policy_key"] != pol.cache_key():
+            raise ValueError("TempoPhase2.ad received a trajectory record built under a different AdStabilizationPolicy")
+        w_mp = rec.get("stab_w_mp")
+        if pol is not None and pol.enabled and pol.tempo_increment_damping and w_mp is None:
+            raise ValueError("TempoPhase2.ad expected trajectory-frozen stab_w_mp weights under active damping")
+        at_byp = None
+        aq_byp: dict = {}
+        if w_mp is not None:
+            from woof.ad.gfs_v17.stabilize import apply_phase2_damping_ad_split
+            at, aq, asurface, at_byp, aq_byp = apply_phase2_damping_ad_split(
+                atheta, {k: aspecies[k] for k in SPECIES}, asurface, w_mp, rec.get("stab_w_sfc")
+            )
+        else:
+            at = cp.asarray(atheta, dtype=cp.float64)
+            aq = {k: cp.asarray(aspecies[k], dtype=cp.float64).copy() for k in SPECIES}
         inside = rec["inside"]
         ath = cp.where(inside, at, 0.0)          # into the last call's theta
         ath0 = cp.where(inside, 0.0, at)         # the clamped points keep the pre-call theta
-        aq = {k: cp.asarray(aspecies[k], dtype=cp.float64).copy() for k in SPECIES}
         apii = cp.zeros_like(pii)
         adz = cp.zeros_like(pii)
         aw = cp.zeros_like(pii)
@@ -261,7 +310,8 @@ class TempoPhase2:
             apii += -ath * y["t"] / (pii * pii)
             for k in SPECIES:
                 yb[k] = aq[k]
-            yb["sfc"] = {k: cp.asarray(asurface.get(k, cp.zeros(ncol)), dtype=cp.float64) for k in SURFACE[:4]}
+            _z_sfc = cp.zeros(ncol, dtype=cp.float64)
+            yb["sfc"] = {k: (cp.asarray(asurface[k], dtype=cp.float64) if k in asurface else _z_sfc) for k in SURFACE[:4]}
             if i == last and "frozen_fraction" in asurface:
                 yb["sfc"]["frozen_fraction"] = cp.asarray(asurface["frozen_fraction"], dtype=cp.float64)
             xb = self._sweep(f, yb, adjoint=True)
@@ -276,6 +326,10 @@ class TempoPhase2:
             for k in SPECIES:
                 aq[k] = xb[k]
         ath0 = ath0 + ath
+        if at_byp is not None:
+            ath0 = ath0 + at_byp
+            for k in SPECIES:
+                aq[k] = aq[k] + aq_byp[k]
         ap += apii * self.rcp * pii / p
         az = cp.zeros((pii.shape[0] + 1, ncol), dtype=cp.float64)
         az[1:] += adz

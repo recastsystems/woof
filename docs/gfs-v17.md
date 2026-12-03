@@ -1,117 +1,88 @@
-# GFS v17 physics group (experimental, opt-in)
+# GFS v17 physics on an MPAS mesh
 
-woof carries NOAA GFS v17's physics as a group of CUDA ports that woof hex's `gfs_v17` suite calls every model
-step (`physics_order = "gfs_v17_group"`). Nothing here runs unless that suite, or one of the opt-in words below, is
-named; with none of them named, the output values of a forecast are unchanged (measured on the 60 km and 3 km
-default runs: every value equal; MPAS-route files differ only in the random `file_id` each run draws). The suite
-as a whole, its settings, how it was checked against NOAA's Fortran and what its derivatives cover are in
-woof hex's `docs/gfs-v17.md`.
+The `gfs_v17` suite in woof hex runs GFS v17 physics on MPAS dynamics. The engine supplies the column physics. MPAS supplies the grid, transport and time stepping. This experimental suite starts Noah-MP land and the near-surface sea temperature model (NSST) from a GFS analysis.
 
-## What is ported
+## Plan a forecast
 
-The schemes are ports of ufs-community/ccpp-physics at commit `8b1a00854f` (the pin of ufsatm `88bf5f91`), in the
-call order of `suite_FV3_GFS_v17_p8_ugwpv1_tempo.xml` with the radiation group of `suite_FV3_GFS_v17_p8_rrtmgp.xml`,
-except two that carry pins of their own. satmedmfvdifq is GFS v17's operational build: `satmedmfvdifq.F` of tag
-`GFSv17.HR4` (`1d9b0765`) with `tridi.f`, `mfpbltq.f` and `mfscuq.f` of `afc1d796` (branch production/GFS.v17).
-TEMPO's microphysics is NCAR/TEMPO `c62699fb` (tag tempo_v3.2.5), driven as `8b1a00854f`'s `mp_tempo` drives it
-(that commit's own TEMPO submodule is `a62e2d66`, v3.2.5 with a kinds change). The RRTMGP solvers follow
-RTE+RRTMGP v1.9.3. NOTICE gives each source in full.
+The global command requires woof and woof hex in the same environment. This example previews a six-hour forecast. With `--stage all`, it fetches the mesh and forcing, initialises the atmosphere and runs the forecast. [Installation guide](../README.md#install)
 
-| Module | Schemes |
+```sh
+woof hex global --row global-60km --cycle 2024-05-21T00 --hours 6 --work-dir gfs60 --forecast-arg=--physics-suite=gfs_v17 --stage plan
+```
+
+The default vertical grid has 55 layers. The global option `--vertical-spec gfs-v17-l127` selects 127 layers and needs more device memory. The model steps at 120, 60, 30 and 15 km are 720, 360, 180 and 90 seconds respectively. Shortwave and longwave radiation run every 3,600 seconds. Hourly history uses one-hour accumulation buckets.
+
+### Stage the tables
+
+The initial conditions and mesh come through woof hex. The engine fetches the physics tables separately. To inspect the cache or stage the two aerosol months bracketing the example cycle, run
+
+```sh
+python -m woof.core.gfs_radiation_fix --status
+python -m woof.core.gfs_radiation_fix --stage --months 5 6
+```
+
+| NOAA fix directory | Inputs |
 |---|---|
-| `woof.core.gfs_group`, `gfs_v17_bind`, `gfs_v17_host`, `gfs_state` | the group, its slot bindings by CCPP standard name, the host that calls it each step, and the GFS state (moist mass fractions) handed over from the column route and back |
-| `woof.core.gfs_radiation`, `gfs_radiation_inputs` | GFS_rrtmgp_setup, GFS_rad_time_vary, GFS_rrtmgp_pre, GFS_radiation_surface, GFS_rrtmgp_cloud_mp, GFS_rrtmgp_cloud_overlap, rrtmgp_aerosol_optics (MERRA-2 climatology, GOCART optics), rrtmgp_sw_main and rrtmgp_lw_main (g112 / g128), GFS_radiation_post, dcyc2t3 |
-| `woof.core.gfs_surface` | sfc_diff, the surface composites and generic interstitials, the two-pass loop control, sfc_diag, sfc_diag_post |
-| `woof.ocean.nsst` | sfc_nst_pre, sfc_nst, sfc_nst_post |
-| `woof.core.noahmp_gfs` | noahmpdrv (ccpp-physics' own Noah-MP, land model 2 with GFS v17's options), sfc_land |
-| `woof.core.gfs_sice_ocean` | sfc_sice (three-layer sea ice), sfc_ocean |
-| `woof.core.satmedmf` with `satmedmf_options = "gfs_v17"` | satmedmfvdifq with GFS v17's options and tracer layout |
-| `woof.core.ugwpv1_gsldrag` | ugwpv1_gsldrag (GSL large-scale drag, blocking, turbulent form drag; UGWP v1 non-stationary drag), ugwpv1_gsldrag_post |
-| `woof.core.gfs_photochem` | GFS_photochemistry (ozone 2015 scheme, stratospheric water vapour) with prognostic ozone |
-| `woof.core.samf_ccpp`, `samf_shallow` | samfdeepcnv, samfshalcnv, their generic posts, cnvc90 |
-| `woof.core.tempo_profile` with `tempo_profile = "gfs_v17"` | TEMPO v3.2.5 as GFS v17 calls it |
-| `woof.core.gfs_mp_post` | GFS_MP_generic_post (TEMPO and Noah-MP branch), maximum_hourly_diagnostics |
-| `woof.gfs_v17_start` | the suite's start fields: the GFS analysis on the mesh, Noah-MP's cold start (GFS_phys_time_vary's noahmp_init) |
+| `am/20220805` | Shortwave g112 and longwave g128 RRTMGP gas and cloud-optics coefficients, solar constant, historical and monthly CO₂, ozone and stratospheric water-vapour forcing |
+| `lut/20220805` | GOCART optical properties for black carbon, dust, organic carbon, sea salt and sulfate |
+| `aer/20220805` | The two bracketing monthly MERRA-2 aerosol climatologies, about 1 GB per month |
 
-Each scheme can be used alone as its module documents; numerics follow the engine's mode (strict or fast), and
-several take `precision = "single"` as an opt-in.
+The wheel carries the URL, expected byte count, SHA-256 and runtime name of each file in `woof/data/gfs_v17/radiation_fix_manifest.v1.json`. First use fetches from the [NOAA fix archive](https://noaa-nws-global-pds.s3.amazonaws.com/fix/) and verifies the inputs. Set `WOOF_CACHE_DIR` to choose the parent of the `gfs_v17` cache, or `WOOF_GFS_RADIATION_URL_BASE` to use a mirror. For a staged, offline run set `WOOF_OFFLINE=1` and point `WOOF_GFS_RADIATION_DATA` at the files under their runtime names. Separate directories are supported through `WOOF_GFS_MERRA2_DIR` and `WOOF_GFS_PHOTOCHEM_DIR`. A missing or damaged input stops the run and identifies the expected file.
 
-### TEMPO in fast numerics
+## What runs during a step
 
-With `tempo_profile = "gfs_v17"` and fast numerics, TEMPO runs as one fused single-precision kernel
-(`woof.core.tempo_gfs_fast`) with TEMPO's own depletion limiters, as GFS v17 runs TEMPO. `WOOF_TEMPO_GFS_FAST=0`
-keeps the unfused single-precision column; `tempo_rain_snow_limiter = "closed"` selects woof's closed limiters,
-which are the fast default of every other TEMPO configuration. Strict numerics runs the double-precision column with
-TEMPO's limiters and matches NOAA's Fortran bit for bit. Against that Fortran, after one 360 s call on three sets of
-2,048 real 60 km columns (x1.163842, 55 levels; gpuwm 3.0.8 on a 24 GB card of compute capability 8.9, where the
-strict column matches every output bit for bit), the fast default's binary32 kernel gives 6 %, 2 % and 4 % less
-surface rain in total, on a few deep columns; the median raining column agrees to four digits. Most of that is not single precision. TEMPO's
-semi-Lagrangian rain sedimentation gives a level it has just emptied a fall speed of its own, or none, by a
-comparison at the level's floor value, and rounding decides that comparison in the Fortran too: the double-precision
-column with its rain nudged by one part in 10^12 gives totals from 4 % below to 2 % above the Fortran's (six nudges
-a set; means 0.988, 0.995 and 1.001 of the Fortran's). The fast kernel with its rain nudged by one part in 10^6
-averages 0.978, 0.986 and 0.978. Where rain evaporated at such a level TEMPO's comparison is decided by the
-evaporation, not by rounding, and the fast kernel computes that case as the double-precision column does.
-woof hex's `docs/gfs-v17.md` gives the other species.
+The call order comes from `suite_FV3_GFS_v17_p8_ugwpv1_tempo.xml` with the radiation group from `suite_FV3_GFS_v17_p8_rrtmgp.xml`. In the table, **CCPP** means ufs-community/ccpp-physics commit `8b1a00854f8355ce8860c5081c7e1e3bd5370834`, pinned by ufsatm `88bf5f91` in ufs-weather-model `f268a330`.
 
-`WOOF_FWD_SPEED=1` (experimental, opt-in, fast numerics only) runs the group's forward faster: the binary32 pool,
-fused binary32 kernels for the non-radiation schemes and a binary32 RRTMGP (sub-switches `WOOF_GFS_V17_FP32_POOL`,
-`WOOF_GFS_V17_FAST_FORWARD`, `GPUWM_RRTMGP_FAST_FLOAT`; woof hex adds its own dycore and output parts). It changes
-values. It runs only on the shapes it admits, global 60 km (x1.163842, 55 levels) on one card, global 30 km
-(x1.655362, 55 levels) on two and global 15 km (x1.2621442, 55 levels) on four, without local time stepping; other shapes, and strict numerics with the switch
-or any sub-switch, are refused by name. With it unset, a 60 km run writes the same 14 files byte for byte and a
-30 km two-card run the same 3 files. Measured on 96 GB cards: 60 km on one card over 24 h, 3.29 s per forecast hour
-cold and 3.22 warm, card peak 44,025 MiB; 30 km on two cards over 2 h, 16.34 s per forecast hour against 26.01 with
-the switch unset, 64,826 against 83,479 MiB a card.
-
-`WOOF_GFS_V17_FP32_POOL=1` (experimental, opt-in, fast numerics only) holds the group's state in binary32: it
-changes values and lowers card memory.
-
-## Data
-
-No file of NOAA's GFS fix set is inside a woof wheel. The files the group reads are listed with their NOAA URL,
-size and sha256 in `woof/data/gfs_v17/radiation_fix_manifest.v1.json`, fetched from NOAA's public bucket
-(`https://noaa-nws-global-pds.s3.amazonaws.com/fix/`) at first use into `~/.cache/woof/gfs_v17/`, and checked
-before use.
-
-| Files | NOAA folder | Size |
+| Scheme or stage | What the engine does | Source revision |
 |---|---|---|
-| `rrtmgp-data-lw-g128-210809.nc`, `rrtmgp-data-sw-g112-210809.nc`, `rrtmgp-cloud-optics-coeffs-lw.nc`, `rrtmgp-cloud-optics-coeffs-sw.nc` | `fix/am/20220805` | 23.9 MB |
-| `global_solarconstant_noaa_an.txt`, `co2dat_4a/global_co2monthlycyc1976_2009.txt`, `co2dat_4a/global_co2historicaldata_YYYY.txt` | `fix/am/20220805` | under 0.3 MB |
-| `optics_BC.v1_3.dat`, `optics_DU.v15_3.dat`, `optics_OC.v1_3.dat`, `optics_SS.v3_3.dat`, `optics_SU.v1_3.dat` | `fix/lut/20220805` | 1.5 MB |
-| `merra2.aerclim.2003-2014.mMM.nc`, the two months around the start | `fix/aer/20220805` | 1.02 GB each |
-| `ozprdlos_2015_new_sbuvO3_tclm15_nuchem.f77`, `global_h2o_pltc.f77` | `fix/am/20220805` | 1.9 MB |
+| State exchange and suite interstitials | Convert MPAS state to GFS moist mass fractions, pressure and heights, then apply tendencies in suite order. | CCPP for GFS quantities and ordering |
+| RRTMGP | Set solar geometry, gases, aerosols, cloud optics and overlap. Solve longwave and shortwave transfer, compute heating and apply the diurnal surface-flux adjustment. Cloud optics use the Thompson branch with TEMPO's effective radii. | CCPP wrapper and aerosol optics, RTE+RRTMGP v1.9.3 `c4098f55` |
+| Surface exchange | Compute composites and drag, run two passes of the surface layer and finish near-surface diagnostics. | CCPP `sfc_diff`, loop control and surface interstitials |
+| NSST and open water | Run the NSST pre-step, temperature update and post-step, with the ocean surface fluxes. | CCPP `sfc_nst*` and `sfc_ocean` |
+| Land and ice | Run the CCPP Noah-MP driver with GFS options, land exchange and three-layer sea ice. | CCPP `noahmpdrv`, `sfc_land`, `sfc_sice` |
+| SA-TKE-EDMF | Mix momentum, heat and tracers with the GFS SATMEDMF options. | CCPP `satmedmfvdifq.F` at GFSv17.HR4 `1d9b076503`, with `tridi.f`, `mfpbltq.f` and `mfscuq.f` from production/GFS.v17 `afc1d79697`. |
+| UGWPv1 / GSL drag | Apply large-scale orographic drag, blocking, turbulent form drag and nonstationary gravity-wave drag. | CCPP `ugwpv1_gsldrag` and post-step, global-workflow settings `be3c205` |
+| Photochemistry | Update prognostic ozone and stratospheric water vapour. | CCPP `GFS_photochemistry` and post-step |
+| SAMF convection | Run deep then shallow convection, their tendency updates and `cnvc90` cloud cover. | CCPP `samfdeepcnv` and `samfshalcnv` |
+| TEMPO | After dynamics, update cloud species and precipitation with TEMPO's semi-Lagrangian sedimentation. | NCAR/TEMPO v3.2.5 `c62699fb` for the engine port. The CCPP `mp_tempo` wrapper pins `a62e2d66`, v3.2.5 with a kinds change. |
+| Microphysics post-step and diagnostics | Apply the TEMPO and land updates, hourly maxima and final bookkeeping. Stochastic perturbations are disabled in this configuration. | CCPP `mp_tempo_post`, `GFS_MP_generic_post`, `maximum_hourly_diagnostics`, `GFS_stochastics`, `GFS_physics_post` |
 
-- `WOOF_GFS_RADIATION_DATA=DIR` reads a local copy instead (the same file names); `WOOF_OFFLINE=1` never fetches.
-- `python -m woof.core.gfs_radiation_fix --status` says what is present; `--stage --months M1 M2` fetches it all
-  ahead of time.
-- A missing or damaged file stops the run before it starts, naming the file, its URL and the folder looked in.
+## Comparison against NOAA's Fortran
+
+The reference ran the pinned CCPP Fortran in binary64 on **2,048 real columns** of the 60 km x1.163842 mesh, 55 levels, a 360 s step, from the 21 May 2024 00 UTC GFS start. The samples include land, ocean, ice, high terrain and deep convection. Engine `a3ab4ac019` replayed the saved calls with strict numerics on one GPU. In an *isolated* replay each scheme starts from the Fortran inputs. In a *chained* replay the next scheme receives the previous scheme's output.
+
+| Recorded step | Slots bound | Isolated replay | Chained replay |
+|---|---:|---|---|
+| Physics, four samples | 52 of 52 in each | All compared rows within tolerance | All compared rows within tolerance |
+| Radiation step, one sample | 61 of 61 | All compared rows within tolerance | Five rows outside tolerance |
+
+The first chained radiation difference was in clear-sky downward shortwave flux at `dcyc2t3`. Later differences appeared at TEMPO, its generic post-step, hourly maxima and stochastic bookkeeping. Some calls are fused and checked together. Reflectivity, vegetation-perturbation magnitude and the advected-heat precipitation diagnostic are outside this comparison. The source-tree replay tool `tools/gfs_v17_bind/harness.py` uses the same initial `00_pool_before_get_prs_fv3.nc` and per-call `NN_<scheme>_iter<K>.nc` layout. The separate standalone radiation reference patches the cloud-optics branch to accept TEMPO. The receipt identifies every source report by digest. [Column comparison receipts](receipts/gfs-v17-columns.json)
+
+### Rain in fast numerics
+
+In the default fast numerics TEMPO uses a fused binary32 kernel and its native depletion limiters. After one 360 s call on each of three 2,048-column samples, mean surface rain was **6.02%, 1.73% and 3.58% lower** than the Fortran, in sample order s1x, s2x and s2r. The strict mean ratio was 1.0 in each sample. A few deep columns drive the difference. When sedimentation empties a level, rounding can change which fall speed TEMPO assigns there. These are one-step rain amounts. [TEMPO surface-rain receipts](receipts/gfs-v17-columns.json)
+
+`WOOF_TEMPO_GFS_FAST=0` selects the unfused binary32 TEMPO column. The separate `WOOF_GFS_V17_FP32_POOL=1` option holds the GFS state in binary32 under fast numerics.
+
+### Forward-speed forecasts
+
+The experimental switch `GPUWM_FWD_SPEED=1` enables the binary32 state pool, fused non-radiation kernels and binary32 RRTMGP through `WOOF_GFS_V17_FP32_POOL`, `WOOF_GFS_V17_FAST_FORWARD` and `GPUWM_RRTMGP_FAST_FLOAT`. The hex driver also changes dynamics and history output. Forecast values change. The switch is off by default. Strict numerics refuse these switches, and derivative runs use the ordinary path.
+
+The forward-speed configuration uses a global L55 mesh with local time stepping off. It runs at 60 km on one GPU or at 30 km on two GPUs on one host. At 15 km (2,621,442 cells, 90 s step), both the engine and hex must include the four-GPU guard. The binary64 default was refused on four 96 GB GPUs. The binary32 pool alone is a separate baseline for that configuration. Other rank counts for each shape, regional MPAS meshes and L127 are outside the GFS v17 forward-speed configuration. On regional WRF grids the same switch turns on separate speedups, each with its own `GPUWM_REGIONAL_*` switch (see the 3.0.9 changes). [15 km default-precision refusal](https://github.com/recastsystems/gpuwm-hex/blob/v0.7.0/tree/benchmarks/receipts/m15-cand-off-refusal.json)
+
+The measurements below used the 21 May 2024 00 UTC cycle, untraced, on reserved 96 GB GPUs of compute capability 12.0. Each receipt names the exact card model. The steady rate is the arithmetic mean of the step times summed per simulated hour, excluding initialisation, the first forecast hour and history writes.
+
+| Mesh, levels and step | Cards | Start and sample | Seconds per forecast hour | Engine / hex revision | Receipts |
+|---|---:|---|---|---|---|
+| 60 km, 163,842 cells, L55, 360 s | 1 | Cold and warm, hours 2–24 | Fast binary32 3.29 cold, 3.22 warm | `fc79a989c9` / `d21609d25` | [Cold](https://github.com/recastsystems/gpuwm-hex/blob/v0.7.0/tree/benchmarks/receipts/verification-60-on-cold.json) · [Warm](https://github.com/recastsystems/gpuwm-hex/blob/v0.7.0/tree/benchmarks/receipts/verification-60-on-warm.json) |
+| 30 km, 655,362 cells, L55, 180 s | 2 | Cold, hour 2 | Default binary64 26.91, fast binary32 16.44 | `c8344a268a` / `4aae3584d` | [Default](https://github.com/recastsystems/gpuwm-hex/blob/v0.7.0/tree/benchmarks/receipts/verification-30-m30-off.json) · [Fast](https://github.com/recastsystems/gpuwm-hex/blob/v0.7.0/tree/benchmarks/receipts/verification-30-m30-on.json) |
 
 ## Derivatives
 
-`woof adjoint-test --suite gfs_v17` lists which pieces of a `gfs_v17` step have a tangent-linear and adjoint
-twin (the physics group's slots, the radiation group, TEMPO and the slots after it, the hand-over into the GFS state
-and back; with woof hex installed also its SA-TKE-EDMF twin and the coupling to the dynamics) and refuses the rest
-by name. `--columns POOL` runs the gates of every physics-slot twin on the columns of a saved GFS pool, phase one
-(the surface loop twice) and phase two's microphysics on the state phase one hands it (tangent-linear against centred
-finite differences of the real forward, and the dot test in two forms: the sum-of-squares pair and an independent
-pair, each at 1e-12), then the dot test of the composed step, and exits 1 naming each twin that fails and each record
-the installed step expects that the report lacks. The pieces outside the physics group (the radiation group, the
-hand-over into the GFS state and back, the dynamics) are not gated on a column pool: the door names them and exits 5,
-never 0.
-Each twin is generated from the forward source or pinned to it by sha256; a twin whose forward changed is refused by
-name (`forward pin stale`). These are column checks: no forecast-level `gfs_v17` derivative is offered, and the
-regional doors (`woof adjoint-test CASE`, `woof sensitivity`) refuse `physics_order` other than `wrf` by name. The
-per-scheme numbers and their limits are in woof hex's `docs/gfs-v17.md`.
-Known limit in this release: the adjoint of the after-microphysics precipitation hand-over fails an independent-pair
-transpose check on the forecast window (at steps one and two; its matched pair passes), so a sensitivity that passes
-through precipitation hand-over is not verified to the transpose bar.
+The engine checks tangent-linear and adjoint rules for the physics slots on saved columns. A passing set of slot checks exits 5 and names radiation, state hand-overs and dynamics as outside that pool. The experimental forecast-window commands live in woof hex. The independent transpose check for the precipitation hand-over is documented with its mesh, precision and source revisions in the adjoint guide. [Checks and interpretation](adjoint.md#gfs-v17-column-and-forecast-checks)
 
-## Licences
+## Experimental ocean coupling
 
-ccpp-physics is "Copyright 2017, NOAA, UCAR/NCAR CU/CIRES" under the Apache License, Version 2.0; TEMPO is
-NCAR/TEMPO under the same licence; RTE+RRTMGP is BSD-3-Clause. Their notices are in `NOTICE` and `licenses/`. The
-suite's call order and namelist values are configuration facts: no file of ufsatm or of the global workflow is
-copied. NOAA's fix files are fetched from NOAA, not redistributed; NOAA asks that its data be credited, and its use
-here implies no endorsement by or affiliation with NOAA. The MERRA-2 aerosol climatology derives from NASA GMAO's
-MERRA-2 reanalysis.
+The coupling requires woof global alongside the engine and `WOOF_GFS_V17_OCEAN_GRID` set to a tripolar grid built by that package. On one whole-globe GPU the atmosphere sends accumulated surface fluxes to the ocean and sea ice. The ocean returns currents, ice and sea surface temperature. NSST uses the ocean temperature beneath its skin layer. The ocean initialises from surface conditions with an analytic subsurface profile, so allow for spin-up. Multi-card coupling and coupled restarts are refused. Ocean and ice derivatives are outside the suite's adjoint. [Atmospheric derivative coverage](adjoint.md)
+
+CCPP and TEMPO use the Apache 2.0 license. RTE+RRTMGP uses BSD-3-Clause. The fetched NOAA tables remain at their source, and the aerosol climatology derives from NASA GMAO MERRA-2. [Notices](../NOTICE)

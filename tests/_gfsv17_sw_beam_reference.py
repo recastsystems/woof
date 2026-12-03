@@ -8,7 +8,7 @@ k mu0 = 1 (woof/ad/gfs_v17/radiation/gfs_rad_sw_beam.cuh), and ``two_stream`` th
 centred difference of ``two_stream`` in the same digits: the forward's own source in higher precision.
 ``identity`` is the largest difference of the two forms over random layers, half of them drawn within 1e-12 to
 1e-1 of the point, in units of the forward text's own cancellation 1 / |1 - k mu0|. ``measure`` runs the forward,
-the tangent-linear twin and the taped twin of ``sw_2stream`` on a card for columns with one layer put near the point.
+the tangent-linear twin and the reverse of ``sw_2stream`` on a card for columns with one layer put near the point.
 This module never imports cupy: the caller hands it in.
 """
 from __future__ import annotations
@@ -207,6 +207,19 @@ extern "C" __global__ void t_sw_tl(int L, const double* x, const double* dx, dou
 #undef IN
 }
 '''
+# s: adjoints of up, dn, dir.  gx: adjoints of x (the top-of-atmosphere flux is a table word: no adjoint)
+_AD = r'''
+extern "C" __global__ void t_sw_ad(int L, const double* x, const double* s, double* gx) {
+  int mx = 0;
+  double a_mu0 = 0.0, a_adir = 0.0, a_adif = 0.0;
+  gad_sw_2stream_rev(0, L, x, x + L, x + 2 * L, x[3 * L], x[3 * L + 1], x[3 * L + 2], x[3 * L + 3],
+                     s, s + (L + 1), s + 2 * (L + 1), gx, gx + L, gx + 2 * L, a_mu0, a_adir, a_adif, mx);
+  gx[3 * L] = a_mu0; gx[3 * L + 1] = 0.0; gx[3 * L + 2] = a_adir; gx[3 * L + 3] = a_adif;
+}
+'''
+
+
+
 # the taped twin of sw_2stream itself (the reverse-mode scalar through the forward's own lines), swept in the kernel
 _TAPE = r'''
 extern "C" __global__ void t_sw_tape(int L, const double* x, const double* s, double* gx) {
@@ -233,14 +246,14 @@ TAPE_CAP = 16384
 
 
 def modules(cp):
-    """The forward, the tangent-linear twin and the taped twin, each with its test kernel
+    """The forward, the tangent-linear twin, the reverse twin and the taped twin, each with its test kernel
     behind it; the last entry arms the one-thread tape the taped kernel records on."""
     from woof.ad.gfs_v17.radiation import twin as tw
     base = ("-std=c++17", "-DMAXLAY=8", "-DNGPT_LW=128", "-DNGPT_SW=112", "-DGFS_FP64", "--fmad=false")
     ad = base + ("-DGPUWM_AD_NO_CONTRACTION=1", f"-I{tw._HEADERS}", f"-I{tw._HERE}")
     fwd = cp.RawModule(code=(ROOT / "woof/core/kernels/gfs_rrtmgp.cu").read_text() + _FWD, options=base)
     tl = cp.RawModule(code=tw.twin_source("tl") + _TL, options=ad)
-    rev = cp.RawModule(code=tw.twin_source("ad") + _TAPE, options=ad)
+    rev = cp.RawModule(code=tw.twin_source("ad") + _AD + _TAPE, options=ad)
     pool = dict(pa=cp.zeros(TAPE_CAP, np.int32), pb=cp.zeros(TAPE_CAP, np.int32), da=cp.zeros(TAPE_CAP),
                 db=cp.zeros(TAPE_CAP), adj=cp.zeros(TAPE_CAP), cnt=cp.zeros(1, np.int32),
                 overflow=cp.zeros(1, np.int32), maxcnt=cp.zeros(1, np.int32))
@@ -251,7 +264,8 @@ def modules(cp):
         tw._set_ctx(rev, tw._ctx_bytes(pool, TAPE_CAP, 1, 0))
         return pool
 
-    return fwd.get_function("t_sw_fwd"), tl.get_function("t_sw_tl"), rev.get_function("t_sw_tape"), arm
+    return (fwd.get_function("t_sw_fwd"), tl.get_function("t_sw_tl"), rev.get_function("t_sw_ad"),
+            rev.get_function("t_sw_tape"), arm)
 
 
 def case(asked, seed):
@@ -272,28 +286,30 @@ def case(asked, seed):
 
 def measure(cp, seeds=(1, 2, 3)):
     """One row a case: the distance from the point, the tangent's error against ``slope`` (of the largest word),
-    the transpose's defect for the taped twin, whether the twin's values are the
+    the transpose's defect for the reverse kernel and for the taped twin, whether the twin's values are the
     forward's bytes, and the forward's own value error."""
-    fwd, tl, tape, arm = modules(cp)
+    fwd, tl, rev, tape, arm = modules(cp)
     n = 3 * (L + 1)
     rows = []
     for asked in DISTANCES:
         for seed in seeds:
             x, dx = case(asked, seed)
             s = np.random.default_rng(100 + seed).uniform(-1.0, 1.0, n)
-            xg, v0, v, dv = cp.asarray(x), cp.zeros(n), cp.zeros(n), cp.zeros(n)
+            xg, v0, v, dv, gx = cp.asarray(x), cp.zeros(n), cp.zeros(n), cp.zeros(n), cp.zeros(x.size)
             gt = cp.zeros(x.size)
             fwd((1,), (1,), (np.int32(L), xg, v0))
             tl((1,), (1,), (np.int32(L), xg, cp.asarray(dx), v, dv))
+            rev((1,), (1,), (np.int32(L), xg, cp.asarray(s), gx))
             pool = arm()
             tape((1,), (1,), (np.int32(L), xg, cp.asarray(s), gt))
             if int(pool["overflow"].get()[0]):
                 raise RuntimeError("the test tape overflowed")
-            v0, v, dv, gt = v0.get(), v.get(), dv.get(), gt.get()
+            v0, v, dv, gx, gt = v0.get(), v.get(), dv.get(), gx.get(), gt.get()
             ref = np.array(slope(x, dx, L))
-            lhs, rht = float(s @ dv), float(gt @ dx)
+            lhs, rhs, rht = float(s @ dv), float(gx @ dx), float(gt @ dx)
             rows.append(dict(asked=asked, seed=seed, distance=distance(x, L, J),
                              tangent_error=float(np.abs(dv - ref).max() / np.abs(ref).max()),
+                             transpose=abs(lhs - rhs) / max(abs(lhs), 1e-300),
                              transpose_taped=abs(lhs - rht) / max(abs(lhs), 1e-300),
                              same_bytes=bool(np.array_equal(v0, v)),
                              value_error=float(np.abs(v0 - np.array(values(x, L))).max())))

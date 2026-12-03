@@ -422,18 +422,124 @@ def call_alpha_fd(call) -> float:
     return float(options.get("config_ugwp_alpha_fd", ALPHA_FD_DEFAULT))
 
 
+def _fast_math_source() -> str:
+    """Pure-FP32 hardware CUDA math for UGWP orographic drag under GPUWM_FWD_SPEED=1 (0 .f64 ops)."""
+    return r"""
+__device__ __forceinline__ float gfk_exp(float x) { return __expf(x); }
+__device__ __forceinline__ float glibc_sinf(float x) { return __sinf(x); }
+__device__ __noinline__ float ugwp_pow_slow(float x, float y) { return powf(x, y); }
+__device__ __forceinline__ float gfk_pow(float x, float y) {
+    return (x > 0.0f && isfinite(x) && isfinite(y)) ? exp2f(y * __log2f(x)) : ugwp_pow_slow(x, y);
+}
+"""
+
+
+def fast_cuda_source(levels: int, alpha_fd: float = ALPHA_FD_DEFAULT) -> str:
+    """Pure-FP32 UGWP source with hardware math and atan2f (GPUWM_FWD_SPEED=1 only)."""
+    body = CUDA_SOURCE
+    body = body.replace(
+        "const float wdir=__double2float_rn(atan2((double)ubar,(double)vbar))+pi_c;",
+        "const float wdir=atan2f(ubar,vbar)+pi_c;",
+        1,
+    )
+    body = body.replace(
+        "float dxy4[4] = {dx, dx, __fsqrt_rn(gfk_pow(dx,2.0f)+gfk_pow(dx,2.0f)),0.0f};",
+        "float dxy4[4] = {dx, dx, sqrtf(dx*dx + dx*dx), 0.0f};",
+        1,
+    )
+    body = body.replace(
+        "const float ke=0.5f*(gfk_pow(u[k],2.0f)+gfk_pow(v[k],2.0f));",
+        "const float ke=0.5f*(u[k]*u[k]+v[k]*v[k]);",
+        1,
+    )
+    # UGWP_R3_FAST: (1) don't zero O(4..11) when diags==0 (-112 MB/step!),
+    # (2) instant early-exit for fine-mesh ocean cells (!ls_on && xland > 1.5f),
+    # (3) skip mesoscale direction/atan2/kbl setup when !ls_on (81% of 3 km CONUS grid!).
+    body = body.replace(
+        "for(int m=2;m<12;++m) O(m,k)=0.0f;",
+        "O(2,k)=0.0f; O(3,k)=0.0f; if (diags) { for(int m=4;m<12;++m) O(m,k)=0.0f; }",
+        1,
+    )
+    body = body.replace(
+        "    for (int k=1; k<=kte+1; ++k) { taup[k]=0.0f; taufb[k]=0.0f; }",
+        """    if (ls_taper <= 1.e-02f && xland > 1.5f) {
+        SO(0) = 0.0f; SO(1) = 0.0f;
+        if (diags) { for (int m = 2; m < 10; ++m) SO(m) = 0.0f; }
+        for (int k = 1; k <= kte; ++k) {
+            O(0, k) = IN(8, k); O(1, k) = IN(9, k);
+            O(2, k) = 0.0f; O(3, k) = 0.0f;
+            if (diags) { for (int m = 4; m < 12; ++m) O(m, k) = 0.0f; }
+        }
+        return;
+    }
+    if (ls_taper > 1.e-02f) { for (int k=1; k<=kte+1; ++k) { taup[k]=0.0f; taufb[k]=0.0f; } }""",
+        1,
+    )
+    body = body.replace(
+        "        bnv2[k]=0.0f; ri[k]=0.0f; velco[k]=0.0f;\n        taud_ls[k]=0.0f; taud_bl[k]=0.0f; dudt[k]=0.0f; dvdt[k]=0.0f;",
+        "        dudt[k]=0.0f; dvdt[k]=0.0f;\n        if (ls_taper > 1.e-02f) { bnv2[k]=0.0f; ri[k]=0.0f; velco[k]=0.0f; taud_ls[k]=0.0f; taud_bl[k]=0.0f; }",
+        1,
+    )
+    body = body.replace(
+        "    // bl_ugwp.F:382-481: reference layer and direction.",
+        "    int klowtop=0, kbl=kpblmin, komax=-1;\n    float ubar=0.0f,vbar=0.0f,rhobar=0.0f,oa=0.0f,ol=0.0f,olp=0.0f,od=0.1f,dxy=dx,delks1=0.0f;\n    const bool ls_on=ls_taper>1.e-02f;\n    if (ls_on) { // UGWP_R3_FAST: skip reference layer & atan2f when !ls_on",
+        1,
+    )
+    body = body.replace(
+        "    const float dxy=dxy4[m];\n    const bool ls_on=ls_taper>1.e-02f;",
+        "    dxy=dxy4[m];\n    }",
+        1,
+    )
+    body = body.replace(
+        "    int klowtop=0;\n",
+        "    klowtop=0;\n",
+        1,
+    )
+    body = body.replace(
+        "    const int kbl = max(min(max(kpbl,klowtop),kpblmax),kpblmin);\n    const int komax = klowtop-1;",
+        "    kbl = max(min(max(kpbl,klowtop),kpblmax),kpblmin);\n    komax = klowtop-1;",
+        1,
+    )
+    body = body.replace(
+        "    float ubar=0.0f,vbar=0.0f,rhobar=0.0f;\n",
+        "",
+        1,
+    )
+    body = body.replace(
+        "    const float oa=(float)(1-2*((nwd-1)/4))*S(8+m), ol=S(12+m);\n    const int cross[4]={1,0,3,2};\n    const float olp=S(12+cross[m]);\n    const float od=fmaxf(fminf(olp/fmaxf(ol,1.e-5f),10.0f),0.1f);",
+        "    oa=(float)(1-2*((nwd-1)/4))*S(8+m); ol=S(12+m);\n    const int cross[4]={1,0,3,2};\n    const float olp=S(12+cross[m]);\n    od=fmaxf(fminf(olp/fmaxf(ol,1.e-5f),10.0f),0.1f);",
+        1,
+    )
+    body = body.replace("    const float delks1 = 1.0f/(IN(4,1)-IN(4,kbl));", "    delks1 = 1.0f/(IN(4,1)-IN(4,kbl));", 1)
+    body = body.replace("    const float olp=S(12+cross[m]);", "    olp=S(12+cross[m]);", 1)
+    return (_fast_math_source() + f"\n#define UGWP_LEVELS {levels}\n"
+            + f"#define UGWP_ALPHA_FD {alpha_fd_literal(alpha_fd)}\n" + body)
+
+
 @lru_cache(maxsize=None)
-def _module(device: int, levels: int, alpha_fd: float = ALPHA_FD_DEFAULT):
-    """MPAS bl_ugwp.F:15-1059 compilation preserving native gradual underflow."""
+def _module_cached(device: int, levels: int, alpha_fd: float = ALPHA_FD_DEFAULT, fast_speed: bool = False):
+    """MPAS bl_ugwp.F:15-1059 compilation preserving native gradual underflow when OFF."""
     import cupy as cp
     from woof import nvrtc_ptx_cache as compiler
-    source = (_shared_math_source() + f"\n#define UGWP_LEVELS {levels}\n"
-              + f"#define UGWP_ALPHA_FD {alpha_fd_literal(alpha_fd)}\n" + CUDA_SOURCE)
+    if fast_speed:
+        source = fast_cuda_source(levels, alpha_fd)
+        opts = ("--std=c++17", "--fmad=true", "--ftz=true", "--prec-div=false", "--prec-sqrt=false")
+        name = "ugwp_oro_fast_v842.cu"
+    else:
+        source = (_shared_math_source() + f"\n#define UGWP_LEVELS {levels}\n"
+                  + f"#define UGWP_ALPHA_FD {alpha_fd_literal(alpha_fd)}\n" + CUDA_SOURCE)
+        opts = _hex_numerics.options(COMPILE_OPTIONS)
+        name = "ugwp_oro_v842.cu"
     with cp.cuda.Device(device):
-        ptx, _ = compiler.compile_using_nvrtc(source, _hex_numerics.options(COMPILE_OPTIONS), None, "ugwp_oro_v842.cu")
+        ptx, _ = compiler.compile_using_nvrtc(source, opts, None, name)
         module = cp.cuda.function.Module()
         module.load(ptx.encode() if isinstance(ptx, str) else ptx)
     return module
+
+
+def _module(device: int, levels: int, alpha_fd: float = ALPHA_FD_DEFAULT):
+    from ..turbo_controls import fwd_speed_enabled as _fwd_ugwp
+    return _module_cached(device, levels, alpha_fd, bool(_fwd_ugwp()))
 
 
 def _resident(name, value, shape, dtype):

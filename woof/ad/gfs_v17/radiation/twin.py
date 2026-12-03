@@ -10,18 +10,18 @@ woof/ad/headers/ad_dual_rev.cuh) or by a taped reverse-mode scalar (adjoint, ``g
 gfs_rad_rev.cuh beside this file). The host path is the forward driver's own ``GfsRadiation.run`` and
 ``GfsRadiation.dcyc2t3`` (woof/core/gfs_radiation.py, pinned too).
 
-In adjoint mode, the forward pass runs untaped in binary64 to produce bitwise-exact outputs and the per-column
-layer state, then every kernel of the chain is run again with ``R = gad::AV`` and recorded by the tape, and the
-tape is swept backwards; no derivative rule is written by hand:
-  1. ``gfs_rad_post``, column tiles,
-  2. ``gfs_rad_sw`` and its five ``gfs_rad_reduce`` sums, column chunks,
-  3. ``gfs_rad_lw`` and its four ``gfs_rad_reduce`` sums, the same chunks,
-  4. ``gfs_rad_prep``, column tiles.
-The solvers run one block a column and one thread a g-point, so a column's g-points share the layer state they
-read: their sweep adds each leaf into the thread's own lane and the lanes are summed in order (gad_sweep_lanes,
-gad_fold_lanes), so two runs give the same bits. The tape of a chunk is about 140 MB a column at 55 layers;
-the chunk is sized from the card's free memory (``rev_columns`` fixes it). The cost against the forward is
-measured by tools/ad/gfs_v17_radiation/prove.py.
+In adjoint mode, the forward pass runs untaped in binary64 to produce bitwise-exact outputs and compact
+per-column checkpoints, then the reverse pass runs:
+  1. tiled coalesced reverse of ``gfs_rad_post``,
+  2. fused per-layer checkpointed reverse of ``gfs_rad_sw`` + ``gfs_rad_reduce`` adjoint,
+  3. fused per-layer checkpointed reverse of ``gfs_rad_lw`` + ``gfs_rad_reduce`` adjoint,
+  4. tiled coalesced reverse of ``gfs_rad_prep``,
+all sharing a single small persistent coalesced tape buffer (~74.4 MB persistent tape at 55 layers for any column count).
+Every derivative inside the fused LW/SW reverse kernels is generated from the pinned ``gfs_rrtmgp.cu``:
+layer gas/Planck/cloud/precipitation optics call the pinned device functions directly with ``R = gad::AV``,
+while the LW/SW two-stream solvers, seed scatter, and deterministic fixed-order warp band reduction are
+emitted by ``tools/ad/cuda-ad-gen --compiled-rev-rrtmgp`` into ``gfs_rad_rev_solvers_gen.cuh`` (zero
+floating-point atomics; bitwise repeatable across runs).
 
 Nothing in a forecast imports this module; the forward's bytes do not change with it.
 """
@@ -62,15 +62,13 @@ BEAM = "gfs_rad_sw_beam.cuh"
 REALS = {"tl": ("ad_dual_rev.cuh", "ad::Dual<double>"), "ad": ("gfs_rad_rev.cuh", "gad::AV")}
 TAPED = ("gfs_rad_prep", "gfs_rad_lw", "gfs_rad_sw", "gfs_rad_reduce", "gfs_rad_post", "gfs_dcyc2t3")
 CAPS_PER_LAYER = {"gfs_rad_prep": 120, "gfs_rad_lw": 400, "gfs_rad_sw": 600, "gfs_rad_post": 24, "gfs_dcyc2t3": 4}
-CAPS_FIXED = {"gfs_rad_reduce": 512}
+CAPS_FIXED = {"gfs_rad_reduce": 512, "gfs_rad_lw_rev": 168, "gfs_rad_sw_rev": 168}
 OUT_CAP_PER_LAYER = {"gfs_rad_prep": 24, "gfs_rad_lw": 10, "gfs_rad_sw": 12, "gfs_rad_post": 8, "gfs_dcyc2t3": 4}
 OUT_CAP_FIXED = {"gfs_rad_reduce": 64}
 
-# The tape of the prep and post column tiles: 2,064,384 node slots * 32 B = 66.06 MB
+# Shared persistent tape pool: 2,064,384 node slots * 32 B = 66.06 MB (+ aux = ~74.4 MB at 55 layers)
 _DEFAULT_TAPE_SLOTS = 384 * 32 * 168
-_TILE_THREADS = 384 * 32
-# share of the card's free memory one chunk of the taped solver reverse may take, when rev_columns is not given
-_REV_SHARE = 0.5
+_MAX_WARPS_REV = 384   # 384 warps = 12,288 threads concurrently in lw_rev/sw_rev (>2 warps/SM on 188 SMs)
 
 
 def check_pins() -> dict:
@@ -97,6 +95,12 @@ def twin_source(mode: str) -> str:
     hsha = hashlib.sha256((hdir / header).read_bytes()).hexdigest()
     bsha = hashlib.sha256((_HERE / BEAM).read_bytes()).hexdigest()
     beam = f'#define GFS_SW_BEAM_{mode.upper()} 1\n#include "{BEAM}"\n'
+    if mode == "ad":
+        ksha = hashlib.sha256((_HERE / "gfs_rad_rev_kernels.cuh").read_bytes()).hexdigest()
+        ssha = hashlib.sha256((_HERE / "gfs_rad_rev_solvers_gen.cuh").read_bytes()).hexdigest()
+        return (f'// {header} sha256 {hsha}\n// gfs_rad_rev_kernels.cuh sha256 {ksha}\n'
+                f'// gfs_rad_rev_solvers_gen.cuh sha256 {ssha}\n// {BEAM} sha256 {bsha}\n'
+                f'#include "{header}"\n' + beam + src + '\n#include "gfs_rad_rev_kernels.cuh"\n')
     return f'// {header} sha256 {hsha}\n// {BEAM} sha256 {bsha}\n#include "{header}"\n' + beam + src
 
 
@@ -140,7 +144,7 @@ class GfsRadiationTwin(gr.GfsRadiation):
     """``mode`` 'tl' or 'ad'. Same tables and host path as GfsRadiation(precision='double')."""
     mode: str = "tl"
     caps: dict | None = None
-    rev_columns: int | None = None
+    rev_columns: int | None = None  # accepted for compatibility; compiled reverse uses a fixed ~74.4 MB tape at 55 layers
 
     def __post_init__(self):
         import cupy as cp
@@ -168,12 +172,10 @@ class GfsRadiationTwin(gr.GfsRadiation):
         self._ocaps = dict({k: v * nl for k, v in OUT_CAP_PER_LAYER.items()}, **OUT_CAP_FIXED)
         self._fwd = None
         self._pool = None
-        self._rev_pools = {}
-        self._rev_chunk = None
         if self.mode == "ad":
             self._fwd = _FwdRunner(self)
             self._init_tape_pool()
-            # the widened table structs the taped solver launches read (passive)
+            # Pre-upload constant table structs for fused reverse kernels
             self._dev_gaslw = self._upload_const(self.gas_lw)
             self._dev_gassw = self._upload_const(self.gas_sw)
             self._dev_cldlw = self._upload_const(self.cld_lw)
@@ -217,7 +219,7 @@ class GfsRadiationTwin(gr.GfsRadiation):
         cp = self.cp
         min_prep = 32 * self._caps["gfs_rad_prep"]
         total_slots = max(_DEFAULT_TAPE_SLOTS, min_prep)
-        max_thr = _TILE_THREADS
+        max_thr = max(_MAX_WARPS_REV * 32, 2048)
         max_out_slots = max(256 * self._ocaps["gfs_rad_prep"], 512 * self._ocaps["gfs_rad_post"])
         self._pool = {
             "total_slots": int(total_slots),
@@ -234,13 +236,15 @@ class GfsRadiationTwin(gr.GfsRadiation):
             "overflow": cp.zeros(1, np.int32),
             "maxcnt": cp.zeros(1, np.int32),
             "missing": cp.zeros(1, np.int32),
+            "next_col": cp.zeros(1, np.int32),
         }
 
     @property
     def tape_bytes(self) -> int:
-        """Persistent card bytes of the tapes: the prep/post tile tape and the solver chunk tapes."""
-        pools = ([] if self._pool is None else [self._pool]) + list(self._rev_pools.values())
-        return sum(v.nbytes for p in pools for v in p.values() if hasattr(v, "nbytes"))
+        """Total persistent GPU tape bytes (pa, pb, da, db, adj + aux buffers)."""
+        if self._pool is None:
+            return 0
+        return sum(v.nbytes for v in self._pool.values() if hasattr(v, "nbytes"))
 
     def _ensure_pool(self, need_slots: int, need_thr: int, need_out_slots: int = 0):
         cp = self.cp
@@ -467,6 +471,8 @@ def _to_av(a, passive=False):
 
 def tangent_linear(twin, cols, dcols, ts, cells, nmesh, aer=None, daer=None, clear_sky=True):
     """One radiation call and its tangent: returns (values, tangents), dicts of float64 device arrays."""
+    if hasattr(twin, "tangent_linear"):
+        return twin.tangent_linear(cols, dcols, ts, cells, nmesh, aer=aer, daer=daer, clear_sky=clear_sky)
     assert twin.mode == "tl"
     zc = {k: _complexify(v, (dcols or {}).get(k)) for k, v in cols.items()}
     za = None if aer is None else {k: _complexify(v, (daer or {}).get(k)) for k, v in aer.items()}
@@ -491,6 +497,10 @@ _POST_OUTS_1D = ("nirbm", "nirdf", "visbm", "visdf", "uvbfc", "uvbf0", "sfcdlw",
 _POST_OUTS = _POST_OUTS_2D + _POST_OUTS_1D
 _FLUX_OUTS = ("flwu", "flwd", "flwuc", "flwdc", "fswu", "fswd", "fswuc", "fswdc")
 _CW_FLOAT = gr.GfsRadiation.COLWORK_LAY + ("p_lev", "t_lev", "coszen", "coszdg", "tsfg", "tsfa", "cldfra2d", "de_lgth")
+_CW_F64_FIELDS = ("p_lay", "t_lay", "p_lev", "t_lev", "vmr_h2o", "vmr_o3", "vmr_co2", "col_dry",
+                  "cf", "lwp", "iwp", "rwp", "swp", "reliq", "reice", "resnow", "coszen", "tsfg", "cloudy_lw")
+_CW_ADJ_FIELDS = ("p_lay", "t_lay", "t_lev", "vmr_h2o", "vmr_o3", "vmr_co2", "col_dry",
+                  "lwp", "iwp", "rwp", "swp", "reliq", "reice", "resnow", "coszen", "tsfg")
 
 
 def _run_tiled_legacy_rev(twin, name, nthr, grid, block, args, tracked_arrays, seed_pairs, read_pairs):
@@ -717,236 +727,16 @@ def _reverse_prep_tiled(twin, cols, ts, adj_cw, grads, nc, L):
     return int(p["maxcnt"].get()[0])
 
 
-# ------------------------------------------------------------------ the taped reverse of the solvers and their sums
-def _rev_pool(twin, key, slots, nthr, out_slots):
-    """A tape of ``slots`` nodes over ``nthr`` threads with a store list of ``out_slots`` words, kept on the twin and
-    grown when a call needs more."""
-    cp = twin.cp
-    p = twin._rev_pools.get(key)
-    if p is not None and p["slots"] >= slots and p["nthr"] >= nthr and p["out_slots"] >= out_slots:
-        return p
-    twin._rev_pools.pop(key, None)
-    p = None
-    p = {"slots": int(slots), "nthr": int(nthr), "out_slots": int(out_slots),
-         "pa": cp.empty(slots, np.int32), "pb": cp.empty(slots, np.int32),
-         "da": cp.empty(slots, np.float64), "db": cp.empty(slots, np.float64), "adj": cp.zeros(slots, np.float64),
-         "cnt": cp.zeros(nthr, np.int32), "nout": cp.zeros(nthr, np.int32),
-         "outs": cp.empty(out_slots, np.uint64), "onode": cp.empty(out_slots, np.int64),
-         "overflow": cp.zeros(1, np.int32), "maxcnt": cp.zeros(1, np.int32), "missing": cp.zeros(1, np.int32)}
-    twin._rev_pools[key] = p
-    return p
-
-
-def _taped_launch(twin, p, name, grid, block, args, cap, ocap, tracked):
-    """Run the forward kernel ``name`` (compiled with R = gad::AV) recording its tape; ``tracked`` are the
-    (array, gid0) pairs whose words carry their place in the adjoint vector. Returns (context, threads)."""
-    raw = twin._raw
-    nthr = int(np.prod(grid)) * int(np.prod(block))
-    if nthr * cap >= 2 ** 31:
-        raise RuntimeError(f"gfs_v17 radiation adjoint: {name}: {nthr} threads x {cap} nodes exceed the tape's index")
-    tag = raw.get_function("gad_tag")
-    for a, g0 in tracked:
-        tag(((a.size + 255) // 256,), (256,), (np.int64(a.size), np.int64(g0), a.view(np.int64)))
-    p["cnt"][:nthr] = 0
-    p["nout"][:nthr] = 0
-    p["overflow"][0] = 0
-    ctx = _ctx_bytes(p, cap, nthr, ocap)
-    _set_ctx(raw, ctx)
-    raw.get_function(name)(grid, block, args)
-    ov = int(p["overflow"].get()[0])
-    if ov:
-        p["adj"][...] = 0.0
-        raise RuntimeError(f"gfs_v17 radiation adjoint: {name} overflowed its "
-                           f"{'tape' if ov == 1 else 'store list'} (cap {cap}, store cap {ocap}); "
-                           f"pass caps={{'{name}': larger}}")
-    raw.get_function("gad_capture")(((nthr + 127) // 128,), (128,), (np.int64(nthr), p["onode"]))
-    return ctx, nthr
-
-
-def _taped_sweep(twin, p, name, ctx, nthr, rg, nrg, A, lanes=0, A2=None, nlane=0):
-    """The reverse of one recorded launch: the adjoints of the words it stored move onto its tape (gad_seed), then
-    the tape is walked backwards (gad_sweep; gad_sweep_lanes when the launch's threads share their inputs)."""
-    raw = twin._raw
-    _set_ctx(raw, ctx)
-    b = ((nthr + 127) // 128,)
-    p["missing"][0] = 0
-    p["maxcnt"][0] = 0
-    raw.get_function("gad_seed")(b, (128,), (np.int64(nthr), rg, np.int32(nrg), A, p["missing"], p["onode"]))
-    if lanes:
-        raw.get_function("gad_sweep_lanes")(b, (128,), (np.int64(nthr), A2, np.int64(nlane), np.int32(lanes)))
-    else:
-        raw.get_function("gad_sweep")(b, (128,), (np.int64(nthr), A))
-    if int(p["missing"].get()[0]):
-        raise RuntimeError(f"gfs_v17 radiation adjoint: {name} stored into an array the reverse does not track")
-    if int(p["overflow"].get()[0]) == 3:
-        p["adj"][...] = 0.0
-        raise RuntimeError(f"gfs_v17 radiation adjoint: {name} read a tracked word outside its column's inputs")
-    return int(p["maxcnt"].get()[0])
-
-
-def _rev_column_bytes(twin, L, nin):
-    """Card bytes one column of a chunk takes: the larger solver tape and store list, one sum's tape, the lanes,
-    the 16-byte copies and the adjoint vector."""
-    ngl, ngs, nbs = twin.lw["ngpt"], twin.sw["ngpt"], twin.sw["nbnd"]
-    c, o = twin._caps, twin._ocaps
-    tape = max(ngl * c["gfs_rad_lw"], ngs * c["gfs_rad_sw"]) * 32
-    outs = max(ngl * o["gfs_rad_lw"], ngs * o["gfs_rad_sw"]) * 16
-    red = (L + 1) * (c["gfs_rad_reduce"] * 32 + o["gfs_rad_reduce"] * 16)
-    nout = (5 * ngs + 4 * ngl + 9) * (L + 1) + 3 * nbs
-    return tape + outs + red + nin * max(ngl, ngs) * 8 + (nin + nout) * 24
-
-
-def _rev_columns(twin, nc, L, nin):
-    """Columns a chunk of the solver reverse holds: ``rev_columns`` when given, else the share of the memory this
-    process may take (the card's free memory, under CUPY_GPU_MEMORY_LIMIT when set), and never more than the
-    tape's 32-bit index allows."""
-    if twin._rev_chunk is None:
-        if twin.rev_columns:
-            n = int(twin.rev_columns)
-        else:
-            cp = twin.cp
-            pool = cp.get_default_memory_pool()
-            free = int(cp.cuda.runtime.memGetInfo()[0]) + int(pool.free_bytes())
-            # a CUPY_GPU_MEMORY_LIMIT caps what this process may take, whatever the card has free
-            limit = int(pool.get_limit())
-            if limit:
-                free = min(free, max(0, limit - int(pool.used_bytes())))
-            free += sum(v.nbytes for p in twin._rev_pools.values() for v in p.values() if hasattr(v, "nbytes"))
-            n = int(_REV_SHARE * free // _rev_column_bytes(twin, L, nin))
-        c = twin._caps
-        lim = (2 ** 31 - 1) // max(twin.lw["ngpt"] * c["gfs_rad_lw"], twin.sw["ngpt"] * c["gfs_rad_sw"])
-        twin._rev_chunk = max(1, min(n, lim))
-    return max(1, min(nc, twin._rev_chunk))
-
-
-def _reverse_solvers_taped(twin, cols, res, aer, adj_flux, adj_cw, adj_semis, adj_alb4, adj_aer, clear_sky, nc, L):
-    """The reverse of gfs_rad_sw, gfs_rad_lw and their gfs_rad_reduce sums, recorded by the tape from the forward's
-    own kernels, chunk by chunk of columns. Adds into adj_cw, adj_semis, adj_alb4 and adj_aer."""
-    cp = twin.cp
-    ngl, ngs = twin.lw["ngpt"], twin.sw["ngpt"]
-    nbl, nbs = twin.lw["nbnd"], twin.sw["nbnd"]
-    wl, ws = (ngl + 31) // 32, (ngs + 31) // 32
-    c, o = twin._caps, twin._ocaps
-    bl_lw = cp.asarray(np.asarray(twin.lw["band_lims"], np.int32).reshape(-1))
-    bl_sw = cp.asarray(np.asarray(twin.sw["band_lims"], np.int32).reshape(-1))
-    cw_names = [n for n, _ in gr.GfsRadiation.COLWORK]
-    alb4_f = cp.stack([cp.asarray(cols[k], dtype=np.float64)
-                       for k in ("alb_nir_dir", "alb_nir_dif", "alb_vis_dir", "alb_vis_dif")])
-    semis_f = cp.asarray(cols["semis"], dtype=np.float64)
-    nin_col = sum(int(np.prod(res[n].shape[:-1])) for n in _CW_FLOAT) + 5
-    if aer is not None:
-        nin_col += sum(int(np.prod(aer[k].shape[:-1])) for k in AER if k in aer)
-    ch = _rev_columns(twin, nc, L, nin_col)
-    sizes = []
-    for c0 in range(0, nc, ch):
-        c1 = min(nc, c0 + ch)
-        nck = c1 - c0
-        s = slice(c0, c1)
-        cut = lambda a: cp.ascontiguousarray(a[..., s])
-        # the inputs a column's g-points share, then the words the launches store
-        ins = [(f"w:{n}", _to_av(cut(res[n]))) for n in _CW_FLOAT]
-        semis_t, alb4_t = _to_av(cut(semis_f)), _to_av(cut(alb4_f))
-        ins += [("semis", semis_t), ("alb4", alb4_t)]
-        aer_t = {}
-        for k, nb in (("lw_tau", nbl), ("sw_tau", nbs), ("sw_ssa", nbs), ("sw_g", nbs)):
-            if aer is not None and k in aer:
-                aer_t[k] = _to_av(cut(cp.asarray(aer[k], dtype=np.float64)))
-                ins.append((k, aer_t[k]))
-            else:
-                aer_t[k] = _to_av(cp.zeros((nb, L, nck)), passive=True)
-        wv = dict((k[2:], v) for k, v in ins if k.startswith("w:"))
-        wv["cloudy_lw"] = cp.ascontiguousarray(res["cloudy_lw"][s])
-        colwork_d = _pack_ptr_struct(cp, cw_names, [wv[n] for n in cw_names])
-        sw_sc = {n: cp.empty(((L + 1) * ngs * nck,), np.complex128) for n in ("up", "dn", "dir", "upc", "dnc")}
-        lw_sc = {n: cp.empty(((L + 1) * ngl * nck,), np.complex128) for n in ("up", "dn", "upc", "dnc")}
-        fl = {n: cp.empty((L + 1, nck), np.complex128) for n in _FLUX_OUTS + ("sw_dir",)}
-        bands = {n: cp.empty((nbs, nck), np.complex128) for n in ("sw_bdn", "sw_bdir", "sw_bdnc")}
-        outs = [(f"sw:{n}", a) for n, a in sw_sc.items()] + [(f"lw:{n}", a) for n, a in lw_sc.items()]
-        outs += list(fl.items()) + list(bands.items())
-        g0, gid, tracked = 0, {}, []
-        for k, a in ins + outs:
-            gid[k] = g0
-            tracked.append((a, g0))
-            g0 += a.size
-        nin = gid[outs[0][0]]
-        if g0 >= 2 ** 31 - 2:
-            raise RuntimeError("gfs_v17 radiation adjoint: a chunk tracks more words than the tape's index holds")
-        rg = cp.asarray(np.array([(a.data.ptr, a.data.ptr + 16 * a.size, g) for a, g in tracked], np.int64))
-        A = cp.zeros(g0, np.float64)
-        A2 = cp.zeros(nin * max(ngl, ngs), np.float64)
-        rpool = _rev_pool(twin, "reduce", ((nck * (L + 1) + 255) // 256 * 256) * c["gfs_rad_reduce"],
-                          (nck * (L + 1) + 255) // 256 * 256,
-                          ((nck * (L + 1) + 255) // 256 * 256) * o["gfs_rad_reduce"])
-        spool = _rev_pool(twin, "solver", nck * max(ngl * c["gfs_rad_lw"], ngs * c["gfs_rad_sw"]),
-                          nck * max(ngl, ngs), nck * max(ngl * o["gfs_rad_lw"], ngs * o["gfs_rad_sw"]))
-
-        def sums(pre, ng, nb, bl, plan):
-            # each sum of a solver's g-points, recorded and reversed at once: its outputs' adjoints are the seeds
-            nt = nck * (L + 1)
-            for src, dst, bo, lev in plan:
-                ob = bands[bo] if bo else None
-                args = (sc_of[pre][src], np.int32(nck), np.int32(L + 1), np.int32(ng), np.int32(nb), bl, fl[dst],
-                        (ob if ob is not None else np.uint64(0)), np.int32(lev), np.int32(nck), np.int32(0))
-                ctx, nthr = _taped_launch(twin, rpool, "gfs_rad_reduce", ((nt + 255) // 256,), (256,), args,
-                                          c["gfs_rad_reduce"], o["gfs_rad_reduce"], tracked)
-                if dst in adj_flux:
-                    A[gid[dst]:gid[dst] + fl[dst].size] = adj_flux[dst][:, s].reshape(-1)
-                if bo:
-                    A[gid[bo]:gid[bo] + ob.size] = adj_flux[bo][:, s].reshape(-1)
-                _taped_sweep(twin, rpool, "gfs_rad_reduce", ctx, nthr, rg, len(tracked), A)
-
-        sc_of = {"sw": sw_sc, "lw": lw_sc}
-        # shortwave: the solver, its five sums reversed, then the solver reversed
-        swo = _pack_ptr_struct(cp, ("up", "dn", "dir", "upc", "dnc"), [sw_sc[n] for n in ("up", "dn", "dir", "upc", "dnc")])
-        mws = res["mask_sw"][c0 * L * ws:c1 * L * ws]
-        ctx, nthr = _taped_launch(
-            twin, spool, "gfs_rad_sw", (nck,), (ngs,),
-            (twin._dev_gassw, twin._dev_cldsw, colwork_d, np.int32(nck), np.int32(L), twin.gas_src_sw, twin._dev_V,
-             mws, aer_t["sw_tau"], aer_t["sw_ssa"], aer_t["sw_g"], alb4_t, twin._dev_P, swo,
-             np.int32(0), np.int32(nck), np.int32(1 if clear_sky else 0)),
-            c["gfs_rad_sw"], o["gfs_rad_sw"], tracked)
-        sums("sw", ngs, nbs, bl_sw, (("up", "fswu", None, 0), ("dn", "fswd", "sw_bdn", 0), ("dir", "sw_dir", "sw_bdir", 0),
-                                     ("upc", "fswuc", None, 0), ("dnc", "fswdc", "sw_bdnc", 0)))
-        mx_sw = _taped_sweep(twin, spool, "gfs_rad_sw", ctx, nthr, rg, len(tracked), A, lanes=ngs, A2=A2, nlane=nin)
-        twin._raw.get_function("gad_fold_lanes")(((nin + 255) // 256,), (256,), (np.int64(nin), A2, np.int32(ngs), A))
-        # longwave, the same way
-        A2[...] = 0.0
-        lwo = _pack_ptr_struct(cp, ("up", "dn", "upc", "dnc"), [lw_sc[n] for n in ("up", "dn", "upc", "dnc")])
-        mwl = res["mask_lw"][c0 * L * wl:c1 * L * wl]
-        ctx, nthr = _taped_launch(
-            twin, spool, "gfs_rad_lw", (nck,), (ngl,),
-            (twin._dev_gaslw, twin._dev_cldlw, colwork_d, np.int32(nck), np.int32(L), twin.gas_src_lw, twin._dev_V,
-             semis_t, mwl, aer_t["lw_tau"], lwo, np.int32(0), np.int32(nck),
-             np.int32(1 if clear_sky else 0)),
-            c["gfs_rad_lw"], o["gfs_rad_lw"], tracked)
-        sums("lw", ngl, nbl, bl_lw, (("up", "flwu", None, -1), ("dn", "flwd", None, -1),
-                                     ("upc", "flwuc", None, -1), ("dnc", "flwdc", None, -1)))
-        mx_lw = _taped_sweep(twin, spool, "gfs_rad_lw", ctx, nthr, rg, len(tracked), A, lanes=ngl, A2=A2, nlane=nin)
-        twin._raw.get_function("gad_fold_lanes")(((nin + 255) // 256,), (256,), (np.int64(nin), A2, np.int32(ngl), A))
-        # the inputs' adjoints back to the whole call's arrays
-        for k, a in ins:
-            g = A[gid[k]:gid[k] + a.size].reshape(a.shape)
-            if k.startswith("w:"):
-                adj_cw[k[2:]][..., s] += g
-            elif k == "semis":
-                adj_semis[s] += g
-            elif k == "alb4":
-                adj_alb4[:, s] += g
-            else:
-                adj_aer[k][..., s] += g
-        sizes.append((nck, mx_sw, mx_lw))
-    return ch, sizes
-
-
 def adjoint(twin, cols, ts, cells, nmesh, seeds, aer=None, clear_sky=True, cw_seeds_fn=None):
     """The adjoint of one radiation call: seeds maps output names (as run() returns them) to their
     adjoints; returns (values, grads) with grads for every input in INPUT_COLS and, when aer is given,
-    the four aerosol fields. Every kernel's reverse is recorded by the tape from the forward's own kernel; the
-    solvers run in column chunks (``rev_columns``, else sized from the card's free memory).
+    the four aerosol fields. Runs all columns in a single call with a fixed persistent tape (~74.4 MB at 55 layers; separate from peak CuPy workspace memory).
 
     ``cw_seeds_fn`` (with ``aer``): called with the aerosol fields' adjoints once the LW and SW solvers are reversed,
     it returns adjoints of prep's layer state ({colwork name: array}) that are added before prep is reversed: the
     caller's aerosol optics read prep's layer state (the radiation step, :mod:`.step`)."""
+    if hasattr(twin, "adjoint"):
+        return twin.adjoint(cols, ts, cells, nmesh, seeds, aer=aer, clear_sky=clear_sky, cw_seeds_fn=cw_seeds_fn)
     import cupy as cp
     assert twin.mode == "ad"
     twin._reset_ad()
@@ -994,11 +784,16 @@ def adjoint(twin, cols, ts, cells, nmesh, seeds, aer=None, clear_sky=True, cw_se
     adj_alb4 = cp.zeros((4, nc), dtype=np.float64)
 
     if aer is not None:
+        alw_f = cp.ascontiguousarray(cp.asarray(aer["lw_tau"], dtype=np.float64)) if "lw_tau" in aer else None
+        ast_f = cp.ascontiguousarray(cp.asarray(aer["sw_tau"], dtype=np.float64)) if "sw_tau" in aer else None
+        ass_f = cp.ascontiguousarray(cp.asarray(aer["sw_ssa"], dtype=np.float64)) if "sw_ssa" in aer else None
+        asg_f = cp.ascontiguousarray(cp.asarray(aer["sw_g"], dtype=np.float64)) if "sw_g" in aer else None
         adj_alw = cp.zeros((nbl, L, nc), dtype=np.float64)
         adj_ast = cp.zeros((nbs, L, nc), dtype=np.float64)
         adj_ass = cp.zeros((nbs, L, nc), dtype=np.float64)
         adj_asg = cp.zeros((nbs, L, nc), dtype=np.float64)
     else:
+        alw_f = ast_f = ass_f = asg_f = None
         adj_alw = adj_ast = adj_ass = adj_asg = None
 
     # 3. Reverse gfs_rad_post (tiled)
@@ -1007,12 +802,79 @@ def adjoint(twin, cols, ts, cells, nmesh, seeds, aer=None, clear_sky=True, cw_se
         mx_post = _reverse_post_tiled(twin, res, sw_bdn, sw_bdir, sw_bdnc, adj_post, adj_flux, adj_cw, nc, L)
     twin._launches.append(("gfs_rad_post", nc, None, None, mx_post))
 
-    # 4-5. gfs_rad_sw, gfs_rad_lw and their sums, recorded by the tape from the forward's kernels (column chunks)
-    adj_aer = {"lw_tau": adj_alw, "sw_tau": adj_ast, "sw_ssa": adj_ass, "sw_g": adj_asg}
-    ch, sizes = _reverse_solvers_taped(twin, cols, res, aer, adj_flux, adj_cw, adj_semis, adj_alb4, adj_aer,
-                                       clear_sky, nc, L)
-    twin._launches.append(("gfs_rad_sw", ch, None, None, max(m for _, m, _ in sizes)))
-    twin._launches.append(("gfs_rad_lw", ch, None, None, max(m for _, _, m in sizes)))
+    # Build ColWorkF64 and ColWorkAdj pointer structs for fused SW & LW reverse kernels
+    cw_f64_d = _pack_ptr_struct(cp, _CW_F64_FIELDS, [res[k] for k in _CW_F64_FIELDS])
+    cw_adj_d = _pack_ptr_struct(cp, _CW_ADJ_FIELDS, [adj_cw[k] for k in _CW_ADJ_FIELDS])
+
+    # 4. Fused checkpointed reverse of gfs_rad_sw + gfs_rad_reduce (SW)
+    p = twin._pool
+    sw_cap = twin._caps["gfs_rad_sw_rev"]
+    nblocks_sw = max(1, min(nc, _MAX_WARPS_REV, p["total_slots"] // (32 * sw_cap)))
+    nthr_sw = nblocks_sw * 32
+    actual_cap_sw = p["total_slots"] // nthr_sw
+    p["cnt"][:nthr_sw] = 0
+    p["overflow"][0] = 0
+    p["maxcnt"][0] = 0
+    p["next_col"][0] = 0
+    _set_ctx(twin._raw, _ctx_bytes(p, actual_cap_sw, nthr_sw, 0))
+
+    alb4_f = cp.ascontiguousarray(cp.stack([
+        cp.asarray(cols["alb_nir_dir"], dtype=np.float64),
+        cp.asarray(cols["alb_nir_dif"], dtype=np.float64),
+        cp.asarray(cols["alb_vis_dir"], dtype=np.float64),
+        cp.asarray(cols["alb_vis_dif"], dtype=np.float64),
+    ]))
+    sw_seeds_d = _pack_ptr_struct(
+        cp, ("fswu", "fswd", "fswuc", "fswdc", "sw_bdn", "sw_bdir", "sw_bdnc"),
+        [adj_flux[k] for k in ("fswu", "fswd", "fswuc", "fswdc", "sw_bdn", "sw_bdir", "sw_bdnc")],
+    )
+    twin._raw.get_function("gfs_rad_sw_rev")(
+        (nblocks_sw,), (32,),
+        (twin._dev_gassw, twin._dev_cldsw, cw_f64_d, cw_adj_d, np.int32(nc), np.int32(L),
+         twin.gas_src_sw, twin._dev_V, res["mask_sw"],
+         np.uint64(0 if ast_f is None else ast_f.data.ptr),
+         np.uint64(0 if ass_f is None else ass_f.data.ptr),
+         np.uint64(0 if asg_f is None else asg_f.data.ptr),
+         np.uint64(0 if ast_f is None else adj_ast.data.ptr),
+         np.uint64(0 if ass_f is None else adj_ass.data.ptr),
+         np.uint64(0 if asg_f is None else adj_asg.data.ptr),
+         alb4_f, adj_alb4, twin._dev_P, sw_seeds_d, np.int32(1 if clear_sky else 0), p["next_col"]),
+    )
+    ov_sw = int(p["overflow"].get()[0])
+    if ov_sw:
+        raise RuntimeError(f"gfs_v17 radiation adjoint: gfs_rad_sw_rev overflowed local tape (cap {actual_cap_sw})")
+    mx_sw = int(p["maxcnt"].get()[0])
+    twin._launches.append(("gfs_rad_sw", nthr_sw, None, None, mx_sw))
+
+    # 5. Fused checkpointed reverse of gfs_rad_lw + gfs_rad_reduce (LW)
+    lw_cap = twin._caps["gfs_rad_lw_rev"]
+    nblocks_lw = max(1, min(nc, _MAX_WARPS_REV, p["total_slots"] // (32 * lw_cap)))
+    nthr_lw = nblocks_lw * 32
+    actual_cap_lw = p["total_slots"] // nthr_lw
+    p["cnt"][:nthr_lw] = 0
+    p["overflow"][0] = 0
+    p["maxcnt"][0] = 0
+    p["next_col"][0] = 0
+    _set_ctx(twin._raw, _ctx_bytes(p, actual_cap_lw, nthr_lw, 0))
+
+    semis_f = cp.ascontiguousarray(cp.asarray(cols["semis"], dtype=np.float64))
+    lw_seeds_d = _pack_ptr_struct(
+        cp, ("flwu", "flwd", "flwuc", "flwdc"),
+        [adj_flux[k] for k in ("flwu", "flwd", "flwuc", "flwdc")],
+    )
+    twin._raw.get_function("gfs_rad_lw_rev")(
+        (nblocks_lw,), (32,),
+        (twin._dev_gaslw, twin._dev_cldlw, cw_f64_d, cw_adj_d, np.int32(nc), np.int32(L),
+         twin.gas_src_lw, twin._dev_V, semis_f, adj_semis, res["mask_lw"],
+         np.uint64(0 if alw_f is None else alw_f.data.ptr),
+         np.uint64(0 if alw_f is None else adj_alw.data.ptr),
+         lw_seeds_d, np.int32(1 if clear_sky else 0), p["next_col"]),
+    )
+    ov_lw = int(p["overflow"].get()[0])
+    if ov_lw:
+        raise RuntimeError(f"gfs_v17 radiation adjoint: gfs_rad_lw_rev overflowed local tape (cap {actual_cap_lw})")
+    mx_lw = int(p["maxcnt"].get()[0])
+    twin._launches.append(("gfs_rad_lw", nthr_lw, None, None, mx_lw))
 
     # 5b. Adjoints of prep's layer state from the caller's aerosol optics
     if cw_seeds_fn is not None:
@@ -1058,6 +920,8 @@ def _reverse(twin, A):
 
 
 def dcyc2t3_tl(twin, inp, dinp, *scal):
+    if hasattr(twin, "dcyc2t3_tl"):
+        return twin.dcyc2t3_tl(inp, dinp, *scal)
     assert twin.mode == "tl"
     z = {k: (v if k == "surf" else _complexify(v, (dinp or {}).get(k))) for k, v in inp.items()}
     o = gr.GfsRadiation.dcyc2t3(twin, z, *scal)
@@ -1070,6 +934,8 @@ DCYC_ACTIVE = ("coszen", "tf", "tsflw", "sfcdlw", "tsfc_lnd", "tsfc_ice", "tsfc_
 
 
 def dcyc2t3_ad(twin, inp, seeds, *scal):
+    if hasattr(twin, "dcyc2t3_ad"):
+        return twin.dcyc2t3_ad(inp, seeds, *scal)
     import cupy as cp
     assert twin.mode == "ad"
     twin._reset_ad()

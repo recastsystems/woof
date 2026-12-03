@@ -16,7 +16,8 @@ def test_manifest_names_every_unit_with_its_hash_and_notice():
     assert set(manifest["units"]) == {"satmedmf_exner", "satmedmf_column_tl", "satmedmf_column_ad",
                                       "satmedmf_gfsv17_tempo_column_tl", "satmedmf_gfsv17_tempo_column_ad",
                                       "satmedmf_gfsv17_tempo_heldk_column_tl", "satmedmf_gfsv17_tempo_heldk_column_ad",
-                                      "satmedmf_gfsv17_tempo_held_massflux_column_tl", "satmedmf_gfsv17_tempo_held_massflux_column_ad"}
+                                      "satmedmf_gfsv17_tempo_held_massflux_column_tl", "satmedmf_gfsv17_tempo_held_massflux_column_ad",
+                                      "satmedmf_gfsv17_tempo_f32_column_tl", "satmedmf_gfsv17_tempo_f32_column_ad"}
     for unit in manifest["units"].values():
         text = (kernels.HERE / unit["file"]).read_text(encoding="utf-8")
         assert generate._sha(text) == unit["sha256"]

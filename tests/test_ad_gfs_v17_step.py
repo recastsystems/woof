@@ -149,6 +149,18 @@ def test_doors_take_only_gfs_v17(capsys):
     assert "only gfs_v17" in capsys.readouterr().out
 
 
+def _hex_twins_installed() -> bool:
+    """The boundary-layer slot's twin is hex's (step.OPTIONAL_MODULES): without hex the step refuses it by name."""
+    try:
+        import importlib.util
+        return importlib.util.find_spec("hexcore.ad.gfs_v17_twins") is not None
+    except ImportError:
+        return False
+
+
+@pytest.mark.gpu
+@pytest.mark.skipif(not _hex_twins_installed(),
+                    reason="install woof hex: the SA-TKE-EDMF slot's twin is hex's, and without it the step refuses that slot")
 @pytest.mark.skipif(not os.environ.get("WOOF_GFS_V17_POOL"),
                     reason="set WOOF_GFS_V17_POOL to a reference-harness 00_pool_before_get_prs_fv3.nc (a card)")
 def test_twins_pass_their_gates_on_real_columns():
@@ -161,6 +173,7 @@ def test_twins_pass_their_gates_on_real_columns():
             assert r["dot"]["rel"] <= 1e-12
 
 
+@pytest.mark.gpu
 @pytest.mark.skipif(not os.environ.get("WOOF_GFS_V17_POOL"),
                     reason="set WOOF_GFS_V17_POOL to a reference-harness 00_pool_before_get_prs_fv3.nc (a card)")
 def test_handover_twins_pass_on_real_columns():

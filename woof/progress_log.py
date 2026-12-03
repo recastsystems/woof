@@ -179,6 +179,7 @@ NEST_EVENTS = (
 STEP_LOG_EVENTS = (
     "run_start", "phase", "domain_start", "step", "output_written",
     "restart_written", "domain_end", "run_end", *NEST_EVENTS,
+    "step_timing",
 )
 
 #: Step 1 must exceed this multiple of the median of the steps that
@@ -890,6 +891,17 @@ class StepLog:
     # one, because a wrfout writer thread can be landing a frame at the
     # same instant.
 
+    def step_timing(self, *, text: str, receipt: dict,
+                    final: bool = False) -> None:
+        """The opt-in step timer's table (WOOF_STEP_TIMING).
+
+        Only a run with the switch on ever calls this; the text is the
+        table as printed, the record carries the same numbers as fields.
+        """
+
+        self._emit("step_timing", text, {"final": bool(final),
+                                         "step_timing": receipt})
+
     def domain_step_count(self, domain: int) -> int:
         """How many steps this domain has completed, 0 before its first.
 
@@ -1304,6 +1316,9 @@ class _NullStepLog:
 
     def domain_step_count(self, _domain) -> int:
         return 0
+
+    def step_timing(self, **_fields) -> None:
+        return None
 
     def nest_spawned(self, **_fields) -> None:
         return None

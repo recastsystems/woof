@@ -382,6 +382,11 @@ _LIBM_ENTRY_POINTS = frozenset(
     {"logf", "log10f", "expf", "powf", "atanf", "sqrtf", "f32"}
 )
 
+#: Definitions that only share a name with an entry point, each with the reason
+#: it is not a transcription.  An entry that no longer matches a definition
+#: fails the test, so this list cannot outlive its reason.
+_LIBM_NAME_ONLY: dict[tuple[str, str], str] = {}
+
 
 def _libm_owner_aliases(tree) -> frozenset[str]:
     """Every dotted name THIS module binds to the owner module.
@@ -516,6 +521,7 @@ def test_logf_has_not_forked_between_the_two_libm_modules():
 
     root = Path(__file__).resolve().parents[1]
     offenders = {}
+    name_only_seen = set()
     for path in sorted((root / "woof").rglob("*.py")):
         rel = path.relative_to(root).as_posix()
         if rel == _LIBM_OWNER or rel.startswith("woof/hex/"):
@@ -526,9 +532,13 @@ def test_logf_has_not_forked_between_the_two_libm_modules():
             tree = ast.parse(path.read_text(encoding="utf-8"))
         except (SyntaxError, UnicodeDecodeError):
             continue
-        defined = _libm_fork_offenders(tree)
+        found = _libm_fork_offenders(tree)
+        name_only_seen.update((rel, n) for n in found if (rel, n) in _LIBM_NAME_ONLY)
+        defined = [n for n in found if (rel, n) not in _LIBM_NAME_ONLY]
         if defined:
             offenders[rel] = defined
+    stale = sorted(set(_LIBM_NAME_ONLY) - name_only_seen)
+    assert not stale, f"name-only entries that match no definition any more: {stale}"
     assert offenders == {}, (
         "these modules define a glibc FP32 entry point instead of importing"
         f" it from {_LIBM_OWNER}: {offenders}"

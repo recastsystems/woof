@@ -77,7 +77,7 @@ def _sh_ref(sh, f, key):
             sh[key] = base.copy()
         else:
             import cupy as cp
-            sh[key] = cp.zeros((_nlev(f) + 1, _ncol(f)), dtype=cp.float64)
+            sh[key] = cp.zeros((_nlev(f) + 1, _ncol(f)), dtype=getattr(f.get("air_temperature"), "dtype", cp.float64))
     return sh[key]
 
 
@@ -618,7 +618,7 @@ def mp_post_after_ad(f, a) -> None:
         _g = _adj.pop('_sub2', None)
         if _g is not None:
             _ab = _adj.get('_r1')
-            if _ab is None: _ab = cp.zeros_like(_r1, dtype=cp.float64)
+            if _ab is None: _ab = cp.zeros_like(_r1, dtype=getattr(_ap, 'dtype', cp.float64))
             _ab[0] += _unb(_g, _ab[0].shape)
             _adj['_r1'] = _ab
         _g = _adj.pop('_r1', None)

@@ -5279,18 +5279,23 @@ def _run_forecast(arguments: argparse.Namespace) -> int:
 
     # The point chain selects its suite after the legacy init step. Resolve
     # soil from the recorded MET and complete aerosols on the ordinary road.
+    # With GPUWM_FWD_SPEED unset this runs here, before admission, exactly as
+    # in 0.7.0; with it set, after admission so the kernel replay overlaps it.
+    from . import turbo_controls as _tc_order
+    _fast_door_order = bool(_tc_order.fwd_speed_enabled())
     from .init_physics import prepare_forecast_init
     from dataclasses import replace
     import subprocess
-    try:
-        prepared, init_receipt = prepare_forecast_init(
-            request.init, request.out.with_name(request.out.name + ".physics-init.nc"),
-            request.physics_resolution, request.start_time, request.mesh)
-    except (ValueError, OSError, subprocess.CalledProcessError) as error:
-        raise _refuse(str(error)) from error
-    if init_receipt is not None:
-        request = replace(request, init=prepared)
-        print(json.dumps({"physics_initialization": init_receipt}), flush=True)
+    if not _fast_door_order:
+        try:
+            prepared, init_receipt = prepare_forecast_init(
+                request.init, request.out.with_name(request.out.name + ".physics-init.nc"),
+                request.physics_resolution, request.start_time, request.mesh)
+        except (ValueError, OSError, subprocess.CalledProcessError) as error:
+            raise _refuse(str(error)) from error
+        if init_receipt is not None:
+            request = replace(request, init=prepared)
+            print(json.dumps({"physics_initialization": init_receipt}), flush=True)
 
     # Admission first on a real run: it is the cheapest of the remaining
     # checks and the most consequential, and refusing here spends neither
@@ -5352,45 +5357,86 @@ def _run_forecast(arguments: argparse.Namespace) -> int:
             print(f"RECEIPT {written}", flush=True)
         require_admitted(admission)
 
-    # The architecture half of admission, answered before a CUDA context or
-    # a kernel compile is spent on a card the run would refuse by name.
-    # Same-host admission records the architecture of each assigned card
-    # in the driver receipt rather than one process-wide device record.
+    # The architecture half of admission and background NVRTC replay start
+    # BEFORE prepare_forecast_init when admitted so parallel CPU compilation overlaps
+    # with gfs_v17_start / init augmentation / mesh bind instead of idling behind it.
     architecture: dict[str, Any] | None = None
-    if samehost_options is None:
-        architecture = admit_architecture()
-        print(
-            f"ARCHITECTURE sm={architecture['sm']} -> admitted "
-            f"({architecture['basis']})", flush=True,
-        )
-        # Compile the previous run's CUDA modules on a thread pool while the
-        # driver reads and prepares host state (woof.hex.kernel_prewarm); the
-        # forecast then finds them in CuPy's own disk cache.
-        from . import kernel_prewarm
+    _started_prewarm = False
+    if _fast_door_order and admission.admitted:
+        if samehost_options is None:
+            architecture = admit_architecture()
+            print(
+                f"ARCHITECTURE sm={architecture['sm']} -> admitted "
+                f"({architecture['basis']})", flush=True,
+            )
+            from . import kernel_prewarm
 
-        kernel_prewarm.install_recorder()
-        kernel_prewarm.start_replay_async()
-    else:
-        # Same-host ranks find their images in the same CuPy disk cache the
-        # replay pool writes (CuPy 14 binds its cache directory once, when it
-        # is imported, so every rank and the pool share it), so the one-card
-        # replay serves them too: open the first card as admit_architecture
-        # does for one card, then compile the previous run's modules on the
-        # pool while the host prepares.  Breakage it prevents: a multi-card
-        # run never recorded or replayed, so on a box with an empty kernel
-        # cache every compile ran on the rank threads inside step 1 (361.5 s
-        # on the first 20 km run on a rented box, 2026-10-13).
-        from . import kernel_prewarm
-        from .cuda_backend.runtime import require_cuda
-
-        try:
-            first = int(samehost_options["devices"][0])
-            require_cuda(device_id=first, min_compute=(12, 0))
-        except Exception:
-            pass  # no replay; each rank refuses by name, or compiles, as before
-        else:
             kernel_prewarm.install_recorder()
-            kernel_prewarm.start_replay_async(device_id=first)
+            kernel_prewarm.start_replay_async()
+            _started_prewarm = True
+        else:
+            from . import kernel_prewarm
+            from .cuda_backend import cupy_cache as _door_cupy_cache
+            from .cuda_backend.runtime import require_cuda
+
+            try:
+                first = int(samehost_options["devices"][0])
+                shared_cache = Path(os.environ.get("MPAS_PORT_CUDA_CACHE_DIR")
+                                    or os.environ.get("CUPY_CACHE_DIR")
+                                    or _door_cupy_cache.forecast_directory(Path.home() / ".cache" / "woof hex" / "cuda"))
+                require_cuda(device_id=first, min_compute=(12, 0), cache_dir=shared_cache)
+            except Exception:
+                pass  # no replay; each rank refuses by name, or compiles, as before
+            else:
+                kernel_prewarm.install_recorder()
+                kernel_prewarm.start_replay_async(device_id=first)
+                _started_prewarm = True
+
+    # With GPUWM_FWD_SPEED=1 the init step runs here, while the background
+    # kernel replay compiles across host CPU cores.
+    if _fast_door_order:
+        try:
+            prepared, init_receipt = prepare_forecast_init(
+                request.init, request.out.with_name(request.out.name + ".physics-init.nc"),
+                request.physics_resolution, request.start_time, request.mesh)
+        except (ValueError, OSError, subprocess.CalledProcessError) as error:
+            if _started_prewarm:
+                from . import kernel_plan as _kp_cleanup
+                _kp_cleanup.close()
+            raise _refuse(str(error)) from error
+    if not (_fast_door_order and admission.admitted):
+        # The 0.7.0 order: the architecture half of admission, answered before a
+        # CUDA context or a kernel compile is spent on a card the run would
+        # refuse by name, then the previous run's modules compiled on a pool
+        # while the driver prepares host state (woof.hex.kernel_prewarm).
+        if samehost_options is None:
+            architecture = admit_architecture()
+            print(
+                f"ARCHITECTURE sm={architecture['sm']} -> admitted "
+                f"({architecture['basis']})", flush=True,
+            )
+            from . import kernel_prewarm
+            kernel_prewarm.install_recorder()
+            kernel_prewarm.start_replay_async()
+        else:
+            # Same-host ranks share the CuPy disk cache the replay pool writes.
+            # Breakage it prevents: a multi-card run never recorded or replayed,
+            # so on a box with an empty kernel cache every compile ran on the rank
+            # threads inside step 1 (361.5 s on a rented box, 2026-10-13).
+            from . import kernel_prewarm
+            from .cuda_backend.runtime import require_cuda
+
+            try:
+                first = int(samehost_options["devices"][0])
+                require_cuda(device_id=first, min_compute=(12, 0))
+            except Exception:
+                pass  # no replay; each rank refuses by name, or compiles, as before
+            else:
+                kernel_prewarm.install_recorder()
+                kernel_prewarm.start_replay_async(device_id=first)
+    if _fast_door_order and init_receipt is not None:
+        request = replace(request, init=prepared)
+        print(json.dumps({"physics_initialization": init_receipt}), flush=True)
 
     binding, driver = _load_drivers(request.repo)
     bind_receipt = _bind(binding, driver, request)

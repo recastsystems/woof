@@ -234,8 +234,8 @@ def plant() -> None:
 
     original = kernels._unit_text
 
-    def planted(name, kernel_dir=kernels._KDIR):
-        text = original(name, kernel_dir)
+    def planted(name, kernel_dir=kernels._KDIR, **kw):
+        text = original(name, kernel_dir, **kw)
         if name == "wsm3":
             if text.count(PLANT_FROM) != 1:
                 raise RuntimeError("plant site not found exactly once")

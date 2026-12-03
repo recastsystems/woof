@@ -4,7 +4,7 @@
    "bytes": 61011888,
    "cupy_package": "cupy-cuda12x==14.2.0",
    "entries": 2864,
-   "filename": "gpuwm-kernel-images-v3.0.8-1131d4d6134dd2fa.json.xz",
+   "filename": "gpuwm-kernel-images-v3.0.9-1131d4d6134dd2fa.json.xz",
    "identity_sha256": "1131d4d6134dd2facd891d2f565090018cab70f15b423dc41843726cdeae4269",
    "nvrtc_package": "nvidia-cuda-nvrtc-cu12==12.9.86",
    "sha256": "ab19631d2f6d575ab389e3bdcfdbdd35c0598ac1a4ef28d32b639bc076e3aa7c"
@@ -13,7 +13,7 @@
    "bytes": 58354064,
    "cupy_package": "cupy-cuda12x==14.2.0",
    "entries": 2880,
-   "filename": "gpuwm-kernel-images-v3.0.8-7e74727e85b1e23c.json.xz",
+   "filename": "gpuwm-kernel-images-v3.0.9-7e74727e85b1e23c.json.xz",
    "identity_sha256": "7e74727e85b1e23c019567d9a51b56a535d3eca1545f4b33c3f6ed4c279eb08a",
    "nvrtc_package": "nvidia-cuda-nvrtc-cu12==12.8.93",
    "sha256": "64da94334ca062e06969cbc3bcead9d9fb84c3577270b4a1bf69e37351ad9524"
@@ -22,7 +22,7 @@
    "bytes": 66094700,
    "cupy_package": "cupy-cuda13x==14.2.0",
    "entries": 2724,
-   "filename": "gpuwm-kernel-images-v3.0.8-8f7bd884d5735ed5.json.xz",
+   "filename": "gpuwm-kernel-images-v3.0.9-8f7bd884d5735ed5.json.xz",
    "identity_sha256": "8f7bd884d5735ed59d3b2d15d288b5d6f0be670e2dba4c179d565abbfc8d8251",
    "nvrtc_package": "nvidia-cuda-nvrtc==13.2.86",
    "sha256": "affe6fbaee06c97d1e16e739eb0d949e587f0635208b6193684d2cc8459798fd"
@@ -31,13 +31,13 @@
    "bytes": 55198092,
    "cupy_package": "cupy-cuda13x==14.2.0",
    "entries": 1912,
-   "filename": "gpuwm-kernel-images-v3.0.8-d23cf3f6249b07d9.json.xz",
+   "filename": "gpuwm-kernel-images-v3.0.9-d23cf3f6249b07d9.json.xz",
    "identity_sha256": "d23cf3f6249b07d9f6b5b535bce7c23aa0a4205ee59aa9150e2262aaf8972ec8",
    "nvrtc_package": "nvidia-cuda-nvrtc==13.4.92",
    "sha256": "ae48304d0f4d33a188aa0d7497daca23567d1938092809ee4568493a9d2e063e"
   }
  ],
  "note": "Size and SHA-256 of each compiler's whole first-run kernel pack, a release asset beside the bridges bundle, fetched on first use by gpuwm.kernel_images. Written by tools/build_kernel_image_bundles.py from the uploaded bytes.",
- "release": "v3.0.8",
+ "release": "v3.0.9",
  "schema": "gpuwm-kernel-image-pins-v1"
 }

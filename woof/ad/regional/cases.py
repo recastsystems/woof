@@ -17,8 +17,8 @@ engine runs the map-factor kernels a real projected domain runs (among them
 never launches.
 
 The ``les-*`` rows are the large-eddy configuration (experimental): a 100 m
-box of 128 x 128 x 50 (``les256-*``: 256 x 256 x 50; ``les48-*``: 48 x 48 x 50, the size the
-twin experiment of docs/adjoint.md runs at) at 0.5 s, periodic,
+box of 128 x 128 x 50 (``les256-*``: 256 x 256 x 50; ``les48-*``: 48 x 48 x 50, used for the
+per-kernel checks in docs/adjoint.md, "What the checks show (large-eddy)") at 0.5 s, periodic,
 in the Weisman-Klemp (1982) supercell sounding and quarter-circle hodograph
 (the engine's own ``woof.verify.cases.wk82`` profiles) up to 15 km, with a
 3 K warm bubble 3 km wide and 1.5 km deep and small seeded low-level noise,

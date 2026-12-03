@@ -3382,7 +3382,7 @@ UNMEASURED_KERNEL_MODULES = frozenset({
     # run is priced from its measured whole-run card peaks instead.
     "gfs_mp_post", "gfs_photochem", "gfs_radiation_inputs", "gfs_rrtmgp", "gfs_surface",
     "gfs_v17_start", "samf_post", "samf_shal", "ugwpv1_gsldrag",
-    # WOOF_FWD_SPEED=1's binary32 RRTMGP (opt-in): launched only by the binary32 gfs_v17 pool.
+    # GPUWM_FWD_SPEED=1's binary32 RRTMGP (opt-in): launched only by the binary32 gfs_v17 pool.
     "gfs_rrtmgp_fast",
     # The fork Thompson unit (thompson_version = "wrf_39_noaa") launches
     # only through woof/core/thompson_fork.py's own NVRTC compile
@@ -7946,6 +7946,18 @@ def scratch_slot_registry(cfg: RunConfig, *,
     from woof.core.physics_inventory import physics_enabled
     if physics_enabled(cfg):
         slots["physics_qtot"] = m                   # physics.py:369
+        # GPUWM_FWD_SPEED / GPUWM_REGIONAL_* (woof.core.regional_speed): reused work planes, present only
+        # while their switch is on (physics._prepare_atmosphere_fused and _run_ysu).
+        from woof.core import regional_speed as _rs
+        try:
+            prep_reuse, ysu_reuse = _rs.phy_prep_reuse_enabled(), _rs.ysu_reuse_enabled()
+        except ValueError:  # strict numerics refuse the switches; the run itself says so
+            prep_reuse = ysu_reuse = False
+        if prep_reuse:
+            slots["physics_prep_layer"] = m
+        if ysu_reuse and int(getattr(cfg, "bl_pbl_physics", 0) or 0) == 1:
+            from woof.core.physics import ysu_reused_output_plan
+            slots.update({f"ysu_out_{name}": shape for name, shape, _ in ysu_reused_output_plan(m)})
         if not cfg.moist:
             slots.update(physics_dry_qv=m, physics_dry_qc=m)
         # physics.py:1541-1550 substitutes a zero-filled scratch plane only

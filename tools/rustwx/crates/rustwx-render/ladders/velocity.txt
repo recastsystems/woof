@@ -1,0 +1,20 @@
+# Radial velocity, m/s: toward the radar (negative) in greens, away from it
+# (positive) in reds, darkest near zero.  Each colour fills from its value up
+# to the next row's value; the last row is the top of the bar.
+-40 #00ff00
+-35 #00e600
+-30 #00cc00
+-25 #00b300
+-20 #009900
+-15 #008000
+-10 #006600
+-5  #6e8c6e
+0   #8c6e6e
+5   #660000
+10  #800000
+15  #990000
+20  #b30000
+25  #cc0000
+30  #e60000
+35  #ff0000
+40

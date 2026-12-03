@@ -49,7 +49,7 @@ FORWARD_SHA256 = {
     "woof/core/kernels/glibc_flt32.cuh": "a8676c8fe5c52073cdb730bb615f71e728ae8e5f1497a74f543476c4aa94e4cb",
     "woof/core/kernels/gfs_sice_ocean.cu": "c0a3fc94ceaa044637e7a73e4c7c3b00b39ea1a9da324afd7fdb3ef04f9f0d09",
     "woof/ocean/nsst/nsst.cu": "71d94b13c9d64058dffd8d8d2b09145f968cc1ed4c858f367b6e2f51ded72aa1",
-    "woof/ad/headers/ad_dual_rev.cuh": "661d4eb3da13be0b96f4f785d420f5e1971c5aa9775c4de7c53f2a541b67973b",
+    "woof/ad/headers/ad_dual_rev.cuh": "85b7d2826f5e72d66f3dc0352d0d8ff62cbf0eb771edb4e6d6a34315ee3dfcbe",
 }
 
 
@@ -77,6 +77,32 @@ def check_pins() -> None:
             + "; re-prove the twins (tools/ad/gfsv17/surface_gates.py) and update FORWARD_SHA256")
 
 
+_ORIG_FORWARD_CHANGES = forward_changes
+_ORIG_CHECK_PINS = check_pins
+_PINS_STAT_SIG: tuple | None = None
+
+
+def _check_pins_cached() -> None:
+    """Verify surface forward pins on every call, caching SHA-256 across unchanged file stats."""
+    global _PINS_STAT_SIG
+    if forward_changes is not _ORIG_FORWARD_CHANGES or check_pins is not _ORIG_CHECK_PINS:
+        check_pins()
+        return
+    fstats = []
+    for rel, pin in FORWARD_SHA256.items():
+        p = _ROOT / rel
+        if p.exists():
+            st = p.stat()
+            fstats.append((rel, pin, st.st_mtime_ns, st.st_size))
+        else:
+            fstats.append((rel, pin, -1, -1))
+    sig = (str(_ROOT), tuple(fstats))
+    if _PINS_STAT_SIG == sig:
+        return
+    check_pins()
+    _PINS_STAT_SIG = sig
+
+
 def _replace(text: str, old: str, new: str, count: int) -> str:
     n = text.count(old)
     if n != count:
@@ -89,22 +115,29 @@ def _replace(text: str, old: str, new: str, count: int) -> str:
 # ------------------------------------------------------------------------------------------------
 _SFC_DERIV = r"""
 // ===== gpuwm.ad.gfsv17.surface: derivative entries of gfs_surface.cu (the forward's own entries) =====
-using GFSAD_DT = ad::Dual<double>;
-using GFSAD_RV = ad::RevVar<double>;
-template <> __device__ __forceinline__ GFSAD_DT gs_fpvs<GFSAD_DT>(GFSAD_DT t, const double* table) { return ad::gfsad_fpvs(t, table); }
-template <> __device__ __forceinline__ GFSAD_RV gs_fpvs<GFSAD_RV>(GFSAD_RV t, const double* table) { return ad::gfsad_fpvs(t, table); }
+#ifndef GFSAD_REAL
+#define GFSAD_REAL double
+#endif
+using GFSAD_DT = ad::Dual<GFSAD_REAL>;
+using GFSAD_RV = ad::RevVar<GFSAD_REAL>;
+template <> __device__ __forceinline__ GFSAD_DT gs_fpvs<GFSAD_DT>(GFSAD_DT t, const double* table) {
+  return ad::gfsad_fpvs(t, table);
+}
+template <> __device__ __forceinline__ GFSAD_RV gs_fpvs<GFSAD_RV>(GFSAD_RV t, const double* table) {
+  return ad::gfsad_fpvs(t, table);
+}
 
-// tangent-linear: the forward's entry points, T = Dual<double> (S holds value, derivative pairs)
+// tangent-linear: the forward's entry points, T = Dual<GFSAD_REAL> (S holds value, derivative pairs)
 GS_ENTRIES(GFSAD_DT, tl)
 
 // adjoint: one column per thread; every field a tape leaf, the forward's column function on the
 // active type, every field seeded with its adjoint, one reverse sweep into Xb (accumulated).
-#define GFSAD_REV_ARGS const double* ad_X, const double* ad_Yb, double* ad_Y, GFSAD_RV* ad_R, double* const* ad_G, \
-    int nf, ad::RevNode<double>* nodes, double* adj, unsigned int max_nodes, int* overflow,        \
+#define GFSAD_REV_ARGS const GFSAD_REAL* ad_X, const GFSAD_REAL* ad_Yb, GFSAD_REAL* ad_Y, GFSAD_RV* ad_R, GFSAD_REAL* const* ad_G, \
+    int nf, ad::RevNode<GFSAD_REAL>* nodes, GFSAD_REAL* adj, unsigned int max_nodes, int* overflow,        \
     unsigned int* nn, unsigned int* peak, long long n
 #define GFSAD_REV_BEGIN                                                                            \
   long long i = (long long)blockIdx.x * blockDim.x + threadIdx.x; if (i >= n) return;              \
-  ad::RevTape<double> tape(nodes, adj, (size_t)i, (size_t)n, max_nodes, overflow, nn, peak);       \
+  ad::RevTape<GFSAD_REAL> tape(nodes, adj, (size_t)i, (size_t)n, max_nodes, overflow, nn, peak);       \
   for (int f = 0; f < nf; ++f) ad_R[(long long)f * n + i] = tape.input((unsigned int)f, (unsigned long long)i, ad_X[(long long)f * n + i]);
 #define GFSAD_REV_END                                                                              \
   for (int f = 0; f < nf; ++f) {                                                                   \
@@ -194,6 +227,28 @@ def surface_options() -> tuple:
 # ------------------------------------------------------------------------------------------------
 _NSST_M = r"""
 namespace nsst {
+#ifndef GFSAD_REAL
+#define GFSAD_REAL double
+#endif
+#ifdef AD_PURE_FP32
+template <typename A> struct GfsadM {
+  __device__ static __forceinline__ A exp_(A x) { const float v = ::expf((float)ad::gfsad_v(x)); return ad::gfsad_mk1(x, v, v); }
+  __device__ static __forceinline__ A log_(A x) { const float a = (float)ad::gfsad_v(x); return ad::gfsad_mk1(x, ::logf(a), 1.0f / a); }
+  __device__ static __forceinline__ A sqrt_(A x) { const float v = ::sqrtf((float)ad::gfsad_v(x)); return ad::gfsad_mk1(x, v, 0.5f / v); }
+  __device__ static __forceinline__ A cos_(A x) { const float a = (float)ad::gfsad_v(x); return ad::gfsad_mk1(x, ::cosf(a), -::sinf(a)); }
+  __device__ static __forceinline__ A asin_(A x) { const float a = (float)ad::gfsad_v(x); return ad::gfsad_mk1(x, ::asinf(a), 1.0f / ::sqrtf(1.0f - a * a)); }
+  __device__ static __forceinline__ A pow_(A x, A y) {
+    const float a = (float)ad::gfsad_v(x), b = (float)ad::gfsad_v(y), v = ::powf(a, b);
+    return ad::gfsad_mk2(x, y, v, b == 0.0f ? 0.0f : b * ::powf(a, b - 1.0f), a > 0.0f ? v * ::logf(a) : 0.0f);
+  }
+  __device__ static __forceinline__ A fmod_(A x, A y) {
+    const float a = (float)ad::gfsad_v(x), b = (float)ad::gfsad_v(y), v = ::fmodf(a, b);
+    return ad::gfsad_mk2(x, y, v, 1.0f, -::rintf((a - v) / b));
+  }
+};
+template <> struct M<ad::Dual<float>> : GfsadM<ad::Dual<float>> {};
+template <> struct M<ad::RevVar<float>> : GfsadM<ad::RevVar<float>> {};
+#else
 template <typename A> struct GfsadM {
   __device__ static __forceinline__ A exp_(A x) { const double v = M<double>::exp_(ad::gfsad_v(x)); return ad::gfsad_mk1(x, v, v); }
   __device__ static __forceinline__ A log_(A x) { const double a = ad::gfsad_v(x); return ad::gfsad_mk1(x, M<double>::log_(a), 1.0 / a); }
@@ -211,12 +266,13 @@ template <typename A> struct GfsadM {
 };
 template <> struct M<ad::Dual<double>> : GfsadM<ad::Dual<double>> {};
 template <> struct M<ad::RevVar<double>> : GfsadM<ad::RevVar<double>> {};
+#endif
 }  // namespace nsst
 """
 
 _NSST_DERIV = r"""
-using GFSAD_DT = ad::Dual<double>;
-using GFSAD_RV = ad::RevVar<double>;
+using GFSAD_DT = ad::Dual<GFSAD_REAL>;
+using GFSAD_RV = ad::RevVar<GFSAD_REAL>;
 #define GFSAD_NSST_SCALARS const unsigned char* flags, const double* tbpvs, double timestep, double solhr,      \
     double hvap, double cp, double eps, double epsm1, double rvrdm1, double rd, double tgice, double sbc,    \
     int kdt, int nstf_name1, int nstf_name4, int nstf_name5, int lseaspray, int thsfc_loc, int n
@@ -224,7 +280,7 @@ using GFSAD_RV = ad::RevVar<double>;
     kdt, nstf_name1, nstf_name4, nstf_name5, lseaspray, thsfc_loc, n};
 
 // rows of ad_X: the I_COUNT inputs, then the S_COUNT state fields; ad_Y: the S_COUNT state fields
-extern "C" __global__ void gfs_nsst_tl(const double* ad_X, const double* ad_dX, double* ad_Y, double* ad_dY, GFSAD_DT* ad_W,
+extern "C" __global__ void gfs_nsst_tl(const GFSAD_REAL* ad_X, const GFSAD_REAL* ad_dX, GFSAD_REAL* ad_Y, GFSAD_REAL* ad_dY, GFSAD_DT* ad_W,
                                        GFSAD_NSST_SCALARS) {
   int i = blockIdx.x * blockDim.x + threadIdx.x;
   if (i >= n) return;
@@ -237,12 +293,12 @@ extern "C" __global__ void gfs_nsst_tl(const double* ad_X, const double* ad_dX, 
   for (int k = 0; k < S_COUNT; ++k) { ad_Y[(long long)k * n + i] = pst[k][i].v; ad_dY[(long long)k * n + i] = pst[k][i].d; }
 }
 
-extern "C" __global__ void gfs_nsst_ad(const double* ad_X, const double* ad_Yb, double* ad_Y, GFSAD_RV* ad_W, double* const* ad_G,
-                                       ad::RevNode<double>* nodes, double* adj, unsigned int max_nodes, int* overflow,
+extern "C" __global__ void gfs_nsst_ad(const GFSAD_REAL* ad_X, const GFSAD_REAL* ad_Yb, GFSAD_REAL* ad_Y, GFSAD_RV* ad_W, GFSAD_REAL* const* ad_G,
+                                       ad::RevNode<GFSAD_REAL>* nodes, GFSAD_REAL* adj, unsigned int max_nodes, int* overflow,
                                        unsigned int* nn, unsigned int* peak, GFSAD_NSST_SCALARS) {
   int i = blockIdx.x * blockDim.x + threadIdx.x;
   if (i >= n) return;
-  ad::RevTape<double> tape(nodes, adj, (size_t)i, (size_t)n, max_nodes, overflow, nn, peak);
+  ad::RevTape<GFSAD_REAL> tape(nodes, adj, (size_t)i, (size_t)n, max_nodes, overflow, nn, peak);
   GFSAD_RV* pin[I_COUNT]; GFSAD_RV* pst[S_COUNT];
   for (int k = 0; k < I_COUNT + S_COUNT; ++k)
     ad_W[(long long)k * n + i] = tape.input((unsigned int)k, (unsigned long long)i, ad_X[(long long)k * n + i]);
@@ -303,8 +359,11 @@ _SICE_DERIV = r"""
     double hvap, double cp, double rd, double eps, double epsm1, double rvrdm1, double sbc, double tgice,      \
     double t0c, double delt, int thsfc_loc, const double* tb, double c1, double c2, long long n
 // rows of ad_X: SICE_IN (15) then SICE_INOUT (20); ad_Y: SICE_INOUT
+#ifndef GFSAD_REAL
+#define GFSAD_REAL double
+#endif
 #if GFSAD_SICE_MODE == 1
-extern "C" __global__ void gfs_sfc_sice_tl(const double* ad_X, const double* ad_dX, double* ad_Y, double* ad_dY, T* ad_W, GFSAD_SICE_ARGS) {
+extern "C" __global__ void gfs_sfc_sice_tl(const GFSAD_REAL* ad_X, const GFSAD_REAL* ad_dX, GFSAD_REAL* ad_Y, GFSAD_REAL* ad_dY, T* ad_W, GFSAD_SICE_ARGS) {
   long long i = (long long)blockIdx.x * blockDim.x + threadIdx.x;
   if (i >= n) return;
   for (int k = 0; k < 35; ++k) ad_W[(long long)k * n + i] = T(ad_X[(long long)k * n + i], ad_dX[(long long)k * n + i]);
@@ -312,12 +371,12 @@ extern "C" __global__ void gfs_sfc_sice_tl(const double* ad_X, const double* ad_
   for (int k = 0; k < 20; ++k) { ad_Y[(long long)k * n + i] = ad_W[(long long)(15 + k) * n + i].v; ad_dY[(long long)k * n + i] = ad_W[(long long)(15 + k) * n + i].d; }
 }
 #else
-extern "C" __global__ void gfs_sfc_sice_ad(const double* ad_X, const double* ad_Yb, double* ad_Y, T* ad_W, double* const* ad_G,
-    ad::RevNode<double>* nodes, double* adj, unsigned int max_nodes, int* overflow, unsigned int* nn,
+extern "C" __global__ void gfs_sfc_sice_ad(const GFSAD_REAL* ad_X, const GFSAD_REAL* ad_Yb, GFSAD_REAL* ad_Y, T* ad_W, GFSAD_REAL* const* ad_G,
+    ad::RevNode<GFSAD_REAL>* nodes, GFSAD_REAL* adj, unsigned int max_nodes, int* overflow, unsigned int* nn,
     unsigned int* peak, GFSAD_SICE_ARGS) {
   long long i = (long long)blockIdx.x * blockDim.x + threadIdx.x;
   if (i >= n) return;
-  ad::RevTape<double> tape(nodes, adj, (size_t)i, (size_t)n, max_nodes, overflow, nn, peak);
+  ad::RevTape<GFSAD_REAL> tape(nodes, adj, (size_t)i, (size_t)n, max_nodes, overflow, nn, peak);
   for (int k = 0; k < 35; ++k) ad_W[(long long)k * n + i] = tape.input((unsigned int)k, (unsigned long long)i, ad_X[(long long)k * n + i]);
   GFSAD_SICE_CALL
   for (int k = 0; k < 20; ++k) {
@@ -345,7 +404,7 @@ _SICE_TIE_REWRITES = (
 )
 
 
-def sice_source(mode: str) -> str:
+def sice_source(mode: str, precision: str = "float64") -> str:
     """mode 'tl' or 'ad': the derivative unit of gfs_sice_ocean.cu (T = Dual or RevVar)."""
     from woof.core import gfs_sice_ocean as so
     fwd = Path(so.__file__).resolve().parent.joinpath("kernels", "gfs_sice_ocean.cu").read_text(encoding="utf-8")
@@ -358,7 +417,8 @@ def sice_source(mode: str) -> str:
     fwd = _replace(fwd, 'extern "C" __global__ void gfs_sfc_ocean(', "__device__ void gfsad_ocean_body(", 1)
     for old, new, count in _SICE_TIE_REWRITES:
         fwd = _replace(fwd, old, new, count)
-    typ = "ad::Dual<double>" if mode == "tl" else "ad::RevVar<double>"
+    sc = "float" if precision == "float32" else "double"
+    typ = f"ad::Dual<{sc}>" if mode == "tl" else f"ad::RevVar<{sc}>"
     head = _AD_HEADER.read_text(encoding="utf-8") + "\n#define GFSAD_NO_SM 1\n" + _SHIMS.read_text(encoding="utf-8")
     return (head + f"\n#define SIO_T {typ}\n#define GFSAD_SICE_MODE {1 if mode == 'tl' else 2}\n"
             + fwd + "\n" + _SICE_DERIV)
@@ -368,20 +428,33 @@ SICE_OPTIONS = ("-std=c++17", "--fmad=false", "-DGPUWM_AD_NO_CONTRACTION=1")
 
 # ------------------------------------------------------------------------------------------------
 _MODS: dict = {}
+_SHARED_TAPES: dict = {}
+_SHARED_WORK: dict = {}
 
 
-def _module(kind: str):
+def _module(kind: str, precision: str = "float64"):
     import cupy as cp
-    check_pins()
-    key = (int(cp.cuda.Device().id), kind)
+    _check_pins_cached()
+    f32 = (precision == "float32")
+    key = (int(cp.cuda.Device().id), kind, precision)
     if key not in _MODS:
+        extra = ("-DGFSAD_REAL=float", "-DAD_PURE_FP32=1") if f32 else ()
         if kind == "surface":
-            _MODS[key] = cp.RawModule(code=surface_source(), options=surface_options())
+            opts = surface_options()
+            if f32:
+                opts = tuple(o for o in opts if o != "--fmad=false") + ("--fmad=true",) + extra
+            _MODS[key] = cp.RawModule(code=surface_source(), options=opts)
         elif kind == "nsst":
             from woof.ocean import nsst
-            _MODS[key] = cp.RawModule(code=nsst_source(), options=tuple(nsst.STRICT_OPTIONS) + ("-DGPUWM_AD_NO_CONTRACTION=1",))
+            opts = tuple(nsst.STRICT_OPTIONS) + ("-DGPUWM_AD_NO_CONTRACTION=1",)
+            if f32:
+                opts = tuple(o for o in opts if o != "--fmad=false") + ("--fmad=true",) + extra
+            _MODS[key] = cp.RawModule(code=nsst_source(), options=opts)
         elif kind in ("sice_tl", "sice_ad"):
-            _MODS[key] = cp.RawModule(code=sice_source(kind[5:]), options=SICE_OPTIONS)
+            opts = SICE_OPTIONS
+            if f32:
+                opts = tuple(o for o in opts if o != "--fmad=false") + ("--fmad=true",) + extra
+            _MODS[key] = cp.RawModule(code=sice_source(kind[5:], precision=precision), options=opts)
         else:
             raise KeyError(kind)
     return _MODS[key]
@@ -390,17 +463,25 @@ def _module(kind: str):
 class Tape:
     """Per-thread tape storage for ``n`` threads; grows (doubling) when a sweep overflows."""
 
-    def __init__(self, n: int, max_nodes: int = 2048):
-        self.n, self.max_nodes = int(n), int(max_nodes)
+    def __init__(self, n: int, max_nodes: int = 1024, precision: str = "float64"):
+        self.n, self.max_nodes, self.precision = int(n), int(max_nodes), str(precision)
+        self.node_bytes = 16 if self.precision == "float32" else 24
+        self.adj_dtype = np.float32 if self.precision == "float32" else np.float64
+        self.adj_bytes = 4 if self.precision == "float32" else 8
         self._alloc()
 
     def _alloc(self):
         import cupy as cp
-        self.nodes = cp.empty(self.n * self.max_nodes * 24, dtype=cp.uint8)
-        self.adj = cp.empty(self.n * self.max_nodes, dtype=cp.float64)
+        self.nodes = cp.empty(self.n * self.max_nodes * self.node_bytes, dtype=cp.uint8)
+        self.adj = cp.empty(self.n * self.max_nodes, dtype=self.adj_dtype)
         self.overflow = cp.zeros(1, dtype=cp.int32)
         self.nn = cp.zeros(self.n, dtype=cp.uint32)
         self.peak = cp.zeros(1, dtype=cp.uint32)
+
+    def ensure_n(self, n: int):
+        if int(n) > self.n:
+            self.n = int(n)
+            self._alloc()
 
     def args(self):
         self.overflow[...] = 0
@@ -413,7 +494,7 @@ class Tape:
 
     @property
     def bytes(self) -> int:
-        return int(self.n * self.max_nodes * 32)
+        return int(self.n * self.max_nodes * (self.node_bytes + self.adj_bytes))
 
     def overflowed(self) -> bool:
         return bool(int(self.overflow.get()[0]))
@@ -422,9 +503,42 @@ class Tape:
         return int(self.peak.get()[0])
 
 
+def _get_shared_tape(n: int, precision: str = "float64", start_nodes: int = 1024) -> Tape:
+    import threading
+    import cupy as cp
+    sptr = int(cp.cuda.get_current_stream().ptr)
+    tid = threading.get_ident() if sptr <= 2 else 0
+    key = (int(cp.cuda.Device().id), sptr, tid, precision)
+    t = _SHARED_TAPES.get(key)
+    if t is None:
+        if len(_SHARED_TAPES) >= 16:
+            _SHARED_TAPES.clear()
+        t = Tape(n, start_nodes, precision=precision)
+        _SHARED_TAPES[key] = t
+    else:
+        t.ensure_n(n)
+    return t
+
+
+def _get_shared_work(nbytes: int):
+    import threading
+    import cupy as cp
+    sptr = int(cp.cuda.get_current_stream().ptr)
+    tid = threading.get_ident() if sptr <= 2 else 0
+    key = (int(cp.cuda.Device().id), sptr, tid)
+    w = _SHARED_WORK.get(key)
+    if w is None or int(w.nbytes) < int(nbytes):
+        if len(_SHARED_WORK) >= 16:
+            _SHARED_WORK.clear()
+        w = cp.empty(int(nbytes), dtype=cp.uint8)
+        _SHARED_WORK[key] = w
+    return w
+
+
 def _grad_table(Xb, nrows: int, n: int):
     import cupy as cp
-    return cp.asarray(np.asarray([Xb.data.ptr + 8 * k * n for k in range(nrows)], dtype=np.uint64))
+    esz = int(Xb.dtype.itemsize)
+    return cp.asarray(np.asarray([Xb.data.ptr + esz * k * n for k in range(nrows)], dtype=np.uint64))
 
 
 def _launch(fn, n, args, block=128):
@@ -433,34 +547,35 @@ def _launch(fn, n, args, block=128):
 
 # ------------------------------------------------------------------------------------------------
 class SurfaceTwin:
-    """TL and AD of one gfs_surface.cu scheme on the whole surface buffer S (fields x columns).
+    """TL and AD of one gfs_surface.cu scheme on the whole surface buffer S (fields x columns)."""
 
-    ``scheme`` is the forward entry's stem (``gfs_sfc_diff``, ``gfs_composites_post`` ...); ``args``
-    the scheme's launch arguments after (S, n) exactly as woof.core.gfs_surface.GfsSurface passes
-    them to the binary64 entry (the err word of sfc_diff and the fpvs table included).
-    """
-
-    def __init__(self, n: int):
+    def __init__(self, n: int, precision: str = "float64"):
         from woof.core.gfs_surface import FIELDS
         self.n = int(n)
         self.nf = len(FIELDS)
-        self.tape = Tape(self.n, 4096)
+        self.precision = str(precision)
+        self.rev_bytes = 16 if self.precision == "float32" else 24
+        self.tape = _get_shared_tape(self.n, precision=self.precision, start_nodes=1024)
 
     def tl(self, scheme: str, X, dX, args):
         import cupy as cp
-        Sd = cp.stack([X, dX], axis=-1).copy()          # (nf, n, 2) = Dual<double>[nf * n]
-        _launch(_module("surface").get_function(scheme + "_tl"), self.n, (Sd, np.int64(self.n)) + tuple(args))
+        dt = cp.float32 if self.precision == "float32" else cp.float64
+        Sd = cp.stack([cp.asarray(X, dtype=dt), cp.asarray(dX, dtype=dt)], axis=-1).copy()
+        _launch(_module("surface", self.precision).get_function(scheme + "_tl"), self.n, (Sd, np.int64(self.n)) + tuple(args))
         return Sd[..., 0].copy(), Sd[..., 1].copy()
 
     def ad(self, scheme: str, X, Yb, args):
         import cupy as cp
-        fn = _module("surface").get_function(scheme + "_ad")
+        dt = cp.float32 if self.precision == "float32" else cp.float64
+        Xc = cp.ascontiguousarray(X, dtype=dt)
+        Ybc = cp.ascontiguousarray(Yb, dtype=dt)
+        fn = _module("surface", self.precision).get_function(scheme + "_ad")
+        R = _get_shared_work(self.nf * self.n * self.rev_bytes)
+        Y = cp.empty_like(Xc)
         while True:
-            Xb = cp.zeros_like(X)
-            Y = cp.empty_like(X)
-            R = cp.empty(self.nf * self.n * 24, dtype=cp.uint8)
+            Xb = cp.zeros_like(Xc)
             G = _grad_table(Xb, self.nf, self.n)
-            _launch(fn, self.n, (X, Yb, Y, R, G, np.int32(self.nf)) + self.tape.args() + (np.int64(self.n),) + tuple(args))
+            _launch(fn, self.n, (Xc, Ybc, Y, R, G, np.int32(self.nf)) + self.tape.args() + (np.int64(self.n),) + tuple(args))
             if not self.tape.overflowed():
                 return Y, Xb
             self.tape.grow()
@@ -469,11 +584,13 @@ class SurfaceTwin:
 class NsstTwin:
     """TL and AD of one NSST pass: X = (23 inputs, 29 state) rows, Y = the 29 state rows."""
 
-    def __init__(self, n: int):
+    def __init__(self, n: int, precision: str = "float64"):
         from woof.ocean import nsst
         self.n = int(n)
         self.nin, self.nst = len(nsst.INPUTS), len(nsst.STATE)
-        self.tape = Tape(self.n, 4096)
+        self.precision = str(precision)
+        self.rev_bytes = 16 if self.precision == "float32" else 24
+        self.tape = _get_shared_tape(self.n, precision=self.precision, start_nodes=1024)
 
     @staticmethod
     def scalars(flags, *, timestep, kdt, solhr, nstf_name1=2, nstf_name4=0, nstf_name5=0, lseaspray=True,
@@ -488,20 +605,24 @@ class NsstTwin:
 
     def tl(self, X, dX, scal):
         import cupy as cp
-        Y = cp.empty((self.nst, self.n)); dY = cp.empty((self.nst, self.n))
-        W = cp.empty((self.nin + self.nst) * self.n * 2, dtype=cp.float64)
-        _launch(_module("nsst").get_function("gfs_nsst_tl"), self.n, (X, dX, Y, dY, W) + tuple(scal))
+        dt = cp.float32 if self.precision == "float32" else cp.float64
+        Xc, dXc = cp.ascontiguousarray(X, dtype=dt), cp.ascontiguousarray(dX, dtype=dt)
+        Y = cp.empty((self.nst, self.n), dtype=dt); dY = cp.empty((self.nst, self.n), dtype=dt)
+        W = cp.empty((self.nin + self.nst) * self.n * 2, dtype=dt)
+        _launch(_module("nsst", self.precision).get_function("gfs_nsst_tl"), self.n, (Xc, dXc, Y, dY, W) + tuple(scal))
         return Y, dY
 
     def ad(self, X, Yb, scal):
         import cupy as cp
-        fn = _module("nsst").get_function("gfs_nsst_ad")
+        dt = cp.float32 if self.precision == "float32" else cp.float64
+        Xc, Ybc = cp.ascontiguousarray(X, dtype=dt), cp.ascontiguousarray(Yb, dtype=dt)
+        fn = _module("nsst", self.precision).get_function("gfs_nsst_ad")
+        W = _get_shared_work((self.nin + self.nst) * self.n * self.rev_bytes)
+        Y = cp.empty((self.nst, self.n), dtype=dt)
         while True:
-            Xb = cp.zeros_like(X)
-            Y = cp.empty((self.nst, self.n))
-            W = cp.empty((self.nin + self.nst) * self.n * 24, dtype=cp.uint8)
+            Xb = cp.zeros_like(Xc)
             G = _grad_table(Xb, self.nin + self.nst, self.n)
-            _launch(fn, self.n, (X, Yb, Y, W, G) + self.tape.args() + tuple(scal))
+            _launch(fn, self.n, (Xc, Ybc, Y, W, G) + self.tape.args() + tuple(scal))
             if not self.tape.overflowed():
                 return Y, Xb
             self.tape.grow()
@@ -510,9 +631,11 @@ class NsstTwin:
 class SiceTwin:
     """TL and AD of gfs_sfc_sice: X = SICE_IN (15) + SICE_INOUT (20) rows, Y = the SICE_INOUT rows."""
 
-    def __init__(self, n: int):
+    def __init__(self, n: int, precision: str = "float64"):
         self.n = int(n)
-        self.tape = Tape(self.n, 4096)
+        self.precision = str(precision)
+        self.rev_bytes = 16 if self.precision == "float32" else 24
+        self.tape = _get_shared_tape(self.n, precision=self.precision, start_nodes=1024)
 
     def scalars(self, flag_iter, use_lake_model, islmsk, *, delt, thsfc_loc=True):
         import cupy as cp
@@ -526,20 +649,24 @@ class SiceTwin:
 
     def tl(self, X, dX, scal):
         import cupy as cp
-        Y = cp.empty((20, self.n)); dY = cp.empty((20, self.n))
-        W = cp.empty(35 * self.n * 2, dtype=cp.float64)
-        _launch(_module("sice_tl").get_function("gfs_sfc_sice_tl"), self.n, (X, dX, Y, dY, W) + tuple(scal))
+        dt = cp.float32 if self.precision == "float32" else cp.float64
+        Xc, dXc = cp.ascontiguousarray(X, dtype=dt), cp.ascontiguousarray(dX, dtype=dt)
+        Y = cp.empty((20, self.n), dtype=dt); dY = cp.empty((20, self.n), dtype=dt)
+        W = cp.empty(35 * self.n * 2, dtype=dt)
+        _launch(_module("sice_tl", self.precision).get_function("gfs_sfc_sice_tl"), self.n, (Xc, dXc, Y, dY, W) + tuple(scal))
         return Y, dY
 
     def ad(self, X, Yb, scal):
         import cupy as cp
-        fn = _module("sice_ad").get_function("gfs_sfc_sice_ad")
+        dt = cp.float32 if self.precision == "float32" else cp.float64
+        Xc, Ybc = cp.ascontiguousarray(X, dtype=dt), cp.ascontiguousarray(Yb, dtype=dt)
+        fn = _module("sice_ad", self.precision).get_function("gfs_sfc_sice_ad")
+        W = _get_shared_work(35 * self.n * self.rev_bytes)
+        Y = cp.empty((20, self.n), dtype=dt)
         while True:
-            Xb = cp.zeros_like(X)
-            Y = cp.empty((20, self.n))
-            W = cp.empty(35 * self.n * 24, dtype=cp.uint8)
+            Xb = cp.zeros_like(Xc)
             G = _grad_table(Xb, 35, self.n)
-            _launch(fn, self.n, (X, Yb, Y, W, G) + self.tape.args() + tuple(scal))
+            _launch(fn, self.n, (Xc, Ybc, Y, W, G) + self.tape.args() + tuple(scal))
             if not self.tape.overflowed():
                 return Y, Xb
             self.tape.grow()

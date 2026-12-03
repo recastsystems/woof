@@ -1526,8 +1526,12 @@ def _stage_contract(args, value, status) -> dict[str, Any]:
             "--out", str(out)]
     status.note(" ".join(argv))
     log = out.parent / "contract.log"
+    from .turbo_controls import strict_proof_environment
+
+    # The deck runs in strict numerics, which fast mode refuses: it starts without the user's fast-path switches.
     with log.open("w", encoding="utf-8") as handle:
-        code = subprocess.run(argv, stdout=handle, stderr=subprocess.STDOUT).returncode
+        code = subprocess.run(argv, stdout=handle, stderr=subprocess.STDOUT,
+                              env=strict_proof_environment()).returncode
     if code != 0 or not out.is_file():
         raise RegionalRefusal(
             f"the contract deck refused this cull (exit {code}; log {log}).  The regional "

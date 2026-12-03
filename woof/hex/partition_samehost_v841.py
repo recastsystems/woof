@@ -325,6 +325,33 @@ class SameHostRanks:
                 observer(rank)
             raise
 
+    def _call_serial(self, operation: Callable[[int], Any]) -> list[Any]:
+        """Run an independent, non-collective operation (``collect_owned``) one rank at a time."""
+        if self.failed:
+            raise ExecutorError("a failed rank group cannot resume")
+        results = []
+        for rank, pool in enumerate(self.pools):
+            try:
+                future = pool.submit(self._call, rank, operation)
+            except BaseException as error:
+                self._remember_failure(error)
+                self._abort_failure(error, f"rank {rank} submission failed: {type(error).__name__}: {error}",
+                                    f"rank {rank} submission")
+                if self._first_error is error:
+                    raise
+                raise self._first_error
+            try:
+                results.append(future.result())
+            except BaseException as error:
+                if self._remember_failure(error):
+                    self._abort_failure(error, f"rank result failed: {type(error).__name__}: {error}",
+                                        "rank result")
+                self._drain_futures([future])
+                if self._first_error is error:
+                    raise
+                raise self._first_error
+        return results
+
     def call(self, operation: Callable[[int], Any]) -> list[Any]:
         if self.failed:
             raise ExecutorError("a failed rank group cannot resume")

@@ -15,14 +15,14 @@ by NCAR or UCAR.
 
 ## Packages, commands and versions
 
-| Model | In `recast-woof` 1.2.0 | Its own package | Command | Python import |
+| Model | In `recast-woof` 1.2.1 | Its own package | Command | Python import |
 | --- | --- | --- | --- | --- |
-| WOOF-ArWen | yes, carries gpuwm 3.0.8 | [`gpuwm`](https://pypi.org/project/gpuwm/) | `woof` in `recast-woof`; `gpuwm` in its own package | `woof`; `gpuwm` |
-| WOOF-HEX-A | yes, carries gpuwm-hex 0.7.0 | [`gpuwm-hex`](https://pypi.org/project/gpuwm-hex/) | `woof hex` in `recast-woof`; `gpuwm-hex` in its own package | `woof.hex`; `hexcore` |
+| WOOF-ArWen | yes, carries gpuwm 3.0.9 | [`gpuwm`](https://pypi.org/project/gpuwm/) | `woof` in `recast-woof`; `gpuwm` in its own package | `woof`; `gpuwm` |
+| WOOF-HEX-A | yes, carries gpuwm-hex 0.7.3 | [`gpuwm-hex`](https://pypi.org/project/gpuwm-hex/) | `woof hex` in `recast-woof`; `gpuwm-hex` in its own package | `woof.hex`; `hexcore` |
 
 The names are what people read. The package, command and import names do not
 change with them, so scripts, installs and saved configurations keep working.
-The engines keep their own version numbers: WOOF 1.2.0 is the version of
+The engines keep their own version numbers: WOOF 1.2.1 is the version of
 `recast-woof` and `recast-woof-data`, and it lists the engine versions it
 carries.
 
@@ -37,7 +37,7 @@ On the WOOF site's API the two models keep their values:
 
 - **`recast-woof`** carries WOOF-ArWen and WOOF-HEX-A together.
 - **`gpuwm` and `gpuwm-hex`** are the same two engines under their own names.
-  gpuwm-hex 0.7.0 needs `gpuwm>=3.0.8,<3.1`.
+  gpuwm-hex 0.7.3 needs `gpuwm>=3.0.9,<3.1`.
 - **Not `recast-woof` beside `gpuwm`.** Both install the same top-level
   packages (`tools`, `tilestream`, `configs`, `docs`, `mpas_cycle_bridge`)
   and the same `rw-wps` command, so the second install overwrites the

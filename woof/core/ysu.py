@@ -16,6 +16,7 @@ referee is the pinned public Fortran scheme driven by
 from __future__ import annotations
 from woof.core.ad_seams import seam as _ad_seam
 
+import threading
 from typing import Mapping
 
 import numpy as np
@@ -98,6 +99,99 @@ YSU_BEP_TERMS = ("a_u_bep", "a_v_bep", "a_t_bep", "a_q_bep", "b_u_bep",
                  "b_v_bep", "b_t_bep", "b_q_bep", "sf_bep", "vl_bep")
 
 
+_YSU_WORKSPACE_CACHE: dict[tuple[int, int, int], cp.ndarray] = {}
+
+
+def _borrow_ysu_workspace(ws_floats: int) -> cp.ndarray:
+    """Per-(device, thread, stream) reusable YSU tile workspace (PTDS-safe)."""
+    stream = cp.cuda.get_current_stream()
+    if stream.ptr and stream.is_capturing():
+        return cp.empty(ws_floats, dtype=DTYPE)
+    key = (int(cp.cuda.runtime.getDevice()), threading.get_ident(), int(stream.ptr))
+    buf = _YSU_WORKSPACE_CACHE.get(key)
+    if buf is None or buf.size < ws_floats:
+        buf = cp.empty(ws_floats, dtype=DTYPE)
+        _YSU_WORKSPACE_CACHE[key] = buf
+    return buf[:ws_floats]
+
+
+def release_ysu_workspace_cache() -> None:
+    """Drop cached YSU workspaces."""
+    _YSU_WORKSPACE_CACHE.clear()
+
+
+def _array_byte_span(arr) -> tuple[int, int] | None:
+    """Return ``(start, end)`` device byte span for a non-empty array, else ``None``."""
+    nbytes = int(arr.nbytes)
+    if nbytes <= 0:
+        return None
+    base = int(arr.data.ptr)
+    if arr.flags.c_contiguous or arr.flags.f_contiguous:
+        return (base, base + nbytes)
+    lo = 0
+    hi = 0
+    for dim, stride in zip(arr.shape, arr.strides):
+        step = (dim - 1) * stride
+        if step < 0:
+            lo += step
+        else:
+            hi += step
+    return (base + lo, base + hi + int(arr.itemsize))
+
+
+def _spans_overlap(a: tuple[int, int], b: tuple[int, int]) -> bool:
+    return a[0] < b[1] and b[0] < a[1]
+
+
+def _validate_ysu_output_destinations(
+    out: Mapping[str, cp.ndarray],
+    shape: tuple[int, int, int],
+    *,
+    device_id: int | None = None,
+    read_arrays: tuple = (),
+) -> None:
+    """Validate caller-supplied YSU output destinations (shape, dtype, contiguity, device, non-overlap)."""
+    nz, ny, nx = shape
+    out_spans: list[tuple[str, tuple[int, int]]] = []
+    read_spans: list[tuple[str, tuple[int, int]]] = []
+    for label, arr in read_arrays:
+        if arr is None:
+            continue
+        span = _array_byte_span(arr)
+        if span is not None:
+            read_spans.append((label, span))
+    for name in _YSU_OUTPUTS:
+        if name not in out:
+            raise ValueError(f"out is missing required YSU destination {name!r}")
+        arr = out[name]
+        want_shape = shape if name in _YSU_3D_FLOAT_OUTPUTS else (ny, nx)
+        want_dtype = cp.int32 if name in ("kpbl", "cloudflg") else DTYPE
+        if (not isinstance(arr, cp.ndarray) or arr.shape != want_shape
+                or arr.dtype != want_dtype or not arr.flags.c_contiguous):
+            raise ValueError(
+                f"out[{name!r}] must be a C-contiguous {want_dtype} CuPy array "
+                f"with shape {want_shape}"
+            )
+        if device_id is not None and int(arr.device.id) != int(device_id):
+            raise ValueError(
+                f"out[{name!r}] resides on device {arr.device.id}, expected device {device_id}"
+            )
+        span = _array_byte_span(arr)
+        if span is None:
+            continue
+        for other_name, other_span in out_spans:
+            if _spans_overlap(span, other_span):
+                raise ValueError(
+                    f"out[{name!r}] overlaps YSU output buffer out[{other_name!r}]"
+                )
+        for in_name, in_span in read_spans:
+            if _spans_overlap(span, in_span):
+                raise ValueError(
+                    f"out[{name!r}] overlaps YSU operand {in_name!r}"
+                )
+        out_spans.append((name, span))
+
+
 @_ad_seam('ysu.launch_ysu')
 def launch_ysu(u, v, theta, qv, qc, qi, p, p_interface, exner, dz,
                rthraten=None, *,
@@ -108,7 +202,8 @@ def launch_ysu(u, v, theta, qv, qc, qi, p, p_interface, exner, dz,
                frc_urb2d: cp.ndarray | None = None,
                topo: tuple[cp.ndarray, cp.ndarray] | None = None,
                u10_out: cp.ndarray | None = None,
-               v10_out: cp.ndarray | None = None):
+               v10_out: cp.ndarray | None = None,
+               out: Mapping[str, cp.ndarray] | None = None):
     """Launch YSU for a batch of device columns and return device outputs.
 
     Three-dimensional inputs have shape ``(nz, ny, nx)`` except
@@ -221,14 +316,36 @@ def launch_ysu(u, v, theta, qv, qc, qi, p, p_interface, exner, dz,
     elif u10_out is not None or v10_out is not None:
         raise ValueError("u10_out/v10_out are only written with topo")
 
-    out = {name: cp.empty_like(theta) for name in _YSU_3D_FLOAT_OUTPUTS}
-    out.update(hpbl=cp.empty((ny, nx), dtype=DTYPE),
-               kpbl=cp.empty((ny, nx), dtype=cp.int32),
-               wstar=cp.empty((ny, nx), dtype=DTYPE),
-               delta=cp.empty((ny, nx), dtype=DTYPE),
-               topdown_radsum=cp.empty((ny, nx), dtype=DTYPE),
-               wstar3_2=cp.empty((ny, nx), dtype=DTYPE),
-               cloudflg=cp.empty((ny, nx), dtype=cp.int32))
+    if out is None:
+        out = {name: cp.empty_like(theta) for name in _YSU_3D_FLOAT_OUTPUTS}
+        out.update(hpbl=cp.empty((ny, nx), dtype=DTYPE),
+                   kpbl=cp.empty((ny, nx), dtype=cp.int32),
+                   wstar=cp.empty((ny, nx), dtype=DTYPE),
+                   delta=cp.empty((ny, nx), dtype=DTYPE),
+                   topdown_radsum=cp.empty((ny, nx), dtype=DTYPE),
+                   wstar3_2=cp.empty((ny, nx), dtype=DTYPE),
+                   cloudflg=cp.empty((ny, nx), dtype=cp.int32))
+    else:
+        out = dict(out)
+        operand_list = [
+            *columns.items(),
+            ("p_interface", p_interface),
+            ("rthraten", rthraten),
+            *surfaces.items(),
+        ]
+        if bep is not None:
+            operand_list.extend((f"bep[{k}]", bep[k]) for k in YSU_BEP_TERMS)
+            operand_list.append(("frc_urb2d", frc_urb2d))
+        if topo is not None:
+            operand_list.extend((
+                ("ctopo", topo[0]), ("ctopo2", topo[1]),
+                ("u10_out", u10_out), ("v10_out", v10_out),
+            ))
+        _validate_ysu_output_destinations(
+            out, shape,
+            device_id=int(theta.device.id),
+            read_arrays=tuple(operand_list),
+        )
     ncol = ny * nx
     from woof.wrf_exact import ENABLED
     module, defines = ysu_kernel_selection(ysu_version, strict=ENABLED)
@@ -245,7 +362,13 @@ def launch_ysu(u, v, theta, qv, qc, qi, p, p_interface, exner, dz,
     # before.
     tile = ysu_tile_columns(kernel, ncol)
     wskp = nz + 1
-    ws = cp.empty(ysu_workspace_floats(nz, tile), dtype=DTYPE)
+    ws_floats = ysu_workspace_floats(nz, tile)
+    from woof.core import launch_observer, regional_speed
+    reuse_ws = (regional_speed.ysu_reuse_enabled()
+                and not ENABLED
+                and launch_observer.OBSERVER is None)
+    ws = (_borrow_ysu_workspace(ws_floats) if reuse_ws
+          else cp.empty(ws_floats, dtype=DTYPE))
     try:
         for lo in range(0, ncol, tile):
             count = min(tile, ncol - lo)
@@ -265,7 +388,8 @@ def launch_ysu(u, v, theta, qv, qc, qi, p, p_interface, exner, dz,
                     ws, np.int32(wskp), np.int32(lo)) + bep_args
                    + topo_args)
     finally:
-        del ws
+        if not reuse_ws:
+            del ws
     return out
 
 

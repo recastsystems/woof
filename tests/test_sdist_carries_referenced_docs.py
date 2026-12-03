@@ -7,14 +7,15 @@ the ``--storm-nests`` and ``--smoke-radiation`` help lines send a user to.  test
 reads only the newest CHANGELOG section and the README's relative links, and the README's links are absolute
 links to the public repository at the release tag, so it read none of the README's.
 
-This walks four sources:
+This walk starts from the following sources:
 
 * the README: every link into the public repository at a tag (which must be this release's tag) and every
   relative link;
+* the GFS v17 and adjoint guides: relative links, including their local evidence files;
 * the CHANGELOG, every section: ``docs/...`` paths and links;
 * the text the shipped Python can show: every string literal that is not a docstring (a refusal, a help line,
   a doctor finding, a registry row) naming a ``docs/...md`` page;
-* every shipped page those three send a reader to, and every shipped page those pages name in turn: their plain
+* every shipped page those sources send a reader to, and every shipped page those pages name in turn: their plain
   ``docs/...md`` references.  Measured on the 3.0.8 candidate: docs/adjoint.md, which the CHANGELOG names, sends
   its reader to docs/adjoint-five-tests.md and docs/adjoint-linear-window.md in plain text, and the sdist carried
   neither; the walk above read only the CHANGELOG, the README and the code, so it never saw them.
@@ -28,6 +29,7 @@ sdist the same wheel, file for file, as the one built from the tree.
 from __future__ import annotations
 
 import ast
+import posixpath
 import re
 import tomllib
 import warnings
@@ -132,6 +134,21 @@ def _readme_refs() -> list[tuple[str, str]]:
     return refs
 
 
+RELEASE_GUIDES = ("docs/gfs-v17.md", "docs/adjoint.md")
+
+
+def _guide_refs() -> list[tuple[str, str]]:
+    refs = []
+    for name in RELEASE_GUIDES:
+        text = (REPO_ROOT / name).read_text(encoding="utf-8")
+        refs.append((name, "release guide"))
+        for link in RELATIVE_LINK.findall(text):
+            target = posixpath.normpath(posixpath.join(posixpath.dirname(name), link))
+            refs.append((target, name))
+        refs.extend((path, name) for _tag, path in TAG_LINK.findall(text))
+    return refs
+
+
 def _changelog_sections() -> list[tuple[int, str]]:
     """``(first line number, text)`` of each section, newest first."""
 
@@ -170,8 +187,7 @@ HEX_DOCS = "components/hex/docs/"
 
 
 def _page_for(citer: str, path: str) -> str:
-    # (1.2.0) and a folded hex page (components/hex/...) names hex's own pages the same way, relative to hex's root
-    if citer.startswith((HEX_PACKAGE, "components/hex/")):
+    if citer.startswith(HEX_PACKAGE):
         folded = HEX_DOCS + path[len("docs/"):]
         if (REPO_ROOT / folded).is_file():
             return folded
@@ -222,7 +238,7 @@ def _page_refs(listed: set[str], named: set[str]) -> list[tuple[str, str]]:
             for match in DOC_PATH.finditer(line):
                 if OTHER_PACKAGE.search(line[:match.start()]):
                     continue
-                path = _page_for(page, match.group(1))
+                path = match.group(1)
                 refs.append((path, f"{page}:{number}"))
                 if path in listed and path not in seen:
                     todo.append(path)
@@ -263,7 +279,7 @@ def test_the_readme_links_this_release() -> None:
 def test_every_page_a_reader_is_sent_to_ships_in_the_sdist(monkeypatch: pytest.MonkeyPatch) -> None:
     _require_source_tree()
     listed = _sdist_listing(monkeypatch)
-    refs = list(_readme_refs())
+    refs = _readme_refs() + _guide_refs()
     refs += [(path, where) for path, where, _newest in _changelog_refs()]
     refs += _code_refs(listed)
     pages = _page_refs(listed, {path for path, _where in refs})

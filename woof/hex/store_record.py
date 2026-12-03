@@ -1841,8 +1841,65 @@ def _durable_marks(forecast_dir: Path) -> bool:
     return any(Path(forecast_dir).glob("*history.*.nc" + DURABLE_SUFFIX))
 
 
+#: Expected schema string written into ``<history>.durable.json`` by ``history_writer``.
+DURABLE_MARKER_SCHEMA = "gpuwm.hex-history-durable/v1"
+
+
+def _marker_status(history: Path) -> tuple[bool, str | None]:
+    """Validate ``history`` and its ``.durable.json`` marker without coercive type casts.
+
+    Returns ``(True, None)`` when admissible, else ``(False, reason)`` distinguishing missing file,
+    missing marker, malformed marker, and mismatched file identity.  Any marker declaring ``schema``
+    must match ``DURABLE_MARKER_SCHEMA`` and carry valid ``file``, integer ``bytes``, and integer
+    ``mtime_ns`` matching ``history`` on disk; minimal schema-less markers (such as ``{}`` in
+    ``test_store_record.py:test_an_hour_is_kept_as_soon_as_its_durable_mark_appears``) still require
+    a real file on disk and exact non-coerced validation of every declared field.
+    """
+    try:
+        if not history.is_file():
+            return False, f"{history.name} is missing on disk"
+        stat = history.stat()
+    except OSError as error:
+        return False, f"{history.name} could not be stat'd ({error})"
+    marker = history.with_name(history.name + DURABLE_SUFFIX)
+    if not marker.is_file():
+        return False, f"{history.name} has no {DURABLE_SUFFIX} mark: the forecast was writing it when it ended"
+    try:
+        receipt = json.loads(marker.read_text(encoding="utf-8"))
+    except (OSError, ValueError) as error:
+        return False, f"{history.name} has a malformed {DURABLE_SUFFIX} mark ({error})"
+    if not isinstance(receipt, dict):
+        return False, f"{history.name} has a malformed {DURABLE_SUFFIX} mark (not a JSON object)"
+    if "schema" in receipt:
+        if receipt.get("schema") != DURABLE_MARKER_SCHEMA:
+            return False, f"{history.name} {DURABLE_SUFFIX} mark has unexpected schema {receipt.get('schema')!r}"
+        for req in ("file", "bytes", "mtime_ns"):
+            if req not in receipt:
+                return False, f"{history.name} {DURABLE_SUFFIX} mark is missing required field {req!r}"
+    if "file" in receipt:
+        val = receipt["file"]
+        if not isinstance(val, str) or val != history.name:
+            return False, f"{history.name} {DURABLE_SUFFIX} mark names {val!r}"
+    if "bytes" in receipt:
+        val = receipt["bytes"]
+        if type(val) is not int or val < 0:
+            return False, f"{history.name} {DURABLE_SUFFIX} mark has non-integer bytes {val!r}"
+        if val != stat.st_size:
+            return False, f"{history.name} size {stat.st_size} != {DURABLE_SUFFIX} bytes {val}"
+    if "mtime_ns" in receipt:
+        val = receipt["mtime_ns"]
+        if type(val) is not int or val < 0:
+            return False, f"{history.name} {DURABLE_SUFFIX} mark has non-integer mtime_ns {val!r}"
+        if val != stat.st_mtime_ns:
+            return False, f"{history.name} mtime_ns {stat.st_mtime_ns} != {DURABLE_SUFFIX} mtime_ns {val}"
+    return True, None
+
+
 def _whole_file(history: Path, durable: bool) -> bool:
-    return not durable or history.with_name(history.name + DURABLE_SUFFIX).is_file()
+    if not durable:
+        return history.is_file()
+    ok, _reason = _marker_status(history)
+    return ok
 
 
 #: How often a follow looks for new durable marks once the forecast writes them (seconds).
@@ -1869,7 +1926,7 @@ def record_forecast(record: Record, forecast_dir: Path, outcome: dict, *, failed
     except Exception:  # noqa: BLE001 -- no history on disk at all
         histories = []
     whole, _between = split_whole_hours(histories, record.start)
-    durable = _durable_marks(forecast_dir)
+    durable = _marks_in_use(forecast_dir)
     index = record.refresh_index()
     kept = set(index.get("hours_in_every_view") or [])
     on_disk: list[int] = []
@@ -1877,13 +1934,19 @@ def record_forecast(record: Record, forecast_dir: Path, outcome: dict, *, failed
     for history in whole:
         hour = whole_hour(history, record.start)[0]
         on_disk.append(hour)
+        if durable:
+            ok, reason = _marker_status(history)
+            if not ok:
+                # Never certify an unmarked/corrupted/replaced file in hours_kept even if an earlier version was kept.
+                kept.discard(hour)
+                not_kept[str(hour)] = reason or (
+                    f"{history.name} has no {DURABLE_SUFFIX} mark: the forecast was writing it when it ended, "
+                    "so it is not a whole hour"
+                )
+                continue
         if hour in kept:
             continue
-        if not _whole_file(history, durable):
-            not_kept[str(hour)] = (f"{history.name} has no {DURABLE_SUFFIX} mark: the forecast was writing it when it "
-                                   "ended, so it is not a whole hour")
-        else:
-            not_kept[str(hour)] = failed.get(history.name) or "not kept in every view (see the receipts)"
+        not_kept[str(hour)] = failed.get(history.name) or "not kept in every view (see the receipts)"
     block = {**outcome, "hours_on_disk": sorted(on_disk), "hours_kept": sorted(h for h in on_disk if h in kept),
              "not_kept": not_kept,
              "recorded_utc": _dt.datetime.now(_dt.timezone.utc).isoformat(timespec="seconds")}
@@ -1940,7 +2003,10 @@ def follow(record: Record, forecast_dir: Path, *, poll_seconds: float = 30.0, se
             settle(history, rows)
 
     try:
+        ended_rescanned = False
         while True:
+            outcome = forecast_outcome(forecast_dir, done_file, forecast_pid=forecast_pid)
+            ended = outcome["state"] != "running" or (Path(forecast_dir) / FORECAST_RECEIPT).is_file()
             try:
                 histories = sorted(discover_histories(forecast_dir), key=lambda p: p.name)
             except Exception:  # noqa: BLE001 -- a forecast folder that does not exist yet, or holds no history yet
@@ -1948,34 +2014,36 @@ def follow(record: Record, forecast_dir: Path, *, poll_seconds: float = 30.0, se
             if not histories and not waiting_said:
                 print(f"STORE follow: waiting for the first history in {forecast_dir}", flush=True)
                 waiting_said = True
-            outcome = forecast_outcome(forecast_dir, done_file, forecast_pid=forecast_pid)
-            ended = outcome["state"] != "running" or (Path(forecast_dir) / FORECAST_RECEIPT).is_file()
-            # A forecast that died may have been writing its last history: an hour is whole only with its durable
-            # mark, when the forecast writes them. THE BREAKAGE THIS PREVENTS: a half-written last history kept as an
-            # hour.
-            durable = ended and outcome["state"] != "completed" and _durable_marks(forecast_dir)
+            # When the folder advertises the durable-marker protocol (.history-durable-v1) or already holds any
+            # .durable.json mark, EVERY history (including F000 and terminal scans) is whole ONLY when its own
+            # matching .durable.json marker is present and valid. Legacy unmarked folders retain age/later heuristics.
+            marks = _marks_in_use(forecast_dir)
             whole, between = split_whole_hours(histories, record.start)
             fresh = [h for h in between if h.name not in between_named]
             if fresh:
                 between_named.update(h.name for h in fresh)
                 line = between_hours_line(sorted((h for h in between), key=lambda p: p.name))
                 print(f"STORE {line}", flush=True)
-            marks = _marks_in_use(forecast_dir)
             for position, history in enumerate(whole):
                 if history.name in done or history.name in failed or history.name in in_flight:
                     continue
-                later = position + 1 < len(whole) or any(b.name > history.name for b in between)
-                age = time.time() - history.stat().st_mtime
-                # A frame with its durable mark is whole the moment the mark is there: keep it then, not after the
-                # next hour or a minute of quiet (hex history speed T8; the 15 km L127 hours waited for the next
-                # frame).
-                marked = marks and _whole_file(history, True)
-                if not (marked or later or ended or age >= settle_seconds):
-                    continue
-                if durable and not _whole_file(history, True):
-                    failed[history.name] = (f"no {DURABLE_SUFFIX} mark: the forecast was writing it when it ended")
-                    print(f"STORE {history.name} not kept: {failed[history.name]}", flush=True)
-                    continue
+                if marks:
+                    ok, reason = _marker_status(history)
+                    if not ok:
+                        if ended and ended_rescanned:
+                            failed[history.name] = reason or (
+                                f"no {DURABLE_SUFFIX} mark: the forecast was writing it when it ended"
+                            )
+                            print(f"STORE {history.name} not kept: {failed[history.name]}", flush=True)
+                        continue
+                else:
+                    later = position + 1 < len(whole) or any(b.name > history.name for b in between)
+                    try:
+                        age = time.time() - history.stat().st_mtime
+                    except OSError:
+                        continue  # file vanished or replaced mid-scan; retry on next poll
+                    if not (later or ended or age >= settle_seconds):
+                        continue
                 if pipe is not None:
                     pipe.submit(history)
                     in_flight.add(history.name)
@@ -1986,6 +2054,11 @@ def follow(record: Record, forecast_dir: Path, *, poll_seconds: float = 30.0, se
             hours = sorted(whole_hour(h, record.start)[0] for h in whole if h.name in done)
             if until_hour is not None and until_hour in hours:
                 break
+            if ended and not ended_rescanned:
+                # Re-scan once after observing terminal status so a final history/marker written concurrently
+                # with FORECAST_ENDED is never missed.
+                ended_rescanned = True
+                continue
             if ended and not in_flight and all(h.name in done or h.name in failed for h in whole):
                 if until_hour is not None and until_hour not in hours:
                     print(f"STORE follow: the forecast ended before F{until_hour:03d}; kept {_hours_text(hours)}",
@@ -2445,9 +2518,12 @@ def run_store(args) -> int:
             done_file = forecast_dir / FORECAST_ENDED
             outcome = forecast_outcome(forecast_dir, done_file if done_file.is_file() else None, forecast_pid=None,
                                        assume_ended=bool(getattr(args, "after_forecast", False)))
-            if outcome["state"] == "died" and _durable_marks(forecast_dir):
-                # The history being written when the forecast died is not a whole hour.
+            if _marks_in_use(forecast_dir):
+                # Under the durable-marker protocol, keep ONLY histories with a valid matching .durable.json mark.
                 histories = [h for h in histories if _whole_file(h, True)]
+        else:
+            # Explicit --history list without forecast_dir: still honour any parent folder's durable-marker protocol.
+            histories = [h for h in histories if not _marks_in_use(h.parent) or _whole_file(h, True)]
         summary = keep_histories(record, histories)
         if outcome["state"] != "running":
             # Kept after the fact (a forecast that died with its keeper): the index says what the forecast did.

@@ -2788,6 +2788,34 @@ def execute_experiment(
                 else _streamed(gid).maximum_map_factor()),
             deadline_source=moving_deadline)
 
+    # OPT-IN STEP TIMER (WOOF_STEP_TIMING; woof/core/step_timer.py).  Off,
+    # from_environment() returns None and every name below keeps the object
+    # it was bound to above.  On, the ops are timed per stage on the card.
+    from woof.core.step_timer import from_environment as _step_timer_on
+    step_timer = _step_timer_on()
+    if step_timer is not None:
+        # Attribute access in a try, never reflection (the clock audit).
+        try:
+            _timer_sink = step_observer.__self__
+        except AttributeError:
+            _timer_sink = None
+        step_timer.leg_begin(sink=_timer_sink)
+        _timed = step_timer.wrap_callbacks({
+            "step": on_step, "force": on_force,
+            "feedback_prepare": on_feedback_prepare,
+            "feedback_commit": on_feedback_commit,
+            "feedback_finalize": on_feedback_finalize,
+            "history": on_history, "restart": on_restart,
+            "period_begin": on_period_begin,
+            "period_commit": on_period_commit}, steppers)
+        on_step, on_force = _timed["step"], _timed["force"]
+        on_feedback_prepare = _timed["feedback_prepare"]
+        on_feedback_commit = _timed["feedback_commit"]
+        on_feedback_finalize = _timed["feedback_finalize"]
+        on_history, on_restart = _timed["history"], _timed["restart"]
+        on_period_begin = _timed["period_begin"]
+        on_period_commit = _timed["period_commit"]
+
     try:
         if schedule_dispatch is not None:
             execution = schedule_dispatch(
@@ -2835,6 +2863,8 @@ def execute_experiment(
         # ExitStack also restores the global CFL instrumentation on failure.
         from contextlib import ExitStack
         with ExitStack() as cleanup:
+            if step_timer is not None:
+                cleanup.callback(step_timer.leg_end)
             if adaptive_driver is not None:
                 from woof.core.dycore import reset_wrf_cfl_recording
                 cleanup.callback(reset_wrf_cfl_recording)

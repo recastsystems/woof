@@ -359,19 +359,37 @@ class ResidentNativeCoupling:
         from ..cuda_physics_v841 import CudaMpasStageSourcesV842
         cp = self.cp
 
-        def pad(value, like):
+        from ..turbo_controls import fwd_speed_enabled as _fwd_pad_reg
+        _fast_pad = bool(_fwd_pad_reg())
+        _pad_cache = None
+        if _fast_pad:
+            _pad_cache = getattr(self, '_fast_regional_pad_bufs', None)
+            if _pad_cache is None:
+                _pad_cache = self._fast_regional_pad_bufs = {}
+
+        def pad(slot_name, value, like):
             if value is None or value.shape == like.shape:
                 return value
             if value.shape[:-1] != like.shape[:-1] or value.shape[-1] + 1 != like.shape[-1]:
                 raise ValueError(f'limited-area physics source extent {value.shape} does not fit the regional '
                                  f'dycore extent {like.shape}')
+            if _fast_pad:
+                buf = _pad_cache.get(slot_name)
+                if buf is None or buf.shape != like.shape or buf.dtype != value.dtype:
+                    buf = cp.empty(like.shape, dtype=value.dtype)
+                    _pad_cache[slot_name] = buf
+                buf[..., :value.shape[-1]] = value
+                buf[..., -1] = 0
+                return buf
             padded = cp.zeros(like.shape, dtype=value.dtype)
             padded[..., :value.shape[-1]] = value
             return padded
 
-        return CudaMpasStageSourcesV842(pad(sources.rho, state.rho), pad(sources.rho_u, saved.normal_velocity),
-                                        pad(sources.rho_theta, state.rho), pad(sources.scalars, state.scalars),
-                                        diabatic_theta=pad(sources.diabatic_theta, state.rho))
+        return CudaMpasStageSourcesV842(pad('rho', sources.rho, state.rho),
+                                        pad('rho_u', sources.rho_u, saved.normal_velocity),
+                                        pad('rho_theta', sources.rho_theta, state.rho),
+                                        pad('scalars', sources.scalars, state.scalars),
+                                        diabatic_theta=pad('diabatic_theta', sources.diabatic_theta, state.rho))
 
     def release_dynamics_sources(self):
         """Keep only the scalar source once the last RK stage has run.
@@ -387,6 +405,10 @@ class ResidentNativeCoupling:
             self.sources = CudaMpasStageSourcesV842(
                 rho=None, rho_u=None, rho_theta=None,
                 scalars=self.sources.scalars, diabatic_theta=None)
+        _pad_cache = getattr(self, '_fast_regional_pad_bufs', None)
+        if _pad_cache is not None:
+            for _dead_slot in ('rho', 'rho_u', 'rho_theta', 'diabatic_theta'):
+                _pad_cache.pop(_dead_slot, None)
         return self.sources
 
     def post_transport(self, *, state, saved, outer_state, modified_theta_dynamics_rate):
@@ -416,8 +438,13 @@ class ResidentNativeCoupling:
             target[..., :value.shape[-1]] = value
         # Native keeps rtheta_p after the rounded product/subtraction, then
         # recovers full rtheta by adding the base (mpas_atmphys_interface.F:923-926).
-        state.rho_theta[...] = saved.rho_theta_perturbation
-        self.dycore._add(state.rho_theta,self.dycore.atmosphere.reference.rho_theta_base)
+        from ..turbo_controls import fwd_speed_enabled as _fwd_post_tr
+        if _fwd_post_tr():
+            self.cp.add(saved.rho_theta_perturbation, self.dycore.atmosphere.reference.rho_theta_base,
+                        out=state.rho_theta)
+        else:
+            state.rho_theta[...] = saved.rho_theta_perturbation
+            self.dycore._add(state.rho_theta,self.dycore.atmosphere.reference.rho_theta_base)
         self.transport=None
 
     def boundary_forcing_columns(self):
@@ -487,7 +514,8 @@ class ResidentNativeCoupling:
             if _fwd_bdy():
                 _z0 = self.cp.float32(0.0)
                 rth = self.cp.where(boundary, _z0, rth)
-                rqv = self.cp.where(boundary, _z0, rqv)
+                if convection in ('cu_grell_freitas', 'cu_ntiedtke'):
+                    rqv = self.cp.where(boundary, _z0, rqv)
             else:
                 if rate is not None:
                     rth = rth.copy()

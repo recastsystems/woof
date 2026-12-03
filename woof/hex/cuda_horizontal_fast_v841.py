@@ -116,32 +116,26 @@ def solve_diagnostics(
     vorticity = cp.empty((self.nlev, self.nvertices), dtype=cp.float32)
     ke_vertex = cp.empty_like(vorticity)
     pv_vertex = cp.empty_like(vorticity)
-    if _fast_dycore_h():
-        from .cuda_dycore_fast_v841 import launch_vertex_diagnostics_fast
-        launch_vertex_diagnostics_fast(
-            self, normal, ke_edge, vorticity, ke_vertex, pv_vertex
-        )
-    else:
-        self._launch_v841(
-            "vertex_diagnostics_v841_f32",
-            self.nlev * self.nvertices,
-            (
-                normal,
-                ke_edge,
-                self.mesh.edges_on_vertex,
-                self.mesh.vertices_on_edge,
-                self.mesh.dc_edge,
-                self.v841.inv_area_triangle,
-                self.mesh.f_vertex,
-                np.int32(self.nlev),
-                np.int32(self.nedges),
-                np.int32(self.nvertices),
-                np.int32(self.vertex_degree),
-                vorticity,
-                ke_vertex,
-                pv_vertex,
-            ),
-        )
+    self._launch_v841(
+        "vertex_diagnostics_v841_f32",
+        self.nlev * self.nvertices,
+        (
+            normal,
+            ke_edge,
+            self.mesh.edges_on_vertex,
+            self.mesh.vertices_on_edge,
+            self.mesh.dc_edge,
+            self.v841.inv_area_triangle,
+            self.mesh.f_vertex,
+            np.int32(self.nlev),
+            np.int32(self.nedges),
+            np.int32(self.nvertices),
+            np.int32(self.vertex_degree),
+            vorticity,
+            ke_vertex,
+            pv_vertex,
+        ),
+    )
     divergence = cp.empty((self.nlev, self.ncells), dtype=cp.float32)
     kinetic_energy = cp.empty_like(divergence)
     self._launch_cell_chunked(
@@ -343,6 +337,59 @@ def compute_dry_mixing_tendencies_v841(
     visc4 = np.float32(cfg.config_visc4_2dsmag)
     h4 = np.float32(visc4 * ((length32 * length32) * length32))
 
+    from .turbo_controls import fast_dycore_enabled as _fast_dycore_mix
+    if _fast_dycore_mix():
+        from .cuda_dycore_fast_v841 import (
+            _is_capturing,
+            _record_stream_ready,
+            _wait_stream_ready,
+            launch_dry_mixing_fast,
+        )
+        scale_flag = bool(cfg.config_h_ScaleWithMesh)
+        del2_del4_cache = getattr(self, "_fast_mixing_scale_cache_v841", None)
+        coe = self.mesh.cells_on_edge
+        md = self.mesh.mesh_density
+        skey = (int(cp.cuda.Device().id), int(coe.data.ptr), int(md.data.ptr), int(self.nedges), scale_flag)
+        # Only reuse cached (del2, del4) when warmed on an immutable driver mesh or when mesh_density is unused.
+        allow_cache = (not scale_flag) or bool(getattr(self, "_fast_mixing_scale_warmed", False))
+        hit = del2_del4_cache.get(skey) if (allow_cache and del2_del4_cache is not None) else None
+        if hit is not None and hit[0] is coe and hit[1] is md:
+            _wait_stream_ready(cp, hit[4], hit[5])
+            del2, del4 = hit[2], hit[3]
+        else:
+            del2 = cp.empty((self.nedges,), dtype=cp.float32)
+            del4 = cp.empty_like(del2)
+            self._launch(
+                "mixing_scaling_f32",
+                self.nedges,
+                (
+                    coe,
+                    md,
+                    np.int32(self.nedges),
+                    np.int32(scale_flag),
+                    del2,
+                    del4,
+                ),
+            )
+            if allow_cache and not _is_capturing(cp):
+                if del2_del4_cache is None:
+                    del2_del4_cache = {}
+                    self._fast_mixing_scale_cache_v841 = del2_del4_cache
+                elif len(del2_del4_cache) >= 4:
+                    del2_del4_cache.clear()
+                ev, sptr = _record_stream_ready(cp)
+                del2_del4_cache[skey] = (coe, md, del2, del4, ev, sptr)
+        return launch_dry_mixing_fast(
+            self,
+            normal, tangential, vertical, theta, edge_rho, div, vort,
+            deformation=deformation, del2=del2, del4=del4,
+            strain_scale=strain_scale, ceiling=ceiling, h4=h4,
+            cfg=cfg, cam_damping_levels=cam_damping_levels,
+            n_cells_solve=n_cells_solve,
+            initial_u_tendency=initial_u_tendency,
+            retain_scratch=retain_scratch,
+        )
+
     del2 = cp.empty((self.nedges,), dtype=cp.float32)
     del4 = cp.empty_like(del2)
     self._launch(
@@ -357,20 +404,6 @@ def compute_dry_mixing_tendencies_v841(
             del4,
         ),
     )
-
-    from .turbo_controls import fast_dycore_enabled as _fast_dycore_mix
-    if _fast_dycore_mix():
-        from .cuda_dycore_fast_v841 import launch_dry_mixing_fast
-        return launch_dry_mixing_fast(
-            self,
-            normal, tangential, vertical, theta, edge_rho, div, vort,
-            deformation=deformation, del2=del2, del4=del4,
-            strain_scale=strain_scale, ceiling=ceiling, h4=h4,
-            cfg=cfg, cam_damping_levels=cam_damping_levels,
-            n_cells_solve=n_cells_solve,
-            initial_u_tendency=initial_u_tendency,
-            retain_scratch=retain_scratch,
-        )
 
     kdiff = cp.empty((self.nlev, self.ncells), dtype=cp.float32)
     self._launch_v841(
@@ -635,6 +668,45 @@ def pressure_gradient_euler_tendency(
         ),
     )
     return out
+
+
+def warm_del2_del4_cache(horizontal: Any) -> None:
+    """Pre-compute and mark immutable (del2, del4) mixing scales outside CUDA Graph capture."""
+    cp = horizontal.cp
+    from .cuda_dycore_fast_v841 import _is_capturing, _record_stream_ready
+
+    if _is_capturing(cp):
+        return
+    coe = getattr(horizontal.mesh, "cells_on_edge", None)
+    md = getattr(horizontal.mesh, "mesh_density", None)
+    if coe is None or md is None:
+        return
+    cache = getattr(horizontal, "_fast_mixing_scale_cache_v841", None)
+    if cache is None:
+        cache = {}
+        horizontal._fast_mixing_scale_cache_v841 = cache
+    dev = int(cp.cuda.Device().id)
+    for scale_flag in (False, True):
+        skey = (dev, int(coe.data.ptr), int(md.data.ptr), int(horizontal.nedges), scale_flag)
+        if skey in cache:
+            continue
+        del2 = cp.empty((horizontal.nedges,), dtype=cp.float32)
+        del4 = cp.empty_like(del2)
+        horizontal._launch(
+            "mixing_scaling_f32",
+            horizontal.nedges,
+            (
+                coe,
+                md,
+                np.int32(horizontal.nedges),
+                np.int32(scale_flag),
+                del2,
+                del4,
+            ),
+        )
+        ev, sptr = _record_stream_ready(cp)
+        cache[skey] = (coe, md, del2, del4, ev, sptr)
+    horizontal._fast_mixing_scale_warmed = True
 
 
 def install_fast_horizontal_methods(horizontal: Any) -> None:

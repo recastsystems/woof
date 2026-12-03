@@ -37,6 +37,7 @@ def test_fixture_convects_deep_and_shallow():
         assert set(np.unique(z[f"{tag}.in.islimsk"])) >= {0, 1}
 
 
+@pytest.mark.gpu
 @requires_gpu
 @pytest.mark.parametrize("tag", ["ps0", "ps1"])
 def test_strict_chain_is_the_fortran_word_for_word(tag):
@@ -64,6 +65,7 @@ def _fast_child(tag, precision):
         return np.load(FIX), {k: g[k] for k in g.files}
 
 
+@pytest.mark.gpu
 @requires_gpu
 @pytest.mark.parametrize("tag", ["ps0", "ps1"])
 @pytest.mark.parametrize("precision,tol", [("double", 1e-9), ("single", 1e-2)])

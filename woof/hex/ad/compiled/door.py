@@ -80,6 +80,7 @@ def refuse_size(cells: int, *, n_ranks: int = 1) -> None:
 #: --reverse-precision: the arithmetic of the compiled tangent and taped rules (f64: the true-double step)
 PRECISION_CHOICES = ("f32", "f64")
 PRECISION_DEFAULT = "f64"
+GRAD_PRECISION_CHOICES = ("f64", "f32", "auto")
 
 #: relative whole-step dot bar of the compiled route. THE BREAKAGE IT CATCHES: a wrong derivative rule in any one of
 #: the step's kernels (the tangent runs in single precision, so its rounding alone stays near 1e-5 at 60 km).
@@ -90,9 +91,9 @@ DOT_BARS = {"f32": DOT_BAR, "f64": 1e-10}
 #: the words each door's compiled route reads; any other word set away from its default is refused by name
 _READS = {
     "adjoint-test": {"command", "handler", "reverse", "dycore_only", "grid", "init", "out", "card", "cards", "steps",
-                     "dt", "dycore_levels", "spill_dir", "reverse_precision", "seed", "dot_directions"},
+                     "dt", "dycore_levels", "spill_dir", "reverse_precision", "ad_grad_prec", "seed", "dot_directions"},
     "sensitivity": {"command", "handler", "reverse", "dycore_only", "grid", "init", "out", "card", "cards", "steps",
-                    "dt", "dycore_levels", "spill_dir", "reverse_precision", "metric", "box", "circle", "levels",
+                    "dt", "dycore_levels", "spill_dir", "reverse_precision", "ad_grad_prec", "metric", "box", "circle", "levels",
                     "no_map"},
 }
 
@@ -414,6 +415,10 @@ def precision_of(args: argparse.Namespace) -> str:
     return getattr(args, "reverse_precision", None) or PRECISION_DEFAULT
 
 
+def grad_precision_of(args: argparse.Namespace) -> str | None:
+    return getattr(args, "ad_grad_prec", None)
+
+
 def _write(path: Path, doc: dict) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(json.dumps(doc, indent=2, default=float) + "\n", encoding="utf-8")
@@ -443,7 +448,7 @@ def run_adjoint_test(args: argparse.Namespace) -> int:
     spill = str(args.spill_dir) if getattr(args, "spill_dir", None) else None
     precision = precision_of(args)
     run = dict(registry=None, use_fast_gather=True, offload_intermediates=offload, offload_dir=spill,
-               precision=precision)
+               precision=precision, grad_precision=grad_precision_of(args))
     g1, info1 = E.run_dycore_uncheckpointed_adjoint(dycore, cache, base, steps, cot, **run)
     g2, _ = E.run_dycore_uncheckpointed_adjoint(dycore, cache, base, steps, cot, **run)
     gz, _ = E.run_dycore_uncheckpointed_adjoint(dycore, cache, base, steps, {k: np.zeros_like(v) for k, v in cot.items()},
@@ -541,6 +546,7 @@ def sensitivity(args: argparse.Namespace) -> dict:
         seed["rho"] = -mask * rt / (rho * rho)
     grads, info = E.run_dycore_uncheckpointed_adjoint(dycore, cache, base, steps, seed, registry=None,
                                                       precision=precision_of(args),
+                                                      grad_precision=grad_precision_of(args),
                                                       use_fast_gather=True, offload_intermediates=offload,
                                                       offload_dir=str(args.spill_dir) if getattr(args, "spill_dir", None)
                                                       else None)

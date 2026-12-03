@@ -148,12 +148,12 @@ def _current_device() -> int:
 
 
 @lru_cache(maxsize=None)
-def _module(device: int, options: tuple[str, ...], source: str | None):
+def _module(device: int, options: tuple[str, ...], source: str | None, fast_libm: bool = False):
     return compile_runtime_unit(
         "noahmp_driver",
         module_key="woof.core.noahmp_driver_gpu:driver"
         + ("" if source is None else "(substituted-source)"),
-        options=options, source=source)
+        options=options, source=source, fast_libm=fast_libm)
 
 
 def driver_module(options: tuple[str, ...] = DEFAULT_OPTIONS,
@@ -163,7 +163,9 @@ def driver_module(options: tuple[str, ...] = DEFAULT_OPTIONS,
     ``source`` exists so a negative control can compile a perturbed copy and
     show the gate can fail; leave it ``None`` for the real thing.
     """
-    return _module(_current_device(), tuple(options), source)
+    from woof.core import regional_speed
+    fast_libm = (False if source is not None else regional_speed.fast_libm_enabled())
+    return _module(_current_device(), tuple(options), source, fast_libm)
 
 
 def _launch(name, host_x, host_ix, out_stride, module):

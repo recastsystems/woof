@@ -491,10 +491,16 @@ class FrameHandle:
         if error is None:
             self.pipeline._send({"op": "verdict", "id": self.id, "ok": True})
         else:
-            if self.declared is None:
-                self.pipeline._send({"op": "declare", "id": self.id, "names": []})
-            self.pipeline._send({"op": "verdict", "id": self.id, "ok": False,
-                                 "error": f"{type(error).__name__}: {error}"})
+            try:
+                if self.declared is None:
+                    self.pipeline._send({"op": "declare", "id": self.id, "names": []})
+                self.pipeline._send({"op": "verdict", "id": self.id, "ok": False,
+                                     "error": f"{type(error).__name__}: {error}"})
+            except BaseException:
+                # If the writer child is already gone, release this frame's tmpfs map immediately so the
+                # caller never observes the failure while the frame map is still on disk.
+                self.pipeline._release(self)
+                raise
         self.verdict_sent = True
         if error is not None:
             raise error
@@ -663,15 +669,27 @@ class HistoryPipeline:
             self._counter += 1
             fid = f"{int(step)}-{self._counter}"
             handle = FrameHandle(self, fid, step, path)
-            self._in_flight[fid] = handle
-            self._handles[fid] = handle
-        waited = time.perf_counter() - began
-        if said:
-            self.slot_wait_seconds += waited
-            self.waits.append({"step": int(step), "seconds": round(waited, 3)})
-            self.log(f"history writer: {self.describe(step)} went on after {waited:.0f} s")
-        handle.timings["slot_wait_seconds"] = round(waited, 3)
-        self._send({"op": "frame", "id": fid, "path": str(path)})
+            try:
+                self._in_flight[fid] = handle
+                self._handles[fid] = handle
+            except BaseException:
+                self._in_flight.pop(fid, None)
+                self._handles.pop(fid, None)
+                self._cond.notify_all()
+                raise
+        try:
+            waited = time.perf_counter() - began
+            if said:
+                self.slot_wait_seconds += waited
+                self.waits.append({"step": int(step), "seconds": round(waited, 3)})
+                self.log(f"history writer: {self.describe(step)} went on after {waited:.0f} s")
+            handle.timings["slot_wait_seconds"] = round(waited, 3)
+            self._send({"op": "frame", "id": fid, "path": str(path)})
+        except BaseException:
+            self._release(handle)
+            with self._cond:
+                self._handles.pop(fid, None)
+            raise
         return handle
 
     def _room_total(self) -> int | None:
@@ -794,8 +812,7 @@ class HistoryPipeline:
                 if pending or not self._closed:
                     failure = RuntimeError(f"history writer process ended (rc={code}, {type(error).__name__}) with "
                                            f"{len(pending)} frame(s) unfinished; stderr: {' | '.join(self._stderr[-8:])}")
-                    if pending:
-                        self._fail(failure, settled=False)
+                    self._fail(failure, settled=not pending)
                     # Each unfinished frame's map goes first. THE BREAKAGE THIS PREVENTS (verify 1, 26 Nov 2026): the
                     # handles left _in_flight with their maps kept, holding up to frames-in-flight frames in tmpfs
                     # (about 75 GB at 15 km L127) until another hex run swept them.
@@ -807,7 +824,8 @@ class HistoryPipeline:
                     sweep_images(pid=self._child.pid)
                     self._settled.set()
                     for handle in pending:
-                        handle.future.set_exception(failure)
+                        if not handle.future.done():
+                            handle.future.set_exception(failure)
                     with self._cond:
                         self._cond.notify_all()
                 return

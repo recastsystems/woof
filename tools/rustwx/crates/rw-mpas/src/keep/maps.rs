@@ -540,6 +540,28 @@ pub struct PreparedView {
     pub seconds: f64,
 }
 
+impl PreparedView {
+    /// Move out the prepared linear weights wrapped in a sealed token bound to
+    /// this view's `weights_sha256` and `mesh_sha256`.
+    pub fn take_bound_linear(&mut self) -> crate::remap::BoundLinear {
+        let linear = std::mem::replace(
+            &mut self.linear,
+            LinearWeights {
+                cells: Vec::new(),
+                weights: Vec::new(),
+                contained: 0,
+                widened: 0,
+                clamped: 0,
+            },
+        );
+        crate::remap::BoundLinear::new(
+            linear,
+            self.weights.weights_sha256.clone(),
+            self.weights.mesh_sha256.clone(),
+        )
+    }
+}
+
 pub fn prepare_view(
     parts: &MeshParts,
     name: &str,

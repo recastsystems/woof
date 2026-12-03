@@ -556,7 +556,8 @@ RENDERER_ABI_MARKER = (
     "--size-class\t--scale\t--pair-sheet\t"
     "gpuwm-rw-wrfbatch-difference-v2\t--diff-against\t--diff-inputs-json\t"
     "--diff-label-a\t--diff-label-b\t--diff-labels\t"
-    "--diff-sheet\tDIFFERENCE\tdiffering_cells\tRUSTWX_DIFFERENCE_TABLE")
+    "--diff-sheet\tDIFFERENCE\tdiffering_cells\tRUSTWX_DIFFERENCE_TABLE\t"
+    "gpuwm-rw-wrfbatch-scale-override-v1\t--range\t--ladder")
 
 #: The generic product families, read OUT of the pinned marker rather
 #: than listed again beside it.  The marker is the contract a built
@@ -1178,6 +1179,44 @@ DIFFERENCE_TABLE_CHOICES = ("table", "auto")
 #: reads it (``rustwx_render::RADAR_COLORS_ENV``); ``woof render
 #: --radar-colors`` sets it for the renders it starts.
 RADAR_COLORS_ENV = "RUSTWX_RADAR_COLORS"
+
+#: A product's fixed value range and colour ladder, by environment:
+#: ``;``-separated ``PRODUCT=LOW:HIGH[:STEP]`` and ``PRODUCT=NAME|FILE``
+#: rows (``rw_wrfbatch --range`` / ``--ladder``; the format of a ladder
+#: file and the built-in names are in ``docs/public/RENDER-OVERLAYS.md``).
+#: ``woof render --range/--ladder`` sets them for the renders it starts,
+#: so every worker and sibling binary draws the same bar.
+RANGES_ENV = "RUSTWX_RANGES"
+LADDERS_ENV = "RUSTWX_LADDERS"
+
+
+def scale_override_env(ranges, ladders) -> dict[str, str]:
+    """The environment rows for ``--range``/``--ladder`` values.
+
+    A ladder given as a file is made absolute, because the renderer may run
+    in another folder.  Nothing given returns nothing, so a render that
+    names neither runs exactly as before.
+    """
+    env: dict[str, str] = {}
+    rows = []
+    for row in ranges or ():
+        if "=" not in row:
+            raise ValueError(f"--range {row!r} is not PRODUCT=LOW:HIGH[:STEP]")
+        rows.append(row.strip())
+    if rows:
+        env[RANGES_ENV] = ";".join(rows)
+    rows = []
+    for row in ladders or ():
+        if "=" not in row:
+            raise ValueError(f"--ladder {row!r} is not PRODUCT=NAME|FILE")
+        product, spec = row.split("=", 1)
+        spec = spec.strip()
+        if Path(spec).is_file():
+            spec = str(Path(spec).resolve())
+        rows.append(f"{product.strip()}={spec}")
+    if rows:
+        env[LADDERS_ENV] = ";".join(rows)
+    return env
 
 
 def _names_a_file(value: str) -> bool:

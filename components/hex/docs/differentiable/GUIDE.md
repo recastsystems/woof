@@ -184,7 +184,7 @@ km, 14 min 45 s at 3 km for temperature, not for moisture).
 
 ## 4. Recordings: how they work and what they cost
 
-> **In WOOF 1.2.0** recording a plan from a start of your own (`--init FILE`, `--init example`) is not supported: the derivative commands run on the example rows' own plans (`--row`).
+> **In WOOF 1.2.1** recording a plan from a start of your own (`--init FILE`, `--init example`) is not supported: the derivative commands run on the example rows' own plans (`--row`).
 
 The examples ship their recordings (plan packages), so nothing is recorded in the first hour. For another start, a
 plan is recorded on your card first:

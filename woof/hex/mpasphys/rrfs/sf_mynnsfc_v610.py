@@ -131,19 +131,89 @@ def cuda_source(waves=False):
     return source
 
 
+def fast_cuda_source(waves=False):
+    """Pure-FP32 hardware CUDA math + native FMA for MYNN-SFC v6.1.0 under GPUWM_FWD_SPEED=1 (0 .f64 ops)."""
+    header = r"""typedef float real;
+__device__ __forceinline__ float sl_fadd(float a, float b) { return a + b; }
+__device__ __forceinline__ float sl_fsub(float a, float b) { return a - b; }
+__device__ __forceinline__ float sl_fmul(float a, float b) { return a * b; }
+__device__ __forceinline__ float sl_fdiv(float a, float b) { return a / b; }
+__device__ __forceinline__ float sl_fsqrt(float a) { return sqrtf(a); }
+__device__ __noinline__ float sl_pow_slow(float x, float y) { return powf(x, y); }
+__device__ __forceinline__ float sl_fast_powf(float x, float y) {
+    return (x > 0.0f && isfinite(x) && isfinite(y)) ? exp2f(y * __log2f(x)) : sl_pow_slow(x, y);
+}
+#define SL_LOG __logf
+#define SL_EXP __expf
+#define SL_POW sl_fast_powf
+#define SL_ATAN atanf
+#define SL_SQRT sqrtf
+"""
+    body = (
+        (SOURCE + _driver_source())
+        .replace("__fadd_rn(", "sl_fadd(")
+        .replace("__fsub_rn(", "sl_fsub(")
+        .replace("__fmul_rn(", "sl_fmul(")
+        .replace("__fdiv_rn(", "sl_fdiv(")
+        .replace("__fsqrt_rn(", "sl_fsqrt(")
+    )
+    source = header + body
+    if waves:
+        from ...wave_surface import rrfs_mynn_source
+        source = rrfs_mynn_source(source)
+    return source
+
+
 def module(waves=False, corrections=()):
     """Own image and key, the v6.0.0 NVRTC options (``corrections`` is the rebound v6.0.0 glue's keyword: v6.1.0
     already carries SF1, upstream f0c1839, so no fork id changes this source); NCAR/MYNN-SFC v6.1.0 src/module_sf_mynnsfc_driver.F90:73-87,838-881."""
+    import hashlib
+    import os
+    from pathlib import Path
     import cupy as cp
     from cupy.cuda import compiler, function
+    from ...turbo_controls import fwd_speed_enabled as _fwd_sfc
+    fast_on = bool(_fwd_sfc())
     dev=cp.cuda.runtime.getDevice()
-    key = (dev, waves, 'v610')
+    key = (dev, waves, 'v610', fast_on) if fast_on else (dev, waves, 'v610')
     if key not in _MODULES:
-        binary,_=compiler.compile_using_nvrtc(cuda_source(waves=waves),
-            options=_hex_numerics.options(('--std=c++17','--fmad=false','--ftz=false',
-                     '--prec-div=true','--prec-sqrt=true')),
-            arch=_compilation_target(dev, xp=cp),cache_in_memory=True)
-        obj=function.Module(); obj.load(binary)
+        arch = _compilation_target(dev, xp=cp)
+        obj = function.Module()
+        if fast_on:
+            from cupy_backends.cuda.libs import nvrtc as _nvrtc
+            nvrtc_ver = '.'.join(map(str, _nvrtc.getVersion()))
+            src = fast_cuda_source(waves=waves)
+            opts = ('--std=c++17', '--fmad=true', '--ftz=true', '--prec-div=false', '--prec-sqrt=false')
+            cdir = Path(os.environ.get('XDG_CACHE_HOME', str(Path.home() / '.cache'))) / 'woof hex' / 'mynnsfc-fast'
+            ckey = hashlib.sha256((src + '|' + arch + '|' + nvrtc_ver + '|' + '|'.join(opts)).encode('utf-8')).hexdigest()[:24]
+            cfile = cdir / f"mynnsfc_v610_{'w_' if waves else ''}{arch}_{ckey}.cubin"
+            loaded = False
+            if cfile.exists():
+                try:
+                    obj.load(cfile.read_bytes())
+                    loaded = True
+                except Exception:
+                    try:
+                        cfile.unlink(missing_ok=True)
+                    except OSError:
+                        pass
+                    obj = function.Module()
+            if not loaded:
+                binary, _ = compiler.compile_using_nvrtc(src, options=opts, arch=arch, cache_in_memory=True)
+                obj.load(binary)
+                try:
+                    cdir.mkdir(parents=True, exist_ok=True)
+                    tmp = cfile.with_suffix(f'.tmp.{os.getpid()}.{id(binary)}')
+                    tmp.write_bytes(binary)
+                    tmp.replace(cfile)
+                except OSError:
+                    pass
+        else:
+            binary,_=compiler.compile_using_nvrtc(cuda_source(waves=waves),
+                options=_hex_numerics.options(('--std=c++17','--fmad=false','--ftz=false',
+                         '--prec-div=true','--prec-sqrt=true')),
+                arch=arch,cache_in_memory=True)
+            obj.load(binary)
         error=cp.empty(1,dtype=cp.int32)
         obj.get_function('mynnsfc_tables')((1,),(1,),(error,))
         _MODULES[key]=obj

@@ -89,22 +89,116 @@ _MAX_BLOCKS_X = 1024
 
 
 _DENSE_SNIPPET = """    if (n3 == count && op->dst_stride[3] == 1 && (mode || op->src_stride[3] == 1)) {
+        // Vectorized 128-bit uint4 path when pointers are 16-byte aligned (0-ULP bit-for-bit identical).
+        if (((op->dst | (mode ? 0ULL : op->src)) & 15ULL) == 0ULL && count >= 4) {
+            const long long n4 = count >> 2;
+            uint4* dst4 = (uint4*)dst;
+            const uint4* src4 = (const uint4*)src;
+            const uint4 fill4 = make_uint4(fill, fill, fill, fill);
+            for (long long e = (long long)blockIdx.x * blockDim.x + threadIdx.x; e < n4;
+                 e += (long long)gridDim.x * blockDim.x) {
+                dst4[e] = mode ? fill4 : src4[e];
+            }
+            const long long tail = n4 << 2;
+            const long long tid = (long long)blockIdx.x * blockDim.x + threadIdx.x;
+            if (tail + tid < count) {
+                dst[tail + tid] = mode ? fill : src[tail + tid];
+            }
+            return;
+        }
         for (long long e = (long long)blockIdx.x * blockDim.x + threadIdx.x; e < count;
              e += (long long)gridDim.x * blockDim.x) {
             dst[e] = mode ? fill : src[e];
         }
         return;
     }
+    // Fast 2D strided-row path (e.g. regional padded[:, :nCellsSolve]): 1 int32 div instead of 3 int64 divs!
+    if (op->shape[0] == 1 && n1 == 1 && op->dst_stride[3] == 1 && (mode || op->src_stride[3] == 1)
+        && count <= 2147483647LL && n3 <= 2147483647LL) {
+        const unsigned int ucount = (unsigned int)count;
+        const unsigned int un3 = (unsigned int)n3;
+        const long long ds2 = op->dst_stride[2];
+        const long long ss2 = op->src_stride[2];
+        if (!mode && op->dst == op->src && ds2 == ss2) return;
+        // Aligned 128-bit uint4 fast path per row when base pointers (16 B) and row strides (4 words = 16 B) align (0-ULP identical).
+        if (un3 >= 4U
+            && ((op->dst | (mode ? 0ULL : op->src)) & 15ULL) == 0ULL
+            && ds2 >= 0LL && (ds2 & 3LL) == 0LL
+            && (mode || (ss2 >= 0LL && (ss2 & 3LL) == 0LL))) {
+            const unsigned int un2 = (unsigned int)op->shape[2];
+            const unsigned int un3_v = un3 >> 2;
+            const unsigned int rem = un3 & 3U;
+            const unsigned int total_v = un2 * un3_v;
+            const long long ds2_v = ds2 >> 2;
+            const long long ss2_v = ss2 >> 2;
+            uint4* dst4 = (uint4*)dst;
+            const uint4* src4 = (const uint4*)src;
+            const uint4 fill4 = make_uint4(fill, fill, fill, fill);
+            for (unsigned int ev = blockIdx.x * blockDim.x + threadIdx.x; ev < total_v;
+                 ev += gridDim.x * blockDim.x) {
+                const unsigned int row = ev / un3_v;
+                const unsigned int col4 = ev - row * un3_v;
+                dst4[(long long)row * ds2_v + col4] = mode ? fill4 : src4[(long long)row * ss2_v + col4];
+            }
+            if (rem > 0U) {
+                const unsigned int total_rem = un2 * rem;
+                const unsigned int base_col = un3_v << 2;
+                for (unsigned int et = blockIdx.x * blockDim.x + threadIdx.x; et < total_rem;
+                     et += gridDim.x * blockDim.x) {
+                    const unsigned int row = et / rem;
+                    const unsigned int c = base_col + (et - row * rem);
+                    dst[(long long)row * ds2 + c] = mode ? fill : src[(long long)row * ss2 + c];
+                }
+            }
+            return;
+        }
+        for (unsigned int e = blockIdx.x * blockDim.x + threadIdx.x; e < ucount;
+             e += gridDim.x * blockDim.x) {
+            const unsigned int i2 = e / un3;
+            const unsigned int i3 = e - i2 * un3;
+            dst[(long long)i2 * ds2 + i3] = mode ? fill : src[(long long)i2 * ss2 + i3];
+        }
+        return;
+    }
+    // Fast 32-bit index arithmetic path for all general 3D/4D ops fitting in uint32 (avoids 3x int64 divs).
+    if (count <= 2147483647LL) {
+        const unsigned int ucount = (unsigned int)count;
+        const unsigned int un1 = (unsigned int)n1, un2 = (unsigned int)n2, un3 = (unsigned int)n3;
+        for (unsigned int e = blockIdx.x * blockDim.x + threadIdx.x; e < ucount;
+             e += gridDim.x * blockDim.x) {
+            unsigned int r = e;
+            const unsigned int i3 = r % un3; r /= un3;
+            const unsigned int i2 = r % un2; r /= un2;
+            const unsigned int i1 = r % un1; r /= un1;
+            const long long d = (long long)r * op->dst_stride[0] + (long long)i1 * op->dst_stride[1]
+                              + (long long)i2 * op->dst_stride[2] + (long long)i3 * op->dst_stride[3];
+            if (mode) {
+                dst[d] = fill;
+            } else {
+                const long long s = (long long)r * op->src_stride[0] + (long long)i1 * op->src_stride[1]
+                                  + (long long)i2 * op->src_stride[2] + (long long)i3 * op->src_stride[3];
+                dst[d] = src[s];
+            }
+        }
+        return;
+    }
 """
-_DENSE_SOURCE = _SOURCE.replace('    for (long long e', _DENSE_SNIPPET + '    for (long long e', 1)
-_DENSE_TILED_SOURCE = _TILED_SOURCE.replace('    for (long long e', _DENSE_SNIPPET + '    for (long long e', 1)
+_DENSE_SOURCES_CACHE = {}
+
+def _dense_source(tiled=False):
+    key = bool(tiled)
+    code = _DENSE_SOURCES_CACHE.get(key)
+    if code is None:
+        base = _TILED_SOURCE if key else _SOURCE
+        code = _DENSE_SOURCES_CACHE[key] = base.replace('    for (long long e', _DENSE_SNIPPET + '    for (long long e', 1)
+    return code
 
 def _kernel(cp, tiled=False, dense=False):
     device = (cp.cuda.Device().id, bool(tiled), bool(dense))
     kernel = _KERNELS.get(device)
     if kernel is None:
         if dense:
-            code = _DENSE_TILED_SOURCE if tiled else _DENSE_SOURCE
+            code = _dense_source(tiled)
         else:
             code = _TILED_SOURCE if tiled else _SOURCE
         kernel = _KERNELS[device] = cp.RawModule(code=code, options=('--std=c++17',)).get_function(
@@ -190,8 +284,10 @@ class CopyPlan:
             raise ValueError(f'{self.name}: {len(self._rows)} operations exceed one launch')
         table = np.stack(self._rows)
         from ...turbo_controls import fwd_speed_enabled as _fwd_glue
+        _fwd_now = bool(_fwd_glue())
+        self._built_fwd_speed = _fwd_now
         self._dense = False
-        if _fwd_glue():
+        if _fwd_now:
             def _is_dense(shape, strides):
                 span = 1
                 for n, st in zip(reversed(shape), reversed(strides)):
@@ -199,6 +295,7 @@ class CopyPlan:
                         return False
                     span *= int(n)
                 return True
+            self._dense = True
             for _row in table:
                 _sh = _row['shape']
                 _fill = bool(_row['mode'])
@@ -206,7 +303,6 @@ class CopyPlan:
                     _row['shape'] = (1, 1, 1, int(_row['count']))
                     _row['dst_stride'] = (0, 0, 0, 1)
                     _row['src_stride'] = (0, 0, 0, 0 if _fill else 1)
-                    self._dense = True
         self._device = cp.asarray(table.view(np.uint8)).view(cp.uint8)
         # Small plans retain the original kernel and its launch cost. Only
         # large transposes amortize the tile setup and shared-memory barriers.
@@ -220,7 +316,9 @@ class CopyPlan:
         return self
 
     def __call__(self):
-        if self._device is None:
+        from ...turbo_controls import fwd_speed_enabled as _fwd_glue_call
+        _fwd_now = bool(_fwd_glue_call())
+        if self._device is None or getattr(self, '_built_fwd_speed', False) != _fwd_now:
             if self._rows:
                 self.build()
             else:

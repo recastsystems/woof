@@ -1,99 +1,145 @@
-# The adjoint of WOOF-ArWen regional (woof.ad.regional)
+# Tangent-linear models and adjoints
 
-Experimental and opt-in: nothing changes in a forecast unless you attach it. The forecast commands
-(`woof run`, `woof go`, `woof render`) never import it; the engine carries two empty slots it attaches to,
-which change no number while empty.
+A tangent-linear model propagates a small change in the starting state forward.
+An adjoint starts with a quantity at the end of the forecast and computes how
+it responds to changes in the starting state. For example, a regional adjoint
+can map which initial temperatures affect the final temperature over a box.
 
-`woof.ad.regional` gives the gradient of a measure of the regional engine's end state with respect to its
-start state, for one physics suite, by recording the engine's own steps and running their adjoint. It is
-built on `woof.ad` (docs/ad.md), the shared tool every woof adjoint is checked with. Three pages are shared
-by the adjoints: docs/adjoint-five-tests.md (the tests, and how to read a result),
+The forecast grid and physics suite determine which derivative applies. The
+regional commands attach to the WRF-style engine. The MPAS commands live in
+woof hex. The regional reference below includes the WRF start-folder
+requirements, measured memory use, held switches and large-eddy window tests.
+
+Three pages are shared by the adjoints: docs/adjoint-five-tests.md (the tests, and how to read a result),
 docs/adjoint-exact-against-held.md (switches whose exact derivative does not predict finite changes, and the
 options that hold them) and docs/adjoint-linear-window.md (how long a linear model holds at 3 km).
 
-**Scope, in one paragraph.** Adjoint of one regional suite: Thompson microphysics (`mp_physics=8`),
-YSU (`bl_pbl_physics=1`), the revised MM5 surface layer (`sf_sfclay_physics=1`), Noah
-(`sf_surface_physics=2`), RTE+RRTMGP (`ra_lw_physics=ra_sw_physics=4`, or `ra_physics=4` as the
-WRF-input door writes it), no cumulus, 2-D Smagorinsky (`km_opt=4`, `diff_opt=2`), the monotonic
-6th-order filter (`diff_6th_opt=2`) or none, specified lateral boundaries, positive-definite moist
-advection, third-order Runge-Kutta, no sea ice. It runs on real map-projected domains (Lambert
-conformal, map factors other than 1) as well as on unprojected boxes: checked on two HRRR-started
-3 km Lambert domains of 200 x 200 x 49 and 400 x 400 x 49 and on 32 x 32 x 35 idealised boxes.
-**A window in which radiation is called and its heating is then held across later steps is refused
-by name** (its geopotential gradient is a few per cent off; "Held radiation" below): a window runs
-when it lies between radiation calls (it may end on one) or when radiation is called every step.
-Over one step on the real domains, on the columns where no hydrometeor or integer switch flips, the
-dynamics fields u, v, w, theta and geopotential agree with finite differences of the released engine within 3 % at a
-perturbation of 0.1 of each field's scale (column mass within 4.2 %; at 10^-1.5 within 4.2 %, w 8.2 %), and the
-graupel
-field's own response agrees to 0.05 %. (The graupel direction there once read a steady 2 to 4 % off:
-that is the float32 engine not moving at all outside graupel, because a trace of graupel is below one
-unit in the last place of the total water, not a term of the derivative; "Real map-projected
-domains" below.) Columns where a switch flips give one-sided derivatives. A 6-step window that
-crosses a radiation call fits one 96 GB card at 400 x 400 x 49 ("Memory and time" below). Sea ice,
-WRF-exact mode and every other option are refused. The results,
-with their scope, are in "What the checks show" and "Real map-projected domains" below.
+## Choose a suite
 
-The 100 m large-eddy configuration (`km_opt=2` or `3`, periodic) is covered too, experimental and opt-in, with
-its own suite, cases, refusals and window, and refused by name on a card architecture it was not proven on (none
-yet): "The large-eddy configuration" below.
+| Model and suite | Derivative coverage |
+|---|---|
+| Regional WRF-style | Thompson microphysics, YSU, revised MM5 surface layer, Noah and RTE+RRTMGP, without cumulus or sea ice. The supported dynamics use third-order Runge–Kutta, positive-definite moist advection, 2-D Smagorinsky, specified boundaries and the monotonic sixth-order filter or no filter. |
+| Regional large-eddy | Experimental periodic large-eddy cases with Smagorinsky or prognostic TKE and Kessler or Thompson microphysics. Built-in cases include `les-smag-kessler`, `les-tke-kessler`, `les-smag-thompson` and `les-tke-thompson`. |
+| MPAS `hrrrv5` | woof hex's plan-based tangent and adjoint cover its named dynamics and physics configurations. Its sensitivity command differentiates an end measure, and its parameter command differentiates selected multipliers. RRTMGP on this route is forward only. |
+| MPAS `tempo_edmf` | The experimental live-tape check in woof hex tests SA-TKE-EDMF kernels captured during the forecast. Its result applies to those kernels. |
+| MPAS `gfs_v17` | The engine checks the physics slots on recorded columns. The woof hex integration also exposes experimental forecast-window derivatives. See [GFS column and forecast checks](#gfs-v17-column-and-forecast-checks). |
 
-## Install
+## Which rules are generated?
 
-```
-python -m pip install 'recast-woof[gpu-cu13]'      # a CUDA 13 driver
-python -m pip install 'recast-woof[gpu-cu12]'      # a CUDA 12 driver
-```
+| Forward operation | Source of the tangent and adjoint |
+|---|---|
+| Regional Thompson microphysics | Generated from the forecast kernels by forward and reverse operator overloading. |
+| Regional YSU, Noah, revised MM5, large-eddy closures, surface fluxes and Kessler | Generated CUDA derivatives. Each generated family records its forward-source digest. |
+| Regional dynamical core, acoustics, advection, sixth-order filter, boundaries and 2-D diffusion | Hand-written tangent and transpose rules, checked per kernel. |
+| Regional radiation, solar geometry, elementwise operations and Python array updates | Hand-written rules for the kernels and the operations between launches. Tests exercise the individual operations and their composition. |
+| GFS physics | Generated bookkeeping, state exchanges and the after-microphysics hand-over follow the bound forwards. The gravity-wave drag and photochemistry kernels have generated tangent and reverse kernels. Source digests check that the forward and its registered derivative still correspond. |
+| GFS radiation integration | The longwave and shortwave transport solvers record the forward kernel operations for reverse replay. The surrounding radiation step also differentiates the cloud, gas and surface inputs. |
 
-No compiler is needed: the derivative kernels compile through NVRTC on first use. For the checks against a
-released engine, make a second virtual environment holding the previous released wheel and note its
-interpreter as `PY`.
+## Check a regional forecast
 
-`storm32`'s window starts on a radiation call, so a sensitivity over more than one of its steps is
-refused (held radiation, below); `storm32-radstep` calls radiation every step. `woof adjoint-test`
-measures every window, held radiation included: the finite-difference results of a window that the
-adjoint would refuse are reported and scoped out of the verdict by name. Over one step it prints,
-per direction and per field, the finite-difference check on the columns where the engine does not
-switch branch, with each row's count of switching columns ("One step, switching columns set aside",
-below); a row with too few clean columns, or with no three sizes resolved above single-precision noise,
-reads `not judged`, which is not a pass. The verdict fails on a G1, G2 or G4 miss, a checkpoint that
-differs, or a field that misses on clean columns and is not refused by name. About 7 minutes and 10 GB
-of card memory for `storm32 --steps 1` on a 96 GB card of compute capability 12.0.
+The regional checks use the engine GPU extra matching the CUDA driver (`gpu-cu12` or `gpu-cu13`). [Install the engine](../README.md#install)
+For a check against the released forward, the command takes the Python executable from a
+separate environment containing the reference wheel. The kernel check needs
+only the current installation and a GPU with a recorded architecture.
 
-## The commands that check it on your card
-
-```
-woof adjoint-test --kernels --json ad.json
-woof adjoint-test storm32 --steps 1,6 --reference-python PY --json r.json
+```sh
+woof adjoint-test --kernels --json kernels.json
+woof adjoint-test storm32 --steps 1 --reference-python reference-env/bin/python --json regional.json
 ```
 
-The first line checks the shared tool on two of woof's own kernels (about 1.1 GB of card memory). The
-second runs the regional gates on the built-in idealised case over one and six steps and prints one line per
-gate.
+The first command checks the differentiation machinery on saved kernel inputs.
+The second uses a small artificial domain to check the installation. A
+working domain requires a single regional WRF start containing `wrfinput_d01`,
+`wrfbdy_d01` and `namelist.input`. This example reads the three files from `start`.
 
-What to expect:
+```sh
+woof adjoint-test --wrfinput start --spinup 241 --steps 1 --directions smooth-dyn --reference-python reference-env/bin/python --json domain.json
+woof sensitivity --wrfinput start --spinup 241 --steps 1 --slots 2 --measure thp:0-9,80-119,80-119 --out sensitivity.npz
+```
+
+The measure selects perturbation potential temperature in a layer and a horizontal box.
+The index ranges must lie inside the domain. Spin-up steps precede the recorded window.
+The output arrays give sensitivities at the start of that window. Checkpoint
+slots trade device memory for recomputation during reverse replay.
+
+The report gives a result for each gate. G1 compares the recorded and ordinary forward,
+G2 checks the transpose, G3 compares against perturbed forwards, and G4 checks
+repeatability and a zero seed. Checkpoints must reconstruct the recorded state.
+Switching hydrometeor or limiter branches can spoil a centred-difference test.
+The report gives the count of clean columns and the resolved perturbation sizes. A row
+labelled *not judgeable* leaves its derivative unverified.
+
+### Regional reference result
+
+The following result was recorded with the regional adjoint and the 3.0.6
+reference forward. The installation case is `storm32` (32 × 32 × 35, 3 km, 15 s, binary32 forward and binary64 derivatives). [Regional gate records](adjoint-five-tests.md) · [Results and perturbation directions](#what-the-checks-show)
 
 - **G1, G2, G4 and the checkpoints hold.** On a 32 GB card of compute capability 12.0 and a 24 GB card of compute capability 8.9: the recorded forward differs from
   the engine with nothing attached by 0 bytes in all 18 prognostic fields; 89 kernels' tangent-linear and
   adjoint agree (worst 1.6e-13 on the 32 GB card, 8.2e-13 on the 24 GB card; the rule is 1e-12); two runs give the same
   bytes and a zero seed gives exactly zero.
-- **G3 can end `verdict: FAIL`, exit 1, on some cards.** A one-step direction with grid-scale content on
-  every field is judged "fail" on a 24 GB card of compute capability 8.9 and "not judgeable" on a 32 GB card of compute capability 12.0, because the
-  single-precision forecast flips switches at every size tried (the tables under "What the checks show").
-  docs/adjoint-five-tests.md says how to read these outcomes.
-- `storm32` starts on a radiation call, so its six-step window is one the adjoint itself refuses (see
-  "Refused, by name"). The gates still measure it and scope its finite-difference result out by name.
 
-`storm32` is a 32 x 32 x 35 box: a check of your install, not a working shape. The working shape is a real
-domain, below.
+With exact radiation, a regional window can run between calls, end on a call or call radiation every step. A window that reuses a heating rate from an earlier call within the window is refused by default. The regional command also refuses WRF-exact numerics, sea ice and unsupported physics. A large-eddy run stops on a card architecture the `les` family was not proven on (`PROVEN.json`: sm_89, sm_90 and sm_120). The proof record also names any required CUDA major. [Gate definitions and regional records](adjoint-five-tests.md) · [Switches and derivative options](adjoint-exact-against-held.md) · [Linear windows at 3 km](adjoint-linear-window.md)
 
-**Where the numbers on this page come from.** The card checks ran on the regional adjoint's own build, with
-the released gpuwm 3.0.6 as the reference, before it was merged onto the differentiation core this release
-carries (the 3.0.7 header). Its generated Noah, surface-layer and YSU derivative kernels are still the first
-generator's output; the generator in this tree does not reproduce them yet ("What is differentiated, and
-how").
+For a WRF start, the [regional reference](#regional-reference) gives the
+namelist and spin-up settings. The [memory table](#memory-and-time) separates
+card and host memory. [Held switches](#held-switches) lists the five optional
+approximations. For a periodic 100 m case, the
+[large-eddy configuration](#the-large-eddy-configuration-100-m-experimental)
+lists the supported closures and fields. The [window table](#window-table)
+compares the gradient with perturbed forecasts over one, 20 and 60 steps.
 
-## A real domain: `--wrfinput DIR` (experimental, opt-in)
+## GFS v17 column and forecast checks
+
+The first command lists the physics pieces registered in the engine, including the mesh-model pieces when woof hex is installed alongside it. The second checks columns from the CCPP reference harness. It requires a pre-step NetCDF pool with CCPP standard field names, level and column dimensions, and the radiation and aerosol tables for the case. [GFS suite and data](gfs-v17.md)
+
+```sh
+woof adjoint-test --suite gfs_v17
+woof adjoint-test --suite gfs_v17 --columns 00_pool_before_get_prs_fv3.nc --json gfs-columns.json
+```
+
+The first command prints coverage and exits 2 because it has no columns to check. With columns, the engine records the forward before each slot, including both passes through the surface loop. It tests the tangent of each active input/output pair against centred differences of the real forward at several perturbation sizes. It names columns where a switch changes branch and tests discrepancies on smooth columns.
+
+For a tangent map `M` and its adjoint `A`, the transpose checks use two different output seeds.
+
+| Form | Identity checked |
+|---|---|
+| Sum of squares | For input direction `x`, compare `〈Mx, Mx〉` with `〈x, A(Mx)〉`. |
+| Independent pair | For a separate output direction `y`, compare `〈Mx, y〉` with `〈x, Ay〉`. This can expose errors that cancel in the first form. |
+
+The column gate reads the expected schedule from the installed step. It checks every registered slot and iteration, accounts for fused followers, compares replayed fields, and requires both transpose records for the composed step. A missing row, non-finite derivative or stale source pin prevents a pass. The gate uses a relative transpose threshold of `1e-12` and a tangent-to-difference tolerance of `1e-6` on resolved smooth pairs. These are acceptance thresholds. The report lists per-slot failures and pieces outside the column check. Radiation, the hand-overs into and out of the GFS state, and dynamics remain outside that pool. Even if every tested slot passes, this configuration returns 5.
+
+| Column command exit | Meaning |
+|---:|---|
+| 0 | All required gates passed and coverage is complete. |
+| 1 | A numerical check or required gate record failed. |
+| 2 | The command refused the request or printed coverage only. |
+| 5 | The tested gates passed, with missing or ungated pieces named in the report. |
+
+The experimental **woof hex forecast-window integration** adds a tangent forecast, a whole-state adjoint test, a gradient of a selected final measure, and gradients with respect to tendency multipliers. These use the strict GFS physics, the MPAS dynamics and a prepared atmospheric start. Forward-speed mode and the coupled ocean are outside this derivative. A forecast-window verdict belongs to its mesh, fields, objective, directions and step count. The report gives each field its own verdict of *agrees to first order*, *not judgeable* or *fail*. A successful column check alone does not establish a forecast-window derivative. [Forecast sensitivity guide](https://github.com/recastsystems/gpuwm-hex/blob/v0.7.0/tree/docs/gfs-v17-sensitivity.md)
+
+Two experimental switches change how the GFS v17 step derivative runs. Both are off by default, and neither changes the forecast. `WOOF_GFS_V17_ANALYTICAL_AD=1` replays the recorded forward step through faster binary32 tangent-linear kernels. Its reverse (adjoint) pass does not yet pass the transpose check on a whole 120 km state, so woof hex's sensitivity commands refuse it by name while the switch is on. `WOOF_AD_STABILIZE=1` is for long windows. It holds some moist-physics terms fixed along the forecast, such as the convective mass flux, and damps the moist-physics increments with weights taken from the forecast alone. The damped operator stays linear and its adjoint is its exact transpose, but it is an approximation of the true derivative. A stabilised run records gradient sizes and any non-finite values. A long window is judged by its own checks; none is claimed as proven.
+
+The precipitation hand-over after microphysics was checked on a single GPU using fields from two 720 s steps on the 120 km x1.40962 mesh (40,962 cells, 55 levels, binary32 dynamics and strict binary64 GFS physics). At both steps the matched pairs agreed within the replay’s rounding floor. The independent pair exceeded its floor at each step, so this hand-over remains unverified at that precision. The receipt gives the dot products from `focus-units.jsonl` for engine `af58fd3b2e` and hex `1f3fb8c00`. [Hand-over replay receipt](receipts/gfs-v17-precipitation-transpose.json)
+
+## Regional reference
+
+The regional forward runs in binary32 and the derivatives in binary64 at the
+recorded forward inputs. The tables preserve the regional run records from
+the 3.0.8 reference. Each section identifies its cases and reference build.
+A release-wheel comparison uses a separate interpreter. Historical measurements
+from different recorder implementations appear in separate rows.
+
+| Regional measurement | Record in `docs/adjoint.md` (revision recording the result) |
+|---|---|
+| `storm32` transpose, repeatability and finite differences against gpuwm 3.0.6 | `cbf598df6a`, `9d170ff593`; one-step clean-column check `ec2e854cd6` |
+| WRF start-folder memory and per-field comparisons | `846c58a9f2`, `d0f65b8a6f`; graupel response `4ea1d3242c`; host-spilled recording `2b4e0d0447` |
+| Smoothed filter and held cloud fraction | `f7c8dc9c59` |
+| Held switches, checkpoints and reverse-sweep timings | `58071e47ec`, `b6ef46e2c9`, `52fe200738` |
+| Real-domain one-step direction checks | `d5c2fcd583` and `4113e0a49c`, with the filter-flip count |
+| Large-eddy fields, kernel checks and window table | `330f50b363`, `82fb6764a6`, `fa820e83e0`; per-family sources and checked CUDA majors in `woof/ad/regional/PROVEN.json` |
+
+### A real domain: `--wrfinput DIR` (experimental, opt-in)
 
 `woof sensitivity` and `woof adjoint-test` take a real domain from a WRF-style real-data start folder, the
 folder `woof run --wrfinput DIR` takes (`wrfinput_d01`, `wrfbdy_d01`, `namelist.input`). Without the flag
@@ -103,7 +149,7 @@ both commands run the built-in cases exactly as before.
 woof sensitivity --wrfinput DIR --spinup 241 --steps 6 --slots 2 \
     --measure thp:0-9,80-119,80-119 --out sens.npz
 woof adjoint-test --wrfinput DIR --spinup 241 --steps 1 --directions smooth-dyn \
-    --reference-python PY --json r.json
+    --reference-python reference-env/bin/python --json r.json
 ```
 
 - **The folder.** One domain, a cold start (`wrfinput_d01`, not a restart), and the namelist on the suite
@@ -126,43 +172,36 @@ woof adjoint-test --wrfinput DIR --spinup 241 --steps 1 --directions smooth-dyn 
   `woof adjoint-test` runs every gate on the domain; each finite-difference run restores the folder again in
   its own process.
 
-**What it needs.** Recorded on one 96 GB card of compute capability 12.0 (CuPy's pool) for two
-real 3 km Lambert domains of 200 x 200 x 49, started from the HRRR analysis of 18Z 21 May 2024 with HRRR
-forecasts as boundaries and one hour of the engine's own spin-up, dt 15 s, radiation every 5 minutes, map
-factors 0.985 to 1.005: one with deep convection over Iowa (`storm200`) and one mostly clear over Arizona
-(`quiet200`); and the same two cases at 400 x 400 x 49 (`storm`, `quiet`). Measured with the regional adjoint's own build
-(see above), not with this command:
-
-| Window | Domain | Card memory | Adjoint seconds (record and reverse) |
-|---|---|---|---|
-| 6 plain steps, every state stored | `storm200` / `quiet200` | 58.3 / 51.3 GB | 71.6 / 47.0 s |
-| 6 plain steps, 2 / 3 slots | `storm200` | 31.8 / 41.8 GB | |
-| 6 plain steps, 2 / 3 slots | `quiet200` | 28.8 / 39.8 GB | |
-| 6 steps ending on a radiation call, every state stored | `storm200` / `quiet200` | 90.5 / 84.6 GB | |
-| 1 radiation step and finite-difference directions | `storm200` | 66 to 72 GB | 289 s for the first gradient (the kernels compile), then 15 to 19 s |
-| 1 plain step | `quiet` 400 x 400 x 49 | 74.4 GB | 32.7 s |
-| 1 radiation step | `quiet` 400 x 400 x 49 | does not fit: out of memory at 99.0 GB | |
-
-The forward of the 400 x 400 domain takes 0.10 s a step on that card, so one plain-step adjoint costs about
-330 forward steps. Beyond these two shapes and the built-in cases no claim is made for memory.
+**Memory for a WRF start.** The two 3 km Lambert cases used 15 s steps,
+49 levels and a radiation call every five minutes, with a binary32 forward
+and binary64 derivatives. After an hour of spin-up from the 21 May 2024 18 UTC
+HRRR analysis, the six-step window ended on a radiation call. With two
+checkpoint slots on one 96 GB card of compute capability 12.0, the convective
+400 × 400 case peaked at 58.4 GB in the CuPy pool, 66.9 GB total on the card
+and 97 GB of host memory. The mostly clear case of the same size used 58.6 GB
+in the pool and 96 GB of host memory. These are measured cases, with the
+recording and checkpoint settings in the [memory table](#memory-and-time).
+The earlier recorder kept the full tape on the card. Its single radiation
+step exhausted memory on the mostly clear 400 × 400 case. [3.0.8 memory record](https://github.com/recastsystems/arwen/blob/v3.0.8/docs/adjoint.md#real-map-projected-domains)
 
 **What the gradient is good for.** Over one step on the 200 x 200 x 49 domains, on the columns where no
 switch flips, it agrees with finite differences of the released engine within 3 % in u, v, w, theta and
-geopotential at a perturbation of 0.1 of each field's scale (column mass within 4.2 %; table below)
-("Real map-projected domains" below). Unmasked, every field of the convective domain switches in 18 to 9,650
+geopotential at a perturbation of 0.1 of each field's scale (column mass within 4.2 %). [Per-field comparisons](#real-map-projected-domains) Unmasked, every field of the convective domain switches in 18 to 9,650
 columns and finite differences cannot judge it. A convective-domain gradient describes the first minutes:
 docs/adjoint-linear-window.md has the measurements.
 
 **From Python.**
 
 ```python
+import cupy as cp
 from woof.ad import regional
 from woof.ad.regional.cases import build_case, real_case
 
 regional.attach()                                  # first, before any model step in this process
 state, cfg = build_case(real_case("DIR", spinup=241))   # or build_case("storm32-radstep")
 adj = regional.Adjoint(state, cfg)                 # held_radiation="refuse" is the default
-w = {"thp": seed}                                  # seed: an array of thp's shape, J = sum(seed * thp_end)
+# J is the mean final perturbation potential temperature over the whole field.
+w = {"thp": cp.full(state.thp.shape, 1.0 / state.thp.size, dtype=cp.float64)}
 grads = adj.gradient(steps=6, seeds=w)             # dict field -> dJ/dfield at the start (CuPy, float64)
 adj.info["radiation_called"]                       # which window steps called radiation
 grads_ck = regional.Adjoint(*build_case(real_case("DIR", spinup=241))).gradient(6, w, slots=3)
@@ -172,7 +211,7 @@ grads_ck = regional.Adjoint(*build_case(real_case("DIR", spinup=241))).gradient(
 first model step of the process: kernel handles an engine module fetched and kept before it would not be
 watched, and their launches would have no derivative. A process that has already loaded kernels is refused.
 
-## Scope
+### Scope
 
 One suite: Thompson microphysics (`mp_physics=8`), YSU (`bl_pbl_physics=1`), the revised MM5 surface layer
 (`sf_sfclay_physics=1`), Noah (`sf_surface_physics=2`), RTE+RRTMGP (`ra_lw_physics=ra_sw_physics=4`, or
@@ -191,41 +230,47 @@ The forward that is recorded is the engine's own single-precision kernels. Every
 double precision at the single-precision inputs the engine used. What is held at the forecast's value, and
 what each family's derivative is, is in "What is differentiated, and how" below.
 
-## Refused, by name
+### Refused, by name
 
 The commands print the refusal and exit 2; in Python the adjoint raises before the reverse sweep.
 
 | Refused | Why |
 |---|---|
-| A window in which radiation is called and its heating is then held across later steps | The geopotential part of its gradient was measured a few per cent off ("How to read the fails" below). A window runs when it lies between radiation calls (it may end on one) or when radiation is called every step. `held_radiation="allow"` runs it anyway |
+| A window in which radiation is called and its heating is then held across later steps | The geopotential part of its gradient was measured a few per cent off in the six-step test under "What the checks show". A window runs when it lies between radiation calls (it may end on one) or when radiation is called every step. `held_radiation="allow"` runs it anyway |
 | Any physics option outside the suite above | No derivative |
 | A real-data folder with more than one domain, or a warm start | The adjoint records the root domain from the real.exe start only |
 | Sea ice | `ice_step` and `ice_precipitation` have no adjoint |
 | WRF-exact mode (`GPUWM_WRF_EXACT=1`) | No derivative kernel was generated or checked for those branches |
 | Any launched kernel with no handler | The adjoint stops at the launch and names the kernel and the domain feature that brought it in. Nothing runs forward without its derivative |
 | A process that already ran a model step before `attach()` | Kernel handles fetched earlier would not be watched |
-| Large-eddy configuration (`km_opt` 2 or 3): a seed on, or the gradient with respect to, the TKE carrier (`tke="refuse"`); with Thompson, cloud water (`cloud_water="refuse"`) | Finite differences of the engine show no response to `tke` over one step while the adjoint reports one; cloud water with Thompson is a steady 3 to 8 % off ("The large-eddy configuration" below). `"allow"` reports either |
+| Large-eddy Kessler rain water (`qr`) as seed or response | On the measured one-step cases the rain-water directional derivative disagreed with the forward even on clean columns. The default is `rain_water="refuse"`. The Python override `rain_water="allow"` includes it. TKE and Thompson cloud water are allowed by default. |
 | Large-eddy configuration on a card architecture the `les` family was not proven on (`PROVEN.json`: sm_89, sm_90 and sm_120) | Its checks have not passed on that architecture; `--allow-unproven-arch` runs it anyway |
 
 Not yet right, and documented: grid-scale perturbations over several steps with the default filter (its
 limiter is linearised as it acts at the base state; docs/adjoint-exact-against-held.md); there is no
 whole-step tangent-linear, so the transpose test runs per kernel; there is no single-precision derivative.
 
-## Per-kernel results
+### Per-kernel results
 
 `woof adjoint-test CASE --json r.json` (or `--wrfinput DIR`) writes each launched kernel's transpose test
 (G2: both sides, their relative difference, the constants held) under `kernels` in the receipt, and names a
 kernel with nothing to compare. The kernels `woof.ad.reach` offers carry their checks and the card
-architectures they ran on in `woof/ad/kernels/reach/REACH.json` (docs/ad.md, "Reach"). The tables below
-give the counts by family.
+architectures they ran on in `woof/ad/kernels/reach/REACH.json` (docs/ad.md, "Reach"). The family table below lists the corresponding derivative implementations.
 
-# Reference
+For G3, `--directions white-dyn,smooth-dyn` tests grid-scale noise and a
+smooth pattern on the dynamics fields. `white-all` perturbs and measures all
+fields. `white-qv`, `white-hyd` and `white-land` perturb vapour, hydrometeors
+or land fields and measure dynamics. A single-field direction has the form
+`field:<name>[:smooth]`. For example, `field:v` perturbs only v with white
+noise, and `field:v:smooth` uses a smooth perturbation instead. `per-field`
+and `per-field-smooth` expand those tests across fields. `fields` requests
+both sets for the one-step check.
 
-## Built-in cases
+### Built-in cases
 
 | Case | What |
 |---|---|
-| `storm32` | 32 x 32 x 35 at 3 km, 15 s; Weisman-Klemp (1982) sounding and hodograph, flat ground, a warm bubble, initial cloud, rain, ice, snow and graupel, rotation at 35 N, a land and a water strip; radiation every 5 min. The window starts after 40 engine steps (10 min), so the state is one the model made, with partial cloud. Idealised: no observed data. |
+| `storm32` | 32 x 32 x 35 at 3 km, 15 s; WK82 sounding and hodograph, flat ground, a warm bubble, initial cloud, rain, ice, snow and graupel, rotation at 35 N, a land and a water strip; radiation every 5 min. The window starts after 40 engine steps (10 min), so the state is one the model made, with partial cloud. Idealised: no observed data. |
 | `storm32-radstep` | `storm32` with radiation every step |
 | `storm32-diff6off` | `storm32` with the 6th-order filter off (`diff_6th_opt=0`) |
 | `storm64` | 64 x 64 x 35, otherwise `storm32` |
@@ -234,13 +279,13 @@ give the counts by family.
 Cases are rows of `woof/ad/regional/cases.py`. A real domain is not a row: `--wrfinput DIR` takes one
 (above), and `cases.real_case(DIR, spinup)` names it in Python.
 
-## From PyTorch
+### From PyTorch
 
 `woof.ad.torch` (experimental, opt-in, PyTorch as the `recast-woof[gpu-cu13,regional-torch]` or `recast-woof[gpu-cu12,regional-torch-cu12]` extra) wraps this adjoint as a
 `torch.autograd` function: the forward is the engine's steps, the backward this adjoint, the tensors handed
 over on the card. See docs/ad-torch.md.
 
-## How it works
+### How it works
 
 - **The forward that is recorded is the engine's own.** Each kernel runs as the engine launches it;
   the recorder reads its arguments before and after through the launch-observer slot
@@ -261,23 +306,25 @@ over on the card. See docs/ad-torch.md.
   is refused when the recorder attaches, before any model step. Nothing runs forward without its
   derivative: a launched kernel with no handler stops the adjoint and names the kernel and the
   domain feature that brought it in.
-- **What is refused by name, all of it:** a window that calls radiation and then holds its heating
-  (below); an option outside the suite; sea ice; WRF-exact mode; a launched kernel with no adjoint.
-  Graupel is not refused: a seed on `qg` runs and the gradient with respect to `qg` is reported like
-  every other field (its one-step direction on the convective domain is explained under "Real
-  map-projected domains").
-- **Held radiation.** A window in which radiation is called (a step that launches the RTE+RRTMGP
+
+#### Held radiation
+
+A window in which radiation is called (a step that launches the RTE+RRTMGP
   kernels) and whose later steps reuse that heating is refused by name before the reverse sweep,
   recorded or checkpointed (`Adjoint(state, cfg, held_radiation="refuse")`, the default). The
   window's `info["radiation_called"]` lists which steps called radiation. `held_radiation="allow"`
-  runs it anyway; the gates use it to measure the miss.
-- **Held switches (experimental, opt-in).** `Adjoint(state, cfg, <switch>="held")`, and
+  permits the window for diagnosis. The six-step `storm32` check measured a geopotential derivative a few per cent away from the perturbed forward. [Six-step gate results](#what-the-checks-show)
+
+#### Held switches
+
+`Adjoint(state, cfg, <switch>="held")`, and
   `woof sensitivity ... --held SWITCH[,SWITCH]`, hold one part of the scheme at its value along the
   recorded forward. Each is `"exact"` by default; with every switch `"exact"` the recorder, handlers
   and kernel sources are the ones without them. A held switch makes the result the exact adjoint of
   an approximate tangent-linear, not the derivative of the engine: use it where the exact derivative
   is dominated by a switch (a window past the first minutes on a convective domain), and read its
-  error against finite differences in "Held switches", below. What each holds:
+  error against finite differences in the [convective-domain held-switch measurements](#held-switches-on-the-convective-domain).
+
   - `pbl_top`: the YSU boundary-layer top and what is diagnosed from it (its height, the diffusivity
     profiles, the entrainment and countergradient terms, the convective drag factor). The implicit
     vertical diffusion and the surface fluxes stay exact.
@@ -290,10 +337,14 @@ over on the card. See docs/ad-torch.md.
   - `radiation`: RTE+RRTMGP. Every output of a radiation call (heating, fluxes) is held at its
     value. No derivative of radiation is taken, so a window that calls radiation and then holds its
     heating is not refused with this held, and a radiation step needs no recording of the solver.
-  The YSU and limiter holds are edits made when the kernel is loaded (the generated files on disk are
+
+The YSU and limiter holds are edits made when the kernel is loaded (the generated files on disk are
   unchanged); an edit that no longer finds its place in the source stops by name. The window's
   `info["held"]` says what was held and `info["held_launches"]` counts the held kernel launches.
-- **Checkpoints.** `slots=S` runs the `woof.ad.revolve` schedule (the fewest forward steps for S
+
+#### Checkpoints
+
+`slots=S` runs the `woof.ad.revolve` schedule (the fewest forward steps for S
   stored states). `checkpoints="host"` (`--checkpoints host`) keeps the stored states in page-locked
   host memory the card reads directly instead of on the card; the gradient is the same byte for byte. A stored state is a copy of the whole model state: every device buffer once, views
   rebuilt with the original offsets, and the engine's caches keyed by object identity moved to the
@@ -303,7 +354,7 @@ over on the card. See docs/ad-torch.md.
   `ru`, `rv`, `rqv`, `rqc`) share one in the copy too, and are carried across a step the same way
   in a state that has just called radiation and in one restored from a copy.
 
-## What is differentiated, and how
+### What is differentiated, and how
 
 | Family | Kernels | Derivative |
 |---|---|---|
@@ -319,10 +370,7 @@ over on the card. See docs/ad-torch.md.
 | Seams (`woof.core.ad_seams`) | 52 | hand-written transposes of the engine's Python formulas |
 
 The generated kernels are committed (`families/*/generated/`), and each carries the sha256 of the
-forward source it was generated from. They are what this tree's generators write:
-`python tools/ad/regional/regen.py --check` regenerates all 11 files byte for byte (`cuda-ad-gen`,
-built from `tools/ad/cuda-ad-gen`, for the surface layer, YSU and Noah, reading the forward kernels'
-own differentiation hooks; `tools/ad/regional/gen_thompson.py` for Thompson). No view of an in-out
+forward source it was generated from. The command `python tools/ad/regional/regen.py --check` regenerates the files and compares their bytes with the committed copies. The surface layer, YSU, Noah and large-eddy families use `cuda-ad-gen` from `tools/ad/cuda-ad-gen`. Thompson uses `tools/ad/regional/gen_thompson.py`. No view of an in-out
 array in them is `__restrict__`, the form that read a word back stale on a card of compute capability 8.9
 (sm_89) in other generated kernels (`tests/test_ad_regional_generated.py` checks every kernel's
 signature). Their gradients agree with those of the files they replace to rounding: on `storm32`,
@@ -341,11 +389,11 @@ In this release (`storm32` gates: G1 against the released wheel, G2 per kernel, 
 held-radiation refusal and the held switches' card tests, finite differences from the released 3.0.6
 wheel of the same CUDA major; 16 GB card of compute capability 12.0 and 24 GB card of compute capability 8.9):
 
-| Family | sm_120 | sm_89 |
-|---|---|---|
-| dycore, acoustic and advection, filter and boundaries, elementwise glue, Thompson, surface layer / YSU / Noah, RTE+RRTMGP radiation | CUDA 12 and 13 | CUDA 12 and 13 |
+| Family | sm_120 | sm_89 | sm_90 |
+|---|---|---|---|
+| dycore, acoustic and advection, filter and boundaries, elementwise glue, Thompson, surface layer / YSU / Noah, RTE+RRTMGP radiation | CUDA 12 and 13 | CUDA 12 and 13 | CUDA 13 |
 
-On each architecture under both majors every one of the 101 kernels of a recorded step holds or has
+On sm_89 and sm_120 under both majors every one of the 101 kernels of a recorded step holds or has
 nothing to compare (89 hold; worst relative 7.3e-14 on sm_120, 2.7e-14 on sm_89 apart from gas optics).
 On sm_89 the gas-optics kernel's two sides differ by 1.26e-12 of their size, which is 0.17 roundings of
 its summed terms (S = 2.9e12): it holds by the rounding test below, the same words under CUDA 12 and 13.
@@ -402,7 +450,7 @@ map-factor handlers' float64 evaluation of the float32 kernel differs from the r
 output by up to 3.6e-4 (relative) on `mu_pp` and `mudf`, which are small differences of large
 divergences that float32 keeps to 3 or 4 digits, and by at most 8e-6 elsewhere.
 
-## What the checks show
+### What the checks show
 
 Scope of every number in this section: the `storm32` case (32 x 32 x 35, 3 km, 15 s, the window starting
 after 40 engine steps); the engine's float32 forward and the float64 adjoint; gpuwm 3.0.6 from PyPI as the
@@ -439,7 +487,7 @@ hold, worst 3.6e-14, 0 fail). The 6-step window holds radiation, so its G3 is sc
 |---|---|---|---|
 | smooth, dynamics; dynamics | 6 | first-order (scoped out: held radiation) | 0.993, 0.984, 0.989, 0.932, 1.177, ... |
 
-### One step, switching columns set aside (the release rule)
+#### One step, switching columns set aside (the release rule)
 
 Over one step the check is judged per direction, and per field (each prognostic field perturbed alone,
 white and smooth), on the columns where the engine does not switch branch:
@@ -506,8 +554,7 @@ How to read the multi-step fails.
   2 % over 3 and -4.5 % over 6. So it lies in what a radiation call contributes to later steps that reuse its
   heating. About two thirds of it goes through YSU's derivative with respect to the radiative
   heating it reads for its cloud-top (top-down) mixing; the rest is not traced, and the cause is not
-  yet removed. Such windows are therefore refused by name (above). A window starting one step after
-  the call, and radiation every step, are right.
+  yet removed. Such windows are therefore refused by name (above). The two alternative windows give the directional ratios above.
 - **One step.** Hydrometeor and boundary-layer switches flip even at a perturbation of 1e-4 (10 to 20
   columns of `storm32` at every size), so on the whole domain the engine's own difference of J moves
   where the linear term is near zero. That is why one step is judged on the columns that do not
@@ -524,7 +571,7 @@ then `--steps 6`, `storm32-radstep --steps 6` and `storm32-diff6off --steps 6` w
 where PY is the interpreter of a virtual environment holding the released wheel. About 4 minutes and
 14 GB of card memory for 1 step with every direction; 22 GB at 6 steps with radiation every step.
 
-## Experimental derivative-only options (all off by default)
+### Experimental derivative-only options (all off by default)
 
 Two options change the derivative the adjoint computes. Neither changes the forecast: the engine's own
 kernels run every recorded step, byte for byte as with nothing attached, whatever is set. Both are off
@@ -538,11 +585,13 @@ the derivative of the released engine when it is on.
 | Cloud fraction held | `cloud_fraction="held"` ("live", off) | `--cloud-fraction held` | **An approximation: the sensitivity of radiation to cloud fraction is omitted.** `rrtmgp.cal_cldfra1` gets no derivative, and the in-cloud water paths are differentiated with cloud fraction fixed at the forecast's. |
 
 ```python
+import cupy as cp
 from woof.ad import regional
 regional.attach()
 state, cfg = regional.build_case("storm32")
+seed = cp.full(state.thp.shape, 1.0 / state.thp.size, dtype=cp.float64)
 reg = regional.Regularisation(diff6_limiter_width=2.0, cloud_fraction="held")
-grads = regional.Adjoint(state, cfg, regularisation=reg).gradient(6, {"thp": seed})
+grads = regional.Adjoint(state, cfg, regularisation=reg).gradient(1, {"thp": seed})
 ```
 
 `woof adjoint-test CASE` with an option on runs every gate with it. G1, G2, G4 and the checkpoint check are
@@ -550,7 +599,7 @@ judged as without it; G3 (finite differences of the engine) is printed but not j
 of a smoothed step, or of one with cloud fraction held, is not the engine's.
 
 What was checked, on `storm32` (32 x 32 x 35, 3 km, 15 s; radiation every step for `cloud_fraction="held"`,
-`storm32-radstep`), from installed wheels of this branch beside the released gpuwm 3.0.6 wheel, CuPy 14.2.0,
+`storm32-radstep`), from installed wheels of the experimental build beside the released gpuwm 3.0.6 wheel, CuPy 14.2.0,
 NVRTC 13.4, one 96 GB card of compute capability 12.0 (a third of the card):
 
 | Check | `diff6_limiter_width` 2 | `diff6_limiter_width` 50 | `cloud_fraction` held | both |
@@ -577,11 +626,7 @@ case neither option extends the window over which a gradient agrees with the eng
 Rerun: `woof adjoint-test storm32 --steps 1,6 --directions white-dyn,smooth-dyn --diff6-limiter-width 2
 --reference-python PY`, and `storm32-radstep` with `--cloud-fraction held`.
 
-Not included: the faster float32 adjoint back end of the same source archive. It loads precompiled float32
-kernel files built by nvcc and a compiled tape library at run time, which a pip install on a user's machine
-cannot provide, so it is not offered; no parity test with this adjoint was run.
-
-## Real map-projected domains
+### Real map-projected domains
 
 Scope of every number in this section: two real 3 km Lambert conformal domains started from the HRRR
 analysis of 18Z 21 May 2024 through the WRF-input door, with HRRR forecasts as boundaries and one hour
@@ -590,7 +635,7 @@ convection, 3.5 % of columns with more than 1 g/kg of rain, snow and graupel) an
 111.5 W, Arizona: mostly clear), each at 400 x 400 x 49 and at 200 x 200 x 49 (`storm200`,
 `quiet200`), dt 15 s, radiation every 5 min, map factors 0.985 to 1.005. The suite above, with the
 monotonic 6th-order filter. Engine float32 forward, float64 adjoint; one 96 GB card
-of compute capability 12.0; CuPy 14.2.0. Reference: the released gpuwm 3.0.6 wheel (every
+of compute capability 12.0; CuPy 14.2.0. Reference: the released gpuwm 3.0.6 wheel (every
 installed file checked against its RECORD) in its own process, which never imports `woof.ad`.
 These domains are not built-in cases; `--wrfinput DIR` (above) takes a folder like theirs.
 
@@ -627,7 +672,7 @@ run; the masked columns are those that switched in any unmasked run, with a 3-co
 | tslb, smois | not judgeable | 0.998 to 1.000; 0.990, 0.991 | 1.002, 1.007; 1.002, 0.999 | float32 noise | float32 noise |
 | qc, qr, qi, qs, tsk | not judgeable, or under float32 noise when masked | | | | |
 
-The 400 x 400 x 49 domains were not judged per field (the radiation-step adjoint does not fit the card).
+The per-field study used the earlier recorder. Its 400 x 400 x 49 radiation step exceeded the available memory. The later checkpointed radiation-window measurements appear under [Memory and time](#memory-and-time).
 
 - On the columns that never switch, u, v, w, thp and php agree within 3 % at size 0.1 (mup within 4.2 %; thp
   0.948 on `storm200` grid, where columns still switch; at 10^-1.5 w reads 1.082 and php 0.966 on `storm200`),
@@ -673,8 +718,7 @@ On the convective box most directions are not judged: at every size 20 to 80 col
 and on the columns left the masked difference is at the float32 floor below size 0.1. No direction on
 either box shows a steady wrong fraction.
 
-**Why 33 of the 37 directions on `storm48calm-real` read "not judged" before 3.0.8, which now are
-judged, and which could mislead you.** The "cause" column is read from the merged run's receipt
+**Interpreting the 33 of 37 directions marked "not judged" on the earlier `storm48calm-real` run.** The "cause" column is read from the merged run's receipt
 (code `2d0d7c838c`, 96 GB card of compute capability 12.0; numbers at cap 0.1 unless a line says otherwise; "x floor" is
 |J+ - J-| over the float32 floor of the whole 18-field measure; "parting" is the one-sided
 disagreement, resolved at 0.1 or less). Four causes:
@@ -692,7 +736,7 @@ hint, not a check.
 
 The "3.0.8 gate" column is `woof adjoint-test storm48calm-real --steps 1` with the one-step rule as
 written above (the floor over the elements the engine moved; caps 1 and 10^-0.5 for a direction the
-first two caps leave not judged), branch `docs/308-g3-table` 263168bd99, one 16 GB card of compute capability 12.0,
+first two caps leave not judged), revision `263168bd99`, one 16 GB card of compute capability 12.0,
 finite differences of the same tree with `woof.ad` never imported, 1,001 s: **14 pass, 0 fail, 23
 not judged**; G1 0 B, G4 0 B / 0 words, G2 86 hold (worst 6.6e-14). The four directions judged before
 read the same ratios to the digit (all fields 1.014, 1.001, 0.996, 1.010; dynamics 1.004, 0.999,
@@ -731,7 +775,7 @@ down to 0.000316). Ratios are on the clean columns at the cap named, largest siz
 on the clean columns at cap 0.316 (1,601 columns), one-sided parting 0.020, 0.018, 0.050, within 1 % of each
 other and so "steady". The whole release gate on the same start folders (sha256 as made on 26 Nov) on a 32 GB card of compute capability 12.0 reads the same digits (cap 1, 1,414 columns: 0.943, 0.953, 0.961, 0.972, 1.004 at sizes 1 to 0.01); a run
 of only the v and u directions there kept 1,446 columns and read 0.969, 0.976, 0.981, 0.994, 1.006 (a pass),
-the 16 GB card of compute capability 12.0 row above. The ratio rises toward 1 as the size falls in every run, and no term is wrong:
+the 16 GB card of compute capability 12.0 row above. The ratios generally approach 1 as the size falls. The filter-off run isolates the effect of the limiter:
 
 | Check (32 GB card of compute capability 12.0 unless named; 3.0.8 packet) | Result |
 |---|---|
@@ -739,7 +783,7 @@ the 16 GB card of compute capability 12.0 row above. The ratio rises toward 1 as
 | Faces whose limiter decides otherwise than at the window start, that launch, a white v step of 1e-3 and 1e-2 of v's spread (16 GB card of compute capability 12.0) | 98,768 and 153,780; with them the kernel's own central difference reads 0.913 and 1.052 of the tangent |
 | The gate's white v direction, flips counted | 67,609 faces at size 1 to 1,562 at 1e-4 in each run, beside 1,636 to 1,172 measured columns at every size |
 | The same direction with the filter off in the window (`storm48calm-real-diff6off`, same spin-up) | **pass**, cap 1: 0.997, 1.001, 0.999, 1.006, 1.011 at sizes 1 to 0.01, parting 0.001 to 0.009 |
-| The release gate with flips counted (`test_regional_gates_real_domain_one_step`, this branch) | `storm48calm-real`: v (white) at cap 0.316 reads 0.973, 0.964, 0.971 as on the 96 GB card, with flips beside 1,934 to 1,364 measured columns at every size: **not judged**; 13 pass, 0 fail, 24 not judged, PASS. `storm48-real`: 4 pass, 0 fail, 33 not judged, PASS |
+| The release gate with flips counted (`test_regional_gates_real_domain_one_step`, the filter-flip check) | `storm48calm-real`: v (white) at cap 0.316 reads 0.973, 0.964, 0.971 as on the 96 GB card, with flips beside 1,934 to 1,364 measured columns at every size: **not judged**; 13 pass, 0 fail, 24 not judged, PASS. `storm48-real`: 4 pass, 0 fail, 33 not judged, PASS |
 
 A white step's 6th-order flux outweighs the smooth state's at most faces even at small sizes, so the limiter's
 decision follows the step's sign there and the central difference takes part of a flux the adjoint, which keeps
@@ -754,11 +798,11 @@ tools/ad/regional/diff6_kernel_check.py storm48calm-real OUT.json`.
 tangent-linear with these handlers, seeded with a smooth perturbation and run beside the released
 engine, has a moist-energy relative error of 0.08, 0.11 and 0.16 against the engine's own response
 at 5, 15 and 30 min on `quiet200` (cosine 0.997 to 0.987). On `storm200` it is 0.64 at 5 min and
-grows by orders of magnitude by 15 min, at two perturbation sizes a decade apart: over a convective
-domain a gradient describes the first minutes.
+grows by orders of magnitude by 15 min, at two perturbation sizes a decade apart: on that convective case the measured linear window lasted only the first minutes.
 
-**Held switches on `storm` (400 x 400 x 49)** (26 Nov 2026, 96 GB card of compute capability 12.0, card shared; all
-five switches held unless a row says otherwise; the released 3.0.6 engine for every finite difference):
+#### Held switches on the convective domain
+
+The `storm` run (400 x 400 x 49, 26 Nov 2026) used a shared 96 GB card of compute capability 12.0. All five switches were held unless specified. Each finite difference used the released 3.0.6 engine.
 
 | Check | Result |
 |---|---|
@@ -770,8 +814,7 @@ five switches held unless a row says otherwise; the released 3.0.6 engine for ev
 | A 19-step window (4.75 min) from t0 + 1, a smooth full-size increment (wind 1.5 m/s, temperature 0.6 K, vapour 8 %), a smooth interior measure on u, v, thp, qv: central differences of the engine / the adjoint's directional derivative | held: 0.922 at the increment's size, 0.901 at a tenth of it; 125 s with 4 host slots, 80.1 GB (CuPy pool) |
 | The same over 59 steps (14.75 min, two radiation calls) and 119 steps (29.75 min, five) | held: 0.807, 0.787 (385 s, 6 host slots, 74.7 GB); 0.746, 0.742 (805 s, 8 host slots, 74.8 GB) |
 
-A held switch costs a few per cent against the engine in one step (above) and is meant for longer
-windows, where the exact derivative is dominated by switches ("How long the linearisation holds").
+The one-step table measures all five holds together. The discrepancy depends on the field, perturbation size and window.
 At 400 x 400 x 49 one held step needs about 50 GB of card memory, so this case does not fit a 24 or
 32 GB card; with host checkpoints the card memory stays about 75 GB from 19 to 119 steps. The
 exact switches over such windows are not in this table (one exact step needs 74.5 GB). Before
@@ -780,7 +823,7 @@ exact switches over such windows are not in this table (one exact step needs 74.
 collects the state it replaces: over the same window the card memory in use stays at 31.9 GB
 through ten restores (27.4 to 67.4 GB before), and the gradient is unchanged.
 
-**Reverse sweep speed** (27 Nov 2026, 3.0.8; the built-in storm case at 128 x 128 x 49, 3 km, 15 s,
+**Reverse sweep speed** (27 Nov 2026, 3.0.8, comparison recorded at `52fe200738`; the built-in storm case at 128 x 128 x 49, 3 km, 15 s,
 map factors to 1.04, one step after a 10-step spin-up; 16 GB card of compute capability 12.0, NVRTC 13.4; the same
 card and case with the tree before and after; seconds per window step, warm, CuPy pool):
 
@@ -805,17 +848,20 @@ analytical float64 kernel (six transposed tridiagonal solves, no tape); its G2 o
 radiation every step is -121.80847095482126 / -121.80847095482117, and 61 of the step's 74 kernels
 hold with none failing (the rest launch nothing to test).
 
-**Memory and time** (the same card, whole):
+#### Memory and time
+
+The earlier recorder kept inputs and temporaries on the card. On the 96 GB card of compute capability 12.0, its pool and elapsed times were:
 
 | What | Domain | Adjoint seconds (record + reverse) | Card memory |
 |---|---|---|---|
 | one plain step | `quiet` 400 x 400 x 49 | 32.7 s | 74.4 GB (CuPy pool) |
 | one radiation step | `quiet` 400 x 400 x 49 | does not fit | out of memory at 99.0 GB, in the shortwave solver's recording |
+| one radiation step with finite-difference directions | `storm200` | 289 s for the first gradient including compilation, then 15 to 19 s | 66 to 72 GB |
 | 6 plain steps, stored | `storm200` / `quiet200` | 71.6 s / 47.0 s | 58.3 / 51.3 GB |
 | 6 plain steps, 2 / 3 slots | `storm200` / `quiet200` | | 31.8 / 41.8 GB and 28.8 / 39.8 GB |
 | 6 steps ending on a radiation call, stored | `storm200` / `quiet200` | | 90.5 / 84.6 GB |
 
-**Memory and time.** What the recording holds on the card, and what goes elsewhere (each changes
+The recorder with spill and sweeping. What the recording holds on the card, and what goes elsewhere (each changes
 no byte of the gradient; the switch named restores the earlier path, for comparison):
 
 - Each launch's recorded inputs go to host memory once no later launch can share them (a newer
@@ -832,11 +878,10 @@ no byte of the gradient; the switch named restores the earlier path, for compari
   the launch's layers (less local memory), but that build changes the last digits, so it is an
   option and not the default.
 
-Measured on 96 GB cards of compute capability 12.0, shared with other jobs except where
-said, so the seconds are slow and noisy; "pool" is CuPy's pool at its peak. The window is 6 steps from t0 + 15
+The comparison recorded at `2b4e0d0447` used 96 GB cards of compute capability 12.0. Shared-card times describe only those runs; "pool" is CuPy's pool at its peak. The window is 6 steps from t0 + 15
 steps, ending on a radiation call, at 2 slots:
 
-| Domain | Before (the tape that kept every copy and temporary on the card) | Now |
+| Domain | Before (the tape that kept every copy and temporary on the card) | With spill and sweeping |
 |---|---|---|
 | `storm200` | pool 68.7 GB, 373.6 s | pool 21.3 GB, 112.6 s, 0 bytes differing |
 | `quiet200` | pool 62.3 GB, 540.5 s | pool 20.6 GB, 166.3 s, 0 bytes differing |
@@ -847,7 +892,7 @@ The forward of the 400 x 400 domain takes 0.10 s a step on that card. Host memor
 recorded inputs of the step being reversed (about 65 GB for a 400 x 400 radiation step) and the
 slots (4.4 GB each at 400 x 400).
 
-## The large-eddy configuration (100 m, experimental)
+### The large-eddy configuration (100 m, experimental)
 
 The regional adjoint also covers woof's 100 m large-eddy configuration, opt-in and labelled
 experimental, through the same recorder, handler table, gates and doors. A configuration with
@@ -863,7 +908,7 @@ configuration runs): over one step its rain-water gradient reads a steady 2 to 5
 engine on columns where nothing switches and the 6th-order filter's limiter does not flip (sm_120, CUDA 13:
 `les48-tke-kessler` +5.0 %, `les48-tke-kessler-diff6off` -2.2 %, `les48-smag-kessler-diff6off` -3.6 %; CUDA 12:
 `les48-tke-kessler-diff6off` -2.2 %), while every large-eddy kernel, `kessler_column` among them, is right by itself
-and every Thompson row passes. A perturbation written into the state's own rain buffer gives the gate's J to the bit,
+and the measured one-step Thompson rows pass. A perturbation written into the state's own rain buffer gives the gate's J to the bit,
 so the finite differences see the step the adjoint records. The term is not traced. Over a window of more than one
 step rain water reaches the other fields through its weight in the buoyancy, so their gradients with Kessler carry
 part of that error. `rain_water="allow"` reports it, and the gates measure it (the one-step gate names the row refused
@@ -957,20 +1002,20 @@ limit are held as they act at the forward state (zero derivative where they clip
 its zero bound the closure's `sqrt(tke)` has an unbounded derivative, so the gradient with respect
 to `tke` there is very large: it is the exact derivative of the forward, not a smooth sensitivity.
 
-### Large-eddy cases
+#### Large-eddy cases
 
 | Case | What |
 |---|---|
-| `les-smag-kessler`, `les-smag-thompson`, `les-tke-kessler`, `les-tke-thompson` | 128 x 128 x 50 at 100 m, 0.5 s, top 15 km, periodic; the Weisman-Klemp (1982) supercell sounding and quarter-circle hodograph (the engine's `woof.verify.cases.wk82` profiles) in the frame moving with the 0-6 km mean wind; a 3 K warm bubble 3 km wide and 1.5 km deep with small seeded noise below 1.5 km; surface heat flux 0.2 K m/s and drag coefficient 0.0013. `smag` is `km_opt=3`, `tke` is `km_opt=2`. The window starts after 400 engine steps (200 s), in the storm's turbulent updraft (peak w about 8.4 m/s). Idealised: no observed data. |
+| `les-smag-kessler`, `les-smag-thompson`, `les-tke-kessler`, `les-tke-thompson` | 128 x 128 x 50 at 100 m, 0.5 s, top 15 km, periodic; the WK82 supercell sounding and quarter-circle hodograph (the engine's `woof.verify.cases.wk82` profiles) in the frame moving with the 0-6 km mean wind; a 3 K warm bubble 3 km wide and 1.5 km deep with small seeded noise below 1.5 km; surface heat flux 0.2 K m/s and drag coefficient 0.0013. `smag` is `km_opt=3`, `tke` is `km_opt=2`. The window starts after 400 engine steps (200 s), in the storm's turbulent updraft (peak w about 8.4 m/s). Idealised: no observed data. |
 | `les256-*` | the same at 256 x 256 x 50 |
 | `les48-*` | the same at 48 x 48 x 50 |
 | `les48-*-diff6off` | the `les48-*` rows with the 6th-order filter off (`diff_6th_opt=0`), spin-up included: one step free of the filter limiter's kink |
 
-An idealised storm in a measured supercell sounding is the test this configuration is built for. A
+These cases use an idealised supercell sounding. A
 100 m nest of a real day (the engine's `les_tornado_*` cases) needs a parent chain and boundary
 forcing that the adjoint does not yet cover.
 
-### The stabilisers (approximate; all off by default)
+#### The stabilisers (approximate; all off by default)
 
 Past the window over which the exact adjoint holds (below), the exact gradient of a turbulent 100 m
 storm is dominated by its fastest-growing small-scale directions. `Adjoint(state, cfg, ...)` and
@@ -991,7 +1036,7 @@ other.
 What the stabilisers buy for a particular use is not claimed here; they are offered so that a
 gradient over a window longer than the exact window can be formed, labelled as approximate.
 
-### What the checks show (large-eddy)
+#### What the checks show (large-eddy)
 
 Scope of every number below: the four `les-*` cases at 128 x 128 x 50 (100 m, 0.5 s), the window starting 200 s
 into the storm, on a 96 GB card of compute capability 12.0 unless it says otherwise, against the released gpuwm 3.0.6 wheel
@@ -1002,10 +1047,9 @@ in its own process.
   field, on sm_120 and on a 24 GB card of compute capability 8.9. The regional suite's own gradient (`storm32`, 2 steps) is the same to the
   byte with and without this change.
 - **Every kernel the configurations launch has a derivative** (53 to 72 kernels a step); none is refused.
-- **Proof at 3.0.8** (`feat/308-les`, the derivative modules without contraction; `regen.py --check` green; the
+- **Proof at 3.0.8** (results recorded at `82fb6764a6`, the derivative modules without contraction; `regen.py --check` green; the
   `les48-*` and `les48-*-diff6off` rows, 48 x 48 x 50; a 16 GB card of compute capability 12.0 and a 24 GB card of compute capability 8.9, each under
-  CUDA 13.4 and 12.9). Per kernel, two seeds on each of the four `les48-*` rows: the 14 kernels of the `les` family
-  are correct on both cards under both majors. The engine's float32 rerun gives the recorded bytes. The double dot
+  CUDA 13.4 and 12.9). Per kernel, two seeds on each of the four `les48-*` rows: the 14 kernels of the `les` family passed the listed kernel checks on both cards under both majors. The engine's float32 rerun gives the recorded bytes. The double dot
   test holds (worst 3.4e-13 relative; `wrf_tke_km` at most 1.36 roundings of the summed terms). The same-source
   double Taylor test holds. Repeats give 0 bytes, and a zero cotangent gives zero. The single build's dot test is
   within 1.25 float32 roundings of the summed terms. One step, the gates (`woof adjoint-test CASE --steps 1
@@ -1013,17 +1057,16 @@ in its own process.
   Thompson rows on sm_89. Across them G1 differs by 0 bytes and G4 repeats to 0 bytes, gives zero for a zero seed,
   and G2 holds on 47 to 62 kernels. No direction fails except Kessler rain water, which is refused by name. The LES
   GPU test (`tests/test_ad_regional_les_gpu.py`) passes on both cards under both majors. 128 x 128 x 50 was not
-  rerun on sm_89: the shared 24 GB card of compute capability 8.9 lends at most 13.6 GB to one run.
-- **Per kernel** (the first launch of each kernel in one recorded step): the 14 kernels of the `les` family are correct
-  on every configuration that launches them. The rerun of the engine's float32 kernel on the recorded inputs gives the
+  rerun on sm_89 for this comparison.
+- **Per kernel** (the first launch of each kernel in one recorded step): the 14 kernels of the `les` family passed the listed checks on each tested configuration that launched them. The rerun of the engine's float32 kernel on the recorded inputs gives the
   recorded bytes; the dot test holds in double (worst 7.2e-13) and in single where a single build exists (worst
   8.8e-6), both sides non-zero; a same-source double-precision Taylor test holds on the cells where no branch switches
   (second-order slope, or exactly linear); two adjoint runs give the same bytes and a zero cotangent gives zero. Of the
-  71 distinct kernels the four configurations launch, 54 are correct by every check, 15 cannot be judged by one of them
+  71 distinct kernels the four configurations launch, 54 pass every check, 15 cannot be judged by one of them
   (masks and zeroing kernels, whose dot test is exactly zero on both sides; the 6th-order filter's limiter and Thompson
   thresholds, which switch in more than 1 % of the cells under the Taylor directions; elementwise kernels, which have no
   CUDA source to build in double; one Thompson kernel whose rerun cannot be repeated from the recorded inputs because it
-  updates integer arrays in place), 2 write no output at the launch (hail diagnostics), and none is wrong.
+  updates integer arrays in place), 2 write no output at the launch (hail diagnostics), and none failed a resolved check.
 - **One step against finite differences of the released engine**, per field, white noise at the gates' scales, nine
   sizes from 1 to 1e-4 (central difference / <gradient, dx>; the float32 floor scatters the smallest sizes):
   on `les-smag-kessler`, u 1.008, 1.005, 1.010 at sizes 1, 0.32, 0.1; v 1.016, 1.010, 0.996, 1.005; w 0.995, 1.002,
@@ -1033,11 +1076,10 @@ in its own process.
   qv (0.68 to 0.89: Kessler's saturation switches in every run) and the smooth pattern on the dynamics fields (1.001, 0.994,
   0.973, 0.983 on `les-smag-kessler`, 1.026, 1.040, 0.996, 1.110 on `les-tke-kessler`: first-order to 1 to 4 %, short of the
   gate's 2 % at three consecutive sizes). TKE and cloud water: above ("The large-eddy configuration").
-  The Thompson cases' per-field results are in the fold record; their kernels are the regional fold's.
+  The architecture record identifies the Thompson one-step cases and the gates run for each CUDA major.
 - **Repeat and checkpoints.** Two identical gradients give the same bytes (one step on every case; two steps on `les-smag-kessler`
   and `les-tke-thompson`, every reverse op the same); a zero seed gives exactly zero. The whole recording against the
-  checkpoint schedule is measured over 3 steps (0 bytes, with the stabilisers on); a 600-step comparison of two schedules
-  has not finished (it is about two hours on one card).
+  checkpoint schedule is measured over 3 steps (0 bytes, with the stabilisers on); this comparison covered three steps.
 - **Stabilisers.** Each wrapped kernel's tangent-linear and adjoint are transposes (the dot test of every diffusion and
   6th-order filter kernel with `sgs_k="held"`, `eddy_viscosity=4`, `filter6=4` and all three, on `les-smag-kessler` and
   `les-tke-kessler`: 72 of 72 hold, worst 1.2e-13); the low-pass is its own transpose (to 4e-15 on mass and staggered
@@ -1062,7 +1104,7 @@ in its own process.
   `WOOF_AD_REGIONAL_SLOTS_ON_HOST=0`. With the slots on the host the card's share does not grow with them: over 48
   steps of `les48-tke-thompson` the process held 4,994 MiB with 2, 8 and 24 slots alike.
 
-### Window table
+#### Window table
 
 The exact adjoint's gradient over a window against finite differences of the released engine
 (`les-smag-kessler`, 128 x 128 x 50, central difference / <gradient, dx> at sizes 1, 0.32, 0.1, 0.03, 0.01):
@@ -1073,19 +1115,17 @@ The exact adjoint's gradient over a window against finite differences of the rel
 | 20 steps (10 s) | 0.701, 0.737, 0.804, 0.960, 0.983 | 0.240, 0.212, 0.107, -0.092, 0.357 |
 | 60 steps (30 s) | 0.783, 0.673, 0.607, 0.592, 0.834 | 0.973, 0.973, 0.964, 0.946, 0.990 |
 
-Over one step the exact gradient is the engine's derivative to about 1 %. Over 10 and 30 s it is first-order
-only to 3 to 40 % depending on the direction, and it misses a direction whose derivative nearly cancels (the smooth row
-at 10 s, where <gradient, dx> is twenty times smaller than at 30 s): **on a turbulent 100 m storm the exact gradient is
-exact for a step and approximate beyond it.** Windows past 30 s have not been measured. The stabilisers, when on, make
-the gradient approximate by design.
+In this 128 × 128 × 50 Kessler case the one-step dynamics white-noise ratios
+were within 1 % of one across the five sizes. The smooth direction reached
+1.163 at the smallest size. At 20 steps its directional derivative was much
+smaller than at 60 steps, and the central difference even changed sign.
+Window length, perturbation pattern and size all affect agreement with the
+forecast. Stabilisers change the linear model at every window length.
 
-## Larger domains
+### Larger domains
 
-Beyond the two real domains above, only the built-in cases (up to `storm64`, 64 x 64 x 35) have
-been run. No claim is made for other domains' memory. From the two measured sizes (the same window:
-about 20 GB in use at 40,000 columns and 56 GB at 160,000, so roughly 7.6 GB fixed plus 0.3 MB a
-column at 49 levels; an estimate, not a run): a 24 GB card should hold about 185 x 185 columns, and
-about 220 x 220 with `WOOF_AD_REGIONAL_TAPE_CHUNK_GB=1` and `WOOF_AD_REGIONAL_TAPE_CARD_GB=0.5`; a
-32 GB card about 235 x 235. A 3 km CONUS domain (1800 x 1060 x 50) would need about 600 GB of card
-memory for a radiation step, more than any one card; the adjoint does not split a domain over
-cards, so such a domain is out of scope.
+The real-domain memory measurements cover 200 × 200 and 400 × 400 columns
+with 49 levels. The difference between the two measured cases describes the
+same six-step window, slot count and radiation schedule. A different number
+of levels, a change in radiation cadence or a different checkpoint schedule
+changes the allocation. The regional adjoint records one domain on one GPU.

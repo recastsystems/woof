@@ -72,9 +72,17 @@ def test_127_levels_120km_fits_the_32gb_card_and_60km_a_96gb_card():
     assert big.admitted and big.required_bytes >= 74_342.0 * 1.10 * MIB - MIB
 
 
+def test_60km_binary32_state_is_admitted_on_an_idle_32gb_card_a_fraction_under_the_old_reading(monkeypatch):
+    # 0.7.0 asked for exactly the 31,642.6 MiB the runs' card showed; idle cards read a fraction of a MiB under it.
+    monkeypatch.setenv(POOL, "1")
+    for free_mib in (31_642.5, 31_642.55, 30_548.0):
+        assert _verdict(C60, 55, int(free_mib * MIB), TOTAL32).admitted, free_mib
+    assert not _verdict(C60, 55, int(30_547.0 * MIB), TOTAL32).admitted
+
+
 def test_a_card_fit_only_caps_its_own_shape():
     at = da.arwen_suite_floor_bytes(C60, 55, "gfs_v17:binary32")
-    assert at == FREE32 or abs(at - FREE32) <= MIB
+    assert abs(at - int(30_548.0 * MIB)) <= MIB                       # the runs' largest whole-card peak
     curve = da.arwen_suite_curve_mib(C60, 55, "gfs_v17:binary32")
     assert int(round(curve * 1.10 * MIB)) > at                       # the margin alone would refuse that card
     other = da.arwen_suite_floor_bytes(C60, 59, "gfs_v17:binary32")

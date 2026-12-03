@@ -161,8 +161,8 @@ suite's own interval; the runs named it as well.
   40,923 MiB (a 96 GB card; hours 2 to 6 of a 6 h run 6.82 to 7.07 s each, median 6.94 s); 60 km at 127 levels 84,199 MiB (a 96 GB
   card); 120 km at 127 levels 29,146 MiB (a 32 GB card). With `WOOF_GFS_V17_FP32_POOL=1` (experimental, opt-in: the
   GFS physics state held in binary32, so values change; fast numerics only) 60 km at 55 levels ran on a 32 GB card that had 31,642.6 MiB free
-  (26,668 to 29,922 MiB at 360 s steps; 30,548 MiB in a 6 h run at 150 s steps); the door admits it only with at
-  least that much free, so it refuses a 32 GB card with less. The door prices `gfs_v17` from these runs and refuses a card too small for the run by name,
+  (26,668 to 29,922 MiB at 360 s steps; 30,548 MiB in a 6 h run at 150 s steps); the door admits it on a card with
+  at least 30,548 MiB free, so it refuses a 32 GB card with less. The door prices `gfs_v17` from these runs and refuses a card too small for the run by name,
   before the forecast starts. The full table, what each card class holds and the card families measured are in
   docs/gfs-v17.md, "Cards, memory and time".
 - **Cards.** One card, or several cards of one host with `--devices` (at 60 km two to four ranks write the one-rank history
@@ -179,7 +179,7 @@ suite's own interval; the runs named it as well.
 - A NOAA data file that is missing with `WOOF_OFFLINE=1`, or whose size or sha256 does not match its pin: the start
   stops before a card is taken, naming the file, its URL and the folder it looked in.
 - On a 32 GB card, 60 km with the default GFS physics state (the refusal names `WOOF_GFS_V17_FP32_POOL=1`), 60 km with that switch
-  when less than 31,642.6 MiB is free, and
+  when less than 30,548 MiB is free, and
   60 km on 127 levels with either state.
 - The coupled ocean (`WOOF_GFS_V17_OCEAN_GRID`, experimental) without woof global or its grid (at the first step),
   over several cards, or on a resume.

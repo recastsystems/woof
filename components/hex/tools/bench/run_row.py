@@ -298,11 +298,11 @@ def arm(args, cache, revisions, devices):
         env[key] = str(cache_root / sub)
     env["WOOF_HEX_SYSTEM_KERNEL_CACHE"] = ""
     if args.mode == "fast":
-        env["WOOF_FWD_SPEED"] = "1"
+        env["GPUWM_FWD_SPEED"] = "1"
     if args.pool32:
         env["WOOF_GFS_V17_FP32_POOL"] = "1"
     bench_env = {k:env[k] for k in ("CUDA_VISIBLE_DEVICES", "CUPY_CACHE_DIR", "CUDA_CACHE_PATH",
-                                     "XDG_CACHE_HOME", "WOOF_HEX_CACHE_ROOT", "WOOF_FWD_SPEED",
+                                     "XDG_CACHE_HOME", "WOOF_HEX_CACHE_ROOT", "GPUWM_FWD_SPEED",
                                      "WOOF_GFS_V17_FP32_POOL", "WOOF_HEX_SYSTEM_KERNEL_CACHE", "WOOF_HEX_KERNEL_CACHE_ROOT",
                                      "WOOF_CACHE_DIR", "WOOF_HEX_WARM_PACK_DIR", "WOOF_HEX_GLOBAL_CACHE") if k in env}
     save(work / "command.json", {"argv":cmd, "environment":bench_env, "revisions":revisions})
