@@ -131,31 +131,34 @@ def test_every_selftest_kernel_names_the_architectures_it_was_proven_on():
             assert set(manifest_proven_on(e["stem"], k)) == SELFTEST_PROVEN_ARCHS, e
 
 
-def test_an_unproven_architecture_is_refused_by_name_unless_allowed(monkeypatch):
+def test_an_unchecked_architecture_loads_and_warns_once(monkeypatch, caplog):
+    """3.0.9 refused it by name; since 3.0.10 it loads, one warning line says so, and the flag silences it."""
+    import logging
     from woof.ad import kernels, reach
     monkeypatch.setattr(kernels, "card_arch", lambda: "sm_86")
+    monkeypatch.setattr(kernels, "_UNCHECKED_WARNED", False)
     monkeypatch.setattr(reach, "_card_present", lambda: True)
     m, k = reach.offered()[0]
-    with pytest.raises(kernels.UnprovenArchitecture, match=re.escape(f"{m}:{k}: proven on sm_89, sm_120; this card is sm_86")):
-        reach.load(m, k)
-    assert reach.load(m, k, allow_unproven_arch=True).stem == m
+    with caplog.at_level(logging.WARNING, logger="woof.ad.kernels"):
+        assert reach.load(m, k).stem == m
+        assert reach.load(m, k).stem == m
+    lines = [r.getMessage() for r in caplog.records if r.name == "woof.ad.kernels"]
+    assert len(lines) == 1 and "checked on sm_89, sm_120 only; this card is sm_86" in lines[0], lines
+    caplog.clear()
+    monkeypatch.setattr(kernels, "_UNCHECKED_WARNED", False)
+    with caplog.at_level(logging.WARNING, logger="woof.ad.kernels"):
+        assert reach.load(m, k, allow_unproven_arch=True).stem == m
+    assert not [r for r in caplog.records if r.name == "woof.ad.kernels"]
     monkeypatch.setattr(kernels, "card_arch", lambda: "sm_120")
     assert reach.load(m, k).stem == m
 
 
-def test_the_command_prints_the_architecture_and_refuses_an_unproven_one(monkeypatch, capsys):
+def test_the_command_takes_the_flag_as_a_warning_switch():
     import argparse
-    from woof.ad import kernels
     from woof.ad.cli import register_cli
-    monkeypatch.setattr(kernels, "card_arch", lambda: "sm_75")
     p = argparse.ArgumentParser()
     register_cli(p.add_subparsers())
-    for extra in ([], ["--reach"]):
-        args = p.parse_args(["adjoint-test", "--kernels", *extra])
-        assert args.func(args) == 2
-        out = capsys.readouterr().out
-        assert "card architecture sm_75" in out
-        assert "REFUSED" in out and "--allow-unproven-arch" in out, out
+    assert not p.parse_args(["adjoint-test", "--kernels"]).allow_unproven_arch
     assert p.parse_args(["adjoint-test", "--kernels", "--allow-unproven-arch"]).allow_unproven_arch
 
 

@@ -18386,5 +18386,5 @@
    }
   }
  ],
- "proven_on_means": "every check above passed at both seeds on each listed card architecture; gpuwm.ad.reach.load and gpuwm adjoint-test refuse a kernel on any other architecture unless allow_unproven_arch / --allow-unproven-arch"
+ "proven_on_means": "every check above passed at both seeds on each listed card architecture; on any other architecture gpuwm.ad.reach.load and gpuwm adjoint-test run it and warn once (allow_unproven_arch / --allow-unproven-arch silences the warning)"
 }

@@ -30,5 +30,5 @@
       ]
     }
   ],
-  "proven_on_means": "every check of gpuwm adjoint-test --kernels (G1 to G4, the window, checkpoints, refusals) passed on the shipped states on each listed card architecture (a 24 GB compute capability 8.9 card, sm_89, and a 16 GB compute capability 12.0 card, sm_120, CuPy 14.2.0, NVRTC 13.4, 26 Nov 2026 UTC; a compute capability 9.0 card, sm_90, under CUDA 13.0, 1 Dec 2026 UTC); the command refuses these kernels on any other architecture unless --allow-unproven-arch"
+  "proven_on_means": "every check of gpuwm adjoint-test --kernels (G1 to G4, the window, checkpoints, refusals) passed on the shipped states on each listed card architecture (a 24 GB compute capability 8.9 card, sm_89, and a 16 GB compute capability 12.0 card, sm_120, CuPy 14.2.0, NVRTC 13.4, 26 Nov 2026 UTC; a compute capability 9.0 card, sm_90, under CUDA 13.0, 1 Dec 2026 UTC); on any other architecture the command runs them and warns once (--allow-unproven-arch silences the warning)"
 }

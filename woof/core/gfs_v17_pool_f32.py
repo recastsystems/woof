@@ -2826,6 +2826,7 @@ _ON_VALS = ("1", "true", "yes", "on")
 _OFF_VALS = ("0", "false", "no", "off")
 
 
+# The GFS v17 shapes fast mode was measured on by 3.0.9 (a record, not a gate: since 3.0.10 any shape runs).
 PROVEN_FWD_SPEED_COLUMN_SHAPES: tuple[tuple[int, int], ...] = (
     (163842, 55),
 )
@@ -2878,7 +2879,7 @@ def _should_release_fast_arena_after_step(fast_fwd: bool, ncol: int, nlev: int) 
     return int(nlev) > 64
 
 
-# Partitioned proven shapes: (nmesh, nlev, min_rank_ncol, max_rank_ncol)
+# Partitioned shapes measured by 3.0.9 (a record, not a gate): (nmesh, nlev, min_rank_ncol, max_rank_ncol)
 PROVEN_FWD_SPEED_PARTITIONED_SHAPES: tuple[tuple[int, int, int, int], ...] = (
     (655362, 55, 250000, 420000),   # 30 km x1.655362 L55 across 2 ranks (~327,681 + halo cols/rank)
     (2621442, 55, 550000, 760000),  # 15 km x1.2621442 L55 across 4 ranks (~655,361 + halo cols/rank)
@@ -2897,25 +2898,11 @@ def _fwd_speed_master(numerics_mode: str) -> bool:
 def require_proven_fwd_speed_shape(
     ncol: int, nlev: int, numerics_mode: str = "fast", nmesh: int | None = None
 ) -> None:
-    """Refuse unproven GFS v17 column shapes by name when GPUWM_FWD_SPEED=1 is active."""
-    if not _fwd_speed_master(numerics_mode):
-        return
-    nc, nl = int(ncol), int(nlev)
-    nm = None if nmesh is None else int(nmesh)
-    if (nc, nl) in PROVEN_FWD_SPEED_COLUMN_SHAPES and (nm is None or nm == nc):
-        return
-    if nm is not None:
-        for p_nmesh, p_nlev, lo, hi in PROVEN_FWD_SPEED_PARTITIONED_SHAPES:
-            if nm == p_nmesh and nl == p_nlev and lo <= nc <= hi:
-                return
-    raise ValueError(
-        f"GPUWM_FWD_SPEED=1 is refused for unproven GFS v17 shape "
-        f"(ncol={nc}, nlev={nl}, nmesh={nm}); currently proven shapes: "
-        f"global 60 km (ncol=163842, nlev=55, 1 rank), "
-        f"global 30 km (nmesh=655362, nlev=55, 1-2 ranks), and "
-        f"global 15 km (nmesh=2621442, nlev=55, 4 ranks), fast numerics. "
-        f"Unset GPUWM_FWD_SPEED (or set GPUWM_FWD_SPEED=0) to run this shape."
-    )
+    """Fast mode runs on any GFS v17 shape: column count, level count, mesh and rank count.
+
+    3.0.9 refused every shape but the three it had measured (the lists above), which named no breakage; the
+    only refusal kept is strict numerics, which fast mode cannot honour."""
+    _fwd_speed_master(numerics_mode)
 
 
 def fp32_pool_enabled(numerics_mode: str) -> bool:

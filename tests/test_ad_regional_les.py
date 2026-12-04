@@ -177,8 +177,8 @@ def test_the_les_family_names_where_it_was_proven_and_refuses_elsewhere(monkeypa
     monkeypatch.setattr(kernels, "card_arch", no_card)
     assert session.require_proven_families(reg_cfg) is None
     monkeypatch.setattr(kernels, "card_arch", lambda: "sm_89")
-    with pytest.raises(kernels.UnprovenArchitecture, match=r"large-eddy.*proven on sm_120.*sm_89.*--allow-unproven-arch"):
-        session.require_proven_families(les_cfg)
+    monkeypatch.setattr(kernels, "_UNCHECKED_WARNED", False)
+    assert session.require_proven_families(les_cfg) == "sm_89"        # runs and warns since 3.0.10
     assert session.require_proven_families(les_cfg, allow_unproven_arch=True) == "sm_89"
     monkeypatch.setattr(kernels, "card_arch", lambda: "sm_120")
     assert session.require_proven_families(les_cfg) == "sm_120"
@@ -189,19 +189,30 @@ def test_the_les_family_names_where_it_was_proven_and_refuses_elsewhere(monkeypa
     assert session.require_proven_families(les_cfg, allow_unproven_arch=True) == "sm_120"
 
 
-def test_the_doors_refuse_an_unproven_architecture_before_building_the_case(monkeypatch):
+def test_the_doors_build_the_case_on_an_unchecked_architecture(monkeypatch):
+    """3.0.9 refused the case before building it; since 3.0.10 the door goes on to build it."""
     from woof.ad import kernels
-    from woof.ad.regional import cases as C, door, gates, proven
+    from woof.ad.regional import cases as C, door, gates, proven, session
     monkeypatch.setattr(proven, "proven_on", lambda fam: ("sm_120",) if fam == "les" else ())
     monkeypatch.setattr(proven, "proven_with", lambda fam, arch: None)
+    # The door attaches the recorder before it builds the case. The real attach() refuses a process that has already
+    # loaded kernels (any earlier GPU test in the same pytest process) and, in a fresh one, would leave a recorder
+    # attached for every later test; this test is about the architecture check, so attach is recorded, not run.
+    attached = []
+    monkeypatch.setattr(session, "attach", lambda **k: attached.append(k))
+
+    class Built(Exception):
+        pass
 
     def built(*a, **k):
-        raise AssertionError("the case was built before the architecture was checked")
+        raise Built()
     monkeypatch.setattr(C, "build_case", built)
+    monkeypatch.setattr(gates, "_adjoint_test", built)
     monkeypatch.setattr(kernels, "card_arch", lambda: "sm_89")
-    with pytest.raises(kernels.UnprovenArchitecture, match="large-eddy"):
+    with pytest.raises(Built):
         door.sensitivity("les48-smag-thompson", 1, "w")
-    with pytest.raises(kernels.UnprovenArchitecture, match="large-eddy"):
+    assert attached == [{"allow_unproven_arch": False}]
+    with pytest.raises(Built):
         gates.adjoint_test("les48-smag-kessler", (1,))
     with pytest.raises(ValueError, match="no large-eddy stabiliser"):
         door.sensitivity("les48-smag-thompson", 1, "w", sgs_k_scale=2)

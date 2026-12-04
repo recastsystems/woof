@@ -206,9 +206,10 @@ Card architectures. The same generated file has been right on one architecture a
 another (above, `__restrict__`), so a check holds for the architectures it ran on. Every offered
 kernel in `REACH.json`, and each self-test kernel in `kernels/generated/MANIFEST.json`, names them in
 `proven_on` (today `sm_89`, a 24 GB card of compute capability 8.9, and `sm_120`, a 16 GB card of compute capability 12.0). `woof adjoint-test
---kernels` (and `--reach`) prints this card's architecture and refuses, by name, a kernel not
-proven on it; `--allow-unproven-arch` runs it and its checks anyway, and a pass is then that card's
-own proof, not a recorded one. `reach.load(..., allow_unproven_arch=True)` does the same in Python.
+--kernels` (and `--reach`) prints this card's architecture. The kernels are not checked on other
+architectures; there they run and a warning says so, once per run (`--allow-unproven-arch`, or
+`reach.load(..., allow_unproven_arch=True)` in Python, silences it). A pass there is that card's own proof,
+not a recorded one.
 
 Scope. Each check is of one kernel alone, at one point, on the inputs named. A derivative holds
 where the forward does not switch branch; nothing here says how a gradient through many calls of

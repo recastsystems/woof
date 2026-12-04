@@ -244,7 +244,6 @@ The commands print the refusal and exit 2; in Python the adjoint raises before t
 | Any launched kernel with no handler | The adjoint stops at the launch and names the kernel and the domain feature that brought it in. Nothing runs forward without its derivative |
 | A process that already ran a model step before `attach()` | Kernel handles fetched earlier would not be watched |
 | Large-eddy Kessler rain water (`qr`) as seed or response | On the measured one-step cases the rain-water directional derivative disagreed with the forward even on clean columns. The default is `rain_water="refuse"`. The Python override `rain_water="allow"` includes it. TKE and Thompson cloud water are allowed by default. |
-| Large-eddy configuration on a card architecture the `les` family was not proven on (`PROVEN.json`: sm_89, sm_90 and sm_120) | Its checks have not passed on that architecture; `--allow-unproven-arch` runs it anyway |
 
 Not yet right, and documented: grid-scale perturbations over several steps with the default filter (its
 limiter is linearised as it acts at the base state; docs/adjoint-exact-against-held.md); there is no
@@ -379,12 +378,12 @@ windows of 1 and 2 steps, two white-noise seeds, every reported field, the large
 
 **Card architectures.** Each family of derivative kernels names the card architectures its card
 gates passed on (`woof/ad/regional/PROVEN.json`, written by `tools/ad/regional/record_proven.py`,
-with the sha256 of every file of the family and of the AD header as they were proven). On a card
-whose architecture a family the adjoint loads was not proven on, `woof adjoint-test CASE`,
-`woof sensitivity` and `woof.ad.regional.attach()` stop by name, naming the family and the card;
-`--allow-unproven-arch` (`allow_unproven_arch=True`) runs it anyway, and its checks are then that
-card's own proof. A family's record may also name, per architecture, the CUDA majors (the NVRTC that
-compiles the kernels) its gates passed under; a major not listed is refused the same way.
+with the sha256 of every file of the family and of the AD header as they were proven). The kernels are not checked on
+other architectures; on such a card `woof adjoint-test CASE`, `woof sensitivity` and
+`woof.ad.regional.attach()` run, and a warning says so once per run (`--allow-unproven-arch`,
+`allow_unproven_arch=True`, silences it); `woof adjoint-test` on that card is then that card's own proof. A family's record may also name, per architecture, the CUDA majors (the NVRTC that
+compiles the kernels) its gates passed under; a major not listed is refused by name (the same source has compiled to a right adjoint under one CUDA major
+and a wrong one under another).
 In this release (`storm32` gates: G1 against the released wheel, G2 per kernel, G4, checkpoints, the
 held-radiation refusal and the held switches' card tests, finite differences from the released 3.0.6
 wheel of the same CUDA major; 16 GB card of compute capability 12.0 and 24 GB card of compute capability 8.9):
@@ -956,9 +955,9 @@ kinks of the forward decide how far a finite-difference check of them reaches, a
 **Card architectures.** The same generated source has been right on one card architecture and wrong on another, so
 `woof/ad/regional/PROVEN.json` records the architectures, and per architecture the CUDA majors, the `les` family's
 checks passed on, with the sha256 of each of its kernel files. It is proven on its own (`proven.SEPARATELY_PROVEN`),
-so the regional suite's `attach()` does not need it; an LES configuration does, and is refused by name, by
-`Adjoint(...)`, `woof adjoint-test les-*` and `woof sensitivity les-*`, before the case is built, on an
-architecture the record does not list or under a CUDA major it does not list for that architecture
+so the regional suite's `attach()` does not need it; an LES configuration does. On an architecture the
+record does not list it runs and a warning says so; under a CUDA major the record does not list for that architecture
+it is refused by name, by `Adjoint(...)`, `woof adjoint-test les-*` and `woof sensitivity les-*`, before the case is built
 (`woof.ad.kernels.UnprovenArchitecture`). The record's `checks` names what ran. It may also leave one kernel out on
 one architecture (`kernels_not_proven`); a configuration that launches that kernel is then refused by name there,
 and the others run (`les.kernels_for`: `wrf_tke_km` and `wrf_tke_rhs` with `km_opt=2`, `wrf_smag3d_km` with
@@ -967,8 +966,8 @@ and the others run (`les.kernels_for`: `wrf_tke_km` and `wrf_tke_rhs` with `km_o
 and adjoint were 28 to 55 float64 roundings of the summed terms apart on a 24 GB card of compute capability 8.9 under CUDA 12.9 and 13.4
 alike; the model top's log-pressure extrapolation amplifies the rounding. Without contraction they are 0.9 to 1.4
 roundings apart there, and on sm_120 at most 1.1. Today the record lists sm_89 and sm_120, each under CUDA 12 and 13,
-and sm_90 under CUDA 13 (no kernel is left out); on any other card the configuration is refused. `--allow-unproven-arch` (or
-`allow_unproven_arch=True`) runs it anyway: its checks on that card are then that card's own proof, not a recorded one.
+and sm_90 under CUDA 13 (no kernel is left out); it is not checked on other architectures, and a warning says so there
+(`--allow-unproven-arch` or `allow_unproven_arch=True` silences it).
 
 **With the other options.** The stabilisers, the held switches (`pbl_top` ... `radiation`; most act on schemes this
 configuration does not run, `microphysics="held"` acts on Thompson) and `Regularisation` compose: the handler table a

@@ -210,7 +210,7 @@ def require_proven_families(cfg, *, allow_unproven_arch: bool = False, families=
                     "here anyway.")
         # and the CUDA major its gates passed under on this architecture, as proven.require asks of every family
         majors = proven.proven_with(fam, arch)
-        if majors is None or allow_unproven_arch:
+        if majors is None or allow_unproven_arch or arch not in proven.proven_on(fam):
             continue
         major = proven.nvrtc_major()
         if major not in majors:

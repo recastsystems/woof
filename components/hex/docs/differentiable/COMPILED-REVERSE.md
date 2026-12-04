@@ -51,7 +51,7 @@ doors ran before this option existed, unchanged: a recorded window of the whole 
 
 ## What it covers
 
-> **In WOOF 1.2.1** recording a plan from a start of your own (`--init FILE`, `--init example`) is not supported: the derivative commands run on the example rows' own plans (`--row`).
+> **In WOOF 1.2.2** recording a plan from a start of your own (`--init FILE`, `--init example`) is not supported: the derivative commands run on the example rows' own plans (`--row`).
 
 - **Covered:** one or more steps of `woof.hex.cuda_driver.CudaDryDycoreDriver` (`step_device`): the split-explicit
   dynamics, the acoustic substeps, divergence damping, the upper damping layer and the monotonic third-order

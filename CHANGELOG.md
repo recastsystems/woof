@@ -1,5 +1,27 @@
 # Changelog
 
+## 1.2.2 (2026-12-04)
+
+WOOF 1.2.2 takes gpuwm 3.0.10 and keeps gpuwm-hex 0.7.3; their own release
+notes list what changes with them.
+
+Changed:
+
+- The engine's own shape list for the experimental fast mode
+  (`GPUWM_FWD_SPEED=1`) on global `gfs_v17` runs is gone (gpuwm 3.0.10);
+  under `woof hex` it was already lifted in 1.2.1. Strict numerics still
+  refuses fast mode.
+- `woof adjoint-test` and `woof sensitivity` run on a card architecture their
+  kernels were not checked on, with one warning line, instead of refusing it;
+  a CUDA major they were not checked under is still refused by name (gpuwm
+  3.0.10).
+
+Known issues:
+
+- Maps drawn by `woof hex` still show one row of wind barbs above the edge of
+  a whole-globe map at upper levels; the fix is in the renderer the hex
+  helpers are built from and arrives with the next helper build.
+
 ## 1.2.1 (2026-12-03)
 
 WOOF 1.2.1 takes gpuwm 3.0.9 and gpuwm-hex 0.7.3; their own release notes list

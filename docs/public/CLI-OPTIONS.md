@@ -137,7 +137,7 @@ Everything is listed with the help text the tool itself prints.  A door's positi
 
 | option | what it does |
 |---|---|
-| `--allow-unproven-arch` | run kernels whose checks never ran on this card's architecture (refused by name otherwise; the self-test's kernels and a regional case's alike, the large-eddy les-* cases included); a pass is then this card's own proof, not a recorded one |
+| `--allow-unproven-arch` | silence the warning on a card architecture the derivative kernels were not checked on (they run there either way) |
 | `--cloud-fraction {live,held}` | live (default): radiation's cloud fraction is differentiated; held: an approximation that omits the sensitivity of radiation to cloud fraction |
 | `--columns POOL` | with --suite gfs_v17: a reference-harness pool (00_pool_before_get_prs_fv3.nc, CCPP standard names) to run the twins' gates on: tangent-linear against centred finite differences of the real slot for every input and output, switch columns named, the dot test |
 | `--diff6-limiter-width W` | smooth the 6th-order filter's limiter in the derivative with width W (0, the default, is the exact derivative; docs/adjoint.md) |
@@ -2791,7 +2791,7 @@ Takes no options of its own.
 
 | option | what it does |
 |---|---|
-| `--allow-unproven-arch` | run on a card architecture the regional adjoint's derivative kernels were not proven on (refused by name otherwise; the large-eddy les-* cases need the les family proven there too) |
+| `--allow-unproven-arch` | silence the warning on a card architecture the regional adjoint's derivative kernels were not checked on (they run there either way) |
 | `--checkpoints {card,host}` | where --slots keeps its stored states (default card) |
 | `--cloud-fraction {live,held}` | live (default): radiation's cloud fraction is differentiated; held: an approximation that omits the sensitivity of radiation to cloud fraction |
 | `--damping TAU_S` | after each step, multiply the cotangents by exp(-dt / TAU_S) |

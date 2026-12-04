@@ -107,7 +107,7 @@ def require(families, *, allow_unproven_arch: bool = False) -> str:
         name = f"the regional adjoint's {fam} derivative kernels (woof.ad.regional)"
         require_proven(name, proven_on(fam), allow_unproven_arch=allow_unproven_arch)
         majors = proven_with(fam, arch)
-        if majors is None or allow_unproven_arch:
+        if majors is None or allow_unproven_arch or arch not in proven_on(fam):
             continue
         major = nvrtc_major()
         if major not in majors:

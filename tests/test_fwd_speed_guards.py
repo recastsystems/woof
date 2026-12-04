@@ -66,49 +66,29 @@ def test_strict_numerics_refuses_master_and_every_subswitch(monkeypatch, var):
             grf.fast_float_enabled("strict")
 
 
-def test_proven_shape_accepted_and_unproven_shapes_refused_by_name(monkeypatch):
+def test_every_shape_runs_in_fast_mode_and_strict_is_still_refused(monkeypatch):
+    """3.0.9 refused fast mode on every GFS v17 shape it had not measured; since 3.0.10 any shape runs."""
     _clear_env(monkeypatch)
-    # OFF: any shape passes without error
-    pool.require_proven_fwd_speed_shape(40962, 55, numerics_mode="fast")
-    pool.require_proven_fwd_speed_shape(163842, 127, numerics_mode="fast")
-
+    shapes = (
+        (163842, 55, None), (163842, 55, 163842), (327681, 55, 655362), (670000, 55, 2621442),
+        (655362, 55, 655362),    # 30 km on one card
+        (327681, 127, 655362),   # 30 km two cards, L127
+        (2621442, 55, 2621442),  # 15 km on one card
+        (436907, 55, 2621442),   # 15 km on six cards
+        (40962, 55, None),       # 120 km
+        (163842, 127, None),     # 60 km L127
+        (59419, 59, None),       # a regional 3 km mesh
+    )
+    for ncol, nlev, nmesh in shapes:
+        pool.require_proven_fwd_speed_shape(ncol, nlev, numerics_mode="fast", nmesh=nmesh)
     monkeypatch.setenv("GPUWM_FWD_SPEED", "1")
-    # Proven 60 km 1-rank, 30 km 2-rank, and 15 km 4-rank L55 global shapes accepted
-    pool.require_proven_fwd_speed_shape(163842, 55, numerics_mode="fast")
-    pool.require_proven_fwd_speed_shape(163842, 55, numerics_mode="fast", nmesh=163842)
-    pool.require_proven_fwd_speed_shape(327681, 55, numerics_mode="fast", nmesh=655362)
-    pool.require_proven_fwd_speed_shape(334000, 55, numerics_mode="fast", nmesh=655362)
-    pool.require_proven_fwd_speed_shape(655361, 55, numerics_mode="fast", nmesh=2621442)
-    pool.require_proven_fwd_speed_shape(670000, 55, numerics_mode="fast", nmesh=2621442)
-    # Unproven partition counts and vertical levels remain refused by name
-    for ncol, nlev, nmesh in (
-        (655362, 55, 655362),    # 30 km 1-card
-        (327681, 127, 655362),   # 30 km 2-card L127
-        (2621442, 55, 2621442),  # 15 km 1-card
-        (1310721, 55, 2621442),  # 15 km 2-card
-        (436907, 55, 2621442),   # 15 km 6-card
-        (327681, 55, 2621442),   # 15 km 8-card
-        (655361, 127, 2621442),  # 15 km 4-card L127
-        (655361, 59, 2621442),   # 15 km 4-card L59
-    ):
-        with pytest.raises(ValueError, match="GPUWM_FWD_SPEED"):
-            pool.require_proven_fwd_speed_shape(ncol, nlev, numerics_mode="fast", nmesh=nmesh)
-
-    # Unproven column/level shapes refused by name
-    for ncol, nlev in (
-        (40962, 55),     # 120 km
-        (163842, 127),   # 60 km L127
-        (327681, 55),    # 30 km two-card rank slice
-        (655362, 55),    # 30 km
-        (2621442, 55),   # 15 km
-        (59419, 59),     # 3 km regional
-    ):
-        with pytest.raises(ValueError, match="GPUWM_FWD_SPEED"):
-            pool.require_proven_fwd_speed_shape(ncol, nlev, numerics_mode="fast")
-
-    # Strict numerics refused even on proven shape
+    for ncol, nlev, nmesh in shapes:
+        pool.require_proven_fwd_speed_shape(ncol, nlev, numerics_mode="fast", nmesh=nmesh)
+    # Strict numerics is still refused, on any shape
     with pytest.raises(ValueError, match="strict"):
         pool.require_proven_fwd_speed_shape(163842, 55, numerics_mode="strict")
+    with pytest.raises(ValueError, match="strict"):
+        pool.require_proven_fwd_speed_shape(655362, 55, numerics_mode="strict", nmesh=655362)
 
 
 def test_shared_rrtmgp_mcica_does_not_branch_on_fwd_speed():

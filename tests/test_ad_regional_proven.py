@@ -50,55 +50,62 @@ def test_every_family_the_session_loads_is_proven_on_both_architectures_under_bo
     assert "regional/families/thompson_mp/generated/thompson_ad_generated.cu" in rec["thompson_mp"]["files"]
 
 
-def test_an_unproven_architecture_is_refused_by_name_unless_allowed(monkeypatch):
+def test_an_unchecked_architecture_runs_and_warns_once(monkeypatch, caplog):
+    """3.0.9 refused it by name; since 3.0.10 it runs, one warning line says so, and the flag silences it."""
+    import logging
     from woof.ad import kernels
     from woof.ad.regional import proven
     monkeypatch.setattr(kernels, "card_arch", lambda: "sm_86")
-    with pytest.raises(kernels.UnprovenArchitecture, match=re.escape(
-            "the regional adjoint's pbl_sfclay_noah derivative kernels (woof.ad.regional): proven on sm_89, "
-            "sm_90, sm_120; this card is sm_86")):
-        proven.require(["pbl_sfclay_noah"])
-    assert proven.require(["pbl_sfclay_noah"], allow_unproven_arch=True) == "sm_86"
+    monkeypatch.setattr(kernels, "_UNCHECKED_WARNED", False)
+    with caplog.at_level(logging.WARNING, logger="woof.ad.kernels"):
+        assert proven.require(["pbl_sfclay_noah"]) == "sm_86"
+        assert proven.require(["pbl_sfclay_noah", "thompson_mp"]) == "sm_86"
+    lines = [r.getMessage() for r in caplog.records if r.name == "woof.ad.kernels"]
+    assert len(lines) == 1, lines
+    assert "derivative kernels were checked on sm_89, sm_90, sm_120 only; this card is sm_86" in lines[0]
+    assert "woof adjoint-test" in lines[0]
+    caplog.clear()
+    monkeypatch.setattr(kernels, "_UNCHECKED_WARNED", False)
+    with caplog.at_level(logging.WARNING, logger="woof.ad.kernels"):
+        assert proven.require(["pbl_sfclay_noah"], allow_unproven_arch=True) == "sm_86"
+    assert not [r for r in caplog.records if r.name == "woof.ad.kernels"]
     monkeypatch.setattr(kernels, "card_arch", lambda: "sm_89")
     monkeypatch.setattr(proven, "nvrtc_major", lambda: 13)
     assert proven.require(["pbl_sfclay_noah"]) == "sm_89"
 
 
-def test_a_family_missing_from_the_record_is_proven_on_nothing(monkeypatch):
+def test_a_family_missing_from_the_record_runs_and_warns(monkeypatch, caplog):
+    import logging
     from woof.ad import kernels
     from woof.ad.regional import proven
     monkeypatch.setattr(kernels, "card_arch", lambda: "sm_120")
+    monkeypatch.setattr(kernels, "_UNCHECKED_WARNED", False)
     assert proven.proven_on("no_such_family") == ()
-    with pytest.raises(kernels.UnprovenArchitecture, match="no_such_family .*proven on no card architecture"):
-        proven.require(["no_such_family"])
+    with caplog.at_level(logging.WARNING, logger="woof.ad.kernels"):
+        assert proven.require(["no_such_family"]) == "sm_120"
+    assert any("checked on no card architecture only" in r.getMessage() for r in caplog.records)
 
 
-def test_attach_refuses_before_it_attaches(monkeypatch):
+def test_attach_is_not_refused_on_an_unchecked_card(monkeypatch):
     from woof.ad import kernels
-    from woof.ad.regional import session
+    from woof.ad.regional import proven
     monkeypatch.setattr(kernels, "card_arch", lambda: "sm_75")
-    monkeypatch.setitem(session._SESSION, "recorder", None)
-    with pytest.raises(kernels.UnprovenArchitecture, match="this card is sm_75"):
-        session.attach()
-    assert session.attached() is None
+    monkeypatch.setattr(proven, "nvrtc_major", lambda: 13)
+    assert proven.require(sorted(proven._record()["families"])) == "sm_75"
 
 
 @pytest.mark.parametrize("door", ["adjoint-test", "sensitivity"])
-def test_the_doors_print_the_refusal_and_take_the_escape(monkeypatch, capsys, door):
+def test_the_doors_take_the_flag_as_a_warning_switch(monkeypatch, door):
     from woof.ad import kernels
     from woof.ad.cli import register_cli
-    from woof.ad.regional import session
     monkeypatch.setattr(kernels, "card_arch", lambda: "sm_75")
-    monkeypatch.setitem(session._SESSION, "recorder", None)
     p = argparse.ArgumentParser()
     register_cli(p.add_subparsers())
     argv = ["adjoint-test", "storm32"] if door == "adjoint-test" else ["sensitivity", "storm32", "--steps", "1",
                                                                          "--measure", "thp"]
-    args = p.parse_args(argv)
-    assert args.func(args) == 2
-    out = capsys.readouterr().out
-    assert "REFUSED" in out and "this card is sm_75" in out and "--allow-unproven-arch" in out, out
+    assert not p.parse_args(argv).allow_unproven_arch
     assert p.parse_args(argv + ["--allow-unproven-arch"]).allow_unproven_arch
+    assert kernels.require_proven("x", ("sm_89",)) == "sm_75"
 
 
 def test_a_cuda_major_the_family_was_not_proven_under_is_refused_by_name(monkeypatch):

@@ -22,8 +22,9 @@ def test_every_seam_marks_the_function_its_name_says():
         importlib.import_module(module)
     from woof.core.ad_seams import _NAMES
     assert _NAMES, "no seam was marked: the module list above is stale"
-    # Names under "test." are registered by other tests' local functions (tests/test_ad_regional_seams.py) into the
-    # same process-wide registry; in one pytest session with them this test read them as misplaced markers.
+    # Names under "test." and "tests." are registered by other tests' local functions (tests/test_ad_regional_seams.py,
+    # tests/test_ensemble_batch_physics.py) into the same process-wide registry; in one pytest session with them this
+    # test read them as misplaced markers.
     wrong = {name: qualname for name, qualname in _NAMES.items()
-             if not name.startswith("test.") and name.split(".", 1)[1] != qualname}
+             if not name.startswith(("test.", "tests.")) and name.split(".", 1)[1] != qualname}
     assert not wrong, f"seam markers on the wrong function (name -> function it marks): {wrong}"

@@ -64,7 +64,9 @@ def read_meta(stem: str, generated_dir: Path = GENERATED_DIR) -> dict:
 # carry "proven_on", e.g. ["sm_89", "sm_120"].
 
 class UnprovenArchitecture(RefusedKernel):
-    """A shipped derivative kernel whose checks never ran on this card's architecture."""
+    """A derivative kernel refused for a recorded breakage: a CUDA major its checks did not pass under on this
+    card, or a kernel its record leaves out on this card's architecture.  (An architecture its checks never
+    ran on is not refused since 3.0.10: ``require_proven`` warns once.)"""
 
 
 def card_arch() -> str:
@@ -84,20 +86,24 @@ def manifest_proven_on(stem: str, kernel: str, generated_dir: Path = GENERATED_D
     return None
 
 
-def require_proven(name: str, proven_on, *, allow_unproven_arch: bool = False) -> str:
-    """Refuse ``name`` by name when this card's architecture is not among ``proven_on``.
+_UNCHECKED_WARNED = False
 
-    ``allow_unproven_arch=True`` (``woof adjoint-test --allow-unproven-arch``) runs it
-    anyway: its checks on this card are then this card's own proof, not a recorded one.
-    Returns this card's architecture."""
+
+def require_proven(name: str, proven_on, *, allow_unproven_arch: bool = False) -> str:
+    """Return this card's architecture; warn once per run when ``name`` was not checked on it.
+
+    3.0.9 refused such a kernel by name, though nothing was known to break on that card; since 3.0.10 it runs
+    and one warning line says so.  ``allow_unproven_arch=True`` (``--allow-unproven-arch``) silences the
+    warning.  A kernel that is absent or fails to compile on the card still fails with its own message."""
+    global _UNCHECKED_WARNED
     arch = card_arch()
     proven = tuple(proven_on or ())
-    if arch not in proven and not allow_unproven_arch:
-        raise UnprovenArchitecture(
-            f"{name}: proven on {', '.join(proven) if proven else 'no card architecture'}; this card is "
-            f"{arch}, where its derivative was never checked (the same generated source has been right "
-            "on one architecture and wrong on another). Pass --allow-unproven-arch to woof "
-            "adjoint-test, or allow_unproven_arch=True, to run it and its checks here anyway.")
+    if arch not in proven and not allow_unproven_arch and not _UNCHECKED_WARNED:
+        _UNCHECKED_WARNED = True
+        import logging
+        logging.getLogger("woof.ad.kernels").warning(
+            "derivative kernels were checked on %s only; this card is %s: run `woof adjoint-test` to check "
+            "them here (first: %s)", ", ".join(proven) if proven else "no card architecture", arch, name)
     return arch
 
 

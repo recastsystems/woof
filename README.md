@@ -16,8 +16,8 @@ WRF and MPAS are developed at NCAR; WOOF is not affiliated with or endorsed
 by NCAR or UCAR.
 
 Each engine keeps its own version number. WOOF-ArWen is also released on its
-own as the `gpuwm` package, and WOOF-HEX-A as `gpuwm-hex`; WOOF 1.2.1
-carries gpuwm 3.0.9 and gpuwm-hex 0.7.3. In one environment install either
+own as the `gpuwm` package, and WOOF-HEX-A as `gpuwm-hex`; WOOF 1.2.2
+carries gpuwm 3.0.10 and gpuwm-hex 0.7.3. In one environment install either
 `recast-woof`, or the pair `gpuwm` and `gpuwm-hex`, never `recast-woof`
 beside either of them: they install the same top-level packages and the same
 `rw-wps` command.
@@ -225,11 +225,11 @@ unchanged.
 `woof adjoint-test` and `woof sensitivity` run the tangent-linear and
 adjoint of the regional engine for one physics suite: Thompson, YSU, the
 revised MM5 surface layer, Noah, RTE+RRTMGP, no cumulus, specified
-boundaries and no sea ice. Any other configuration, and a card architecture
-or CUDA major its kernels were not checked on, is refused by name before
-anything runs. They were checked on cards of compute capability 8.9 and
-12.0, under CUDA 12 and 13; a card of any other compute capability is
-refused by name. The same commands also cover the 100 m large-eddy
+boundaries and no sea ice. Any other configuration, and a CUDA major its
+kernels were not checked on, is refused by name before anything runs. They
+were checked on cards of compute capability 8.9 and 12.0, under CUDA 12 and
+13; on a card of any other compute capability they run, and one warning line
+says so (`--allow-unproven-arch` silences it). The same commands also cover the 100 m large-eddy
 configuration (built-in cases `les-smag-kessler`, `les-smag-thompson`,
 `les-tke-kessler`, `les-tke-thompson`).
 

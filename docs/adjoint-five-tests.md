@@ -81,8 +81,8 @@ docs/ad.md and docs/adjoint.md give the scope of each row: the card, the case, t
   one architecture and wrong on another: before a generator fix, a kernel that reads an in-out word back
   after storing it gave wrong values on a 24 GB card of compute capability 8.9 and right ones on a card of compute capability 12.0. Each offered
   kernel lists its checked architectures. `woof adjoint-test --kernels` prints the installed card's
-  architecture and names any kernel without a matching proof. The `--allow-unproven-arch` flag
-  runs that kernel's checks on the installed card.
+  architecture and warns about any kernel without a matching proof, which still runs. The
+  `--allow-unproven-arch` flag silences the warning.
 - **Which T5 directions land in "fail" or "not judgeable" can change with the card.** Single-precision
   forecasts flip switches at perturbations as small as 1e-4 of the test direction, and which side a column
   lands on depends on rounding. On the regional built-in case, white noise on every field is "not judgeable"

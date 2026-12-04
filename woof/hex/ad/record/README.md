@@ -16,7 +16,7 @@ The recorder libraries are built from the C sources in `native/` on first use, s
 
 ## Record one hour of x1.2562 hrrrv5 on one card
 
-> **In WOOF 1.2.1** recording a plan from a start of your own (`--init FILE`, `--init example`) is not supported: the derivative commands run on the example rows' own plans (`--row`).
+> **In WOOF 1.2.2** recording a plan from a start of your own (`--init FILE`, `--init example`) is not supported: the derivative commands run on the example rows' own plans (`--row`).
 
 ```sh
 python -m woof.hex.ad.record record --mesh x1.2562 --suite hrrrv5 \
